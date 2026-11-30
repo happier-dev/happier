@@ -588,6 +588,71 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
         vi.clearAllMocks();
     });
 
+    it.each(['eviction', 'retirement'] as const)('releases transcript ownership on %s', async (release) => {
+        const sessionId = `transcript-${release}`;
+        const { sync } = await import('./syncEngine');
+        const engine = sync as unknown as {
+            evictSessionTranscript(id: string): void;
+            getOrCreateMessagesSync(id: string): InvalidateSync;
+            messagesSync: Map<string, InvalidateSync>;
+            sessionMessagesWindowStateBySessionId: ReadonlyMap<string, unknown>;
+            sessionViewport: ReadonlyMap<string, unknown>;
+            sessionMaterializedMaxSeqById: Record<string, number>;
+        };
+        storage.getState().applySessions([createSession(sessionId)]);
+        storage.getState().applyMessages(sessionId, []);
+        const pending = engine.getOrCreateMessagesSync(sessionId);
+        sync.markSessionLiveTailIntent(sessionId);
+        sync.onSessionViewportChange(sessionId, {
+            isPinned: false, shouldRestoreViewport: true, offsetY: 45,
+        });
+        engine.sessionMaterializedMaxSeqById[sessionId] = 21;
+        expect(engine.sessionMessagesWindowStateBySessionId.has(sessionId)).toBe(true);
+        expect(engine.sessionViewport.has(sessionId)).toBe(true);
+
+        if (release === 'eviction') engine.evictSessionTranscript(sessionId);
+        else sync.retireLocalSession(sessionId);
+
+        expect(engine.messagesSync.has(sessionId)).toBe(false);
+        expect(engine.sessionMessagesWindowStateBySessionId.has(sessionId)).toBe(false);
+        expect(engine.sessionViewport.has(sessionId)).toBe(false);
+        expect(Object.hasOwn(engine.sessionMaterializedMaxSeqById, sessionId)).toBe(false);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+        expect(await pending.awaitQueue()).toEqual({ status: 'stopped' });
+        if (release === 'eviction') expect(sync.getSessionViewport(sessionId)).toMatchObject({ isPinned: false, offsetY: 45 });
+        else expect(sync.getSessionViewport(sessionId)).toBeNull();
+    });
+
+    it('releases transcript ownership while a hosted page is still in flight', async () => {
+        const sessionId = 'evicted-hosted-read';
+        const { sync } = await import('./syncEngine');
+        const engine = sync as unknown as {
+            evictSessionTranscript(id: string): void;
+            getOrCreateMessagesSync(id: string): InvalidateSync;
+            fetchMessages(id: string): Promise<void>;
+            activeServerSessionIds: Set<string>;
+        };
+        storage.getState().applySessions([{ ...createSession(sessionId), encryptionMode: 'plain' }]);
+        engine.activeServerSessionIds.add(sessionId);
+        const started = createDeferred<AbortSignal | null | undefined>();
+        const response = createDeferred<Response>();
+        requestMock.mockImplementationOnce(async (_url: string, init?: RequestInit) => {
+            started.resolve(init?.signal);
+            return await response.promise;
+        });
+
+        const read = engine.fetchMessages(sessionId);
+        const signal = await started.promise;
+        try {
+            engine.evictSessionTranscript(sessionId);
+        } finally {
+            response.resolve(Response.json({ messages: [], hasMore: false, nextBeforeSeq: null }));
+        }
+        await read;
+        expect(signal?.aborted).toBe(true);
+        expect(storage.getState().sessionMessages[sessionId]).toBeUndefined();
+    });
+
     it('does not publish an empty loaded transcript while the route owner is unresolved', async () => {
         const sessionId = 'route_owner_race';
         // The deferral this case asserts guards a deep link whose route row is

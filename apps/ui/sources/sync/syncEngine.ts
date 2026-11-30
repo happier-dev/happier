@@ -271,10 +271,9 @@ import {
 import { listPendingOutboxSessionIds } from './domains/state/pendingOutboxPersistence';
 import {
     deletePersistedSessionViewport,
-    loadPersistedSessionViewports,
+    readPersistedSessionViewport,
     upsertPersistedSessionViewport,
 } from './domains/state/sessionViewportPersistence';
-import { sessionViewportStorageKey } from './domains/state/sessionLocalStateKeys';
 import { machineProcessesStore } from './domains/machines/processes/machineProcessesStore';
 import { machineResourceStore } from './domains/machines/resources/machineResourceStore';
 import {
@@ -1481,6 +1480,7 @@ class Sync {
     private messagesSync = new Map<string, InvalidateSync & {
         stageInitialPage: (read: () => SessionMessagesPageV1 | undefined) => void;
     }>();
+    private readonly sessionTranscriptReadControllers = new Map<string, Set<AbortController>>();
     private activeServerSessionIds = new Set<string>();
     private hasFetchedSessionsSnapshotForActiveServer = false;
     /** The cold load's one list read for both page-one memberships (ordinary and query). */
@@ -1539,7 +1539,6 @@ class Sync {
       // This is only a currentness fence until session metadata resolves another authority.
       private externalSessionTranscriptFenceAuthorityKeyBySessionId = new Map<string, string>();
       private sessionViewport = new Map<string, SessionViewportSnapshot>();
-      private sessionViewportHydratedStorageKey: string | null = null;
       private deferredForwardLoadingSessions = new Set<string>();
       private sessionTranscriptRetention!: SessionTranscriptRetentionController;
       private artifactBodyRetention!: HydratedContentRetention;
@@ -2178,7 +2177,7 @@ class Sync {
           serverId: string;
           encryption: Encryption | null;
           isCurrent: () => boolean;
-      }>) {
+      }>, signal?: AbortSignal) {
           const embedScope = this.embedSessionScope;
           const encryption = scopedRead ? scopedRead.encryption : this.encryption;
           const generation = this.serverScopeGeneration;
@@ -2193,7 +2192,7 @@ class Sync {
               ) : null;
           };
           const transcriptAuthorityKey = readTranscriptAuthorityKey();
-          const isCurrent = (): boolean => generation === this.serverScopeGeneration
+          const isCurrent = (): boolean => !signal?.aborted && generation === this.serverScopeGeneration
               && (!sessionHome || areServerProfileIdentifiersEquivalent(readSessionHome(), sessionHome))
               && (scopedRead ? scopedRead.isCurrent() : encryption === this.encryption
                   && (embedScope ? this.embedSessionScope === embedScope && embedScope.isCurrent() && sessionId === embedScope.scope.sessionId : lifetime?.isCurrent() === true))
@@ -3705,7 +3704,6 @@ class Sync {
         clearTargetWindowRequestEpochs();
         this.sessionViewport.clear();
         // Persisted records are scoped and survive; the next active scope rehydrates lazily.
-        this.sessionViewportHydratedStorageKey = null;
         clearSessionMessageDerivedCachesForServerScopeReset();
         clearSessionSurfaceVisibilityForServerScopeReset();
         clearSessionViewingActivationsForServerScopeReset();
@@ -3970,8 +3968,7 @@ class Sync {
             socketApplyFrame.flushNow();
             // Opening a session grows the hydrated working set; bound it (coalesced sweep).
             this.sessionTranscriptRetention.scheduleSweep();
-            this.ensureSessionViewportHydrated();
-            const prevViewport = this.sessionViewport.get(sessionId);
+            const prevViewport = this.getSessionViewport(sessionId);
             if (prevViewport) {
                 this.sessionViewport.set(sessionId, { ...prevViewport, lastUpdatedAt: Date.now() });
             } else {
@@ -8360,7 +8357,41 @@ class Sync {
         encryption: Encryption | null;
         request: (path: string) => Promise<Response>;
         pageOptions: ReturnType<Sync['getSessionMessagesPageOptions']>;
-    }>) => Promise<TResult>, signal?: AbortSignal): Promise<TResult> {
+        signal: AbortSignal;
+    }>) => Promise<TResult>, callerSignal?: AbortSignal): Promise<TResult> {
+        return await this.withTranscriptRetentionLifetime(sessionId,
+            signal => this.readSessionTranscriptWithAuthority(sessionId, operation, signal), callerSignal);
+    }
+
+    private async withTranscriptRetentionLifetime<TResult>(
+        sessionId: string,
+        operation: (signal: AbortSignal) => Promise<TResult>,
+        callerSignal?: AbortSignal,
+    ): Promise<TResult> {
+        const controller = new AbortController();
+        let reads = this.sessionTranscriptReadControllers.get(sessionId);
+        if (!reads) {
+            reads = new Set();
+            this.sessionTranscriptReadControllers.set(sessionId, reads);
+        }
+        reads.add(controller);
+        const cancellation = mergeAbortSignals([controller.signal, callerSignal]);
+        try {
+            return await operation(cancellation.signal ?? controller.signal);
+        } finally {
+            cancellation.dispose();
+            reads.delete(controller);
+            if (reads.size === 0 && this.sessionTranscriptReadControllers.get(sessionId) === reads) {
+                this.sessionTranscriptReadControllers.delete(sessionId);
+            }
+        }
+    }
+
+    private async readSessionTranscriptWithAuthority<TResult>(
+        sessionId: string,
+        operation: (read: Parameters<Parameters<Sync['withSessionTranscriptRead']>[1]>[0]) => Promise<TResult>,
+        signal: AbortSignal,
+    ): Promise<TResult> {
         // A materialized carrier is already exact-Home admitted. Bare-id list lookup
         // deliberately becomes ambiguous when another Home lists the same id.
         const serverId = normalizeScopedServerId(storage.getState().sessions[sessionId]?.serverId)
@@ -8369,7 +8400,7 @@ class Sync {
         if (this.embedSessionScope || !serverId || areServerProfileIdentifiersEquivalent(serverId, activeServerId)) {
             return await operation({ serverId, isSessionKnown: id => this.isSessionKnownOnResolvedOwnerServer(id),
                 encryption: this.encryption, request: this.createSessionMessagesRequest(sessionId, signal),
-                pageOptions: this.getSessionMessagesPageOptions(sessionId) });
+                pageOptions: this.getSessionMessagesPageOptions(sessionId, undefined, undefined, signal), signal });
         }
         let credentialsCurrent = true;
         const unsubscribe = subscribeHomeCredentialMutations(event => {
@@ -8381,9 +8412,9 @@ class Sync {
             const encryption = authority.context.encryption;
             const cipherLifetime = captureEncryptionGenerationCurrentness(encryption, authority.scope);
             const isCurrent = () => credentialsCurrent && cipherLifetime.isCurrent();
-            const pageOptions = this.getSessionMessagesPageOptions(sessionId, undefined, { serverId, encryption, isCurrent });
+            const pageOptions = this.getSessionMessagesPageOptions(sessionId, undefined, { serverId, encryption, isCurrent }, signal);
             const capturedAuthority = authority;
-            return await operation({ serverId, isSessionKnown: id => id === sessionId && pageOptions.isCurrent(), encryption, pageOptions,
+            return await operation({ serverId, isSessionKnown: id => id === sessionId && pageOptions.isCurrent(), encryption, pageOptions, signal,
                 request: path => {
                     if (!pageOptions.isCurrent()) throw new StaleServerGenerationError();
                     return capturedAuthority.request(path, { method: 'GET', signal }, { recoveryRead: 'paged' });
@@ -11219,13 +11250,15 @@ class Sync {
         return true;
     }
 
-    private fetchMessages = async (sessionId: string, takeInitialPage?: () => SessionMessagesPageV1 | undefined): Promise<void> => {
+    private fetchMessages = (sessionId: string, takeInitialPage?: () => SessionMessagesPageV1 | undefined): Promise<void> =>
+        this.withTranscriptRetentionLifetime(sessionId, async signal => {
             const isCurrent = this.createServerScopeGuard();
             const serverId = storage.getState().sessions[sessionId]?.serverId;
             const priorIssue = storage.getState().getSessionTranscriptLoadIssue(sessionId);
             try {
-                await this.fetchMessagesInternal(sessionId, takeInitialPage);
+                await this.fetchMessagesInternal(sessionId, takeInitialPage, signal);
             } catch (error) {
+                if (signal.aborted) return;
                 if (!isCurrent() || !areServerProfileIdentifiersEquivalent(serverId, storage.getState().sessions[sessionId]?.serverId)) throw error;
                 // All transcript reads share this owner. External-session readers may already
                 // have projected a more specific authority/RPC failure; preserve that signal
@@ -11243,9 +11276,9 @@ class Sync {
                 }
                 throw error;
             }
-        };
+        });
 
-    private fetchMessagesInternal = async (sessionId: string, takeInitialPage?: () => SessionMessagesPageV1 | undefined) => {
+    private fetchMessagesInternal = async (sessionId: string, takeInitialPage: (() => SessionMessagesPageV1 | undefined) | undefined, signal: AbortSignal) => {
         // Decide what to fetch from the transcript this client has already received: live rows
         // still waiting for their frame are applied first, so a gap fetch starts at the covered prefix.
         const settling = settleReceivedSessionMessages(sessionId);
@@ -11253,10 +11286,10 @@ class Sync {
         const initialSession = storage.getState().sessions[sessionId] ?? null;
         // A queued InvalidateSync callback can run after local deletion. It
         // must not recreate an empty loaded transcript for an absent session.
-        if (!initialSession) {
+        if (!initialSession || signal.aborted) {
             return;
         }
-        return await this.withSessionTranscriptRead(sessionId, async read => {
+        return await this.readSessionTranscriptWithAuthority(sessionId, async read => {
         if (!read.pageOptions.isCurrent()) return;
         let session: Session | null = initialSession;
         if (session.encryptionMode !== 'plain' && !read.encryption?.getSessionEncryption(sessionId)) {
@@ -11312,7 +11345,7 @@ class Sync {
           const afterSeq = hasLoadedMessages ? this.readSessionMessagesCatchUpAfterSeq(sessionId) : 0;
           const sessionSeqHint = this.readSessionMessagesRemoteSeqHint(sessionId);
 
-          const viewport = this.sessionViewport.get(sessionId) ?? null;
+          const viewport = this.getSessionViewport(sessionId);
           const isPinned = viewport?.isPinned ?? true;
           const offlineForMs = this.readSocketOfflineDurationMsForSession(sessionId);
           const hasAcceptedLocalPending = (storage.getState().sessionPending[sessionId]?.messages ?? []).some((message) => (
@@ -11358,7 +11391,7 @@ class Sync {
                           || this.getSessionTargetWindowState(sessionId).isWindowMode);
                   const fetchInitialAuthorityWindow = () =>
                       this.fetchExternalSessionMessages(sessionId, externalSessionLink,
-                          replacesAcceptedAuthority ? { mode: 'replace' } : undefined);
+                          replacesAcceptedAuthority ? { mode: 'replace' } : undefined, read.signal);
                   const didApplyCurrentAuthority = await (hasLoadedMessages
                       ? this.withSessionCatchUpNewer(sessionId, fetchInitialAuthorityWindow)
                       : fetchInitialAuthorityWindow());
@@ -11376,9 +11409,10 @@ class Sync {
                       sessionId,
                       externalSessionLink,
                       { mode: 'replace' },
+                      read.signal,
                   );
               } else {
-                  didApplyCurrentAuthority = await this.catchUpExternalSessionMessages(sessionId, externalSessionLink);
+                  didApplyCurrentAuthority = await this.catchUpExternalSessionMessages(sessionId, externalSessionLink, undefined, read.signal);
               }
               if (didApplyCurrentAuthority) {
                   this.transcriptAuthorityKeyBySessionId.set(sessionId, authorityKey);
@@ -11482,7 +11516,7 @@ class Sync {
               read.isSessionKnown(sessionId) && pageOptions.isCurrent()
           );
           const canRefreshLiveTail = () => (
-              (this.sessionViewport.get(sessionId)?.isPinned ?? true)
+              (this.getSessionViewport(sessionId)?.isPinned ?? true)
               && !this.getSessionTargetWindowState(sessionId).isWindowMode
               && this.isForeground
               && !this.pauseController.isPaused()
@@ -11596,7 +11630,7 @@ class Sync {
           if (isCatchUpSessionCurrent()) {
               storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
           }
-          });
+          }, signal);
       }
 
       private buildSessionMessagesPaginationKey(params: Readonly<{
@@ -11778,6 +11812,7 @@ class Sync {
           sessionId: string,
           externalSessionLink: ReturnType<typeof readExternalSessionLink> extends infer T ? Exclude<T, null> : never,
           options?: Readonly<{ mode: 'replace' | 'merge_latest' }>,
+          transcriptSignal?: AbortSignal,
       ): Promise<boolean> {
           if (options && !this.isExternalSessionLiveTail(sessionId)) {
               this.deferredForwardLoadingSessions.add(sessionId);
@@ -11795,7 +11830,7 @@ class Sync {
           const prefixMaterializedMessageIds = options?.mode === 'merge_latest'
               ? storage.getState().sessionMessages[sessionId]?.messageIdsOldestFirst ?? [] : [];
           const authorityIsCurrent = () => {
-              if (!serverScopeIsCurrent()) return false;
+              if (transcriptSignal?.aborted || !serverScopeIsCurrent()) return false;
               if (this.isExternalSessionTranscriptAuthorityFenced(sessionId, expectedAuthorityKey)) {
                   return false;
               }
@@ -11825,7 +11860,7 @@ class Sync {
           const initialWindow = await readInitialTranscriptSourceWindow({
               shouldContinue,
               pageOlder: async () => {
-                  const page = await this.withSessionRequestLifetime(undefined, signal => machineExternalSessionTranscriptPage({
+                  const page = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptPage({
                       machineId: externalSessionLink.machineId,
                       agentId: externalSessionLink.agentId,
                       remoteSessionId: externalSessionLink.remoteSessionId,
@@ -11850,7 +11885,7 @@ class Sync {
                   };
               },
               readAfter: async ({ cursor }) => {
-                  const tail = await this.withSessionRequestLifetime(undefined, signal => machineExternalSessionTranscriptReadAfter({
+                  const tail = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptReadAfter({
                       machineId: externalSessionLink.machineId,
                       agentId: externalSessionLink.agentId,
                       remoteSessionId: externalSessionLink.remoteSessionId,
@@ -12001,6 +12036,7 @@ class Sync {
           sessionId: string,
           externalSessionLink: ReturnType<typeof readExternalSessionLink> extends infer T ? Exclude<T, null> : never,
           options?: Readonly<{ allowAdjacentPage?: boolean }>,
+          transcriptSignal?: AbortSignal,
       ): Promise<boolean> {
           const canApplyInCurrentViewport = () => !this.getSessionTargetWindowState(sessionId).isWindowMode
               && (options?.allowAdjacentPage === true || this.isExternalSessionLiveTail(sessionId));
@@ -12013,7 +12049,7 @@ class Sync {
           // so overlapping flows for one session compose correctly and release on every return path.
           return await this.withSessionCatchUpNewer(sessionId, async () => {
               if (this.externalSessionTailStateBySessionId.get(sessionId)?.recoveryRequired) {
-                  return await this.fetchExternalSessionMessages(sessionId, externalSessionLink, { mode: 'replace' });
+                  return await this.fetchExternalSessionMessages(sessionId, externalSessionLink, { mode: 'replace' }, transcriptSignal);
               }
               const serverScopeIsCurrent = this.createServerScopeGuard();
               const initialSession = storage.getState().sessions[sessionId] ?? null;
@@ -12024,7 +12060,7 @@ class Sync {
               const acceptedCursor = this.getExternalSessionTailCursor(sessionId);
               const acceptedWindow = this.externalSessionTailStateBySessionId.get(sessionId);
               const shouldContinue = () => {
-                  if (!serverScopeIsCurrent()) return false;
+                  if (transcriptSignal?.aborted || !serverScopeIsCurrent()) return false;
                   if (this.externalSessionTailStateBySessionId.get(sessionId) !== acceptedWindow
                       || this.getExternalSessionTailCursor(sessionId) !== acceptedCursor) return false;
                   if (this.isExternalSessionTranscriptAuthorityFenced(sessionId, expectedAuthorityKey)) {
@@ -12050,7 +12086,7 @@ class Sync {
                   cursor,
                   shouldContinue,
                   readAfter: async ({ cursor: nextCursor }) => {
-                      const response = await this.withSessionRequestLifetime(undefined, signal => machineExternalSessionTranscriptReadAfter({
+                      const response = await this.withSessionRequestLifetime(transcriptSignal, signal => machineExternalSessionTranscriptReadAfter({
                           machineId: externalSessionLink.machineId,
                           agentId: externalSessionLink.agentId,
                           remoteSessionId: externalSessionLink.remoteSessionId,
@@ -12097,7 +12133,7 @@ class Sync {
                   this.deferredForwardLoadingSessions.add(sessionId);
                   return await this.fetchExternalSessionMessages(sessionId, externalSessionLink, {
                       mode: recoveryRequired ? 'replace' : 'merge_latest',
-                  });
+                  }, transcriptSignal);
               }
               const didApply = this.applyExternalSessionTranscriptPages(
                   sessionId,
@@ -13029,7 +13065,6 @@ class Sync {
 
       public markSessionLiveTailIntent(sessionId: string): void {
           if (!sessionId) return;
-          this.ensureSessionViewportHydrated();
           const hadDeferredForwardLoading = this.deferredForwardLoadingSessions.has(sessionId);
           this.sessionMessagesWindowStateBySessionId.set(
               sessionId,
@@ -13053,20 +13088,19 @@ class Sync {
 
       public onSessionViewportChange(sessionId: string, state: SessionViewportChangeState): void {
           if (!sessionId) return;
-          this.ensureSessionViewportHydrated();
           if (state.shouldRestoreViewport !== true) {
               this.markSessionLiveTailIntent(sessionId);
               return;
           }
           if (state.isPinned === true) {
-              const prevViewport = this.sessionViewport.get(sessionId);
+              const prevViewport = this.getSessionViewport(sessionId);
               if (prevViewport?.source === 'observed' && prevViewport.isPinned === false) {
                   return;
               }
               this.markSessionLiveTailIntent(sessionId);
               return;
           }
-          const prevViewport = this.sessionViewport.get(sessionId);
+          const prevViewport = this.getSessionViewport(sessionId);
           const anchor = state.anchor === undefined
               ? prevViewport?.anchor ?? null
               : sanitizeSessionViewportAnchor(state.anchor);
@@ -13090,36 +13124,14 @@ class Sync {
 
       public getSessionViewport(sessionId: string): SessionViewportSnapshot | null {
           if (!sessionId) return null;
-          this.ensureSessionViewportHydrated();
-          return this.sessionViewport.get(sessionId) ?? null;
-      }
-
-      private ensureSessionViewportHydrated(): void {
-          if (this.embedSessionScope || isEmbedWindowContext()) return;
-          const scope = getActiveServerAccountScope();
-          const storageKey = sessionViewportStorageKey(scope);
-          if (this.sessionViewportHydratedStorageKey === storageKey) return;
-          this.sessionViewportHydratedStorageKey = storageKey;
-          const persisted = loadPersistedSessionViewports(scope);
-          for (const [sessionId, record] of Object.entries(persisted)) {
-              if (this.sessionViewport.has(sessionId)) continue;
-              this.sessionViewport.set(sessionId, {
-                  isPinned: record.isPinned,
-                  offsetY: record.offsetY,
-                  anchor: record.anchor
-                      ? {
-                          kind: record.anchor.kind,
-                          messageId: record.anchor.messageId,
-                          seq: record.anchor.seq,
-                          itemId: record.anchor.itemId,
-                          itemOffsetPx: record.anchor.itemOffsetPx,
-                          capturedAtMs: record.anchor.capturedAtMs,
-                      }
-                      : null,
-                  lastUpdatedAt: record.lastUpdatedAt,
-                  source: 'observed',
-              });
-          }
+          const snapshot = this.sessionViewport.get(sessionId);
+          if (snapshot) return snapshot;
+          if (this.embedSessionScope || isEmbedWindowContext()) return null;
+          const persisted = readPersistedSessionViewport(sessionId, getActiveServerAccountScope());
+          if (!persisted) return null;
+          const restored: SessionViewportSnapshot = { ...persisted, source: 'observed' };
+          this.sessionViewport.set(sessionId, restored);
+          return restored;
       }
 
       private persistSessionViewport(
@@ -13519,8 +13531,7 @@ class Sync {
        * and releases the session's live delta-assembly segments.
        */
       private evictSessionTranscript(sessionId: string): void {
-          storage.getState().evictSessionMessages(sessionId);
-          this.resetSessionTranscriptState(sessionId);
+          this.releaseSessionTranscriptState(sessionId);
           syncPerformanceTelemetry.count('sync.sessions.transcript.evicted', { evicted: 1 });
       }
 
@@ -13552,7 +13563,7 @@ class Sync {
               invalidateSessionHydration: options?.observedBySessionList
                   ? this.invalidateSessionByIdHydration
                   : this.invalidateDeletedSessionHydration,
-              resetSessionTranscriptState: (targetSessionId) => this.resetSessionTranscriptState(targetSessionId),
+              resetSessionTranscriptState: (targetSessionId) => this.releaseSessionTranscriptState(targetSessionId, true),
               deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
               removeSessionEncryption: (targetSessionId) => this.encryption?.removeSessionEncryption(targetSessionId),
               removeProjectManagerSession: (targetSessionId) => projectManager.removeSession(targetSessionId),
@@ -13561,13 +13572,29 @@ class Sync {
           });
       }
 
+      private releaseSessionTranscriptState(sessionId: string, retired = false): void {
+          const queue = this.messagesSync.get(sessionId);
+          this.messagesSync.delete(sessionId);
+          queue?.stop();
+          const reads = this.sessionTranscriptReadControllers.get(sessionId);
+          this.sessionTranscriptReadControllers.delete(sessionId);
+          for (const read of reads ?? []) read.abort();
+          this.sessionViewport.delete(sessionId);
+          if (retired && !this.embedSessionScope && !isEmbedWindowContext()) {
+              deletePersistedSessionViewport(sessionId, getActiveServerAccountScope());
+          }
+          this.resetSessionTranscriptState(sessionId, { release: true });
+      }
+
       private resetSessionTranscriptState(
           sessionId: string,
-          options?: Readonly<{ resetMessages?: boolean }>,
+          options?: Readonly<{ resetMessages?: boolean; release?: true }>,
       ): void {
           socketTranscriptStreamSegmentAssembler.releaseTranscriptStreamSegmentAssemblyForSession(sessionId);
           if (options?.resetMessages !== false) {
-              storage.getState().resetSessionMessages(sessionId);
+              const state = storage.getState();
+              if (options?.release) state.evictSessionMessages(sessionId);
+              else state.resetSessionMessages(sessionId);
               this.externalSessionTranscriptFenceAuthorityKeyBySessionId.delete(sessionId);
           }
           storage.getState().setSessionTranscriptLoadIssue(sessionId, null);
@@ -13579,14 +13606,21 @@ class Sync {
           this.deferredMessagesFetchSessionIds.delete(sessionId);
           this.deferredForwardLoadingSessions.delete(sessionId);
           this.socketOfflineCatchUpConsumedSessionIds.delete(sessionId);
-          this.sessionMessagesWindowStateBySessionId.set(
-              sessionId,
-              resetSessionMessagesWindowForSessionSwitch(this.getSessionTargetWindowState(sessionId)),
-          );
+          if (options?.release) this.sessionMessagesWindowStateBySessionId.delete(sessionId);
+          else {
+              this.sessionMessagesWindowStateBySessionId.set(
+                  sessionId,
+                  resetSessionMessagesWindowForSessionSwitch(this.getSessionTargetWindowState(sessionId)),
+              );
+          }
           this.notifySessionTargetWindowStateListeners(sessionId);
 
-          if ((this.sessionMaterializedMaxSeqById[sessionId] ?? 0) !== 0) {
-              this.sessionMaterializedMaxSeqById = { ...this.sessionMaterializedMaxSeqById, [sessionId]: 0 };
+          const hadMaterializedSeq = Object.hasOwn(this.sessionMaterializedMaxSeqById, sessionId);
+          if (options?.release ? hadMaterializedSeq : (this.sessionMaterializedMaxSeqById[sessionId] ?? 0) !== 0) {
+              const next = { ...this.sessionMaterializedMaxSeqById };
+              if (options?.release) delete next[sessionId];
+              else next[sessionId] = 0;
+              this.sessionMaterializedMaxSeqById = next;
               this.sessionMaterializedMaxSeqDirty = true;
               this.scheduleSessionMaterializedMaxSeqFlush();
           }
@@ -14406,7 +14440,7 @@ class Sync {
                   },
                   invalidateSessionHydration: this.invalidateDeletedSessionHydration,
                   refreshPendingForRecipient: (sessionId, recipient) => this.fetchPendingMessages(sessionId, undefined, recipient),
-	              resetSessionTranscriptState: (sessionId) => this.resetSessionTranscriptState(sessionId),
+	              resetSessionTranscriptState: (sessionId) => this.releaseSessionTranscriptState(sessionId, true),
 	              applyMessages: (sessionId, messages) => this.applyMessages(sessionId, messages),
                   sessionReceivedMessages: this.sessionReceivedMessages,
                 onSessionVisible: (sessionId) => { if (hasCurrentCarrier(sessionId)) this.onSessionVisible(sessionId); },
