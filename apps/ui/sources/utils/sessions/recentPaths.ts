@@ -58,6 +58,41 @@ export function listSessionFolders(sessions: ReadonlyArray<RecentPathSessionSour
     return [...newest.values()].sort((a, b) => b.timestamp - a.timestamp);
 }
 
+function collectRecentFolderTimes(
+    sessions: ReadonlyArray<RecentPathSessionSource | string>,
+    options?: Readonly<{ machineId: string; preferProvidedSessionMetadata?: boolean }>,
+): Map<string, Map<string, number>> {
+    const foldersByMachine = new Map<string, Map<string, number>>();
+    for (const session of sessions) {
+        if (typeof session === 'string') continue;
+        const folder = readSessionFolder(session, options?.preferProvidedSessionMetadata);
+        if (!folder || (options && folder.machineId !== options.machineId)) continue;
+
+        let timestamps = foldersByMachine.get(folder.machineId);
+        if (!timestamps) {
+            timestamps = new Map();
+            foldersByMachine.set(folder.machineId, timestamps);
+        }
+        if (!timestamps.has(folder.path)) timestamps.set(folder.path, folder.timestamp);
+    }
+    return foldersByMachine;
+}
+
+function orderRecentPaths(timestamps: Map<string, number>): string[] {
+    return [...timestamps].sort((left, right) => right[1] - left[1]).map(([path]) => path);
+}
+
+/** Ordered folder choices per Machine. Timestamps are only relevant when they change the order. */
+export function readRecentSessionFolderFacts(sessions: readonly RecentPathSessionSource[]): readonly (string | number)[] {
+    const foldersByMachine = collectRecentFolderTimes(sessions);
+    const facts: (string | number)[] = [];
+    for (const [machineId, timestamps] of [...foldersByMachine].sort(([left], [right]) => left < right ? -1 : left > right ? 1 : 0)) {
+        const paths = orderRecentPaths(timestamps);
+        facts.push(machineId, paths.length, ...paths);
+    }
+    return facts;
+}
+
 export function getRecentPathsForMachine(params: {
     machineId: string;
     recentMachinePaths: ReadonlyArray<Readonly<{ machineId: string; path: string }>>;
@@ -92,22 +127,13 @@ export function getRecentPathsForMachine(params: {
         return paths;
     }
 
-    // Then add paths from sessions if we need more
     if (params.sessions) {
-        const pathsWithTimestamps: Array<{ path: string; timestamp: number }> = [];
-
-        params.sessions.forEach((item) => {
-            if (typeof item === 'string') return;
-            const folder = readSessionFolder(item, params.preferProvidedSessionMetadata);
-            if (folder?.machineId === params.machineId && !pathSet.has(folder.path)) {
-                pathSet.add(folder.path);
-                pathsWithTimestamps.push({ path: folder.path, timestamp: folder.timestamp });
+        const timestamps = collectRecentFolderTimes(params.sessions, params).get(params.machineId);
+        if (timestamps) {
+            for (const path of orderRecentPaths(timestamps)) {
+                if (!pathSet.has(path)) paths.push(path);
             }
-        });
-
-        pathsWithTimestamps
-            .sort((a, b) => b.timestamp - a.timestamp)
-            .forEach((item) => paths.push(item.path));
+        }
     }
 
     return paths;

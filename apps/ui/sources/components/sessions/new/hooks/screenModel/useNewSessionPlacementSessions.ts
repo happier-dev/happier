@@ -1,7 +1,9 @@
 import * as React from 'react';
+import { shallow } from 'zustand/shallow';
 
 import { storage } from '@/sync/domains/state/storage';
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { readRecentSessionFolderFacts } from '@/utils/sessions/recentPaths';
 
 /**
  * Read placement history at folder-selection intent. The always-mounted composer
@@ -10,9 +12,11 @@ import type { Session } from '@/sync/domains/state/storageTypes';
  */
 export function useNewSessionPlacementSessions(subscribeToHistory = false): () => Session[] | null {
     const ready = storage(state => state.isDataReady);
-    const demandedSessions = storage(state => subscribeToHistory && state.isDataReady ? state.sessions : null);
+    const folderFacts = storage(state => subscribeToHistory && state.isDataReady
+        ? readRecentSessionFolderFacts(Object.values(state.sessions))
+        : null, undefined, shallow);
     return React.useCallback(() => {
         const state = storage.getState();
         return state.isDataReady ? Object.values(state.sessions) : null;
-    }, [ready, demandedSessions]);
+    }, [ready, folderFacts]);
 }

@@ -748,7 +748,8 @@ vi.mock('@/utils/system/fireAndForget', () => ({
     },
 }));
 
-vi.mock('@/utils/sessions/recentPaths', () => ({
+vi.mock('@/utils/sessions/recentPaths', async (importOriginal) => ({
+    ...await importOriginal<typeof import('@/utils/sessions/recentPaths')>(),
     getRecentPathsForMachine: () => [],
 }));
 
