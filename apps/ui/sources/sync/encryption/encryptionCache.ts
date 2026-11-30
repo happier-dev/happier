@@ -14,6 +14,43 @@ type MessageCacheEntry = CacheEntry<DecryptedMessage> & {
     bytes: number;
 };
 
+/**
+ * One current entry per Machine or Session, holding its version. A newer version replaces it; an
+ * older one never does, so a stale read cannot displace what current readers use. The bound is
+ * the set of subjects the Encryption owner retains: it clears a subject when it releases it
+ * (`clearMachineCache` / `clearSessionCache`) and everything on Account change (`clearAll`).
+ * A writer minting versions for one subject stays at one entry.
+ *
+ * This replaced 500/1000-entry LRU caps keyed by `id:version`: a 665-Machine fleet read in order
+ * evicted every Machine just before its next read (0% hit on every pass, Lane 12 F24).
+ */
+class SubjectVersionCache<T, K = undefined> {
+    private readonly entries = new Map<string, { version: number; key: K; data: T }>();
+
+    get(subjectId: string, version: number, key?: K): { data: T } | null {
+        const entry = this.entries.get(subjectId);
+        return entry && entry.version === version && entry.key === key ? { data: entry.data } : null;
+    }
+
+    set(subjectId: string, version: number, data: T, key?: K): void {
+        const entry = this.entries.get(subjectId);
+        if (entry && entry.version > version) return;
+        this.entries.set(subjectId, { version, key: key as K, data });
+    }
+
+    delete(subjectId: string): void {
+        this.entries.delete(subjectId);
+    }
+
+    clear(): void {
+        this.entries.clear();
+    }
+
+    get size(): number {
+        return this.entries.size;
+    }
+}
+
 export type EncryptionCacheOptions = Readonly<{
     maxMessageBytes?: number;
 }>;
@@ -24,11 +61,13 @@ export type EncryptionCacheOptions = Readonly<{
  * Uses messageId + ciphertext fingerprint for messages (streaming can reuse ids)
  */
 export class EncryptionCache {
-    private agentStateCache = new Map<string, CacheEntry<AgentState>>();
-    private metadataCache = new Map<string, CacheEntry<Metadata>>();
+    private agentStateCache = new SubjectVersionCache<AgentState>();
+    private metadataCache = new SubjectVersionCache<Metadata>();
+    /** Raw layout-aware metadata payloads, matched on the exact ciphertext as well as the version. */
+    private metadataPayloadCache = new SubjectVersionCache<unknown, string>();
     private messageCache = new Map<string, MessageCacheEntry>();
-    private machineMetadataCache = new Map<string, CacheEntry<MachineMetadata>>();
-    private daemonStateCache = new Map<string, CacheEntry<any>>();
+    private machineMetadataCache = new SubjectVersionCache<MachineMetadata>();
+    private daemonStateCache = new SubjectVersionCache<any>();
     private messageBytes = 0;
     /**
      * Recency ticket. `Date.now()` cannot order a batch: hundreds of decrypted messages
@@ -38,21 +77,13 @@ export class EncryptionCache {
      */
     private accessTicket = 0;
 
-    // Configuration
-    private readonly maxAgentStates = 1000;
-    private readonly maxMetadata = 1000;
     /**
      * Messages have NO entry cap. `maxMessageBytes` already bounds the resource that
      * matters, and a 1000-entry cap fired an order of magnitude earlier — so a single
      * ordinary transcript evicted every other session's decrypted content and re-opening
-     * any of them paid full decryption again.
-     *
-     * The other caches keep their caps: they are keyed by `id:version`, so a stuck writer
-     * could mint unbounded distinct keys for one subject. Messages are keyed by message id
-     * and are naturally bounded by the transcripts actually retained.
+     * any of them paid full decryption again. The versioned caches hold one entry per
+     * subject (`SubjectVersionCache`), so they need no cap either.
      */
-    private readonly maxMachineMetadata = 500;
-    private readonly maxDaemonStates = 500;
     private readonly maxMessageBytes: number;
 
     constructor(options: EncryptionCacheOptions = {}) {
@@ -64,54 +95,38 @@ export class EncryptionCache {
      * Get cached agent state for a session
      */
     getCachedAgentState(sessionId: string, version: number): AgentState | null {
-        const key = `${sessionId}:${version}`;
-        const entry = this.agentStateCache.get(key);
-        if (entry) {
-            this.touch(this.agentStateCache, key, entry);
-            return entry.data;
-        }
-        return null;
+        return this.agentStateCache.get(sessionId, version)?.data ?? null;
     }
 
     /**
      * Cache agent state for a session
      */
     setCachedAgentState(sessionId: string, version: number, data: AgentState): void {
-        const key = `${sessionId}:${version}`;
-        this.agentStateCache.set(key, {
-            data,
-            accessTime: ++this.accessTicket
-        });
-        
-        // Evict if over limit
-        this.evictOldest(this.agentStateCache, this.maxAgentStates);
+        this.agentStateCache.set(sessionId, version, data);
     }
 
     /**
      * Get cached metadata for a session
      */
     getCachedMetadata(sessionId: string, version: number): Metadata | null {
-        const key = `${sessionId}:${version}`;
-        const entry = this.metadataCache.get(key);
-        if (entry) {
-            this.touch(this.metadataCache, key, entry);
-            return entry.data;
-        }
-        return null;
+        return this.metadataCache.get(sessionId, version)?.data ?? null;
     }
 
     /**
      * Cache metadata for a session
      */
     setCachedMetadata(sessionId: string, version: number, data: Metadata): void {
-        const key = `${sessionId}:${version}`;
-        this.metadataCache.set(key, {
-            data,
-            accessTime: ++this.accessTicket
-        });
-        
-        // Evict if over limit
-        this.evictOldest(this.metadataCache, this.maxMetadata);
+        this.metadataCache.set(sessionId, version, data);
+    }
+
+    /** A decrypted layout-aware metadata payload, only for this exact version and ciphertext. */
+    getCachedMetadataPayload(sessionId: string, version: number, encrypted: string): { payload: unknown } | null {
+        const entry = this.metadataPayloadCache.get(sessionId, version, encrypted);
+        return entry ? { payload: entry.data } : null;
+    }
+
+    setCachedMetadataPayload(sessionId: string, version: number, encrypted: string, payload: unknown): void {
+        this.metadataPayloadCache.set(sessionId, version, payload, encrypted);
     }
 
     /**
@@ -156,91 +171,47 @@ export class EncryptionCache {
      * Get cached machine metadata
      */
     getCachedMachineMetadata(machineId: string, version: number): MachineMetadata | null {
-        const key = `${machineId}:${version}`;
-        const entry = this.machineMetadataCache.get(key);
-        if (entry) {
-            this.touch(this.machineMetadataCache, key, entry);
-            return entry.data;
-        }
-        return null;
+        return this.machineMetadataCache.get(machineId, version)?.data ?? null;
     }
 
     /**
      * Cache machine metadata
      */
     setCachedMachineMetadata(machineId: string, version: number, data: MachineMetadata): void {
-        const key = `${machineId}:${version}`;
-        this.machineMetadataCache.set(key, {
-            data,
-            accessTime: ++this.accessTicket
-        });
-        
-        // Evict if over limit
-        this.evictOldest(this.machineMetadataCache, this.maxMachineMetadata);
+        this.machineMetadataCache.set(machineId, version, data);
     }
 
     /**
      * Get cached daemon state
      */
     getCachedDaemonState(machineId: string, version: number): any | undefined {
-        const key = `${machineId}:${version}`;
-        const entry = this.daemonStateCache.get(key);
-        if (entry) {
-            this.touch(this.daemonStateCache, key, entry);
-            return entry.data;
-        }
-        return undefined;
+        const entry = this.daemonStateCache.get(machineId, version);
+        return entry ? entry.data : undefined;
     }
 
     /**
      * Cache daemon state (including null values)
      */
     setCachedDaemonState(machineId: string, version: number, data: any): void {
-        const key = `${machineId}:${version}`;
-        this.daemonStateCache.set(key, {
-            data,
-            accessTime: ++this.accessTicket
-        });
-        
-        // Evict if over limit
-        this.evictOldest(this.daemonStateCache, this.maxDaemonStates);
+        this.daemonStateCache.set(machineId, version, data);
     }
 
     /**
      * Clear all cache entries for a specific machine
      */
     clearMachineCache(machineId: string): void {
-        // Clear machine metadata and daemon state for this machine (all versions)
-        for (const key of this.machineMetadataCache.keys()) {
-            if (key.startsWith(`${machineId}:`)) {
-                this.machineMetadataCache.delete(key);
-            }
-        }
-        
-        for (const key of this.daemonStateCache.keys()) {
-            if (key.startsWith(`${machineId}:`)) {
-                this.daemonStateCache.delete(key);
-            }
-        }
+        this.machineMetadataCache.delete(machineId);
+        this.daemonStateCache.delete(machineId);
     }
 
     /**
      * Clear all cache entries for a specific session
      */
     clearSessionCache(sessionId: string): void {
-        // Clear agent state and metadata for this session (all versions)
-        for (const key of this.agentStateCache.keys()) {
-            if (key.startsWith(`${sessionId}:`)) {
-                this.agentStateCache.delete(key);
-            }
-        }
-        
-        for (const key of this.metadataCache.keys()) {
-            if (key.startsWith(`${sessionId}:`)) {
-                this.metadataCache.delete(key);
-            }
-        }
-        
+        this.agentStateCache.delete(sessionId);
+        this.metadataCache.delete(sessionId);
+        this.metadataPayloadCache.delete(sessionId);
+
         // Decrypted message objects can be large and are tied to the transcript
         // owner that materialized them, so session release must drop them too.
         for (const [key, entry] of this.messageCache.entries()) {
@@ -258,6 +229,7 @@ export class EncryptionCache {
     clearAll(): void {
         this.agentStateCache.clear();
         this.metadataCache.clear();
+        this.metadataPayloadCache.clear();
         this.messageCache.clear();
         this.messageBytes = 0;
         this.machineMetadataCache.clear();
@@ -271,43 +243,14 @@ export class EncryptionCache {
         return {
             agentStates: this.agentStateCache.size,
             metadata: this.metadataCache.size,
+            metadataPayloads: this.metadataPayloadCache.size,
             messages: this.messageCache.size,
             messageBytes: this.messageBytes,
             machineMetadata: this.machineMetadataCache.size,
             daemonStates: this.daemonStateCache.size,
-            totalEntries: this.agentStateCache.size + this.metadataCache.size + this.messageCache.size + 
-                         this.machineMetadataCache.size + this.daemonStateCache.size
+            totalEntries: this.agentStateCache.size + this.metadataCache.size + this.metadataPayloadCache.size
+                + this.messageCache.size + this.machineMetadataCache.size + this.daemonStateCache.size
         };
-    }
-
-    /**
-     * Evict oldest entries when cache exceeds limit (LRU eviction)
-     */
-    private evictOldest<TEntry extends Readonly<{ accessTime: number }>>(
-        cache: Map<string, TEntry>,
-        maxSize: number,
-    ): TEntry | null {
-        if (cache.size <= maxSize) {
-            return null;
-        }
-
-        // Find oldest entry by access time
-        let oldestKey: string | null = null;
-        let oldestTime = Infinity;
-        
-        for (const [key, entry] of cache.entries()) {
-            if (entry.accessTime < oldestTime) {
-                oldestTime = entry.accessTime;
-                oldestKey = key;
-            }
-        }
-        
-        if (oldestKey) {
-            const oldestEntry = cache.get(oldestKey);
-            cache.delete(oldestKey);
-            return oldestEntry ?? null;
-        }
-        return null;
     }
 
     /**

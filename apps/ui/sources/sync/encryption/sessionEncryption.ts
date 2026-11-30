@@ -404,6 +404,9 @@ export class SessionEncryption {
      */
     async decryptMetadataPayload(version: number, encrypted: string, options: DecryptOptions = {}): Promise<unknown | null> {
         if (!this.isCurrent()) return null;
+        // The shared cache owner answers only for this exact version and ciphertext (Lane 12 F25).
+        const cached = this.cache.getCachedMetadataPayload(this.sessionId, version, encrypted);
+        if (cached) return cached.payload;
         const key = this.buildDedupeKey('metadata-payload', version, encrypted);
         const result = await runWithInFlightDedupe(
             {
@@ -427,6 +430,10 @@ export class SessionEncryption {
         );
         if (!this.isCurrent()) return null;
         if (result.authenticationFailed) options.onAuthenticationFailure?.(0);
+        // A failed open is retried later (the key may arrive), so only an opened payload is kept.
+        else if (result.payload !== null && result.payload !== undefined) {
+            this.cache.setCachedMetadataPayload(this.sessionId, version, encrypted, result.payload);
+        }
         return result.payload;
     }
 
