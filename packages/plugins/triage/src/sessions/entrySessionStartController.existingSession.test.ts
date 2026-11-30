@@ -234,4 +234,89 @@ describe('entry existing Session handoff', () => {
             .toMatchObject({ kind: 'sendResult', session, result: { status: 'accepted' } });
         expect(f.operands[1]?.resumeStart).toBeUndefined();
     });
+
+    it('dispatches profile, prompt, PR entry facts, and project registry reads concurrently on Start a Session (R2-UI-4)', async () => {
+        const entryRef = testkitEntryRef({ kindId: 'pull-request' });
+        const inFlight: string[] = [];
+        const resolvers = new Map<string, (value: unknown) => void>();
+        const host = {
+            executeAction: (id: unknown) => {
+                const name = testkitTriageActionId(id) ?? String(id);
+                inFlight.push(name);
+                return new Promise((resolve) => { resolvers.set(name, resolve); });
+            },
+            openSurface: async () => {},
+            selectActionInput: async () => null,
+        } as unknown as TriageStartHostV1;
+        const controller = createTriageEntrySessionStartController(host);
+        controller.getSnapshot().start({
+            action: {
+                actionId: 'review',
+                label: 'Review',
+                enabled: true,
+                appliesTo: ['pullRequest'],
+                profileId: 'profile-1',
+                workspaceMode: 'pull_request',
+                target: { kind: 'agent', promptInvocationId: 'prompt-1', delivery: 'compose' },
+            },
+            entryRef,
+            display: { locator: testkitLocator(), scopeLabel: 'example/repository' },
+            repository: { kind: 'github', deployment: 'https://github.com', repository: 'example/repository' },
+            sourceInstance: { source: entryRef.source, sourceInstanceId: testkitConfiguredInstance().instance.sourceInstanceId },
+            sourceContributions: {
+                target: { pluginId: 'happier.triage', immutableGenerationId: 'target-1' },
+                points: [],
+            },
+            presentation: { label: 'PR context' },
+        });
+        await Promise.resolve();
+        // Cost contract (R2-UI-4): all independent pre-launch reads must start in parallel (4 RTTs -> 1 RTT).
+        expect(inFlight).toEqual(expect.arrayContaining([
+            'sessions.spawn.profiles.list',
+            'prompts.invocation.resolve',
+            'entries/reobserve-v1',
+            'projects.list',
+        ]));
+        controller.dispose();
+    });
+
+    it('reads linked sessions concurrently when comparisonDestination is requested (R2-UI-4)', async () => {
+        const entryRef = testkitEntryRef({ kindId: 'issue' });
+        const readCalls: string[] = [];
+        const sessionResolvers: Array<(value: unknown) => void> = [];
+        const host = {
+            executeAction: async (id: unknown) => {
+                if (String(id) === 'projects.list') return { items: [], truncated: false };
+                throw new Error(`Unexpected action ${String(id)}`);
+            },
+            readSession: (sessionId: string) => {
+                readCalls.push(sessionId);
+                return new Promise((resolve) => { sessionResolvers.push(resolve); });
+            },
+            openSurface: async () => {},
+            selectActionInput: async () => null,
+        } as unknown as TriageStartHostV1;
+        const controller = createTriageEntrySessionStartController(host);
+        controller.getSnapshot().start({
+            action: {
+                actionId: 'ask',
+                label: 'Ask',
+                enabled: true,
+                appliesTo: ['issue'],
+                profileId: null,
+                workspaceMode: 'reference_only',
+                target: { kind: 'agent', promptInvocationId: null, delivery: 'compose' },
+            },
+            entryRef,
+            display: { locator: testkitLocator(), scopeLabel: 'example/repository' },
+            sourceInstance: { source: entryRef.source, sourceInstanceId: testkitConfiguredInstance().instance.sourceInstanceId },
+            presentation: { label: 'Issue context' },
+            comparisonDestination: 'diff',
+            linkedSessionIds: ['sess-1', 'sess-2', 'sess-3'],
+        });
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        // Cost contract (R2-UI-4): all linked sessions must be read concurrently, not sequentially.
+        expect(readCalls).toEqual(['sess-1', 'sess-2', 'sess-3']);
+        controller.dispose();
+    });
 });

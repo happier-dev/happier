@@ -2533,4 +2533,63 @@ describe('Discussion repository', () => {
         expect(repository.getSnapshot().archivedExistence).toBe('unknown');
         expect(repository.getSnapshot().lists.active.status).toBe('ready');
     });
+
+    it('runs refreshSummary and refreshMessages in parallel during refreshDiscussion and preserves failures from either', async () => {
+        const getDeferred = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['get']>>>();
+        const readDeferred = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['read']>>>();
+        const get = vi.fn<DiscussionRepositoryClient['get']>(() => getDeferred.promise);
+        const read = vi.fn<DiscussionRepositoryClient['read']>(() => readDeferred.promise);
+        const repository = createDiscussionRepository({ scope, address, client: client({ get, read }) });
+
+        const opening = repository.refreshDiscussion('discussion-a');
+        await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
+        // Cost contract (R2-UI-1): client.read must be dispatched concurrently before client.get settles.
+        expect(read).toHaveBeenCalledTimes(1);
+
+        readDeferred.resolve({ kind: 'succeeded', value: readResult([message(1)], false, 1) });
+        getDeferred.resolve({ kind: 'succeeded', value: { v: 1, serverId: scope.serverId, discussion: summary('discussion-a', null, 1) } });
+        await opening;
+
+        expect(repository.getSnapshot().threads['discussion-a']).toMatchObject({
+            status: 'ready',
+            summary: { id: 'discussion-a' },
+            messages: [{ seq: 1 }],
+        });
+
+        // If messages fail before summary settles, the failure must not be overwritten by the late summary.
+        const getDeferred2 = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['get']>>>();
+        const readDeferred2 = createDeferred<Awaited<ReturnType<DiscussionRepositoryClient['read']>>>();
+        get.mockImplementationOnce(() => getDeferred2.promise);
+        read.mockImplementationOnce(() => readDeferred2.promise);
+        const failing = repository.refreshDiscussion('discussion-b');
+        await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(2));
+        readDeferred2.resolve({ kind: 'failed', errorCode: 'offline' });
+        await Promise.resolve();
+        getDeferred2.resolve({ kind: 'succeeded', value: { v: 1, serverId: scope.serverId, discussion: summary('discussion-b', null, 1) } });
+        await failing;
+        expect(repository.getSnapshot().threads['discussion-b']).toMatchObject({
+            status: 'offline',
+            errorCode: 'offline',
+        });
+    });
+
+    it('skips client.get when refreshDiscussion is seeded with an already-fetched initialSummary', async () => {
+        const get = vi.fn<DiscussionRepositoryClient['get']>();
+        const read = vi.fn<DiscussionRepositoryClient['read']>().mockResolvedValue({
+            kind: 'succeeded',
+            value: readResult([message(1, null, 'discussion-seeded')], false, 1, 'discussion-seeded'),
+        });
+        const repository = createDiscussionRepository({ scope, address, client: client({ get, read }) });
+        const seeded = summary('discussion-seeded', null, 1);
+
+        await repository.refreshDiscussion('discussion-seeded', undefined, { initialSummary: seeded });
+
+        expect(get).toHaveBeenCalledTimes(0);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(repository.getSnapshot().threads['discussion-seeded']).toMatchObject({
+            status: 'ready',
+            summary: seeded,
+            messages: [{ seq: 1 }],
+        });
+    });
 });

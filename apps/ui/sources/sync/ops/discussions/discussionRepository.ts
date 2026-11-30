@@ -874,7 +874,7 @@ export function createDiscussionRepository(options: Readonly<{
     };
 
     const refreshMessages = async (discussionId: string, signal?: AbortSignal, refreshedRootId?: string,
-        changedMessageSeqs?: ReadonlySet<number>): Promise<void> => {
+        changedMessageSeqs?: ReadonlySet<number>): Promise<Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> | null> => {
         const operationEpoch = captureOperation(discussionId);
         const retained = snapshot.threads[discussionId] ?? emptyThread();
         if (retained.oldestHistorySeq === undefined && retained.newestHistorySeq === undefined) {
@@ -897,28 +897,32 @@ export function createDiscussionRepository(options: Readonly<{
             : newestHistorySeq;
         for (;;) {
             const outcome = await client.read(discussionId, afterSeq === undefined ? {} : { afterSeq }, signal);
-            if (!isCurrentOperation(operationEpoch)) return;
+            if (!isCurrentOperation(operationEpoch)) return null;
             if (outcome.kind !== 'succeeded') {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-                if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-                else if (statusForFailure(code) === 'revoked') {
-                    updateThread(discussionId, { ...emptyThread(), status: 'revoked', errorCode: code });
-                } else {
-                    // Reporting this read's failure must not republish the thread as it
-                    // looked before the await: another surface may have loaded newer
-                    // messages, and the pages this read did receive are still valid.
-                    const failed = mergeDiscussionMessages(
-                        (snapshot.threads[discussionId] ?? retained).messages,
-                        received,
-                    );
-                    updateThread(discussionId, {
-                        ...(snapshot.threads[discussionId] ?? retained),
-                        messages: failed,
-                        incomplete: failed.some((row) => row.content === null),
-                        status: statusForFailure(code), errorCode: code,
-                    });
+                if (isExplicitAccessLoss(code)) {
+                    purgeDiscussion(discussionId, code);
+                    return null;
                 }
-                return;
+                if (statusForFailure(code) === 'revoked') {
+                    updateThread(discussionId, { ...emptyThread(), status: 'revoked', errorCode: code });
+                    return null;
+                }
+                // Reporting this read's failure must not republish the thread as it
+                // looked before the await: another surface may have loaded newer
+                // messages, and the pages this read did receive are still valid.
+                const failed = mergeDiscussionMessages(
+                    (snapshot.threads[discussionId] ?? retained).messages,
+                    received,
+                );
+                const status = statusForFailure(code);
+                updateThread(discussionId, {
+                    ...(snapshot.threads[discussionId] ?? retained),
+                    messages: failed,
+                    incomplete: failed.some((row) => row.content === null),
+                    status, errorCode: code,
+                });
+                return { status, errorCode: code };
             }
             received.push(...outcome.value.messages);
             if (afterSeq === undefined) {
@@ -962,7 +966,7 @@ export function createDiscussionRepository(options: Readonly<{
             if ((!row.addressingV1?.participantSessionIds.length && !changedMessageSeqs?.has(row.seq))
                 || receivedIds.has(row.id) || row.id === refreshedRootId) continue;
             await readExactMessage(discussionId, row.id, signal);
-            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return;
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return null;
         }
         for (const intent of intents.values()) {
             if (intent.kind === 'post'
@@ -971,40 +975,74 @@ export function createDiscussionRepository(options: Readonly<{
                 markMutationObservedSuccess(intent.localId);
             }
         }
+        return null;
     };
 
-    const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number): Promise<boolean> => {
+    const refreshSummaryInternal = (
+        discussionId: string,
+        signal?: AbortSignal,
+        changeRevision?: number,
+    ): Promise<Readonly<{ ok: true }> | Readonly<{ ok: false; failure?: Readonly<{ status: DiscussionRepositoryStatus; errorCode: string }> }>> => {
         const operationEpoch = captureOperation(discussionId);
         const preceding = summaryInFlight.get(discussionId);
         // Each invalidation needs a fresh authoritative read, but an older HTTP
         // snapshot must not settle after the next one and overwrite its preview.
         const pending = (async () => {
             if (preceding) await preceding;
-            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return false;
+            if (!isCurrentOperation(operationEpoch) || signal?.aborted) return { ok: false as const };
             const retained = snapshot.threads[discussionId] ?? emptyThread();
             const outcome = await client.get(discussionId, signal);
-            if (!isCurrentOperation(operationEpoch)) return false;
+            if (!isCurrentOperation(operationEpoch)) return { ok: false as const };
             if (outcome.kind !== 'succeeded') {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-                if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
-                else updateThread(discussionId, {
+                if (isExplicitAccessLoss(code)) {
+                    purgeDiscussion(discussionId, code);
+                    return { ok: false as const };
+                }
+                const status = statusForFailure(code);
+                updateThread(discussionId, {
                     ...(snapshot.threads[discussionId] ?? retained),
-                    status: statusForFailure(code), errorCode: code,
+                    status, errorCode: code,
                 });
-                if (changeRevision !== undefined && !isExplicitAccessLoss(code)) notifySummaryObservers(discussionId);
-                return false;
+                if (changeRevision !== undefined) notifySummaryObservers(discussionId);
+                return { ok: false as const, failure: { status, errorCode: code } };
             }
             applySummary(outcome.value.discussion, { changeRevision });
             if (changeRevision !== undefined || retained.errorCode) notifySummaryObservers(discussionId);
-            return true;
-        })().finally(() => { if (summaryInFlight.get(discussionId) === pending) summaryInFlight.delete(discussionId); });
-        summaryInFlight.set(discussionId, pending);
+            return { ok: true as const };
+        })();
+        const tracked = pending.then(result => result.ok).finally(() => { if (summaryInFlight.get(discussionId) === tracked) summaryInFlight.delete(discussionId); });
+        summaryInFlight.set(discussionId, tracked);
         return pending;
     };
 
-    const refreshDiscussion = async (discussionId: string, signal?: AbortSignal, demand?: Readonly<{ includeFirstMessage?: boolean }>): Promise<void> => {
-        if (!await refreshSummary(discussionId, signal)) return;
-        await refreshMessages(discussionId, signal);
+    const refreshSummary = (discussionId: string, signal?: AbortSignal, changeRevision?: number): Promise<boolean> =>
+        refreshSummaryInternal(discussionId, signal, changeRevision).then(result => result.ok);
+
+    const refreshDiscussion = async (
+        discussionId: string,
+        signal?: AbortSignal,
+        demand?: Readonly<{ includeFirstMessage?: boolean; initialSummary?: DiscussionOpenedSummaryV1 }>,
+    ): Promise<void> => {
+        if (demand?.initialSummary && demand.initialSummary.id === discussionId) {
+            applySummary(demand.initialSummary, {});
+            const messagesFailure = await refreshMessages(discussionId, signal);
+            if (messagesFailure) return;
+        } else {
+            const [summaryResult, messagesFailure] = await Promise.all([
+                refreshSummaryInternal(discussionId, signal),
+                refreshMessages(discussionId, signal),
+            ]);
+            const failure = messagesFailure ?? (!summaryResult.ok ? summaryResult.failure : undefined);
+            if (failure) {
+                const settled = snapshot.threads[discussionId];
+                if (settled && settled.status !== 'revoked' && settled.errorCode === null) {
+                    updateThread(discussionId, { ...settled, status: failure.status, errorCode: failure.errorCode });
+                }
+                return;
+            }
+            if (!summaryResult.ok) return;
+        }
         const thread = snapshot.threads[discussionId];
         if (demand?.includeFirstMessage && (thread?.status === 'ready' || thread?.status === 'locked')
             && !thread.messages.some(message => message.seq === 1)) {
@@ -1398,7 +1436,7 @@ export function createDiscussionRepository(options: Readonly<{
                 // The exact root read withdraws all retained content on refusal.
                 if (root) await readExactMessage(discussionId, root.id);
                 if (epoch !== accessLossEpoch || snapshot.threads[discussionId]?.summary === null) return;
-                const reads: Promise<void>[] = [];
+                const reads: Promise<unknown>[] = [];
                 if (mountedThreads.has(discussionId)) reads.push(refreshMessages(discussionId, undefined, root?.id, changed?.seqs));
                 for (const { anchor, collection } of retained) {
                     const known = [...collection.lists.active.items, ...collection.lists.archived.items].find(item => item.id === discussionId);
@@ -1650,7 +1688,8 @@ export function createDiscussionRepository(options: Readonly<{
             const messages = mergeDiscussionMessages(thread.messages, [{ ...message, removedAttachments: [removal] }]);
             updateThread(discussionId, { ...thread, messages });
         },
-        refreshMessages,
+        refreshMessages: (discussionId: string, signal?: AbortSignal, refreshedRootId?: string, changedMessageSeqs?: ReadonlySet<number>) =>
+            refreshMessages(discussionId, signal, refreshedRootId, changedMessageSeqs).then(() => undefined),
         loadOlderMessages,
         create(input: Omit<CreateIntent, 'kind'>, signal?: AbortSignal) { return executeCreate({ kind: 'create', ...input }, signal); },
         post(input: Omit<PostIntent, 'kind'>, signal?: AbortSignal) { return executePost({ kind: 'post', ...input }, signal); },

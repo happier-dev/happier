@@ -3,7 +3,6 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
-import { MENTION_KIND_V1 } from '@happier-dev/protocol/runtime/input/mentionRefV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
 
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -18,7 +17,7 @@ import { t } from '@/text';
 import { DiscussionDetailsView } from './DiscussionDetailsView';
 import { DiscussionInlineCreateComposer } from './DiscussionInlineCreateComposer';
 import { discussionFailureLabel } from './discussionFailureLabel';
-import { useDiscussionDraft } from './useDiscussionDraft';
+import { useDiscussionDraftHasSessionMention } from './useDiscussionDraft';
 
 export type ItemDiscussionThreadProps = Readonly<{
   serverId: string;
@@ -33,7 +32,7 @@ export type ItemDiscussionThreadProps = Readonly<{
 type ItemThreadLookup =
   | Readonly<{ kind: 'resolving' }>
   | Readonly<{ kind: 'none' }>
-  | Readonly<{ kind: 'found'; discussionId: string }>
+  | Readonly<{ kind: 'found'; discussionId: string; summary: DiscussionOpenedSummaryV1 }>
   | Readonly<{ kind: 'failed'; errorCode: string }>;
 
 const RESOLVING: ItemThreadLookup = Object.freeze({ kind: 'resolving' });
@@ -111,7 +110,7 @@ function ItemDiscussionThreadContent(
         const thread = outcome.value.discussions[0];
         setLookup(
           thread
-            ? { kind: 'found', discussionId: thread.id }
+            ? { kind: 'found', discussionId: thread.id, summary: thread }
             : { kind: 'none' },
         );
       });
@@ -120,7 +119,7 @@ function ItemDiscussionThreadContent(
   const { onPosted } = props;
   const created = React.useCallback(
     (discussion: DiscussionOpenedSummaryV1) => {
-      setLookup({ kind: 'found', discussionId: discussion.id });
+      setLookup({ kind: 'found', discussionId: discussion.id, summary: discussion });
       onPosted?.();
     },
     [onPosted],
@@ -180,6 +179,7 @@ function ItemDiscussionThreadContent(
               address: { serverId: binding.scope.serverId },
               discussionId: lookup.discussionId,
             }}
+            initialSummary={lookup.summary}
             {...(onPosted === undefined ? {} : { onMessagePosted: onPosted })}
             composerPresentation={composerPresentation}
             active
@@ -222,11 +222,11 @@ function InternalAgentGuard(
     testID: string;
   }>,
 ) {
-  const { mentions } = useDiscussionDraft({
+  const hasSessionMention = useDiscussionDraftHasSessionMention({
     scope: props.scope,
     address: props.address,
   });
-  if (!mentions.some((mention) => mention.kind === MENTION_KIND_V1.session)) return null;
+  if (!hasSessionMention) return null;
   return (
     <SurfaceStateCard
       testID={`${props.testID}.agentGuard`}

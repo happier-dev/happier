@@ -39,7 +39,13 @@ const credentials = vi.hoisted(() => ({
   serverId: '',
   accountId: 'item-thread-account',
 }));
-const discussionApi = vi.hoisted(() => ({ list: vi.fn(), create: vi.fn() }));
+const discussionApi = vi.hoisted(() => ({
+  list: vi.fn(),
+  create: vi.fn(),
+  get: vi.fn(() => new Promise(() => {})),
+  read: vi.fn(() => new Promise(() => {})),
+  getSettings: vi.fn(() => new Promise(() => {})),
+}));
 
 vi.mock('@/text', async () =>
   (await import('@/dev/testkit/mocks/text')).createTextModuleMock(),
@@ -59,8 +65,9 @@ vi.mock('@/sync/api/discussions/discussionActions', async (importOriginal) => ({
   createDiscussionClient: () => ({
     list: discussionApi.list,
     create: discussionApi.create,
-    get: () => new Promise(() => {}),
-    read: () => new Promise(() => {}),
+    get: discussionApi.get,
+    read: discussionApi.read,
+    getSettings: discussionApi.getSettings,
     readState: () => new Promise(() => {}),
     post: vi.fn(),
     rename: vi.fn(),
@@ -215,7 +222,7 @@ describe('ItemDiscussionThread', () => {
       expect.anything(),
     );
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
-    expect(screen.findByTestId('new-session-composer-input')).toBeNull();
+    expect(screen.findByTestId(`${ID}.first`)).toBeNull();
   });
 
   it('offers a first comment when the item has no thread, and only says so when the item is View only', async () => {
@@ -351,5 +358,16 @@ describe('ItemDiscussionThread', () => {
     });
     await flushHookEffects(2);
     expect(screen.findByTestId(`${ID}.agentGuard`)).not.toBeNull();
+  });
+
+  it('seeds DiscussionDetailsView from list({ anchorTask }) without re-fetching get or standalone settings', async () => {
+    discussionApi.list.mockImplementation(() => listed([thread('thread-seeded')]));
+    const { screen } = await mount();
+    expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
+    // Cost contract (R2-UI-1): summary already returned by list({ anchorTask }) must not be re-fetched via get(),
+    // messages read starts immediately, and standalone check-in settings are not fetched for an embedded item thread.
+    expect(discussionApi.get).toHaveBeenCalledTimes(0);
+    expect(discussionApi.read).toHaveBeenCalledTimes(1);
+    expect(discussionApi.getSettings).toHaveBeenCalledTimes(0);
   });
 });

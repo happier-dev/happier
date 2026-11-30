@@ -41,6 +41,7 @@ import {
 } from '../sessions/actionLaunch.js';
 import {
     resolveTriageActionInstructionV1,
+    resolveTriageActionPlacementFromRegistryV1,
     resolveTriageActionReferencesV1,
     readTriageActionPlacementV1,
     type TriageActionReferencesV1,
@@ -875,16 +876,23 @@ export function createTriageEntrySessionStartController(
             // nothing when it throws, and saying so remains truthful.
             let submitted = false;
             try {
+                let comparisonRegistry: Awaited<ReturnType<typeof readTriageProjectRegistryV1>> | undefined;
                 if (request.comparisonDestination !== undefined && request.linkedSessionIds?.length) {
-                    const registry = await readTriageProjectRegistryV1(host);
+                    const [registry, sessionStates] = await Promise.all([
+                        readTriageProjectRegistryV1(host),
+                        Promise.all(request.linkedSessionIds.map(async (sessionId): Promise<SessionStateV1 | null> => {
+                            try { return await host.readSession?.(sessionId) ?? null; } catch { return null; }
+                        })),
+                    ]);
                     if (retired.current) return;
-                    for (const sessionId of request.linkedSessionIds) {
-                        let state: SessionStateV1 | null;
-                        try { state = await host.readSession?.(sessionId) ?? null; } catch { continue; }
-                        if (retired.current) return;
+                    comparisonRegistry = registry;
+                    const projects = registry.status === 'read' ? registry.projects : [];
+                    for (let index = 0; index < request.linkedSessionIds.length; index++) {
+                        const sessionId = request.linkedSessionIds[index]!;
+                        const state = sessionStates[index] ?? null;
                         const linked = resolveTriageLinkedSessionPlacementV1({
                             sessionId, serverId: state?.serverId, workspace: state?.workspace,
-                            projects: registry.status === 'read' ? registry.projects : [],
+                            projects,
                         });
                         if (linked === null) continue;
                         const opened = await openLinkedSession({
@@ -895,26 +903,34 @@ export function createTriageEntrySessionStartController(
                         return;
                     }
                 }
-                // 1. BOTH references, resolved before any side effect. A
-                //    configured reference that cannot be honoured refuses the
-                //    press here — never after a Session exists, and never by
-                //    quietly degrading to the default the person configured
-                //    away from.
-                const references = request.resolvedReferences ?? await resolveTriageActionReferencesV1(host, action);
+                // 1. Resolve references, PR entry facts, and project registry concurrently before any side effect.
+                //    A configured reference that cannot be honoured still refuses the press here — never after a
+                //    Session exists, and never by quietly degrading to the default the person configured away from.
+                const preference = request.preference ?? {};
+                const needsEntryFacts = action.workspaceMode === 'pull_request' && preparedStart === undefined
+                    && request.reviewWorkspace === undefined && request.sourceContributions !== undefined;
+                const needsPrefetchedRegistry = !preference.directory && request.repository !== undefined
+                    && comparisonRegistry === undefined;
+                const [references, facts, prefetchedRegistry] = await Promise.all([
+                    request.resolvedReferences !== undefined
+                        ? Promise.resolve(request.resolvedReferences)
+                        : resolveTriageActionReferencesV1(host, action),
+                    needsEntryFacts
+                        ? readTriageEntrySessionFactsV1(host, {
+                            entryRef: request.entryRef, sourceInstanceId: request.sourceInstance.sourceInstanceId,
+                            ...(request.lastKnownLocator === undefined ? {} : { lastKnownLocator: request.lastKnownLocator }),
+                        }, request.sourceContributions!, selectionLifetime.signal)
+                        : Promise.resolve(undefined),
+                    needsPrefetchedRegistry
+                        ? readTriageProjectRegistryV1(host)
+                        : Promise.resolve(comparisonRegistry),
+                ]);
                 if (retired.current) return;
                 if (references.status !== 'resolved') {
                     setPhase(unavailable(referenceRefusal(references), references.status === 'referenceUnavailable' ? references.failure : undefined));
                     return;
                 }
-                if (action.workspaceMode === 'pull_request' && preparedStart === undefined && request.reviewWorkspace === undefined
-                    && request.sourceContributions !== undefined) {
-                    // A list row can omit exact revisions. Acquire them through the same source
-                    // get/detail owner as bulk and configured starts, only when this press needs them.
-                    const facts = await readTriageEntrySessionFactsV1(host, {
-                        entryRef: request.entryRef, sourceInstanceId: request.sourceInstance.sourceInstanceId,
-                        ...(request.lastKnownLocator === undefined ? {} : { lastKnownLocator: request.lastKnownLocator }),
-                    }, request.sourceContributions, selectionLifetime.signal);
-                    if (retired.current) return;
+                if (needsEntryFacts) {
                     if (selectionLifetime.signal.aborted) { setPhase(IDLE); return; }
                     if (facts?.reviewWorkspace === undefined) {
                         setPhase(unavailable('preparedWorkspaceUnsupported', { codes: ['preparedWorkspaceUnsupported'] }));
@@ -938,10 +954,11 @@ export function createTriageEntrySessionStartController(
                 }
 
                 // 2. Placement, in the one stated precedence.
-                const preference = request.preference ?? {};
                 const placement = preference.directory
                     ? null
-                    : await resolvePlacement({ ...request, action }, preferences);
+                    : prefetchedRegistry !== undefined || request.repository === undefined
+                        ? resolveTriageActionPlacementFromRegistryV1(action, preferences, request.repository, prefetchedRegistry)
+                        : await resolvePlacement({ ...request, action }, preferences);
                 if (retired.current) return;
 
                 // 3. The one-click launch (`PLAN.md` §0a A5). A resolved place
@@ -1026,6 +1043,7 @@ export function createTriageEntrySessionStartController(
                         return;
                     }
                     settlement = draft.settlement;
+                    if (checkout === 'preparedReviewWorkspace' && draft.project) placementCandidates = [draft.project];
                 } else if (composes || settlement === undefined) {
                     // The host composer owns ordinary Agent authoring and delivery,
                     // including a Start whose Agent or placement is unsettled.
