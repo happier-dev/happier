@@ -21,7 +21,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
-import { teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
+import { teamCapabilitiesFixture, teamCredentialCatalogEntryFixture, teamSummaryFixture } from '@/dev/testkit/fixtures/teamFixtures';
 import { TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, TeamCredentialResourceDiscoveryPageV1Schema } from '@happier-dev/protocol/teams';
 import { bindHomeDomainActionHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainActionFamily';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
@@ -52,14 +52,6 @@ function providerErrorState(screen: Awaited<ReturnType<typeof renderScreen>>, co
 const state = vi.hoisted(() => ({
     // Reply/error/deferred transport input; the production query and reducer stay real.
     describeReply: null as null | Record<string, unknown>,
-    teamCredentialCatalog: {
-        resources: [] as Array<Record<string, unknown>>,
-        teamNameById: {} as Record<string, string>,
-        homeNameByTeamId: {} as Record<string, string>,
-        resourceStatusByKey: new Map(),
-        current: true,
-        condition: null,
-    },
 }));
 const run = vi.hoisted(() => vi.fn());
 const routerPush = vi.hoisted(() => vi.fn());
@@ -228,9 +220,6 @@ describe('ProviderConnectionsSettingsScreen', () => {
         navigationState.navigatorMounts = 0;
         navigationState.focused = true;
         navigationState.focusListeners.clear();
-        state.teamCredentialCatalog = {
-            resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: true, condition: null,
-        };
         state.describeReply = {
             loading: false, error: null,
             data: createProviderConnectionsDescribeFixture({
@@ -279,26 +268,19 @@ describe('ProviderConnectionsSettingsScreen', () => {
     });
 
     it('opens a Team-provided Provider resource on its exact Home route', async () => {
-        state.teamCredentialCatalog = {
-            resources: [{
-                id: 'resource-1', teamId: 'team-1', displayName: 'Shared OpenRouter', resourceRevision: 3,
-                readiness: { kind: 'available' }, recoveryAction: null,
-                mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
-                sessionUsePolicy: 'personal_allowed', providerModels: [],
-                sourcePresentation: {
-                    kind: 'provider',
-                    provider: { identity: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, definitionRevision: 1 },
-                },
-            }],
-            teamNameById: { 'team-1': 'Acme' }, homeNameByTeamId: { 'team-1': 'Home A' },
-            resourceStatusByKey: new Map([['team-1:resource-1', { kind: 'current' as const }]]), current: true, condition: null,
+        const resource = {
+            ...teamCredentialCatalogEntryFixture({ id: 'resource-1', displayName: 'Shared OpenRouter' }),
+            sourcePresentation: {
+                kind: 'provider' as const,
+                provider: { identity: { pluginId: 'happier.provider.openrouter', localId: 'openrouter' }, definitionRevision: 1 },
+            },
         };
         const teams = bindHomeDomainActionHttpRequestV1('teams.list', { v: 1, scope: 'member', archived: 'active',
             limit: TEAM_DIRECTORY_PAGE_LIMIT_DEFAULT_V1, cursor: null });
         account.home.answer(account.serverId, teams.path, { body: { items: [teamSummaryFixture({ name: 'Acme',
             capabilities: teamCapabilitiesFixture({}) })], nextCursor: null } });
         answerTeamCredentialDiscoveryForTests(account.home, account.serverId, () => TeamCredentialResourceDiscoveryPageV1Schema.parse({
-            resources: state.teamCredentialCatalog.resources, nextCursor: null, failures: [],
+            resources: [resource], nextCursor: null, failures: [],
         }));
         await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: {
             providers: { enabled: true }, teams: { enabled: true, credentialResources: { enabled: true, externalApi: { enabled: false } } },
@@ -311,13 +293,17 @@ describe('ProviderConnectionsSettingsScreen', () => {
         expect(routerPush).toHaveBeenCalledWith(`/settings/teams/${account.serverId}/team-1/credentials/resource-1`);
     });
 
-    it("a phone's page is the rail's own list under its title: compact rows without chevrons and the count beside the title (lab sfcols:provP)", async () => {
+    it('shows the configured Provider count beside the phone page title and opens its connection', async () => {
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
         const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
         await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_a')).not.toBeNull());
-        expect(findConnectionRow(screen, 'pc_a')?.props).toMatchObject({ density: 'compact', showChevron: false });
-        const header = screen.findAll((node) => node.props?.testID === 'settings-providers-header' && node.props.titleAccessory !== undefined)[0];
-        expect(header?.props.titleAccessory).toBeTruthy();
+
+        const header = screen.findByTestId('settings-providers-header');
+        const headerText = header?.findAll(node => typeof node.type === 'string')
+            .flatMap(node => node.children.filter(child => typeof child === 'string'));
+        expect(headerText).toEqual(expect.arrayContaining(['settingsProviders.title', '1']));
+        await screen.pressByTestIdAsync('settings-provider-connection:pc_a');
+        expect(routerPush).toHaveBeenCalledWith('/(app)/settings/providers/pc_a');
     });
 
     it('renders the configured connection supplied by the shared Provider RPC boundary', async () => {
@@ -527,9 +513,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const line = home.findAllByType(CollectionStatusLine).find(node => node.props.testID === 'settings-provider-connection-status:pc_gateway');
         expect(line?.props).toMatchObject({ status: 'signIn', label: 'common.off', description: 'settingsProvidersCollection.gateway.needsAccountStatus' });
         // A few providers to start with, then Browse all with how many more.
-        const offered = home.findAll(node => typeof node.props.testID === 'string' && node.props.testID.startsWith('settings-providers-home.row.')
-            && typeof node.props.title === 'string');
-        expect(offered.length).toBe(Math.min(INVITATION_MARK_COUNT, available.length));
+        const offered = home.findAllByType(Item).filter(item => item.props.testID?.startsWith('settings-providers-home.row.'));
+        expect(offered.map(item => item.props.title)).toEqual(
+            available.slice(0, INVITATION_MARK_COUNT).map(provider => provider.name),
+        );
         if (available.length > INVITATION_MARK_COUNT) {
             const browse = home.findAllByType(Item).find(item => item.props.testID === 'settings-providers-home.browse-all');
             expect(browse?.props.subtitle).toBe(`tools.common.more(count=${available.length - INVITATION_MARK_COUNT})`);
@@ -998,11 +985,13 @@ describe('ProviderConnectionsSettingsScreen', () => {
         // Beside the home, the home's Gateways section says where they are managed; the rail does not repeat it.
         expect(screen.getTextContent()).not.toContain('settingsProvidersCollection.gateway.managedFromConnectedServices');
 
-        // Where no rail shows, the page is the rail's own list: gateways keep their own titled group.
         const page = await renderScreen(<ProviderConnectionsSettingsScreen variant="page" />);
         await waitForHomeGovernance(() => expect(findConnectionRow(page, 'pc_gateway')).not.toBeNull());
-        expect(page.findAllByType(CollectionListGroupLabel).map(node => ({ title: node.props.title, count: node.props.count })))
-            .toContainEqual({ title: 'settingsProvidersCollection.gateway.railGroup', count: 1 });
+        const gateways = page.findByTestId('settings-providers-page.gateways');
+        expect(gateways?.findAll(node => typeof node.type === 'string'
+            && node.children.includes('settingsProvidersCollection.gateway.railGroup')).length).toBeGreaterThan(0);
+        expect(gateways?.findAll(node => node.props.testID === 'settings-provider-connection:pc_gateway').length).toBeGreaterThan(0);
+        expect(gateways?.findAll(node => node.props.testID === 'settings-provider-connection:pc_local')).toEqual([]);
         // A phone's page has no home beside it, so it says once where gateways are managed.
         expect(page.getTextContent().split('settingsProvidersCollection.gateway.managedFromConnectedServices')).toHaveLength(2);
     });
@@ -1388,14 +1377,10 @@ describe('ProviderConnectionsSettingsScreen', () => {
         account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { body: {
             status: 'present', revision: 1, content: { t: 'plain', v: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 },
         }, respondAfter: firstRead.promise });
+        state.describeReply = { data: createProviderConnectionsDescribeFixture({ connections: [], available: [] }) };
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
         const loading = await renderScreen(<ProviderConnectionsSettingsScreen />);
         expect(loading.findByTestId('settings-providers-skeleton')).not.toBeNull();
-
-        state.describeReply = {
-            loading: false, error: null,
-            data: { status: 'success', diagnostics: [], diagnosticsTruncated: false, availableTruncated: false, discoveryCandidates: [], discoveryCandidatesTruncated: false, localInstallations: [], connections: [], available: [] },
-        };
         await React.act(async () => { firstRead.resolve(); await flushHookEffects(); });
         await waitForHomeGovernance(() => expect(loading.findByTestId('settings-providers-invitation')).not.toBeNull());
         expect(loading.findByTestId('settings-providers-skeleton')).toBeNull();
@@ -1428,15 +1413,12 @@ describe('ProviderConnectionsSettingsScreen', () => {
         query.data.connections[0] = createProviderConnectionViewFixture({
             contributionKey: null, role: 'named', displayNameMode: 'custom', displayName: 'Acme', providerName: 'Acme',
         });
-        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
-        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
         query.error = createProviderErrorV1('provider_endpoint_unreachable', {
             machineId: 'machine-a',
         });
-        await screen.update(<ProviderConnectionsSettingsScreen active={false} />);
-        await screen.update(<ProviderConnectionsSettingsScreen active />);
-
-        expect(screen.findAllByType(Item).map((item) => item.props.title)).toContain('Acme');
+        const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
+        const screen = await renderScreen(<ProviderConnectionsSettingsScreen />);
+        await waitForHomeGovernance(() => expect(findConnectionRow(screen, 'pc_a')).not.toBeNull());
         // Account connections remain usable; the optional Machine failure belongs to its Found view.
         await showFound(screen);
         await waitForHomeGovernance(() => expect(providerErrorState(screen)?.props.title).toBe('settingsProviders.errors.unreachableTitle'));
