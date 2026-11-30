@@ -1,8 +1,26 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
+
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { backoff } from '@/utils/timing/time';
 import { HappyError } from '@/utils/errors/errors';
+import { createNotAuthenticatedError, isAuthenticationResponseStatus } from '@/sync/runtime/connectivity/authErrors';
 import { RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { createServerFetchForActiveServer, type ServerFetch } from '@/sync/http/client';
+
+async function readTerminalKvResponseError(response: Response, fallback: string): Promise<Error> {
+    const payload: unknown = await response.json().catch(() => undefined);
+    if (isAuthenticationResponseStatus(response.status)) {
+        const denial = readActionCredentialScopeDeniedHttpFailureV1(response.status, payload);
+        if (denial) {
+            return Object.assign(createActionExecuteFailureError(denial), { status: response.status, retryable: false });
+        }
+        return createNotAuthenticatedError(response.status);
+    }
+    const message = payload && typeof payload === 'object' && 'error' in payload && typeof payload.error === 'string'
+        ? payload.error : '';
+    return new HappyError(message || fallback, false);
+}
 
 //
 // Types
@@ -111,14 +129,7 @@ export async function kvList(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to list KV items';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to list KV items');
             }
             throw new Error(`Failed to list KV items: ${response.status}`);
         }
@@ -163,14 +174,7 @@ export async function kvBulkGet(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to bulk get KV values';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to bulk get KV values');
             }
             throw new RetryableServerResponseError(response.status, `Failed to bulk get KV values: ${response.status}`);
         }
@@ -217,14 +221,7 @@ export async function kvMutate(
 
         if (!response.ok) {
             if (response.status >= 400 && response.status < 500 && response.status !== 408 && response.status !== 429) {
-                let message = 'Failed to mutate KV values';
-                try {
-                    const error = await response.json();
-                    if (error?.error) message = error.error;
-                } catch {
-                    // ignore
-                }
-                throw new HappyError(message, false);
+                throw await readTerminalKvResponseError(response, 'Failed to mutate KV values');
             }
             throw new Error(`Failed to mutate KV values: ${response.status}`);
         }

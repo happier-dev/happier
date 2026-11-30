@@ -413,6 +413,10 @@ const MachineSources = React.memo(function MachineSources(
         <SurfaceFreshnessLine testID={`${props.testID}.readFailed`} tone="warning" reason={t('usage.board.sources.machineReadFailed')}
           action={{ label: t('common.retry'), onPress: () => { void retry?.(); }, testID: `${props.testID}.readFailed.retry` }} />
       ) : null}
+      {snapshot.dismissalReadWarning ? (
+        <SurfaceFreshnessLine testID={`${props.testID}.dismissalReadWarning`} tone="warning"
+          reason={t('usage.board.sources.dismissalsUnreadable')} />
+      ) : null}
       {snapshot.approval || (controller && listed.length + missing.length + dismissedSources.length > 0) ? <View style={styles.machineBody}
         onLayout={event => { if (near) { const height = event.nativeEvent.layout.height; setBodyHeight(previous => previous === height ? previous : height); } }}>
       {!near ? <View style={{ height: bodyHeight }} /> : null}

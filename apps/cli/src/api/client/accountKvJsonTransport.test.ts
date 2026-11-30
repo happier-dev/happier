@@ -40,6 +40,33 @@ it('writes, reads and lists keyless plain rows through protocol-admitted Account
     await expect(transport.read(key)).resolves.toEqual({ value, version: 0 });
     await expect(transport.list('todo.')).resolves.toEqual([{ key, value, version: 0 }]);
 });
+it.each([
+    { status: 401, body: {}, code: 'not_authenticated' },
+    { status: 403, body: { error: 'project_requester_authority_unavailable' }, code: 'project_requester_authority_unavailable' },
+])('preserves HTTP $status Account KV read refusals', async ({ status, body, code }) => {
+    vi.spyOn(axios, 'get').mockImplementation(async url => url.endsWith('/currentness')
+        ? { status: 200, data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } }
+        : { status, data: body });
+    const transport = createCliAccountKvJsonTransport({
+        credentials: { token: 'plain-token', encryption: null }, key: 'usage.sources.dismissals',
+        serverBaseUrl: 'https://kv-refusal-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer plain-token' }),
+    });
+    await expect(transport.read()).rejects.toMatchObject({ response: { status }, code });
+});
+
+it('classifies a recognized network outage during the Account KV read', async () => {
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        if (url.endsWith('/currentness')) return { status: 200, data: { mode: 'plain', version: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+    });
+    const transport = createCliAccountKvJsonTransport({
+        credentials: { token: 'plain-token', encryption: null }, key: 'usage.sources.dismissals',
+        serverBaseUrl: 'https://kv-outage-home.test', resolveAuthorizationHeaders: () => ({ Authorization: 'Bearer plain-token' }),
+    });
+    await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
+});
+
 it.each(['fresh-authority', 'identity'] as const)('admits %s storage using in-hand requester custody rather than same-token disk keys', async usage => {
     const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_API_TOKEN', 'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE']);
     try {

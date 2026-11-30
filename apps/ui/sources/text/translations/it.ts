@@ -18818,6 +18818,7 @@ settingsSession: {
             machineReadFailed: 'Impossibile aggiornare queste fonti. Viene mostrato l’ultimo elenco.',
             notFoundAgents: ({ agents }: { agents: string | number }) => `Non trovato su questa macchina: ${agents}`,
             dismissedSources: 'Fonti nascoste',
+            dismissalsUnreadable: 'Impossibile leggere quali fonti sono state nascoste.',
             chooseFolders: "Scegli le cartelle",
             countedToggle: ({ agent }: { agent: string | number }) => `Conta l’utilizzo di ${agent}`,
             noMachinesTitle: "Ancora nessuna macchina",

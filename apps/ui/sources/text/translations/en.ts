@@ -21757,6 +21757,7 @@ const enUsage = {
       machineReadFailed: "Couldn't refresh these sources. Showing the last list.",
       notFoundAgents: ({ agents }: { agents: string | number }) => `Not found on this machine: ${agents}`,
       dismissedSources: 'Dismissed sources',
+      dismissalsUnreadable: 'Couldn’t read which sources were dismissed.',
       chooseFolders: "Choose folders",
       countedToggle: ({ agent }: { agent: string | number }) => `Count ${agent} usage`,
       noMachinesTitle: "No machines yet",

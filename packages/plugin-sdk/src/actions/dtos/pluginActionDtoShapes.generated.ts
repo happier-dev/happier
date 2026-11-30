@@ -19146,6 +19146,14 @@ export type ActionDtoShape_63eeb049c3c4bf3c = [
 export type ActionDtoShape_63f33481e3175db7 = [
     undefined | ActionDtoShape_9e572fa1141ee477 | ActionDtoShape_3345b6b24f5dc88f | ActionDtoShape_1d81b27214868b79 | ActionDtoShape_e18350f3e586f046 | ActionDtoShape_893a5dd3ed393ccc | ActionDtoShape_826d4cd3b0bb1b96 | ActionDtoShape_51333ad5aa929223 | ActionDtoShape_67e7d8727855c40e | ActionDtoShape_1489d8019f048882 | ActionDtoShape_9c1933d51d17ba44 | ActionDtoShape_57740ddab307a0b8 | ActionDtoShape_b9d3a3216b2749b8 | ActionDtoShape_21e498017e70c0f0 | ActionDtoShape_a4c8a79bfef27c20
 ][0];
+export type ActionDtoShape_6407eabf22bc94b0 = [
+    {
+        sources: ActionDtoShape_20269ef46d2e7ac2[];
+        dismissedSources?: ActionDtoShape_b2e02ffc5e3aeeac;
+        dismissalReadWarning?: 'usage_source_dismissals_unreadable' | undefined;
+        summary?: ActionDtoShape_77da99117ac5c349;
+    }
+][0];
 export type ActionDtoShape_64082ab81729613f = [
     undefined | ActionDtoShape_96af10465cb76bdb
 ][0];
@@ -32260,13 +32268,6 @@ export type ActionDtoShape_ab059041f070fea4 = [
     {
         radius?: 'round' | 'sharp' | 'soft' | undefined;
         fontFamily?: string | undefined;
-    }
-][0];
-export type ActionDtoShape_ab074588e68894b2 = [
-    {
-        sources: ActionDtoShape_20269ef46d2e7ac2[];
-        dismissedSources?: ActionDtoShape_b2e02ffc5e3aeeac;
-        summary?: ActionDtoShape_77da99117ac5c349;
     }
 ][0];
 export type ActionDtoShape_ab09a706a04e516a = [

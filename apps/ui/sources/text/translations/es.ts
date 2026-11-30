@@ -18443,6 +18443,7 @@ settingsSession: {
             machineReadFailed: 'No se pudieron actualizar estas fuentes. Se muestra la última lista.',
             notFoundAgents: ({ agents }: { agents: string | number }) => `No encontrado en esta máquina: ${agents}`,
             dismissedSources: 'Fuentes descartadas',
+            dismissalsUnreadable: 'No se pudo consultar qué fuentes se descartaron.',
             chooseFolders: "Elegir carpetas",
             countedToggle: ({ agent }: { agent: string | number }) => `Contar el uso de ${agent}`,
             noMachinesTitle: "Aún no hay máquinas",

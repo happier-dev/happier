@@ -68,6 +68,7 @@ beforeEach(async () => {
         profileScope: scope, settingsScope: scope, machines: { [machine.id]: machine },
         machineListByServerId: { [serverId]: [machine] }, machineListStatusByServerId: { [serverId]: 'idle' }, settings: settingsDefaults }));
     publishAppliedActiveServerSnapshot({ serverId, serverUrl: 'https://usage-outside.test', generation: 0 });
+    homes.answer(serverId, 'POST /v1/kv/bulk', { body: { values: [] } });
     setRuntimeFetch((url, init) => homes.request(url, init));
     clearDaemonMergedProjectionCacheForTests();
     rpc.mockReset();
@@ -276,6 +277,32 @@ describe('Usage shared outside-session candidates', () => {
         expect(rpc.mock.calls.filter(([call]) => call.method === RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST)).toHaveLength(2);
         expect(rpc.mock.calls.every(([call]) => call.method !== RPC_METHODS.USAGE_SOURCES_CONSENT_SET)).toBe(true);
     });
+    it('keeps both Machine sources browsable when Home cannot read dismissals', async () => {
+        restoreExecutorModuleLoader = await installRealActionExecutorModuleLoader();
+        homes.answer(serverId, 'POST /v1/kv/bulk', { status: 500, body: { error: 'internal_error' } });
+        const source = { serverId, machineId: 'machine-1', agent: { pluginId: 'acme.review', localId: 'archive' },
+            externalSessionSource: { kind: 'archive' }, root: { kind: 'default', path: '/root' },
+            consent: 'disabled', coverage: 'unknown', pendingCount: 0, asOfMs: null };
+        const boundary = rpc.getMockImplementation();
+        rpc.mockImplementation(async call => call.method === RPC_METHODS.USAGE_SOURCES_DISCOVER
+            ? { sources: [{ ...source, sourceId: 'found', status: 'found' }, { ...source, sourceId: 'stopped', status: 'stopped' }] }
+            : boundary?.(call));
+        const screen = await renderScreen(<UsageOutsideSessions serverId={serverId}
+            query={normalizeUsageQuery({})} testID="work.outside" />);
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(homes.requestsFor('/v1/kv/bulk').length).toBeGreaterThan(0);
+            expect(screen.findByTestId('work.outside.browse')).toBeTruthy();
+        });
+        await screen.pressByTestIdAsync('work.outside.browse');
+        await waitForHomeGovernance(async () => {
+            await flushHookEffects();
+            expect(screen.findByTestId('work.outside.machine-1.found.continue.outside')).toBeTruthy();
+            expect(screen.findByTestId('work.outside.machine-1.stopped.continue.outside')).toBeTruthy();
+            expect(screen.findByTestId('work.outside.machine-1.dismissalReadWarning')).toBeTruthy();
+        });
+    });
+
     it('withdraws explicit browsing immediately when the root changes, requiring a new request for the new root', async () => {
         const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'usage-account' }, isCurrent: () => true,
             onRetire: () => ({ dispose() {} }) };

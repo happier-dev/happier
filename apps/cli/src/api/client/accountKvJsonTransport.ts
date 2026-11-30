@@ -3,7 +3,7 @@ import { z } from 'zod/mini';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
-import { createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { AccountKvReadUnavailableError, createAccountKvCipher, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import type { ScmReviewedMarksJsonTransport } from '@happier-dev/protocol/scm';
 import type { AccountJsonKvCollectionPort } from '@happier-dev/protocol/todos/todoActionOperationsV1';
 import type { StoredCredentials } from '@/persistence';
@@ -11,6 +11,8 @@ import { decodeBase64, encodeBase64, decryptResult, encrypt } from '@/api/encryp
 import { readRequesterAccountEncryptionCurrentness } from './accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from './accountEncryptionCurrentness';
 import { resolveServerHttpBaseUrl } from './serverHttpBaseUrl';
+import { isNetworkConnectionErrorCode, readNormalizedConnectionErrorCode } from './classifyServerEndpointError';
+import { createAuthenticationHttpStatusError, isAuthenticationStatus, readHttpStatus } from './httpStatusError';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 
 export type AccountKvAuthorizationRequest = Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>;
@@ -24,6 +26,12 @@ class AccountKvJsonTransportError extends Error {
     super(message, { cause: createActionExecuteFailureError({ ok: false, errorCode: code, error: message }) });
   }
 }
+function accountKvHttpFailure(response: Readonly<{ status: number; data: unknown }>, message: string): Error {
+  return isAuthenticationStatus(response.status)
+    ? createAuthenticationHttpStatusError(response.status, message, response.data)
+    : new AccountKvJsonTransportError('account_kv_unavailable', message);
+}
+
 /** Identity reads may borrow; sealing and final authority use fresh admission by default. */
 export async function resolveCliAccountStorageContext(params: Readonly<{
   credentials: StoredCredentials; serverBaseUrl?: string; signal?: AbortSignal; shouldContinue?: () => boolean;
@@ -117,7 +125,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     const response = await axios.post(`${base}/v1/kv`, body,
       { headers: await headers({ method: 'POST', path: '/v1/kv', body }), validateStatus: () => true, ...(params.signal ? { signal: params.signal } : {}) });
     check();
-    if (response.status !== 200 && response.status !== 409) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV mutation failed');
+    if (response.status !== 200 && response.status !== 409) throw accountKvHttpFailure(response, 'Account KV mutation failed');
     return mutationResponse.parse(response.data);
   };
   const openRow = (row: { key: string; value: string | null; version: number }, admitted: Context) => openAccountKvJsonRow({
@@ -150,10 +158,18 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
     openRow: async row => { check(); return openRow(row, await (rowAdmission ??= context('identity'))); },
     read: async key => {
       check(); const admitted = await context('identity'); const path = `/v1/kv/${encodeURIComponent(key)}`;
-      const response = await axios.get(`${base}${path}`, { headers: await headers({ method: 'GET', path }), validateStatus: () => true,
-        ...(params.signal ? { signal: params.signal } : {}) });
-      check(); if (response.status === 404) return { value: null, version: -1 };
-      if (response.status !== 200) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV read failed');
+      const authorizationHeaders = await headers({ method: 'GET', path });
+      const response = await axios.get(`${base}${path}`, { headers: authorizationHeaders, validateStatus: () => true,
+        ...(params.signal ? { signal: params.signal } : {}) }).catch((error: unknown) => {
+        if (readHttpStatus(error) === null && isNetworkConnectionErrorCode(readNormalizedConnectionErrorCode(error))) {
+          throw new AccountKvReadUnavailableError();
+        }
+        throw error;
+      });
+      check();
+      if (response.status === 404) return { value: null, version: -1 };
+      if (response.status >= 500 && response.status < 600) throw new AccountKvReadUnavailableError();
+      if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV read failed');
       const item = storedItem.parse(response.data);
       if (item.key !== key) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV read returned another key');
       return await openRow(item, admitted);
@@ -170,7 +186,7 @@ export function createCliAccountKvJsonCollectionTransport(params: Omit<CliAccoun
         const response = await axios.get(`${base}${path}`, { headers: await headers({ method: 'GET', path }), validateStatus: () => true,
           ...(params.signal ? { signal: params.signal } : {}) });
         check();
-        if (response.status !== 200) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list failed');
+        if (response.status !== 200) throw accountKvHttpFailure(response, 'Account KV list failed');
         const page = z.strictObject({ items: z.array(storedItem) }).parse(response.data).items;
         for (const row of page) {
           if (!row.key.startsWith(prefix) || seen.has(row.key)) throw new AccountKvJsonTransportError('account_kv_unavailable', 'Account KV list returned invalid membership');

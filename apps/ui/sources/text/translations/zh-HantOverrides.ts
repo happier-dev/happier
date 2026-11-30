@@ -14184,6 +14184,7 @@ settingsSession: {
             statMergedPrs: "已連結的已合併 PR",
         }, sources: {
             dismissedSources: '已隱藏的來源',
+            dismissalsUnreadable: '無法讀取已隱藏的來源。',
             foundCaption: "加入來源後才會統計原生用量",
             coveragePurpose: "所選歷史記錄報告的內容",
             unpricedPurpose: "沒有價格的 token",

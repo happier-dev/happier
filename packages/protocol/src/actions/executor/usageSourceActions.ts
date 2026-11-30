@@ -6,6 +6,7 @@ import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import type { ActionExecutorContext, ActionExecuteFailure } from './types.js';
 import { canRetainUsageReadFailure } from '../../usage/projectUsageQueryDelivery.js';
 import { readRpcErrorCode } from '../../rpc/errors.js';
+import { AccountKvReadUnavailableError } from '../../crypto/accountKvCipher.js';
 
 export type UsageSourceActionRequest = { [K in UsageSourceActionId]: Readonly<{
   actionId: K; input: UsageSourceActionInputById[K];
@@ -103,20 +104,22 @@ export function createUsageSourceActionPort(host: Readonly<{
     const result = await machine(request, context);
     if (!('sources' in result) || 'sourceId' in request.input && request.input.sourceId !== undefined
       || !host.dismissalTransport || !result.sources.some(isDismissibleUsageSource)) return result;
+    let dismissed: Set<string>;
     try {
       const transport = await host.dismissalTransport(key, context);
-      const dismissed = new Set(readDismissalState((await transport.read()).value).sourceIds);
-      await host.assertCurrent(context);
-      if (!dismissed.size) return result;
-      const sources: typeof result.sources = [];
-      const dismissedSources: typeof result.sources = [];
-      for (const source of result.sources) {
-        (dismissed.has(source.sourceId) && isDismissibleUsageSource(source) ? dismissedSources : sources).push(source);
-      }
-      return dismissedSources.length ? { sources, dismissedSources } : result;
+      dismissed = new Set(readDismissalState((await transport.read()).value).sourceIds);
     } catch (error) {
       await host.assertCurrent(context);
-      return dismissalFailure(error, 'account_kv_unavailable');
+      if (!(error instanceof AccountKvReadUnavailableError)) return dismissalFailure(error, 'account_kv_unavailable');
+      return { ...result, dismissalReadWarning: 'usage_source_dismissals_unreadable' } as const;
     }
+    await host.assertCurrent(context);
+    if (!dismissed.size) return result;
+    const sources: typeof result.sources = [];
+    const dismissedSources: typeof result.sources = [];
+    for (const source of result.sources) {
+      (dismissed.has(source.sourceId) && isDismissibleUsageSource(source) ? dismissedSources : sources).push(source);
+    }
+    return dismissedSources.length ? { sources, dismissedSources } : result;
   };
 }

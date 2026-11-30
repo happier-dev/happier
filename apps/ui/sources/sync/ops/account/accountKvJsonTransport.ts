@@ -1,11 +1,12 @@
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { kvGet, kvMutate, type KvItem } from '@/sync/api/account/apiKv';
 import { AccountStoredJsonContentModeMismatchError, encodeAccountStoredJsonContent } from '@/sync/encryption/accountStoredJsonContent';
-import { openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
+import { AccountKvReadUnavailableError, openAccountKvJsonRow } from '@happier-dev/protocol/crypto/accountKvCipher';
 import { createUiAccountKvCipher } from '@/sync/encryption/accountKvCipher';
 import { resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
 import { isRawAccountStorageEncryption, resolveAccountStorageContext, type AccountStorageContext } from '@/sync/encryption/accountStorageContext';
 import type { ServerFetch } from '@/sync/http/client';
+import { readServerUnreachableFetchCode, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import type { AccountEncryptionIdentity } from '@happier-dev/sync-client';
 
 export type AccountKvJsonSnapshot = Readonly<{ value: unknown | null; version: number; tombstone?: true }>;
@@ -93,7 +94,13 @@ export function createAccountKvJsonTransport(params: Readonly<{
                 ...(params.readIdentity ? { readIdentity: params.readIdentity } : {}),
                 ...(params.encryption !== undefined ? { encryption: params.encryption } : {}) }));
             checkCurrent();
-            const item = await kvGet(params.credentials, params.key, requestOptions);
+            const item = await kvGet(params.credentials, params.key, requestOptions).catch((error: unknown) => {
+                if ((error instanceof RetryableServerResponseError && error.status >= 500 && error.status < 600)
+                    || readServerUnreachableFetchCode(error)) {
+                    throw new AccountKvReadUnavailableError();
+                }
+                throw error;
+            });
             checkCurrent();
             if (!item) return { value: null, version: -1 };
             return await decode(item, context);

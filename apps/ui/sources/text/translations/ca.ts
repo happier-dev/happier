@@ -16457,6 +16457,7 @@ settingsSession: {
           machineReadFailed: 'No s’han pogut actualitzar aquestes fonts. Es mostra l’última llista.',
           notFoundAgents: ({ agents }: { agents: string | number }) => `No s’han trobat en aquesta màquina: ${agents}`,
           dismissedSources: 'Fonts descartades',
+          dismissalsUnreadable: 'No s’han pogut llegir les fonts descartades.',
           chooseFolders: "Tria les carpetes",
           countedToggle: ({ agent }: { agent: string | number }) => `Compta l’ús de ${agent}`,
           noMachinesTitle: "Encara no hi ha màquines",

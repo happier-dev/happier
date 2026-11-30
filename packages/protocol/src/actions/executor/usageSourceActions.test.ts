@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { createActionExecuteFailureError } from '../actionExecutionResult.js';
+import { AccountKvCipherError, AccountKvReadUnavailableError } from '../../crypto/accountKvCipher.js';
 import { createUsageSourceActionPort } from './usageSourceActions.js';
 import type { UsageSourceV1 } from '../../usage/usageSources.js';
 import { RPC_ERROR_CODES, RpcError } from '../../rpc/errors.js';
@@ -37,6 +39,56 @@ describe('admitted Usage source transport', () => {
     const reopened = createUsageSourceActionPort(host);
     expect(await reopened({ actionId: 'usage.sources.get', input: target }, context)).toEqual({ sources: [source] });
     expect(await fresh({ actionId: 'usage.sources.get', input }, context)).toEqual({ sources: [source] });
+  });
+
+  it('keeps the full inventory when Home cannot read source dismissals', async () => {
+    const sibling: UsageSourceV1 = { ...source, sourceId: 'sibling', status: 'stopped' };
+    const sources = [source, sibling];
+    const port = createUsageSourceActionPort({ serverId: 'home', assertCurrent() {}, rpc: async () => ({ sources }),
+      dismissalTransport: () => ({
+        read: async () => { throw new AccountKvReadUnavailableError(); },
+        compareAndSet: async () => { throw new Error('Discovery must not write'); },
+      }),
+    });
+    expect(await port({ actionId: 'usage.sources.discover', input: { serverId: 'home', machineId: 'machine' } },
+      { surface: 'cli' })).toEqual({ sources, dismissalReadWarning: 'usage_source_dismissals_unreadable' });
+  });
+
+  it.each([
+    ['not_authenticated', createActionExecuteFailureError({ ok: false, errorCode: 'not_authenticated', error: 'Account authorization is unavailable' })],
+    ['project_requester_authority_unavailable', createActionExecuteFailureError({ ok: false, errorCode: 'project_requester_authority_unavailable', error: 'Requester admission refused' })],
+    ['account_stored_json_mode_mismatch', new AccountKvCipherError('account_stored_json_mode_mismatch')],
+  ])('returns the dismissal refusal %s with a current Action scope', async (errorCode, error) => {
+    const port = createUsageSourceActionPort({
+      serverId: 'home',
+      assertCurrent: context => context.signal?.throwIfAborted(),
+      rpc: async () => ({ sources: [source] }),
+      dismissalTransport: () => ({
+        read: async () => { throw error; },
+        compareAndSet: async () => { throw new Error('Discovery must not write'); },
+      }),
+    });
+    const context = { surface: 'cli' as const, serverId: 'home', signal: new AbortController().signal };
+    const input = { serverId: 'home', machineId: 'machine' };
+    for (const actionId of ['usage.sources.discover', 'usage.sources.get'] as const) {
+      const result = await port({ actionId, input }, context);
+      expect(result).toMatchObject({ ok: false, errorCode });
+      expect(result).not.toHaveProperty('sources');
+    }
+  });
+
+  it('preserves the failure when the dismissal record was read but is invalid', async () => {
+    const port = createUsageSourceActionPort({
+      serverId: 'home',
+      assertCurrent: () => {},
+      rpc: async () => ({ sources: [source] }),
+      dismissalTransport: () => ({
+        read: async () => ({ value: { v: 1, sourceIds: 'invalid' }, version: 1 }),
+        compareAndSet: async () => { throw new Error('Discovery must not write'); },
+      }),
+    });
+    expect(await port({ actionId: 'usage.sources.discover', input: { serverId: 'home', machineId: 'machine' } },
+      { surface: 'ui' })).toMatchObject({ ok: false, errorCode: 'invalid_response' });
   });
 
   it('requires full native inventory before any Action summary projection', async () => {

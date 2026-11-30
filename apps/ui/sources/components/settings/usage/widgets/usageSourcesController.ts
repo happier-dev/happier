@@ -17,6 +17,7 @@ export type UsageSourcesOperation = Readonly<{ actionId: UsageSourceActionId; so
 export type UsageSourcesSnapshot = Readonly<{
     sources: readonly UsageSourceV1[];
     dismissedSources: readonly UsageSourceV1[];
+    dismissalReadWarning?: UsageSourcesActionListV1['dismissalReadWarning'];
     loaded: boolean;
     retired: boolean;
     pending: readonly UsageSourcesOperation[];
@@ -49,7 +50,7 @@ const isRead = (id: UsageSourceActionId) => id === 'usage.sources.discover' || i
  * them while its own read refreshes them, never on loading rows. Keyed by the scope's lifetime, so another Account
  * (a new lifetime) never sees them and they go with it.
  */
-type UsageSourcesInventory = Pick<UsageSourcesSnapshot, 'sources' | 'dismissedSources'>;
+type UsageSourcesInventory = Pick<UsageSourcesSnapshot, 'sources' | 'dismissedSources' | 'dismissalReadWarning'>;
 const lastKnownSources = new WeakMap<ServerAccountScopeLifetime, Map<string, UsageSourcesInventory>>();
 
 export function readUsageSourcesLastKnown(lifetime: ServerAccountScopeLifetime | null, machineId: string): UsageSourcesInventory | null {
@@ -79,7 +80,8 @@ export function createUsageSourcesController(options: Readonly<{
         snapshot = next;
         if (!next.retired && options.lifetime.isCurrent()) {
             const known = lastKnownSources.get(options.lifetime) ?? new Map<string, UsageSourcesInventory>();
-            if (next.loaded) known.set(options.machineId, { sources: next.sources, dismissedSources: next.dismissedSources });
+            if (next.loaded) known.set(options.machineId, { sources: next.sources, dismissedSources: next.dismissedSources,
+                dismissalReadWarning: next.dismissalReadWarning });
             else known.delete(options.machineId);
             lastKnownSources.set(options.lifetime, known);
         }
@@ -140,7 +142,8 @@ export function createUsageSourcesController(options: Readonly<{
             sourceId !== undefined && source.sourceId !== sourceId);
         publish({ ...snapshot, sources: reconcile(sources), dismissedSources,
             loaded: retain ? snapshot.loaded : sources.length + dismissedSources.length > 0, error,
-            ...(!retain ? { historyDeletion: null } : {}) });
+            ...(!retain ? { historyDeletion: null } : {}),
+            dismissalReadWarning: sourceId === undefined ? undefined : snapshot.dismissalReadWarning });
     };
 
     async function run<K extends UsageSourceActionId>(actionId: K, input: UsageSourceActionInputById[K], callerContext?: ActionExecutorContext): Promise<ActionExecuteResult> {
@@ -193,7 +196,8 @@ export function createUsageSourcesController(options: Readonly<{
                 }
                 publish({ ...snapshot, sources: reconcile(sources), loaded: true,
                     dismissedSources: sourceId === undefined
-                        ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources });
+                        ? reconcile(data.dismissedSources ?? [], snapshot.dismissedSources) : snapshot.dismissedSources,
+                    dismissalReadWarning: sourceId === undefined ? data.dismissalReadWarning : snapshot.dismissalReadWarning });
             } else if ('source' in data) {
                 // root.set may legitimately replace its opaque source identity.
                 const sources = snapshot.sources.filter(source => source.sourceId !== sourceId && source.sourceId !== data.source.sourceId);

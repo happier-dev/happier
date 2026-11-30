@@ -17397,6 +17397,7 @@ settingsSession: {
       machineReadFailed: 'Nie udało się odświeżyć tych źródeł. Wyświetlana jest ostatnia lista.',
       notFoundAgents: ({ agents }: { agents: string | number }) => `Nie znaleziono na tej maszynie: ${agents}`,
       dismissedSources: 'Ukryte źródła',
+      dismissalsUnreadable: 'Nie udało się odczytać informacji o ukrytych źródłach.',
       chooseFolders: "Wybierz foldery",
       countedToggle: ({ agent }: { agent: string | number }) => `Licz użycie ${agent}`,
       noMachinesTitle: "Brak maszyn",

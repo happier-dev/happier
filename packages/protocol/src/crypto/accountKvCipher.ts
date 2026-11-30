@@ -76,6 +76,15 @@ export function createAccountKvCipher(params: Readonly<{
   };
 }
 
+/** Raw KV transports use this only for a positively identified read outage. */
+export class AccountKvReadUnavailableError extends Error {
+  readonly code = 'account_kv_unavailable';
+  constructor() {
+    super('Account KV read is unavailable');
+    this.name = 'AccountKvReadUnavailableError';
+  }
+}
+
 export type AccountKvEncodedSnapshot = Readonly<{ value: string | null; version: number }>;
 export type AccountKvJsonSnapshot = Readonly<{ value: unknown; version: number; tombstone?: true }>;
 

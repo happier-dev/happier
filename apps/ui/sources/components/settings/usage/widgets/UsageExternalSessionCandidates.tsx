@@ -14,6 +14,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { useActiveServerAccountScope, useActiveMachineFacts } from '@/sync/domains/state/storage';
@@ -170,9 +171,13 @@ function OutsideMachine(props: Readonly<{ machineId: string; online: boolean; li
     query: UsageQuery; testID: string }>) {
     const { controller, snapshot } = useUsageSourcesController({ machineId: props.machineId, lifetime: props.lifetime });
     React.useEffect(() => { if (controller && props.online) void controller.discover(); }, [controller, props.online]);
-    return <View>{snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources))
-        .map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
-            agentIds={props.query.agents} lifetime={props.lifetime} testID={`${props.testID}.${source.sourceId}`} />)}</View>;
+    return <View>
+        {snapshot.dismissalReadWarning ? <SurfaceFreshnessLine testID={`${props.testID}.dismissalReadWarning`} tone="warning"
+            reason={t('usage.board.sources.dismissalsUnreadable')} /> : null}
+        {snapshot.sources.filter(source => source.externalSessionSource && matchesUsageSourceAccountingScope(source, props.query.sources))
+            .map(source => <UsageExternalSessionCandidates key={source.sourceId} source={source} online={props.online}
+                agentIds={props.query.agents} lifetime={props.lifetime} testID={`${props.testID}.${source.sourceId}`} />)}
+    </View>;
 }
 
 /** The same admitted Source/candidate owners as Sources, restricted to the Work query's scope. */

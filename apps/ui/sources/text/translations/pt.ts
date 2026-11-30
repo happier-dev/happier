@@ -18551,6 +18551,7 @@ settingsSession: {
             machineReadFailed: 'Não foi possível atualizar estas fontes. A mostrar a última lista.',
             notFoundAgents: ({ agents }: { agents: string | number }) => `Não encontrado nesta máquina: ${agents}`,
             dismissedSources: 'Fontes ocultas',
+            dismissalsUnreadable: 'Não foi possível saber quais fontes foram ocultadas.',
             chooseFolders: "Escolher pastas",
             countedToggle: ({ agent }: { agent: string | number }) => `Contar o uso de ${agent}`,
             noMachinesTitle: "Nenhuma máquina ainda",

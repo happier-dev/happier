@@ -12541,8 +12541,13 @@ consent, status, coverage and pending counts, with exact source selectors and
 discovery-only file counts. `usage.sources.get` with `sourceId` recovers the full
 source card; UI/CLI inventories remain full. The closed native Machine response
 still requires full cards and rejects Action summaries before identity checks.
-Matching Protocol hosts and generated SDK DTOs refresh together under the same
-development direct cut. No stored data, collection consent or wire epoch changes.
+When the dismissal KV read fails with an identified HTTP 5xx or network outage,
+the Action returns the admitted inventory with every source visible and carries
+`dismissalReadWarning` through both result projections. Authorization, encryption
+and invalid dismissal records return their typed failures. An absent dismissal
+row yields the ordinary inventory. Matching
+Protocol hosts and generated SDK DTOs refresh together under the same development
+direct cut. No stored data, collection consent or wire epoch changes.
 
 Unreleased 0.3 direct Machine RPC removes `maxCalls` from the closed grant scope.
 Home signs `callerAuthority` on every V2 Machine RPC grant; the requester reuses

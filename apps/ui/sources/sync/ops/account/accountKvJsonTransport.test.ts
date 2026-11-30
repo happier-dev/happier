@@ -115,6 +115,29 @@ describe('Account KV JSON transport', () => {
         };
     }
 
+    it('preserves HTTP 401 for a current bulk-backed read', async () => {
+        const request: ServerFetch = async path => path === '/v1/account/encryption/currentness'
+            ? json(currentness) : json({ error: 'Invalid token' }, 401);
+        const transport = createAccountKvJsonTransport({ key, credentials, request, encryption: null, shouldContinue: () => true });
+        await expect(transport.read()).rejects.toMatchObject({ status: 401, code: 'not_authenticated' });
+    });
+
+    it('preserves a scoped HTTP 403 refusal for a current bulk-backed read', async () => {
+        const request: ServerFetch = async path => path === '/v1/account/encryption/currentness'
+            ? json(currentness) : json({ error: 'credential_scope_denied' }, 403);
+        const transport = createAccountKvJsonTransport({ key, credentials, request, encryption: null, shouldContinue: () => true });
+        await expect(transport.read()).rejects.toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+    });
+
+    it('classifies a recognized fetch outage during the bulk-backed KV read', async () => {
+        const request: ServerFetch = async path => {
+            if (path === '/v1/account/encryption/currentness') return json(currentness);
+            throw new TypeError('Failed to fetch');
+        };
+        const transport = createAccountKvJsonTransport({ key, credentials, request, encryption: null, shouldContinue: () => true });
+        await expect(transport.read()).rejects.toMatchObject({ code: 'account_kv_unavailable' });
+    });
+
     it('borrows one owned identity for repeated current-format KV reads while explicit writes remain fresh', async () => {
         const boundary = await observedKvBoundary(credentials, { ...currentness, mode: 'plain' });
         const admission = createOperationAccountCurrentnessSource({ credentials, request: boundary.request });

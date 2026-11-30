@@ -93,6 +93,7 @@ export const UsageSourcesListV1Schema = lazyZodSchema(() => z.strictObject({ sou
 export const UsageSourcesActionListV1Schema = lazyZodSchema(() => z.strictObject({
   sources: UsageSourcesListV1Schema.shape.sources,
   dismissedSources: z.optional(UsageSourcesListV1Schema.shape.sources),
+  dismissalReadWarning: z.optional(z.literal('usage_source_dismissals_unreadable')),
   summary: z.optional(z.strictObject({
     sourceCount: UsageSourceV1Schema.shape.pendingCount,
     dismissedSourceIds: z.optional(z.array(id)),
