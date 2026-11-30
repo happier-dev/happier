@@ -28,6 +28,7 @@ import {
     advancePluginCollectionRevision,
     assertNoActiveUniqueCollectionRelationDuplicatesInTx,
     assertPluginCollectionStoredContentForAccountTransition,
+    derivePluginCollectionRelationReplacement,
     finalizePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionDerivedStateForPromotionInTx,
     preparePluginCollectionRelationReplacementInTx,
@@ -1369,7 +1370,7 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     })),
                     maximumBatchRows,
                     authentication: undefined,
-                    skipPersistedUniqueRelationCollisionCheck: true,
+                    candidatePromotion: true,
                 });
             } catch (error) {
                 if (error instanceof PluginCollectionMutationOperationError) {
@@ -1471,9 +1472,9 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                     contract: target.contract,
                     rows: promotionRows,
                 });
-                const preparedRelations = await preparePluginCollectionRelationReplacementInTx({
-                    tx: input.tx,
-                    accountId: input.accountId,
+                // The preflight already admitted these exact stage/source
+                // revisions under this transaction's serializing Account lock.
+                const preparedRelations = derivePluginCollectionRelationReplacement({
                     contract: target.contract,
                     changes: promotionRows.map((row) => ({
                         rowDbId: row.id,
@@ -1481,9 +1482,6 @@ export async function promotePluginCollectionCandidatePreparationInTx(input: Rea
                         revision: advancePluginCollectionRevision(row.expectedRevision),
                         projection: row.projection,
                     })),
-                    maximumBatchRows,
-                    authentication: undefined,
-                    skipPersistedUniqueRelationCollisionCheck: true,
                 });
                 promoted = await materializeCandidatePromotionSetwiseInTx({
                     tx: input.tx,

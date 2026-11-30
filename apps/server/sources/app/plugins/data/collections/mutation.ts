@@ -914,6 +914,18 @@ function deriveRelationEdges(input: Readonly<{
     return edges;
 }
 
+/** Rebuilds the bounded write plan from the same rows after promotion preflight. */
+export function derivePluginCollectionRelationReplacement(input: Readonly<{
+    contract: NormalizedPluginAccountCollectionContractV1;
+    changes: readonly RelationRowChange[];
+}>): PluginCollectionPreparedRelationReplacement {
+    const sourceRowDbIds = input.changes.map((change) => change.rowDbId);
+    if (new Set(sourceRowDbIds).size !== sourceRowDbIds.length) {
+        throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
+    }
+    return { sourceRowDbIds, edges: deriveRelationEdges(input) };
+}
+
 function boundedChunks<T>(items: readonly T[], maximumSize: number): T[][] {
     if (!Number.isSafeInteger(maximumSize) || maximumSize < 1) {
         throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
@@ -955,6 +967,38 @@ async function validateCollectionRelationTargetsInTx(input: Readonly<{
                 throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
             }
         }
+    }
+}
+
+/** A migration can carry a current host relation without gaining authority to create one. */
+async function validateRetainedHostRelationsInTx(input: Readonly<{
+    tx: Tx;
+    accountId: string;
+    edges: readonly PluginCollectionPreparedRelationEdge[];
+}>): Promise<void> {
+    const hostEdges = input.edges.flatMap(edge => edge.relation.kind === "host" ? [{
+        sourceRowDbId: edge.change.rowDbId,
+        sourceRevision: edge.change.revision - 1,
+        relationId: edge.relation.id,
+        targetKind: hostRelationTargetKind(edge.relation.hostKind),
+        targetRowId: edge.targetRowId,
+    }] : []);
+    if (hostEdges.length === 0) return;
+    const retained = await input.tx.pluginCollectionRelation.findMany({
+        where: {
+            accountId: input.accountId,
+            sourceRowDbId: { in: [...new Set(hostEdges.map(edge => edge.sourceRowDbId))] },
+            targetKind: { in: [...new Set(hostEdges.map(edge => edge.targetKind))] },
+            deletedAt: null,
+        },
+        select: { sourceRowDbId: true, sourceRevision: true, relationId: true, targetKind: true, targetRowId: true },
+    });
+    const identity = (edge: typeof retained[number]) => JSON.stringify([
+        edge.sourceRowDbId, edge.sourceRevision, edge.relationId, edge.targetKind, edge.targetRowId,
+    ]);
+    const retainedIdentities = new Set(retained.map(identity));
+    if (hostEdges.some(edge => !retainedIdentities.has(identity(edge)))) {
+        throw new PluginCollectionMutationOperationError("collection_relation_unavailable");
     }
 }
 
@@ -1068,13 +1112,10 @@ export async function preparePluginCollectionRelationReplacementInTx(input: Read
     changes: readonly RelationRowChange[];
     maximumBatchRows: number;
     authentication: SessionAccessAuthentication | undefined;
-    skipPersistedUniqueRelationCollisionCheck?: boolean;
+    candidatePromotion?: true;
 }>): Promise<PluginCollectionPreparedRelationReplacement> {
-    const sourceRowDbIds = input.changes.map((change) => change.rowDbId);
-    if (new Set(sourceRowDbIds).size !== sourceRowDbIds.length) {
-        throw new PluginCollectionMutationOperationError("collection_contract_inconsistent");
-    }
-    const edges = deriveRelationEdges({ contract: input.contract, changes: input.changes });
+    const prepared = derivePluginCollectionRelationReplacement(input);
+    const { sourceRowDbIds, edges } = prepared;
     if (input.actorAccountId !== undefined && input.actorAccountId !== input.accountId && input.contract.relations.length > 0) {
         // A grantee may preserve relations, but cannot probe the owner's private
         // Collection or host targets (including private uniqueness collisions).
@@ -1106,15 +1147,19 @@ export async function preparePluginCollectionRelationReplacementInTx(input: Read
         edges,
         maximumBatchRows: input.maximumBatchRows,
     });
-    await validateHostRelationTargetsInTx({
-        tx: input.tx,
-        accountId: input.accountId,
-        edges,
-        maximumBatchRows: input.maximumBatchRows,
-        authentication: input.authentication,
-    });
+    if (input.candidatePromotion) {
+        await validateRetainedHostRelationsInTx({ tx: input.tx, accountId: input.accountId, edges });
+    } else {
+        await validateHostRelationTargetsInTx({
+            tx: input.tx,
+            accountId: input.accountId,
+            edges,
+            maximumBatchRows: input.maximumBatchRows,
+            authentication: input.authentication,
+        });
+    }
     assertCandidateRelationUniqueness({ edges });
-    if (input.skipPersistedUniqueRelationCollisionCheck !== true) {
+    if (!input.candidatePromotion) {
         await assertNoPersistedRelationUniquenessCollisionInTx({
             tx: input.tx,
             accountId: input.accountId,

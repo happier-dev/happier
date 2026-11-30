@@ -165,6 +165,10 @@ A few rules keep that claim predictable:
   succeeds, the old writer remains admitted. Missing callbacks, changed source
   rows, cancellation or failed validation leave the writer and retained data
   unchanged; a later operation can retry. Data erasure is not an upgrade step.
+  A compatible newer reader can continue reading while the upgrade is pending,
+  including when a static query only widens a string operand's byte bound.
+  A migration can carry forward an active Session link on the same source row
+  revision. Candidate promotion refuses new or retargeted host links.
   Schema-proven widenings use the same atomic identity adoption for release and
   daemon claims. An older narrower declaration cannot reclaim the writer.
 

@@ -3079,8 +3079,10 @@ already-admitted observation waits for a real producer change rather than
 retrying the read or reopening the watch. Transient failures retain their
 existing recovery. `collection_update_required` means the exact reader contract
 is missing or cannot safely read the current writer; compatible retained readers
-still receive read-only access. This refusal carries no required application
-version or schema-version remedy. A plugin can surface the update code once;
+still receive read-only access. A newer compatible reader may widen a static UI
+query's string operand byte bound while keeping its selector, index, and
+projection unchanged. This refusal carries no required application version or
+schema-version remedy. A plugin can surface the update code once;
 it must not infer a version from it. These are source contracts, not loaded
 runtime verification.
 
@@ -7508,6 +7510,10 @@ In 0.3 development, bundled release-less preparation binds the declaring daemon
 module by plugin id, version, and exact Account Collection declarations. The
 publisher may compact Action schemas in the manifest used for the writer claim.
 Home still binds candidate staging and promotion to the exact published ref.
+Promotion can carry forward an active host relation on the same source row
+revision with the same relation ID, host kind, and target ID. The retained edge
+is the authority for that carry-forward. Candidate promotion refuses new or
+retargeted host relations.
 When Home refuses a mutation because its writer has yet to be promoted, the
 daemon surfaces the typed preparation refusal if one is available.
 

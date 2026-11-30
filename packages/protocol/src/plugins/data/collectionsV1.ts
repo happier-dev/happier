@@ -1070,9 +1070,28 @@ export function resolvePluginCollectionContractReadPlanV1(input: Readonly<{
   }
   for (const requestedQuery of requested.uiQueries) {
     const currentQuery = currentWriter.uiQueries.find((candidate) => candidate.id === requestedQuery.id);
-    if (!currentQuery || canonicalJson(currentQuery) !== canonicalJson(requestedQuery)) return null;
+    if (!currentQuery || !isPluginCollectionUiQueryReadCompatible(currentQuery, requestedQuery, newerReader)) return null;
   }
   return { access: 'readOnly', ...(absentProjectionFields && { absentProjectionFields }) };
+}
+
+function isPluginCollectionUiQueryReadCompatible(
+  current: NormalizedPluginCollectionUiQueryDescriptorV1,
+  requested: NormalizedPluginCollectionUiQueryDescriptorV1,
+  newerReader: boolean,
+): boolean {
+  const requestedDescriptor = canonicalJson(requested);
+  if (canonicalJson(current) === requestedDescriptor) return true;
+  if (!newerReader) return false;
+  // The reader validates the operand against its own bound. A wider string
+  // operand uses the same index, selector, and projection on the retained data.
+  const parameters = Object.fromEntries(Object.entries(current.parameters).map(([id, parameter]) => {
+    const next = requested.parameters[id];
+    return [id, parameter.kind === 'string' && next?.kind === 'string' && next.maxUtf8Bytes > parameter.maxUtf8Bytes
+      ? { ...parameter, maxUtf8Bytes: next.maxUtf8Bytes }
+      : parameter];
+  }));
+  return canonicalJson({ ...current, parameters }) === requestedDescriptor;
 }
 
 export function resolvePluginCollectionContractAccessV1(

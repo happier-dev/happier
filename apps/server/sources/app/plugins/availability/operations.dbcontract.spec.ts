@@ -1,12 +1,30 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginAvailabilityActionHttpPathsV1, PluginReleaseFactsV1Schema } from "@happier-dev/protocol";
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from "@happier-dev/protocol/plugins/availability";
+import { PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from "@happier-dev/protocol/plugins/availability/actions";
+import {
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_GET_HTTP_PATH_V1,
+    PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1,
+    PluginCollectionCandidatePreparationSourcePageResultV1Schema,
+    PluginCollectionCandidatePreparationStageResultV1Schema,
+    PluginCollectionContractReadAnswerV1Schema,
+    PluginCollectionGetResultV1Schema,
+} from "@happier-dev/protocol/plugins/data/collectionsV1";
+import {
+    ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER,
+    ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION,
+} from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PluginAvailabilityIntentSetActionInputV1, PluginAvailabilityReleasePublishActionInputV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { decodeBase64 } from "privacy-kit";
 
+import { pluginDataRoutes } from "@/app/api/routes/plugins/data/pluginDataRoutes";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
@@ -170,6 +188,132 @@ describe("plugin Availability report transaction contract", () => {
                 writableCollections: [{ pluginId, collectionId: "session-links", schemaVersion: 3 }],
             });
         });
+    });
+
+    it("reads the retained Triage writer and promotes its staged Session link through Availability", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        activeAccountId = account.id;
+        const other = await db.account.create({ data: { encryptionMode: "plain" } });
+        const ownedSession = await db.session.create({ data: {
+            accountId: account.id, tag: "retained", metadata: "{}", encryptionMode: "plain",
+        } });
+        const foreignSession = await db.session.create({ data: {
+            accountId: other.id, tag: "foreign", metadata: "{}", encryptionMode: "plain",
+        } });
+        const sourceDeclaration = cut62TriageSessionLinks;
+        const pluginId = "happier.triage";
+        const collectionId = sourceDeclaration.id;
+        const manifest = (collection: typeof sourceDeclaration) => ({
+            schemaVersion: 2, id: pluginId, version: "0.0.0", displayName: "Triage",
+            engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
+            contributes: { accountCollections: [collection] },
+        });
+        const sourceManifest = manifest(sourceDeclaration);
+        const targetManifest = manifest({
+            ...sourceDeclaration,
+            schemaVersion: 3,
+            readableSchemaVersions: [1, 2, 3],
+            schema: {
+                ...sourceDeclaration.schema,
+                properties: {
+                    ...sourceDeclaration.schema.properties,
+                    sessionId: { ...sourceDeclaration.schema.properties.sessionId, maxLength: 191 },
+                },
+            },
+            uiQueries: sourceDeclaration.uiQueries.map(query => ({
+                ...query,
+                parameters: { sessionId: { ...query.parameters.sessionId, maxUtf8Bytes: 191 } },
+            })),
+            migrations: [...sourceDeclaration.migrations, { id: "session-links-v2-to-v3", fromSchemaVersion: 2, toSchemaVersion: 3 }],
+        });
+        const claimPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+        const tag = (value: string) => createHash("sha256").update(value).digest("base64url");
+        const rowId = tag("retained-link");
+        const entryRef = { source: { pluginId: "example.forge", localId: "fixture" }, kindId: "pull-request", collisionScope: "fixture/repo", entryId: "42" };
+        try {
+            await withAuthenticatedTestApp(app => {
+                registerPluginAvailabilityRoutes(app);
+                pluginDataRoutes(app);
+            }, async app => {
+                const post = (url: string, payload: unknown) => app.inject({
+                    method: "POST", url, payload,
+                    headers: {
+                        "x-test-user-id": account.id,
+                        [ACCOUNT_STORED_CONTENT_COMPATIBILITY_HTTP_HEADER]: String(ACCOUNT_STORED_CONTENT_PLUGIN_DATA_PROTOCOL_VERSION),
+                    },
+                });
+                const incumbent = await post(claimPath, { manifest: sourceManifest });
+                expect(incumbent.statusCode, incumbent.body).toBe(200);
+                const [source] = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(incumbent.json()).intent.writableCollections;
+                expect(source).toMatchObject({ schemaVersion: 2, contractDigest: "o4tMMJ7XXsR2FnJ8M1lwnqfhXyxr2nedhHRD77Jh_ow" });
+                if (!source) throw new Error("Missing retained writer");
+                const write = await post(PLUGIN_COLLECTION_MUTATION_HTTP_PATH_V1, {
+                    pluginId, collectionId, writerContext: { schemaVersion: source.schemaVersion, contractDigest: source.contractDigest },
+                    operations: [{
+                        kind: "put", rowId, expectedRevision: "absent", expectedAbsenceEpoch: 0,
+                        content: { t: "plain", v: { entryRef, identityEntryRef: entryRef, displayPathAtLink: "fixture/repo" } },
+                        projection: { entryTag: tag("entry"), sessionId: ownedSession.id, linkedAtMs: 1 },
+                    }],
+                });
+                expect(write.statusCode, write.body).toBe(200);
+                expect(write.json()).toMatchObject({ status: "updated" });
+                const readContract = (ref: typeof source) => post(PLUGIN_COLLECTION_CONTRACT_HTTP_PATH_V1, { ref, omitContract: true });
+                expect(PluginCollectionContractReadAnswerV1Schema.parse((await readContract(source)).json())).toEqual({ access: "writable" });
+
+                const initial = await post(claimPath, { manifest: targetManifest });
+                expect(initial.json()).toEqual({ error: "plugin_intent_writable_collections_not_ready" });
+                const preparation = await post(claimPath, { manifest: targetManifest, prepare: true });
+                expect(preparation.statusCode, preparation.body).toBe(200);
+                const candidate = PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(preparation.json()).preparation?.[0];
+                if (!candidate) throw new Error("Missing migration candidate");
+                const { binding } = candidate;
+                expect(binding.target).toMatchObject({ schemaVersion: 3, contractDigest: "4hxBZfNpWITnooLBLIWY-i2Sxczzji5AtwY7CQsV4OM" });
+                const compatibleRead = await readContract(binding.target);
+                expect.soft(compatibleRead.statusCode, compatibleRead.body).toBe(200);
+                if (compatibleRead.statusCode === 200) {
+                    expect(PluginCollectionContractReadAnswerV1Schema.parse(compatibleRead.json())).toEqual({ access: "readOnly" });
+                }
+
+                const page = await post(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1, { binding });
+                expect(page.statusCode, page.body).toBe(200);
+                const [row] = PluginCollectionCandidatePreparationSourcePageResultV1Schema.parse(page.json()).rows;
+                if (!row) throw new Error("Missing retained row");
+                const stage = async (sessionId: string) => {
+                    const result = await post(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_STAGE_HTTP_PATH_V1, { binding, items: [{
+                        source: { rowId, revision: row.revision },
+                        target: { content: row.content, projection: { ...row.projection, sessionId } },
+                    }] });
+                    expect(result.statusCode, result.body).toBe(200);
+                    expect(PluginCollectionCandidatePreparationStageResultV1Schema.parse(result.json()).results)
+                        .toMatchObject([{ status: "staged" }]);
+                };
+                await stage(foreignSession.id);
+                const refused = await post(claimPath, { manifest: targetManifest });
+                expect(refused.json()).toEqual({ error: "plugin_intent_writable_collections_not_ready" });
+                expect(PluginCollectionContractReadAnswerV1Schema.parse((await readContract(source)).json())).toEqual({ access: "writable" });
+                const retired = await post(PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1, { binding });
+                expect(retired.statusCode, retired.body).toBe(200);
+
+                await stage(ownedSession.id);
+                const promoted = await post(claimPath, { manifest: targetManifest });
+                expect(promoted.statusCode, promoted.body).toBe(200);
+                expect(PluginAvailabilityCollectionWritersClaimActionOutputV1Schema.parse(promoted.json()).intent.writableCollections)
+                    .toEqual([binding.target]);
+                expect(PluginCollectionContractReadAnswerV1Schema.parse((await readContract(binding.target)).json())).toEqual({ access: "writable" });
+                const get = await post(PLUGIN_COLLECTION_GET_HTTP_PATH_V1, { pluginId, collectionId, readerContext: binding.target, rowId });
+                expect(get.statusCode, get.body).toBe(200);
+                expect(PluginCollectionGetResultV1Schema.parse(get.json()).row).toMatchObject({
+                    rowId, revision: row.revision + 1, content: row.content, projection: row.projection,
+                });
+                expect(await db.pluginCollectionRelation.findMany({
+                    where: { accountId: account.id, sourceRowId: rowId, deletedAt: null },
+                    select: { targetKind: true, targetRowId: true, sourceRevision: true },
+                })).toEqual([{ targetKind: "host:session", targetRowId: ownedSession.id, sourceRevision: row.revision + 1 }]);
+            });
+        } finally {
+            await db.session.deleteMany({ where: { id: { in: [ownedSession.id, foreignSession.id] } } });
+            await db.account.delete({ where: { id: other.id } });
+        }
     });
 
     it("persists changed writer claims and clears declarations on release selection", async () => {
