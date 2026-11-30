@@ -130,6 +130,38 @@ describe('Vercel activated controller upload', () => {
     } finally { await h.dispose(); }
   });
 
+  it('overlaps unique file uploads within Vercel’s 50-request window before creating the deployment', async () => {
+    let releaseUploads!: () => void;
+    const holdUploads = new Promise<void>(resolve => { releaseUploads = resolve; });
+    let active = 0;
+    let peak = 0;
+    let completed = 0;
+    const h = await fixture(async request => {
+      if (new URL(request.url).pathname === '/v13/deployments') {
+        expect(completed).toBe(53);
+        return;
+      }
+      peak = Math.max(peak, ++active);
+      await holdUploads;
+      active--;
+      completed++;
+    });
+    try {
+      await Promise.all(Array.from({ length: 50 }, (_, index) =>
+        writeFile(join(h.sourceRoot, 'public', `page-${index}.txt`), `page ${index}`)));
+      const deployment = h.invoke();
+      try {
+        await vi.waitFor(() => expect(peak).toBe(50));
+        expect(h.requests).toHaveLength(50);
+      } finally {
+        releaseUploads();
+        await deployment;
+      }
+      expect(peak).toBe(50);
+      expect(h.requests).toHaveLength(54);
+    } finally { await h.dispose(); }
+  });
+
   it('uploads symlink text and mode rather than dereferencing source links', async () => {
     const h = await fixture();
     try {

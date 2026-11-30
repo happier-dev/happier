@@ -11,6 +11,10 @@ import { deployVercelFiles, observeVercelDeployment, uploadVercelSourceFile, typ
 const uploadInputSchema = DeploymentTargetRoleInputProtocolSchemasV1.uploadDeploy;
 type UploadInput = VercelRoleInput<DeploymentTargetUploadDeployInputV1>;
 
+// Vercel's official /v2/files client uses this concurrency window.
+// https://github.com/vercel/vercel/blob/84878e532142f0ac584953695658b324eb9e5b80/packages/client/src/upload.ts#L125
+const VERCEL_FILE_UPLOAD_CONCURRENCY = 50;
+
 /**
  * Vercel REST v2/files + v13/deployments, characterized 2026-10-31.
  * Binary bytes/SHA1 use the documented upload API. Modes and symlink link-text
@@ -28,11 +32,26 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
   const source = await context.services.deploymentSource.materialize({ environmentId: input.environmentId,
     deploymentId: input.deploymentId }, { signal: context.signal });
   const files: VercelUploadedFile[] = [];
-  const uploadedDigests = new Set<string>();
-  async function visit(directory: string, prefix: string): Promise<void> {
+  const submittedDigests = new Set<string>();
+  const pendingUploads = new Set<Promise<void>>();
+  let uploadFailure: { cause: unknown } | undefined;
+
+  function assertUploadActive() {
+    if (uploadFailure) throw uploadFailure.cause;
     context.signal.throwIfAborted();
+  }
+
+  async function submitFile(bytes: Uint8Array, sha: string) {
+    const failed = await uploadVercelSourceFile(bytes, sha, input.providerIdentity.providerAccountId, io);
+    if (failed) throw withActionFailureDiagnostic(new PluginError({ code: failed.code, retryable: failed.retryable, details: { phase: failed.phase },
+      failureCause: projectActionFailureCauseV1(failed, `deployment.vercel.${failed.phase}`) }),
+      { phase: `deployment.vercel.${failed.phase}`, causeKind: 'native_failure', error: failed });
+  }
+
+  async function visit(directory: string, prefix: string): Promise<void> {
+    assertUploadActive();
     for (const name of await readdir(directory)) {
-      context.signal.throwIfAborted();
+      assertUploadActive();
       // Platform variables use provider env sync. Committed local credentials
       // must not become remote source; retain ordinary app/build configuration.
       if (name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.vercel') continue;
@@ -45,18 +64,27 @@ async function upload(input: UploadInput, context: PluginInvocationContext) {
       // targets, and Vercel's file mode recreates the same link remotely.
       const bytes = stat.isSymbolicLink() ? new TextEncoder().encode(await readlink(absolute))
         : new Uint8Array(await readFile(absolute, { signal: context.signal }));
+      assertUploadActive();
       const sha = createHash('sha1').update(bytes).digest('hex');
-      if (!uploadedDigests.has(sha)) {
-        const failed = await uploadVercelSourceFile(bytes, sha, input.providerIdentity.providerAccountId, io);
-        if (failed) throw withActionFailureDiagnostic(new PluginError({ code: failed.code, retryable: failed.retryable, details: { phase: failed.phase },
-          failureCause: projectActionFailureCauseV1(failed, `deployment.vercel.${failed.phase}`) }),
-          { phase: `deployment.vercel.${failed.phase}`, causeKind: 'native_failure', error: failed });
-        uploadedDigests.add(sha);
+      if (!submittedDigests.has(sha)) {
+        submittedDigests.add(sha);
+        const upload: Promise<void> = submitFile(bytes, sha)
+          .catch(cause => { uploadFailure ??= { cause }; })
+          .finally(() => { pendingUploads.delete(upload); });
+        pendingUploads.add(upload);
+        // Walk only as far as the window can consume. Each occupied slot holds one request body.
+        if (pendingUploads.size === VERCEL_FILE_UPLOAD_CONCURRENCY) await Promise.race(pendingUploads);
       }
       files.push({ file, sha, size: bytes.byteLength, mode: stat.mode });
     }
   }
-  await visit(source.rootPath, '');
+  try {
+    await visit(source.rootPath, '');
+  } finally {
+    // Let admitted uploads finish before the invocation releases the materialized source.
+    await Promise.all(pendingUploads);
+  }
+  assertUploadActive();
   // Scratch custody stays uncommitted: invocation cleanup owns abort on every
   // outcome. commit() would retain an own-server serving release indefinitely.
   const result = await deployVercelFiles({ providerIdentity: input.providerIdentity, providerEnvironment: input.providerEnvironment,
