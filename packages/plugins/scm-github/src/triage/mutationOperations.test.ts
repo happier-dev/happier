@@ -1881,6 +1881,26 @@ describe('GitHub pull-request review publication', () => {
         expect(writes(stub)).toHaveLength(1);
       }
     });
+
+    it('still crawls review comments when a verdict response accompanies reused reconcile entries', async () => {
+      const stub = transportFor({
+        reads: [pullRequestBody(), pullRequestBody()],
+        entryInstructions: ['reconcile'],
+        verdictInstruction: 'dispatch',
+        write: json(reviewRecord(reviewBody), 200),
+        reviewPublicationReads: [[reviewRecord(reviewBody)]],
+        reviewCommentPublicationReads: [[commentRecord(commentBody)]],
+      });
+      const result = await publishGithubPullRequestReviewAction(publicationInput(), stub.context);
+      expect(result).toMatchObject({
+        kind: 'settled',
+        publication: {
+          entries: [{ outcome: { kind: 'published' } }],
+          verdict: { outcome: { kind: 'published' } },
+        },
+      });
+      expect(collectionReads(stub, `${PULL_REQUEST_PATH}/comments`)).toHaveLength(1);
+    });
   });
 
   it('publishes a review through the native service identity without an invented connected account', async () => {

@@ -513,8 +513,14 @@ export async function publishGithubPullRequestReview(
     const unconfirmedDispatch = dispatchFailure?.code === GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest
       ? { kind: 'failed' as const, code: dispatchFailure.code }
       : { kind: 'uncertain' as const };
+    const hasUnconfirmedPriorEntries = claim.instructions.entries.some(
+      (instruction, index) =>
+        instruction === 'reconcile'
+        || (instruction === 'held' && claim.priorResult?.entries[index] === undefined),
+    );
+    const canUseResponseShortcut = responseReview !== undefined && !hasUnconfirmedPriorEntries;
     const [reviewRead, confirmedComments] = await Promise.all([
-      responseReview !== undefined ? { reviews: [responseReview], failure: null, incomplete: false }
+      canUseResponseShortcut ? { reviews: [responseReview], failure: null, incomplete: false }
       : verdictMarker === null && summaryEntries.length === 0
       ? Object.freeze({ reviews: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewPublicationRecords({
@@ -522,7 +528,7 @@ export async function publishGithubPullRequestReview(
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
       }, dependencies),
-      (responseReview !== undefined ? comments.length === 0 : entryMarkers.length === 0)
+      (canUseResponseShortcut ? comments.length === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
       : readGithubPullRequestReviewCommentRecords({
         route: input.route,
