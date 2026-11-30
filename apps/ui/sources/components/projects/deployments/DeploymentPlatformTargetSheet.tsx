@@ -490,10 +490,12 @@ export function DeploymentPlatformTargetEditor(
     && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
   const optionRecovery = optionRefusal && readDeploymentRefusalRecovery(optionRefusal.code, optionRefusal);
-  const missingField = fields.find(field => {
+  const isMissing = (field: EffectiveActionInputField) => {
     const value = getValueAtPath(values, field.path);
     return field.required && (value == null || (typeof value === 'string' && value.trim() === ''));
-  });
+  };
+  // The wait names a field the person can see first, by the label it is drawn with (Setup's "Worker", not its operand).
+  const missingField = visibleFields.find(isMissing) ?? fields.find(isMissing);
   const missing = missingField !== undefined;
 
   const resetValues = (createFields: readonly EffectiveActionInputField[] | null = create?.fields ?? null) => {
@@ -753,7 +755,7 @@ export function DeploymentPlatformTargetEditor(
   const { onPrepared, onWaitingForChange } = props;
   const connectLabel = needsConnect ? t('projects.deployments.platformLink.connectAction', { platform: target.title }) : null;
   const reviewMissing = missingField ? t('projects.deployments.platformLink.reviewMissing', {
-    field: missingField.title ?? t('projects.deployments.branch'),
+    field: fieldTitle(missingField),
   }) : null;
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady : ready) ? null
     : connectLabel ?? (connectionPending ? t('common.loading')
@@ -860,6 +862,11 @@ export function DeploymentPlatformTargetEditor(
     ? visibleFields.filter(field => field.visibleWhenContextSlot !== 'moreSettings') : visibleFields;
   const moreSettings = props.renderSetup && showFields
     ? visibleFields.filter(field => field.visibleWhenContextSlot === 'moreSettings') : [];
+  function fieldTitle(field: EffectiveActionInputField): string {
+    const newName = create && resourceField?.namePath === field.path;
+    return resourceField && (newName || (!create && resourceField.existingPath === field.path))
+      ? resourceField.label : field.title ?? field.path;
+  }
   function renderField(field: EffectiveActionInputField) {
     const more = options.state(field).nextCursor !== undefined;
     const back = (cursors[field.path]?.length ?? 0) > 0;
@@ -883,8 +890,7 @@ export function DeploymentPlatformTargetEditor(
       <React.Fragment key={newName ? resourceField.existingPath : field.path}>
         <Item
           testID={`project-deployments.platform.row:${field.path}`}
-          title={resourceField && (newName || (!create && resourceField.existingPath === field.path))
-            ? resourceField.label : field.title ?? field.path}
+          title={fieldTitle(field)}
           showChevron={false}
           accessoryLayout="adaptive"
           rightElement={newName ? (
@@ -1085,7 +1091,8 @@ export function DeploymentPlatformTargetEditor(
               {embedded && props.presentation === 'card' && primary && (!primary.disabled || primary.loading)
                 ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
             </PlatformRowsSection>
-            {props.onPrepared && create && draft && !connectionNeeded && reviewMissing && !drawn.failure ? (
+            {/* In Setup's card the footer already says what is still needed; one message per state. */}
+            {props.onPrepared && create && draft && !connectionNeeded && reviewMissing && !drawn.failure && !card ? (
               <SurfaceStateCard testID="project-deployments.platform.reviewMissing" size="line" kind="unavailable"
                 title={reviewMissing} />
             ) : null}

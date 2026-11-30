@@ -855,7 +855,7 @@ it('uses the sole Pages account and prepares one repository branch and normalize
     if (!nameField) throw new Error('Expected the editable Pages project name');
     await act(async () => nameField.props.onPatch({ ...nameField.props.input, resourceName: '' }));
     expect(prepared).toHaveBeenLastCalledWith(null);
-    expect(screen.getTextContent()).toMatch(/project name.*review/i);
+    expect(screen.getTextContent()).toMatch(/project name.*still needed/i);
   } finally {
     storage.setState({ profile: previous.profile, profileScope: previous.profileScope });
     await installed.dispose();

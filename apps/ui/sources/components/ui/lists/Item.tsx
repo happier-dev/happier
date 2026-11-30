@@ -831,11 +831,18 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'stretch',
         gap: theme.space.s6,
         minHeight: 0,
-        paddingTop: theme.space.s6,
-        paddingBottom: theme.space.s6,
     },
     fieldCardInlineRow: {
         minHeight: 0,
+    },
+    fieldCardBare: {
+        gap: 0,
+        paddingTop: 0,
+        paddingBottom: 0,
+        paddingLeft: 0,
+        paddingRight: 0,
+    },
+    fieldCardRowPadding: {
         paddingTop: theme.space.s6,
         paddingBottom: theme.space.s6,
     },
@@ -1275,6 +1282,8 @@ function ItemRow(props: ItemProps & Readonly<{
     const dimmedInk = dimmed || explainsDisabled;
     // In a form card a field row is one stacked anatomy: its title is the field's quiet label, the field spans the card.
     const fieldCardField = fieldCardRows && rightElement != null && (accessoryLayout !== 'inline' || fieldAccessory);
+    // A field's own trigger row nested inside a field row (a plugin choice's field box) adds no second inset or label band.
+    const fieldCardBare = fieldCardField && (title === '' || title == null);
     const titleColor = fieldCardField ? styles.fieldCardLabel
         : dimmedInk && !destructive ? styles.titleDimmed : factRow ? styles.titleFact : titleColorBase;
     // Subtitle and meta step down with the title, so a dimmed row keeps its title over its quiet line.
@@ -1477,9 +1486,14 @@ function ItemRow(props: ItemProps & Readonly<{
     const pageContainerStyle = pageRowStyles || pageSheetInsetStyle
         ? [pageRowStyles ? styles.pageContainer : null, pageRowStyles?.box ?? null, pageSheetInsetStyle]
         : null;
-    const stackedContainerStyle = fieldCardField ? styles.fieldCardRow : fieldCardRows ? styles.fieldCardInlineRow
+    const stackedContainerStyle = fieldCardBare ? [styles.fieldCardRow, styles.fieldCardBare]
+        : fieldCardField ? styles.fieldCardRow : fieldCardRows ? styles.fieldCardInlineRow
         : stackAccessory ? styles.pageContainerStacked : null;
-    const containerPadding = pageRowStyles
+    // A form card's rows keep the card's own vertical rhythm (FieldCardRowsContext), whatever the page density.
+    const containerPadding = fieldCardBare ? styles.fieldCardBare
+        : fieldCardRows && pageRowStyles
+        ? [pageRowStyles.padding, styles.fieldCardRowPadding]
+        : pageRowStyles
         ? pageRowStyles.padding
         : isMenuRow
         ? MENU_ROW_PADDING_STYLE
