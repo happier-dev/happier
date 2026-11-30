@@ -551,6 +551,7 @@ struct LiveActivityLead<Accessory: View>: View {
   var titleFont: Font = ActivityType.title
   var titleLines: Int = 2
   var whisperFont: Font = ActivityType.whisper
+  @Environment(\.dynamicTypeSize) private var typeSize
   /// Rides the first line's baseline: the banner's measure shares the whisper's (or the title's) baseline.
   @ViewBuilder var accessory: () -> Accessory
 
@@ -567,8 +568,17 @@ struct LiveActivityLead<Accessory: View>: View {
         }
         askTitle
       } else if model.leadsWithWhisper {
-        // Nothing to whisper (status only): the title takes the first line and the measure its baseline.
-        firstLine { askTitle }
+        // Nothing to whisper (status only): the title takes the first line and the measure its baseline. The headline
+        // stays one line beside the measure, a text size or two smaller where that is what it takes; a translation too
+        // long even then wraps.
+        firstLine {
+          ViewThatFits(in: .horizontal) {
+            oneLineTitle
+            oneLineTitle.environment(\.dynamicTypeSize, typeSize.stepped(-1))
+            oneLineTitle.environment(\.dynamicTypeSize, typeSize.stepped(-2))
+            askTitle
+          }
+        }
       } else {
         firstLine {
           Text(model.title)
@@ -587,6 +597,10 @@ struct LiveActivityLead<Accessory: View>: View {
     }
   }
 
+  private var oneLineTitle: some View {
+    Text(model.title).font(titleFont).foregroundStyle(ActivityInk.primary).lineLimit(1)
+  }
+
   /// The ask (or the status-only hero) as the title.
   private var askTitle: some View {
     Text(model.title)
@@ -601,8 +615,11 @@ struct LiveActivityLead<Accessory: View>: View {
   /// beside its action below (`LiveActivityFormAndActions`), never as a smudge on this line.
   private func firstLine<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
     HStack(alignment: .firstTextBaseline, spacing: 6) {
+      // The words take the row before the measure does, so a title that shares the line wraps at the measure, not at
+      // half the row.
       content()
         .frame(maxWidth: .infinity, alignment: .leading)
+        .layoutPriority(1)
       LiveActivityShelf(model: model)
       accessory()
     }
@@ -1060,12 +1077,21 @@ struct LiveActivityBannerLayout: View {
         LiveActivityLeadingMark(model: model, slot: isFullscreen ? 40 : 28, ring: isFullscreen ? ActivityInk.island : ActivityInk.planeSolid)
         if isFullscreen {
           // StandBy reads across a room: the ask grows toward the measure, the whisper with it.
-          LiveActivityLead(
-            model: model, titleFont: model.leadsWithWhisper ? ActivityType.standByAsk : ActivityType.askTitle,
-            whisperFont: ActivityType.standByWhisper
-          )
-          Spacer(minLength: 8)
-          ActivityMeasureView(measure: standByMeasure, font: ActivityType.standByMeasure, slot: 150, formSize: 96)
+          if standByMeasure.isTimer {
+            // StandBy reads across a room: the wait rides the whisper's line, as on the banner, so the grown ask takes
+            // the full row beneath it instead of a column beside a 150 pt measure.
+            LiveActivityLead(
+              model: model, titleFont: model.leadsWithWhisper ? ActivityType.standByAsk : ActivityType.askTitle,
+              whisperFont: ActivityType.standByWhisper
+            ) {
+              ActivityMeasureView(measure: standByMeasure, font: ActivityType.standByMeasure, slot: 120, minimumScale: 0.7, formSize: 96)
+            }
+          } else {
+            // The ring is the hero: it keeps its own column beside the name and the state line.
+            LiveActivityLead(model: model, titleFont: ActivityType.askTitle, whisperFont: ActivityType.standByWhisper)
+            Spacer(minLength: 8)
+            ActivityMeasureView(measure: standByMeasure, font: ActivityType.standByMeasure, slot: 150, formSize: 96)
+          }
         } else {
           // The measure shares the first line's baseline: the whisper's while asking, the title's at rest.
           LiveActivityLead(model: model, titleFont: model.leadsWithWhisper ? ActivityType.askTitle : ActivityType.title) {

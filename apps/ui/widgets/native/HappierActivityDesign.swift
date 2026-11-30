@@ -149,8 +149,17 @@ enum ActivityType {
   static let heroMeasure = Font.system(size: 30, weight: .semibold, design: .rounded)
   static let standByMeasure = Font.system(size: 44, weight: .semibold, design: .rounded)
   /// StandBy's ask and its whisper: read across a room, so the question grows toward the 44 pt measure.
-  static let standByAsk = Font.system(size: 34, weight: .semibold, design: .rounded)
+  static let standByAsk = Font.system(.largeTitle, design: .rounded).weight(.semibold)
   static let standByWhisper = Font.system(.title3).weight(.medium)
+}
+
+extension DynamicTypeSize {
+  /// The text size `steps` away, clamped to the scale's ends.
+  func stepped(_ steps: Int) -> DynamicTypeSize {
+    let all = DynamicTypeSize.allCases
+    let index = all.firstIndex(of: self) ?? 0
+    return all[min(max(index + steps, 0), all.count - 1)]
+  }
 }
 
 // MARK: - Preview level
