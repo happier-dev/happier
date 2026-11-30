@@ -9,7 +9,7 @@ import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { DeploymentTargetPlanV1Schema, DeploymentTargetStatusIntervalMsV1Schema, DeploymentTargetNativeSelectorSchemaV1, DeploymentTargetGitSourceV1Schema,
-    createDeploymentTargetRuntimeActionsV1Schema, createDeploymentTargetDataV1Schema,
+    createDeploymentTargetRuntimeActionsV1Schema, createDeploymentTargetDataV1Schema, DeploymentTargetCreateResourceFieldV1Schema,
     type DeploymentTargetContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 export { DeploymentDataParentBranchRefV1Schema, type DeploymentDataParentBranchRefV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 export { DeploymentTargetCredentialPrincipalV1Schema, DeploymentTargetProviderIdentityV1Schema,
@@ -85,6 +85,7 @@ export const DeploymentTargetV1Schema: z.ZodMiniType<DeploymentTargetV1> = z.dis
         logFollow: z.optional(z.literal(false)),
         nativeSelectorSchema: z.optional(DeploymentTargetNativeSelectorSchemaV1),
         gitSource: z.optional(DeploymentTargetGitSourceV1Schema),
+        createResourceField: z.optional(DeploymentTargetCreateResourceFieldV1Schema),
         actions: createDeploymentTargetRuntimeActionsV1Schema(DeploymentActionRefV1Schema) }),
     z.strictObject({ ...normalizedFields(), role: z.literal('data'),
         nativeSelectorSchema: DeploymentTargetNativeSelectorSchemaV1,

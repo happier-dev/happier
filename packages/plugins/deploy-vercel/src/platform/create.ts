@@ -46,7 +46,7 @@ export const projectCreateAction: AccountAction = {
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } },
     { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
       inputType: { pluginId: 'happier.deploy.vercel', localId: 'new-project-environment' },
-      defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: 'Production' }] },
+      defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: 'Production', icon: 'globe' }] },
   ] },
   async run(value, context) {
     const input = value as unknown as CreateInput;

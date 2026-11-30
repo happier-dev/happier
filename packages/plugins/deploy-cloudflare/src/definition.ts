@@ -66,6 +66,7 @@ const actions: Readonly<{
 
 // Wrangler Pages starts its deployment status wait at one second. The plugin declares the same cadence for Workers.
 const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
+    createResourceField: { existingPath: 'providerEnvironment', namePath: 'resourceName', label: 'Worker' },
     description: 'Runs at the edge on Cloudflare’s network',
     plans: [
       {
@@ -146,6 +147,7 @@ const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', 
       variables: { read: 'workers-variables-read', sync: 'workers-variables-sync' },
       domains: { read: 'workers-domains-read', add: 'workers-domains-add', verify: 'workers-domains-verify', remove: 'workers-domains-remove' } } },
     pages: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Pages', targetKind: 'cloudflare-pages', icon: 'server-outline',
+      createResourceField: { existingPath: 'preparedNative.projectName', namePath: 'resourceName', label: 'Project' },
       accepts: ['static'], needs: ['repository', 'stateless'], sources: { gitIntegration: cloudflareHostedGitKinds, upload: true },
       nativeSelectorSchema: pagesSelectorSchema, gitSource: { guarantee: 'branchHead', create: 'branchHead' },
       description: 'Static and server-rendered sites',

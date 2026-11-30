@@ -119,7 +119,7 @@ it('reads only the selected account project page with provider search and contin
     pagination: { next: 456, count: 1 } }));
   try {
     expect(await h.read('projectId', { ...draftInput, providerAccountId: 'team_exact' }, 'app', 'until:123'))
-      .toEqual({ options: [{ value: 'prj_exact', label: 'app',
+      .toEqual({ options: [{ value: 'prj_exact', label: 'app', icon: 'asset',
         description: 'app.example.com · nextjs · Last deploy 2026-11-29T23:00:00.000Z' }], nextCursor: 'until:456' });
     expect(h.requests).toHaveLength(1);
     const url = new URL(h.requests[0].url);
@@ -136,7 +136,7 @@ it('uses the provider continuation-token arm and omits teamId for a personal acc
     pagination: { next: 'JBSWY3DPEHPK3PXP', count: 1 } }));
   try {
     expect(await h.read('projectId', { ...draftInput, providerAccountId: 'user_personal' }, undefined, 'from:PREVIOUS'))
-      .toEqual({ options: [{ value: 'prj_personal', label: 'personal' }], nextCursor: 'from:JBSWY3DPEHPK3PXP' });
+      .toEqual({ options: [{ value: 'prj_personal', label: 'personal', icon: 'asset' }], nextCursor: 'from:JBSWY3DPEHPK3PXP' });
     expect(Object.fromEntries(new URL(h.requests[0].url).searchParams)).toEqual({ from: 'PREVIOUS' });
   } finally { await h.kit.dispose(); }
 });
@@ -155,12 +155,12 @@ it('returns builtin and custom environment values for the exact selected project
     expect(h.requests).toHaveLength(0);
     const draft = { ...draftInput, providerAccountId: 'team_exact', projectId: 'prj_exact' };
     expect(await h.read('providerEnvironment', draft)).toEqual({ options: [
-      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' },
-      { value: { kind: 'native', selection: { kind: 'custom', id: 'env_staging' } }, label: 'staging' },
+      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' },
+      { value: { kind: 'native', selection: { kind: 'custom', id: 'env_staging' } }, label: 'staging', icon: 'target' },
     ] });
     expect(h.requests).toHaveLength(1);
     expect(h.requests[0].url).toBe('https://api.vercel.com/v9/projects/prj_exact/custom-environments?teamId=team_exact');
-    expect(await h.read('providerEnvironment', draft, 'stag')).toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'custom', id: 'env_staging' } }, label: 'staging' }] });
+    expect(await h.read('providerEnvironment', draft, 'stag')).toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'custom', id: 'env_staging' } }, label: 'staging', icon: 'target' }] });
     expect(h.requests).toHaveLength(2);
   } finally { await h.kit.dispose(); }
 });
@@ -171,8 +171,8 @@ it('retains an explicitly selected branch Preview without a repository or branch
     expect(await h.read('providerEnvironment', { ...draftInput,
       providerAccountId: 'team_exact', projectId: 'prj_exact',
       providerEnvironment: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/preview' } } }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' },
-        { value: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/preview' } }, label: 'Preview: feature/preview' }] });
+      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' },
+        { value: { kind: 'native', selection: { kind: 'preview', gitBranch: 'feature/preview' } }, label: 'Preview: feature/preview', icon: 'preview' }] });
     expect(h.requests).toHaveLength(1);
   } finally { await h.kit.dispose(); }
 });

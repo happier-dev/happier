@@ -15,6 +15,7 @@ import {
     happierFormMarksOptionalFields,
     HappierInputField,
     patchHappierActionInputPath,
+    planHappierSelectOptions,
     readHappierActionInputPath,
     resolveHappierActionFieldPresentation,
     type HappierActionFieldPresentation,
@@ -23,6 +24,10 @@ import {
 
 import { usePluginUiTheme } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { usePluginSurfaceDestinationNavigationBinding } from '@/components/plugins/surfaces/pluginSurfaceDestinationNavigation';
+import { resolvePluginUiIconName } from '@/components/plugins/surfaces/iconToken/resolvePluginUiIconToken';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { ListPresentationProvider } from '@/components/ui/lists/listPresentation';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Modal } from '@/modal';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
@@ -116,7 +121,12 @@ export function ActionInputFields(props: Readonly<{
     /** Submission state projected by the form lifecycle owner. */
     busy?: boolean;
     resolveFieldOptions: ResolveSessionActionFieldOptions;
-    resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{ label: string; run: () => void }> | undefined;
+    presentMarkedOptions?: boolean;
+    resolveChoiceAction?: (field: EffectiveActionInputField) => Readonly<{
+        label: string;
+        run: () => void;
+        presentation?: 'dropdown';
+    }> | undefined;
     /** The host's next step beside a settled empty choice list, when the plugin declares none of its own. */
     resolveOptionsEmptyAction?: (field: EffectiveActionInputField) => Readonly<{ label: string; onPress: () => void; testID?: string }> | undefined;
     onPatch: (patch: Record<string, unknown>) => void;
@@ -162,7 +172,7 @@ export function ActionInputFields(props: Readonly<{
                 const choiceAction = widget === 'select' && !field.allowCustomValue
                     && (optionState === undefined || optionState.status === 'ready')
                     ? props.resolveChoiceAction?.(field) : undefined;
-                const options: HappierSelectOption<ActionInputOptionValue>[] = choices
+                const options: Array<HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>> = choices
                     ? props.resolveFieldOptions(field).map((option) => ({
                         ...option,
                         accessibilityLabel: props.getChipAccessibilityLabel?.({
@@ -173,6 +183,17 @@ export function ActionInputFields(props: Readonly<{
                     }))
                     : [];
                 if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE });
+                const onChange = (next: unknown) => {
+                    if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
+                    else props.onPatch(patchHappierActionInputPath(props.input, path, next));
+                };
+                if (widget === 'select' && !field.allowCustomValue
+                    && (optionState === undefined || optionState.status === 'ready')
+                    && (choiceAction?.presentation === 'dropdown' || (props.presentMarkedOptions && options.some(option => option.icon !== undefined)))) {
+                    return <MarkedActionChoice key={path} label={label} frame={props.frame} value={selection}
+                        options={options} disabled={!props.editable || field.disabled || props.busy === true}
+                        testID={props.resolveFieldTestID?.(field)} onChange={onChange} />;
+                }
                 const hostEmptyAction = choices && !optionState?.emptyAction ? props.resolveOptionsEmptyAction?.(field) : undefined;
                 const toggleLabel = widget === 'boolean'
                     ? props.getChipAccessibilityLabel?.({
@@ -208,10 +229,7 @@ export function ActionInputFields(props: Readonly<{
                         // An unframed field stands on its host's line (a Workflow binding): its first field keeps that line's top edge.
                         {...(props.frame === 'none' && index === 0 ? {} : { style: FIELD_STYLE })}
                         theme={presentationTheme}
-                        onChange={(next) => {
-                            if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
-                            else props.onPatch(patchHappierActionInputPath(props.input, path, next));
-                        }}
+                        onChange={onChange}
                     />
                 );
             })}
@@ -219,4 +237,44 @@ export function ActionInputFields(props: Readonly<{
         </CoreCollectionScope>
         </InputTypePickerHostProvider>
     );
+}
+
+/** A fixed choice with a declared mark, or an explicit trailing mode switch. The shared option plan owns the value. */
+function MarkedActionChoice(props: Readonly<{
+    label: string;
+    frame: 'field' | 'none' | undefined;
+    value: ActionInputOptionValue | readonly ActionInputOptionValue[] | undefined;
+    options: readonly (HappierSelectOption<ActionInputOptionValue> & Pick<ActionFieldOption, 'icon'>)[];
+    disabled: boolean;
+    testID: string | undefined;
+    onChange: (value: unknown) => void;
+}>) {
+    const { theme } = useUnistyles();
+    const [open, setOpen] = React.useState(false);
+    const choices = planHappierSelectOptions({
+        options: props.options, value: props.value, isEqual: isSameActionInputOptionValue,
+        keyForOption: option => actionInputOptionValueKey(option.value), disabled: props.disabled,
+    }).options;
+    const items = choices.map(({ key, option, selected, disabled }) => ({
+        id: key, title: option.label, subtitle: option.description, accessibilityLabel: option.accessibilityLabel,
+        checked: selected, disabled,
+        ...(option.icon === undefined ? {} : { icon: <Icon name={resolvePluginUiIconName(option.icon)}
+            size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> }),
+    }));
+    const selected = items.find(item => item.checked);
+    return <ListPresentationProvider value="page">
+        <DropdownMenu open={open} onOpenChange={setOpen} items={items} selectedId={selected?.id}
+            testID={props.testID}
+            itemTrigger={{
+                title: props.frame === 'none' ? '' : props.label,
+                showSelectedSubtitle: false,
+                field: { leading: selected?.icon },
+                itemProps: { disabled: props.disabled, webRole: 'combobox',
+                    accessibilityLabel: selected ? `${props.label}: ${selected.title}` : props.label },
+            }}
+            onSelect={id => {
+                const entry = choices.find(option => option.key === id);
+                if (entry && !entry.disabled) props.onChange(entry.nextValue());
+            }} />
+    </ListPresentationProvider>;
 }

@@ -10,10 +10,12 @@ import {
 import {
     getActionSpec} from '@happier-dev/protocol/actions/actionSpecs';
 import { findTestInstanceByTypeContainingText, pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
+import type { DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { installSessionActionsCommonModuleMocks } from './sessionActionsTestHelpers';
 
 installSessionActionsCommonModuleMocks();
 const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
 function effectiveField(
     field: unknown,
@@ -43,8 +45,24 @@ it('runs a create choice in an empty project picker without writing it into the 
     expect(create).toHaveBeenCalledOnce();
     expect(patch).not.toHaveBeenCalled();
 });
-
-
+it('places the resource mode switch last and uses the plugin mark on the choice and selected field', async () => {
+    const field = effectiveField({ path: 'worker', title: 'Worker', widget: 'select',
+        inputType: { pluginId: 'example.workers', localId: 'worker' } });
+    const newResource = vi.fn();
+    const onPatch = vi.fn();
+    const screen = await renderScreen(<ActionInputFields fields={[field]} input={{ worker: 'storefront' }} editable
+        resolveFieldOptions={() => [{ value: 'storefront', label: 'Storefront', icon: 'terminal' }]}
+        resolveChoiceAction={() => ({ label: 'New Worker…', run: newResource, presentation: 'dropdown' })}
+        onPatch={onPatch} />);
+    const dropdown: DropdownMenuProps = screen.findByType(DropdownMenu).props;
+    const [worker, create] = dropdown.items;
+    expect(dropdown.items.map(item => item.title)).toEqual(['Storefront', 'New Worker…']);
+    expect(worker?.icon).toBeTruthy();
+    expect(dropdown.itemTrigger?.field?.leading).toEqual(worker?.icon);
+    dropdown.onSelect(create!.id);
+    expect(newResource).toHaveBeenCalledOnce();
+    expect(onPatch).not.toHaveBeenCalled();
+});
 /** The compact choice field names its reading and opens its rows in place; open it, then find a row by label. */
 async function openChoices(screen: Awaited<ReturnType<typeof renderScreen>>, title: string) {
     const trigger = screen.findAllByType('Pressable').find(node => String(node.props.accessibilityLabel ?? '').startsWith(`${title}:`));
@@ -168,6 +186,7 @@ describe('ActionInputFields', () => {
     });
     it('retains one array-valued group choice and writes its replacement as one choice', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
         const screen = await renderScreen(<ActionInputFields
             fields={[effectiveField({ path: 'breakdown', title: 'Group by', widget: 'select', optionsSourceId: 'usage.query.breakdown' })]}
@@ -189,6 +208,7 @@ describe('ActionInputFields', () => {
 
     it('presents a declared setup question without replacing its noun or changing the submitted value', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const field = effectiveField({ path: 'project', title: 'Project', prompt: 'Which project?', widget: 'text' });
         const onPatch = vi.fn();
         const screen = await renderScreen(<ActionInputFields fields={[field]} input={{ project: 'chosen' }}
@@ -201,6 +221,7 @@ describe('ActionInputFields', () => {
     });
     it('does not clear the last selected value for required multiselect fields', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
 
         const screen = await renderScreen(<ActionInputFields
@@ -232,6 +253,7 @@ describe('ActionInputFields', () => {
 
     it('atomically replaces a required max-one multiselect selection with the latest pressed option', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
 
         const screen = await renderScreen(<ActionInputFields
@@ -265,6 +287,7 @@ describe('ActionInputFields', () => {
 
     it('renders the canonical boolean widget and patches an actual boolean value', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
 
         const screen = await renderScreen(<ActionInputFields
@@ -290,6 +313,7 @@ describe('ActionInputFields', () => {
 
     it('presents a single-select field as one radiogroup with radio options', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 
         const screen = await renderScreen(<ActionInputFields
             fields={[effectiveField({
@@ -317,6 +341,7 @@ describe('ActionInputFields', () => {
 
     it('compares selected Connected Account refs semantically and preserves the exact selected value', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
         const account = QualifiedConnectedAccountRefSchema.parse({
             service: { pluginId: 'com.acme.accounts', localId: 'service' },
@@ -343,6 +368,7 @@ describe('ActionInputFields', () => {
 
     it('selects an unselected Connected Account ref exactly and renders its safe option description', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
         const account = QualifiedConnectedAccountRefSchema.parse({
             service: { pluginId: 'com.acme.accounts', localId: 'service' },
@@ -376,6 +402,7 @@ describe('ActionInputFields', () => {
 
     it('projects secret, URL, and numeric widgets through the shared text-field owner', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const onPatch = vi.fn();
         const screen = await renderScreen(<ActionInputFields
             fields={[
@@ -402,6 +429,7 @@ describe('ActionInputFields', () => {
 
     it('projects field descriptions and text placeholders through the shared host form', async () => {
         const { ActionInputFields } = await import('./ActionInputFields');
+const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
         const endpointDescription = 'Use a reachable HTTPS endpoint.';
         const transportDescription = 'Choose how this connection receives events.';
         const enabledDescription = 'Deliver matching events while this connection is enabled.';

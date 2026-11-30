@@ -65,6 +65,7 @@ export type DeploymentPlatformTarget = Readonly<{
     purpose: string;
     service: Readonly<{ pluginId: string; localId: string }>;
     fields: readonly EffectiveActionInputField[];
+    resourceField?: Readonly<{ existingPath: string; namePath: string; label: string }>;
   }>;
 }>;
 
@@ -132,6 +133,8 @@ export function readDeploymentPlatformTargets(
         localId: createId,
         actionId: formatQualifiedPluginActionId({ pluginId: manifest.id, localId: createId }),
         ...createCredential,
+        ...(target.createResourceField ? { resourceField: { ...target.createResourceField,
+          label: resolvePluginLocalizedStringV2Text(target.createResourceField.label) } } : {}),
         fields: (record(createAction.inputHints) && Array.isArray(createAction.inputHints.fields)
           ? createAction.inputHints.fields : []) as EffectiveActionInputField[],
       } : undefined;

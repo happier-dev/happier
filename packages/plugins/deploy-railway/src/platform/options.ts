@@ -24,10 +24,11 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
   const after = input.cursor ?? null;
   const projectPage = (page: { choices: { id: string; name: string; deployedAt?: string }[]; nextCursor: string | null },
     source?: InputOption['source'],
-    toValue: (id: string) => InputOption['value'] = id => id) => ({
+    toValue: (id: string) => InputOption['value'] = id => id,
+    icon?: InputOption['icon']) => ({
     options: page.choices.map(choice => ({ value: toValue(choice.id), label: choice.name,
       ...(choice.deployedAt ? { description: `Last deploy ${choice.deployedAt}` } : {}),
-      ...(source ? { source } : {}) })).filter(matches),
+      ...(source ? { source } : {}), ...(icon ? { icon } : {}) })).filter(matches),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
   });
   const choices = () => createRailwayProjectOperations(railwayRequest(context), context.signal);
@@ -50,15 +51,15 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
     }
     const projectId = input.providerAccountId ?? missing(paths[0]);
     if (input.fieldPath === paths[1]) {
-      return projectPage(await choices().readEnvironmentsPage(projectId, after));
+      return projectPage(await choices().readEnvironmentsPage(projectId, after), undefined, undefined, 'target');
     }
     if (input.creating) {
       return projectPage(await choices().readEnvironmentsPage(projectId, after), undefined,
-        environmentId => ({ kind: 'native', selection: { projectId, environmentId } }));
+        environmentId => ({ kind: 'native', selection: { projectId, environmentId } }), 'target');
     }
     const environmentId = input.railwayEnvironmentId ?? missing(paths[1]);
     return projectPage(await choices().readEnvironmentServicesPage(projectId, environmentId, after, undefined, false, true), undefined,
-      serviceId => ({ kind: 'native', selection: { projectId, environmentId, serviceId } }));
+      serviceId => ({ kind: 'native', selection: { projectId, environmentId, serviceId } }), 'asset');
   } catch (error) {
     return projectRailwayFailure(error, context, 'options');
   }
@@ -71,7 +72,7 @@ export const optionsAction: PluginActionDefinition<Extract<PluginActionDeclarati
     providerAccountId: id, railwayEnvironmentId: id, creating: { type: 'boolean', const: true }, query: { type: 'string' }, cursor: id },
   required: ['credentialRef', 'credentialPrincipal', 'fieldPath'] },
   resultSchema: { type: 'object', additionalProperties: false, properties: { options: { type: 'array', items: {
-    type: 'object', properties: { value: { oneOf: [id, base.providerEnvironment!] }, label: id, description: id,
+    type: 'object', properties: { value: { oneOf: [id, base.providerEnvironment!] }, label: id, description: id, icon: id,
       source: { type: 'object', additionalProperties: false, properties: { kind: id, locator: id }, required: ['kind', 'locator'] },
     },
     required: ['value', 'label'], additionalProperties: false,

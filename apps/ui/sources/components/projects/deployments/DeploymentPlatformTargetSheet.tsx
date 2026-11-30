@@ -54,6 +54,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ListPresentationProvider, useListPresentation, usePageListInsets } from '@/components/ui/lists/listPresentation';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { Text } from '@/components/ui/text/Text';
 import { useFirstConnection } from './useFirstConnection';
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
@@ -461,9 +462,17 @@ export function DeploymentPlatformTargetEditor(
     onCreated: (created) => patch(created, true),
   });
   const resolveOptions = fieldCreation.withCreatedChoices(options.resolveOptions);
+  const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
+  function resolveChoiceAction(field: EffectiveActionInputField, includeChoices = true) {
+    if (!create && resourceField?.existingPath === field.path && busy === null && !reviewingCreate) {
+      return { label: t('projects.deployments.platformLink.newResource', { resource: resourceField.label }),
+        run: () => chooseMode('create'), presentation: 'dropdown' as const };
+    }
+    return fieldCreation.choiceAction(field, includeChoices ? resolveOptions : undefined);
+  }
   // One failed read is said once, at the sheet; an optional choice this target has nothing for is not drawn.
   const drawn = drawPlatformFields(fields, values, (field) => options.state(field),
-    (field) => (cursors[field.path]?.length ?? 0) > 0, (field) => fieldCreation.choiceAction(field) !== undefined);
+    (field) => (cursors[field.path]?.length ?? 0) > 0, (field) => resolveChoiceAction(field, false) !== undefined);
   const visibleFields = drawn.fields.filter(field => !(usesDraftBranch && field.path === 'productionBranch')
     && !(hostMethod && field.path === 'sourceMethod'));
   const optionRefusal = drawn.failure;
@@ -502,7 +511,7 @@ export function DeploymentPlatformTargetEditor(
   };
   // Existing and New keep each answer both ask the same way (the project just created on either path), so a choice
   // that is empty on Existing can lead to New without choosing that project again.
-  const chooseMode = (next: 'existing' | 'create') => {
+  function chooseMode(next: 'existing' | 'create') {
     if (!target) return;
     const nextForm = next === 'create' ? target.create : target;
     const keepAccount = !account || !nextForm
@@ -520,7 +529,7 @@ export function DeploymentPlatformTargetEditor(
     setValues(Object.keys(kept).length ? { ...seeded, ...kept } : seeded);
     setCursors({});
     resetFrom();
-  };
+  }
   // A just-created project has nothing to pick on Existing: the empty choice leads to New.
   const emptyChoiceLead = !create && target?.create && createAvailable && busy === null && !reviewingCreate ? {
     label: t('projects.deployments.platformLink.createNew'), onPress: () => chooseMode('create'),
@@ -894,7 +903,7 @@ export function DeploymentPlatformTargetEditor(
                   }}
                 />
               ) : null}
-              {target.create && createAvailable && !connectionNeeded ? <SegmentedChoiceItem<'existing' | 'create'>
+              {target.create && createAvailable && !connectionNeeded && (!resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
                 // The row names the choice; the project row below names the thing, so the two never share a title.
                 testID="project-deployments.platform.mode" title={t('projects.deployments.platformLink.modeTitle')}
                 value={mode} disabled={busy !== null || reviewingCreate}
@@ -960,29 +969,40 @@ export function DeploymentPlatformTargetEditor(
                 ? visibleFields.map((field) => {
                     const more = options.state(field).nextCursor !== undefined;
                     const back = (cursors[field.path]?.length ?? 0) > 0;
+                    const newName = create && resourceField?.namePath === field.path;
+                    const input = (
+                      <ActionInputFields
+                        fields={[field]}
+                        input={values as Record<string, unknown>}
+                        editable={busy === null && !reviewingCreate}
+                        busy={busy !== null}
+                        frame="none"
+                        resolveFieldOptions={resolveOptions}
+                        resolveChoiceAction={resolveChoiceAction}
+                        presentMarkedOptions={props.presentation === 'card'}
+                        resolveOptionsEmptyAction={field => resourceField?.existingPath !== field.path && field.required ? emptyChoiceLead : undefined}
+                        resolveFieldTestID={(entry) => `project-deployments.platform.field:${entry.path}`}
+                        onPatch={patch}
+                      />
+                    );
                     return (
-                      <React.Fragment key={field.path}>
+                      <React.Fragment key={newName ? resourceField.existingPath : field.path}>
                         <Item
                           testID={`project-deployments.platform.row:${field.path}`}
-                          title={field.title ?? field.path}
+                          title={resourceField && (newName || (!create && resourceField.existingPath === field.path))
+                            ? resourceField.label : field.title ?? field.path}
                           showChevron={false}
                           accessoryLayout="adaptive"
-                          rightElement={
-                            <ActionInputFields
-                              fields={[field]}
-                              input={values as Record<string, unknown>}
-                              editable={busy === null && !reviewingCreate}
-                              busy={busy !== null}
-                              frame="none"
-                              resolveFieldOptions={resolveOptions}
-                              resolveChoiceAction={field => fieldCreation.choiceAction(field, resolveOptions)}
-                              resolveOptionsEmptyAction={field => field.required ? emptyChoiceLead : undefined}
-                              resolveFieldTestID={(entry) =>
-                                `project-deployments.platform.field:${entry.path}`
-                              }
-                              onPatch={patch}
-                            />
-                          }
+                          rightElement={newName ? (
+                            <View style={styles.createName}>
+                              {input}
+                              {getValueAtPath(values, field.path) ? <StatusPill
+                                variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
+                              /> : null}
+                              <SectionActionButton title={t('projects.deployments.platformLink.modeExisting')}
+                                disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
+                            </View>
+                          ) : input}
                         />
                         {more || back ? (
                           <View style={styles.paging}>
@@ -1115,6 +1135,7 @@ export function showDeploymentPlatformTargetSheet(
 const styles = StyleSheet.create((theme) => ({
   embedded: { gap: theme.space.s16 },
   cardAction: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
+  createName: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
   paging: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -351,6 +351,14 @@ dependent choices from a global `target-options` Resource using the partial
 draft through [the existing input-options contract](#typed-inputs-in-development);
 the platform-link UI remains under integration.
 
+In the guided Setup screen, a runtime target with a Create Action can declare
+`createResourceField`. Set `existingPath` to the Inspect Action's resource
+picker, `namePath` to the Create Action's name input, and `label` to the
+localized resource noun. The picker adds a `New <resource>…` choice and switches that
+row to the name input. Creation still goes through the target's reviewed
+Create Action. Use an option's `icon` token to give a picker choice a leading mark.
+An input field's `createNew` opens its own Action form for immediate creation.
+
 Import those contracts from the SDK root. The values are the same canonical
 Protocol schemas used by host admission:
 

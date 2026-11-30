@@ -67,7 +67,7 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
       const latest = project.latestDeployment;
       const description = [latest?.domain, project.framework,
         latest ? `Last deploy ${new Date(latest.createdAt).toISOString()}` : undefined].filter(text).join(' · ');
-      return { value: project.id, label: project.name, ...(description ? { description } : {}) };
+      return { value: project.id, label: project.name, icon: 'asset', ...(description ? { description } : {}) };
     }),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   }
@@ -76,11 +76,11 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
   }
   const value = await read(new URL(vercelEndpoint(`/v9/projects/${encodeURIComponent(input.providerResourceId)}/custom-environments`, input.providerAccountId)), context);
   if (!record(value) || !Array.isArray(value.environments)) return invalid();
-  const result: InputOption[] = [{ value: productionEnvironment, label: 'Production' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' }];
-  if (input.gitBranch) result.push({ value: { kind: 'native', selection: { kind: 'preview', gitBranch: input.gitBranch } }, label: `Preview: ${input.gitBranch}` });
+  const result: InputOption[] = [{ value: productionEnvironment, label: 'Production', icon: 'globe' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' }];
+  if (input.gitBranch) result.push({ value: { kind: 'native', selection: { kind: 'preview', gitBranch: input.gitBranch } }, label: `Preview: ${input.gitBranch}`, icon: 'preview' });
   for (const environment of value.environments) {
     if (!record(environment) || !text(environment.id) || !text(environment.slug)) return invalid();
-    result.push({ value: { kind: 'native', selection: { kind: 'custom', id: environment.id } }, label: environment.slug });
+    result.push({ value: { kind: 'native', selection: { kind: 'custom', id: environment.id } }, label: environment.slug, icon: 'target' });
   }
   return { options: result.filter(option => matches(option, input.query)) };
 }
@@ -95,7 +95,7 @@ export const targetOptionsAction: PluginActionDefinition<Extract<PluginActionDec
     providerResourceId: { type: 'string', minLength: 1 }, gitBranch: { type: 'string', minLength: 1 }, query: { type: 'string' }, cursor: { type: 'string' } },
   required: ['credentialRef', 'credentialPrincipal', 'fieldPath'] },
   resultSchema: { type: 'object', additionalProperties: false, properties: { options: { type: 'array', items: {
-    type: 'object', properties: { value: {}, label: { type: 'string' }, description: { type: 'string' } },
+    type: 'object', properties: { value: {}, label: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string' } },
     required: ['value', 'label'], additionalProperties: false } },
   nextCursor: { type: 'string' } }, required: ['options'] },
   run: (input: JsonValue, context: PluginAccountActionContext) => options(input as unknown as OptionsInput, context),

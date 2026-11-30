@@ -1,7 +1,7 @@
 import { PluginError, projectActionFailureCauseV1, withActionFailureDiagnostic } from '@happier-dev/plugin-sdk/errors';
 import { DeploymentTargetPreparationBaseV1ProtocolSchema, projectNativeJsonValueForTransport, type PluginJsonSchema } from '@happier-dev/plugin-sdk/protocol';
 import { DeploymentTargetRoleInputProtocolSchemasV1, type DefinePluginInput, type DeploymentTargetRoleFailureV1, type JsonValue } from '@happier-dev/plugin-sdk';
-import type { PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
+import type { InputOption, PluginAccountActionContext } from '@happier-dev/plugin-sdk/actions';
 import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/resources';
 import { isObject } from '../connectedAccounts/probe.js';
 import { request, requestAccounts, type DeploymentContext } from './deploymentHttp.js';
@@ -23,7 +23,7 @@ const inputSchema: PluginJsonSchema = { type: 'object', additionalProperties: fa
 type Input = Readonly<{ product?: 'workers' | 'pages'; providerIdentity?: { providerAccountId?: string; providerResourceId?: string };
   providerAccountId?: string; resourceName?: string; scriptName?: string; workerTag?: string; gitBranch?: string;
   fieldPath: string; query?: string; cursor?: string }>;
-type Option = { value: JsonValue; label: string; description?: string };
+type Option = Pick<InputOption, 'value' | 'label' | 'description' | 'icon'>;
 function invalid(): never { throw new PluginError({ code: 'provider_response_invalid' }); }
 function missingDependency(requiredDraftPath: string): never {
   throw new PluginError({ code: 'missing_option_dependency', details: { requiredDraftPath } });
@@ -58,11 +58,11 @@ async function read(input: Input, context: DeploymentContext) {
   } else if (input.product === 'pages' && input.fieldPath === 'providerEnvironment') {
     // Pages environments are fixed; a pre-Create draft names one before any Account is chosen.
     return { options: options([
-      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' },
-      { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' },
+      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' },
+      { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' },
       ...(input.gitBranch ? [{
         value: { kind: 'native', selection: { kind: 'preview', gitBranch: input.gitBranch } },
-        label: `Preview: ${input.gitBranch}`,
+        label: `Preview: ${input.gitBranch}`, icon: 'preview' as const,
       }] : []),
     ], input.query) };
   } else {
@@ -80,16 +80,16 @@ async function read(input: Input, context: DeploymentContext) {
     } else if (input.product === 'workers') {
       if (input.fieldPath === 'providerEnvironment.selection.scriptName') {
         if (!input.resourceName) return missingDependency('resourceName');
-        return { options: options([{ value: input.resourceName, label: input.resourceName }], input.query) };
+        return { options: options([{ value: input.resourceName, label: input.resourceName, icon: 'terminal' }], input.query) };
       }
       if (input.fieldPath === 'providerEnvironment' && input.resourceName) return { options: options([
-        { value: { kind: 'native', selection: { kind: 'script', scriptName: input.resourceName } }, label: input.resourceName },
+        { value: { kind: 'native', selection: { kind: 'script', scriptName: input.resourceName } }, label: input.resourceName, icon: 'terminal' },
       ], input.query) };
       selectedScript = input.fieldPath === 'providerEnvironment' ? input.scriptName : undefined;
       if (!selectedScript) {
         const scripts = await readWorkerScripts(accountId, context);
         if ('code' in scripts) refuse(scripts);
-        return { options: options(scripts.map(({ scriptName, workerTag }) => ({ label: scriptName,
+        return { options: options(scripts.map(({ scriptName, workerTag }) => ({ label: scriptName, icon: 'terminal' as const,
           value: input.fieldPath === 'providerEnvironment' ? { kind: 'native', selection: { kind: 'script', scriptName, workerTag } } : workerTag })), input.query) };
       }
       if (input.query) params.set('name', input.query);
@@ -111,14 +111,14 @@ async function read(input: Input, context: DeploymentContext) {
     }
     if (selectedScript) {
       if (!name(row.id) || !name(row.name)) return invalid();
-      return { value: { kind: 'native', selection: { kind: 'preview', scriptName: selectedScript, previewName: row.name } }, label: row.name };
+      return { value: { kind: 'native', selection: { kind: 'preview', scriptName: selectedScript, previewName: row.name } }, label: row.name, icon: 'preview' };
     }
     if (input.product === 'pages') {
       if (!name(row.id) || !name(row.name)) return invalid();
       const deployedAt = isObject(row.latest_deployment) ? row.latest_deployment.created_on : undefined;
       const description = [row.subdomain, row.framework, name(deployedAt) ? `Last deploy ${deployedAt}` : undefined]
         .filter(name).join(' · ');
-      return { value: input.fieldPath === 'preparedNative.projectName' ? row.name : row.id, label: row.name,
+      return { value: input.fieldPath === 'preparedNative.projectName' ? row.name : row.id, label: row.name, icon: 'globe',
         ...(description ? { description } : {}) };
     }
     return invalid();
@@ -136,7 +136,7 @@ async function read(input: Input, context: DeploymentContext) {
       throw error;
     }
   }
-  if (selectedScript) rows.unshift({ value: { kind: 'native', selection: { kind: 'script', scriptName: selectedScript } }, label: selectedScript });
+  if (selectedScript) rows.unshift({ value: { kind: 'native', selection: { kind: 'script', scriptName: selectedScript } }, label: selectedScript, icon: 'terminal' });
   return { options: options(rows, input.query), ...(nextCursor ? { nextCursor } : {}) };
 }
 

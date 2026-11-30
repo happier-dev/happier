@@ -364,6 +364,23 @@ describe('deployment platforms from bundled declarations', () => {
     expect(targets.every((target) => target.title.length > 0)).toBe(true);
   });
 
+  it('reads each bundled runtime target’s existing picker and replacement name field', () => {
+    const targets = readDeploymentPlatformTargets([
+      bundled('deploy-vercel'), bundled('deploy-cloudflare'), bundled('deploy-railway'),
+    ]);
+    expect(targets.map(target => [
+      target.key,
+      target.create?.resourceField?.label,
+      target.fields.find(field => field.path === target.create?.resourceField?.existingPath)?.path,
+      target.create?.fields.find(field => field.path === target.create?.resourceField?.namePath)?.path,
+    ])).toEqual([
+      ['happier.deploy.vercel/runtime', 'Project', 'projectId', 'resourceName'],
+      ['happier.deploy.cloudflare/workers', 'Worker', 'providerEnvironment', 'resourceName'],
+      ['happier.deploy.cloudflare/pages', 'Project', 'preparedNative.projectName', 'resourceName'],
+      ['happier.deploy.railway/runtime', 'Service', 'providerEnvironment', 'resourceName'],
+    ]);
+  });
+
   it('projects the installed Vercel, Workers and Pages rollout Actions', async () => {
     const { manifest: vercelManifest } = await import('../../../../../../packages/plugins/deploy-vercel/src/manifest');
     const { manifest: cloudflareManifest } = await import('../../../../../../packages/plugins/deploy-cloudflare/src/manifest');

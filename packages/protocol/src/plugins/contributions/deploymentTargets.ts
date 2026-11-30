@@ -138,10 +138,18 @@ export function deploymentTargetRoleWithNativeSelectorV1(base: PluginJsonSchemaV
     } } };
 }
 
+/** The resource selected by Inspect, or named for Create in the same editor slot. */
+export const DeploymentTargetCreateResourceFieldV1Schema = lazyZodSchema(() => z.strictObject({
+    existingPath: z.string().check(z.minLength(1)),
+    namePath: z.string().check(z.minLength(1)),
+    label: PluginLocalizedStringV2Schema,
+}));
+
 /** Runtime and data are closed alternatives; association unlink stays with the host. */
 export const DeploymentTargetContributionV1Schema = lazyZodSchema(() => z.discriminatedUnion('role', [
     z.strictObject({ ...descriptorFields(), role: z.literal('runtime'), statusIntervalMs: z.optional(DeploymentTargetStatusIntervalMsV1Schema),
         generatedDomains: z.optional(z.literal(true)), logFollow: z.optional(z.literal(false)), gitSource: z.optional(DeploymentTargetGitSourceV1Schema),
+        createResourceField: z.optional(DeploymentTargetCreateResourceFieldV1Schema),
         actions: createDeploymentTargetRuntimeActionsV1Schema(local()) }),
     z.strictObject({ ...descriptorFields(), role: z.literal('data'), dataV1: z.optional(createDeploymentTargetDataV1Schema(local(), local())) }),
 ]));

@@ -74,7 +74,7 @@ it('offers the reviewed new Worker environment without reading an existing resou
     const draft = input('workers-create');
     expect(await kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal: draft.credentialPrincipal,
       fieldPath: 'providerEnvironment', providerAccountId: 'account', product: 'workers', resourceName: 'reviewed-app' }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'script', scriptName: 'reviewed-app' } }, label: 'reviewed-app' }] });
+      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'script', scriptName: 'reviewed-app' } }, label: 'reviewed-app', icon: 'terminal' }] });
     expect(requests).toBe(0);
   } finally { await kit.dispose(); }
 });

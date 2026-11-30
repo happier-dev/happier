@@ -160,7 +160,7 @@ export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudfla
     { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'new-pages-environment' },
       defaultValue: { kind: 'native', selection: { kind: 'production' } },
-      options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' }] },
+      options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }] },
   ] },
   run: (value, context) => create(value as unknown as CreateInput, context, 'pages'),
 };

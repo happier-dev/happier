@@ -69,10 +69,10 @@ it('uses the selected Connected Account scope and reveals one provider page per 
   await expect(read('providerAccountId', draft)).resolves.toEqual({ options: [{ value: projectId, label: 'Backend project' }] });
   expect(requests).toHaveLength(0);
   const project = { ...draft, providerAccountId: projectId };
-  await expect(read('railwayEnvironmentId', project)).resolves.toEqual({ options: [{ value: environmentId, label: 'Production' }], nextCursor: 'more' });
+  await expect(read('railwayEnvironmentId', project)).resolves.toEqual({ options: [{ value: environmentId, label: 'Production', icon: 'target' }], nextCursor: 'more' });
   expect(requests).toHaveLength(1);
   await expect(read('providerEnvironment', { ...project, railwayEnvironmentId: environmentId })).resolves.toEqual({
-    options: [{ value: providerEnvironment, label: 'Backend', description: 'Last deploy 2026-11-29T23:00:00.000Z' }],
+    options: [{ value: providerEnvironment, label: 'Backend', icon: 'asset', description: 'Last deploy 2026-11-29T23:00:00.000Z' }],
   });
   expect(requests.map(({ variables }) => variables)).toEqual([
     { projectId, after: null }, { projectId, environmentId, after: null },
@@ -95,7 +95,7 @@ it('offers the reviewed environment for Create in one request without requiring 
   ] } },
 }), async (read, requests) => {
   await expect(read('providerEnvironment', { ...draft, providerAccountId: projectId }, undefined, true)).resolves.toEqual({
-    options: [{ value: { kind: 'native', selection: { projectId, environmentId } }, label: 'Production' }],
+    options: [{ value: { kind: 'native', selection: { projectId, environmentId } }, label: 'Production', icon: 'target' }],
   });
   expect(requests.map(({ variables }) => variables)).toEqual([{ projectId, after: null }]);
 }));

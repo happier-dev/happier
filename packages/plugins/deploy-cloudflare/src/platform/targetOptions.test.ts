@@ -76,11 +76,11 @@ it.each(['workers-inspect', 'pages-inspect', 'targets-inspect-v1'])('resolves re
 
 it.each([
   { targetKind: 'cloudflare-workers', row: { id: 'selected-worker', tag: 'worker-tag' },
-    expected: { value: { kind: 'native', selection: { kind: 'script', scriptName: 'selected-worker', workerTag: 'worker-tag' } }, label: 'selected-worker' }, endpoint: '/workers/scripts',
+    expected: { value: { kind: 'native', selection: { kind: 'script', scriptName: 'selected-worker', workerTag: 'worker-tag' } }, label: 'selected-worker', icon: 'terminal' }, endpoint: '/workers/scripts',
     projectPath: 'providerEnvironment', account: { providerAccountId: 'account' } },
   { targetKind: 'cloudflare-pages', row: { id: 'pages-id', name: 'selected-pages', subdomain: 'selected-pages.pages.dev',
       framework: 'astro', latest_deployment: { created_on: '2026-11-29T23:00:00.000Z' } },
-    expected: { value: 'selected-pages', label: 'selected-pages',
+    expected: { value: 'selected-pages', label: 'selected-pages', icon: 'globe',
       description: 'selected-pages.pages.dev · astro · Last deploy 2026-11-29T23:00:00.000Z' }, endpoint: '/pages/projects',
     projectPath: 'preparedNative.projectName', account: { providerAccountId: 'account' } },
 ])('a per-product $targetKind target exposes no product choice and discovers its own projects from an empty draft', async ({ targetKind, row, expected, endpoint, projectPath, account }) => {
@@ -170,7 +170,7 @@ it('loads one requested Pages page through the registered global Resource and na
     expect(requests).toHaveLength(0);
     const bytes = await resource.read(options);
     const page = JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
-    expect(page).toEqual({ options: [{ value: 'project-2', label: 'selected-project' }], nextCursor: '3' });
+    expect(page).toEqual({ options: [{ value: 'project-2', label: 'selected-project', icon: 'globe' }], nextCursor: '3' });
     expect(JSON.stringify(page)).not.toContain('secret-value');
     expect(requests.map(value => [value.method, value.url])).toEqual([
       ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/pages/projects?page=2'],
@@ -193,9 +193,9 @@ it('keeps Worker names and immutable tags distinct, filters scripts by search an
   try {
     const selected = { ...draft, product: 'workers' };
     expect(await kit.invokeAction('target-options-read', { ...selected, fieldPath: 'providerIdentity.providerResourceId', query: 'hello' }))
-      .toEqual({ options: [{ value: 'immutable-tag', label: 'hello-worker' }] });
+      .toEqual({ options: [{ value: 'immutable-tag', label: 'hello-worker', icon: 'terminal' }] });
     expect(await kit.invokeAction('target-options-read', { ...selected, fieldPath: 'providerEnvironment', query: 'hello' }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'script', scriptName: 'hello-worker', workerTag: 'immutable-tag' } }, label: 'hello-worker' }] });
+      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'script', scriptName: 'hello-worker', workerTag: 'immutable-tag' } }, label: 'hello-worker', icon: 'terminal' }] });
     expect(await kit.invokeAction('target-options-read', { ...selected, providerIdentity: { providerAccountId: 'account', providerResourceId: 'immutable-tag' }, fieldPath: 'triggerUuid' }))
       .toEqual({ options: [{ value: 'trigger-id', label: 'trigger-id' }] });
     expect(await kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal, product: 'workers',
@@ -260,7 +260,7 @@ it('discovers Accounts with provider paging and filters product and Pages enviro
     expect(await kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal, fieldPath: 'product', query: 'Pages' }))
       .toEqual({ options: [{ value: 'pages', label: 'Pages' }] });
     expect(await kit.invokeAction('target-options-read', { ...draft, fieldPath: 'providerEnvironment', query: 'Preview' }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' }] });
+      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' }] });
     expect(requests).toHaveLength(1);
   } finally { await kit.dispose(); }
 });
@@ -273,7 +273,7 @@ it('answers Pages environment choices for a draft that names no Account yet', as
   try {
     await expect(kit.invokeAction('target-options-read', { credentialRef, credentialPrincipal, product: 'pages',
       fieldPath: 'providerEnvironment' })).resolves.toEqual({ options: [
-      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview' }] });
+      { value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production', icon: 'globe' }, { value: { kind: 'native', selection: { kind: 'preview' } }, label: 'Preview', icon: 'preview' }] });
   } finally { await kit.dispose(); }
 });
 
@@ -307,7 +307,7 @@ it('offers existing native Previews only for the selected Worker, without creati
   try {
     expect(await kit.invokeAction('target-options-read', { ...draft, product: 'workers',
       scriptName: 'chosen-worker', fieldPath: 'providerEnvironment', query: 'feature', cursor: '2' }))
-      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'preview', scriptName: 'chosen-worker', previewName: 'feature/one' } }, label: 'feature/one' }], nextCursor: '3' });
+      .toEqual({ options: [{ value: { kind: 'native', selection: { kind: 'preview', scriptName: 'chosen-worker', previewName: 'feature/one' } }, label: 'feature/one', icon: 'preview' }], nextCursor: '3' });
     expect(requests.map(value => [value.method, value.url])).toEqual([
       ['GET', 'https://api.cloudflare.com/client/v4/accounts/account/workers/workers/chosen-worker/previews?page=2&name=feature'],
     ]);
@@ -316,9 +316,9 @@ it('offers existing native Previews only for the selected Worker, without creati
 
 it.each([
   { environment: { kind: 'script', scriptName: 'existing-worker' }, row: { id: 'existing-worker', tag: 'native-tag' },
-    expected: { value: 'native-tag', label: 'existing-worker' } },
+    expected: { value: 'native-tag', label: 'existing-worker', icon: 'terminal' } },
   { environment: { kind: 'production' }, row: { id: 'native-project', name: 'existing-project' },
-    expected: { value: 'native-project', label: 'existing-project' } },
+    expected: { value: 'native-project', label: 'existing-project', icon: 'globe' } },
 ])('resolves choices for an existing inspect draft whose environment already identifies the product: $environment.kind', async ({ environment, row, expected }) => {
   const http = createPluginHttpFixture({ async request() { return json([row]); } });
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: { http } });
@@ -354,7 +354,7 @@ it('continues one Pages option page at a time without totals and checks the echo
       }));
       return JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
     };
-    expect(await open()).toEqual({ options: [{ value: 'project', label: 'project' }], nextCursor: '2' });
+    expect(await open()).toEqual({ options: [{ value: 'project', label: 'project', icon: 'globe' }], nextCursor: '2' });
     expect(requests).toHaveLength(1);
     expect(await open('2')).toEqual({ options: [] });
     expect(requests).toHaveLength(2);

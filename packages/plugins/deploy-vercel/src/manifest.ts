@@ -33,6 +33,7 @@ export const plugin = definePlugin({
   inputTypes: targetInputTypes,
   // Vercel client getPollingDelay starts at one second; only demanded pending receipts use this cadence.
   deploymentTargets: { [runtimeTargetId]: { statusIntervalMs: 1000, role: 'runtime', title: 'Vercel', targetKind: 'vercel', icon: 'server-outline',
+    createResourceField: { existingPath: 'projectId', namePath: 'resourceName', label: 'Project' },
     description: 'Hosting from the makers of Next.js',
     plans: [
       {
