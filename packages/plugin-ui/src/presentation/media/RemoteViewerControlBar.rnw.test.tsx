@@ -291,7 +291,7 @@ describe('remote viewer control bar', () => {
     }
   });
 
-  it('keeps Hand back inside the last two columns, its trailing inset the leading key\'s', async () => {
+  it('keeps Hand back inside the last two columns without shrinking sibling columns, its trailing inset the leading key\'s', async () => {
     const mounted = mountThroughReactNativeWeb(
       <Bar gestures={[]} handBack={{ title: 'You have control', label: 'Hand back', onPress: () => {} }} />,
     );
@@ -300,15 +300,21 @@ describe('remote viewer control bar', () => {
       await act(async () => { query(container, 'bar-tabs:touch')!.click(); });
       const slot = columnOf(container, 'bar-drawer', 'bar-surface-hand-back');
       expect([slot.start, slot.span]).toEqual([4 / 6, 2 / 6]);
+      // Flex-item padding would be deducted from shared free space before flexGrow divides it, shrinking every
+      // sibling column in the touch drawer. The cell itself must carry zero horizontal padding; the trailing inset
+      // lives inside the two-column cell.
+      expect(slot.cell.style.paddingRight || '').toBe('');
+      expect(slot.cell.style.paddingLeft || '').toBe('');
       // The rows are as wide as the widest drawer (8 keys); a key centred in column 1 starts half a column, less
       // half a key, in. Hand back ends the same distance before the trailing edge.
       const rowsWidth = 8 * KEY.width;
       const column = rowsWidth / 6;
       const leadingInset = column / 2 - KEY.width / 2;
-      const percent = Number.parseFloat(slot.cell.style.paddingRight) / 100;
-      expect(slot.cell.style.paddingRight.endsWith('%')).toBe(true);
-      const keyBox = slot.cell.firstElementChild as HTMLElement;
-      const trailingInset = rowsWidth * percent + Number.parseFloat(keyBox.style.marginRight || '0');
+      const insetBox = slot.cell.firstElementChild as HTMLElement;
+      const percent = Number.parseFloat(insetBox.style.paddingRight) / 100;
+      expect(insetBox.style.paddingRight.endsWith('%')).toBe(true);
+      const keyBox = insetBox.firstElementChild as HTMLElement;
+      const trailingInset = (2 * column) * percent + Number.parseFloat(keyBox.style.marginRight || '0');
       expect(trailingInset).toBeCloseTo(leadingInset, 5);
       expect(keyBox.contains(query(container, 'bar-surface-hand-back'))).toBe(true);
     } finally {

@@ -118,7 +118,8 @@ const ROW_COLUMNS = 6;
  * Hand back holds the touch drawer's last two columns and ends where a key centred in the last column ends: half a
  * column (a share of the row's width) in from the trailing edge, less half a key, the leading key's inset mirrored.
  */
-const HAND_BACK_CELL_STYLE = { flexGrow: 2, alignItems: 'flex-end', paddingRight: `${100 / (2 * ROW_COLUMNS)}%` } as const;
+const HAND_BACK_CELL_STYLE = { flexGrow: 2, alignItems: 'flex-end' } as const;
+const HAND_BACK_INSET_STYLE = { width: '100%', alignItems: 'flex-end', paddingRight: '25%' } as const;
 
 type DrawerCell = Readonly<{ id: string; node: React.ReactNode; style?: typeof HAND_BACK_CELL_STYLE }>;
 
@@ -198,9 +199,11 @@ export function RemoteViewerControlBar(props: RemoteViewerControlBarProps) {
             localCommand onPress={() => controls.setMode(mode)} testID={`${testID}-mode:${mode}`} /> })),
         { id: 'reset-zoom', node: <IconButton iconName="arrows-in" accessibilityLabel={labels.resetZoom} localCommand
             onPress={controls.resetZoom} testID={`${testID}-reset-zoom`} /> },
-    ], props.handBack ? [{ id: 'hand-back', style: HAND_BACK_CELL_STYLE, node: <View style={{ marginRight: -spacing.key.width / 2 }}>
-        <IconButton keyLabel={props.handBack.label} accessibilityLabel={props.handBack.label} accessibilityHint={props.handBack.title}
-            accent onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
+    ], props.handBack ? [{ id: 'hand-back', style: HAND_BACK_CELL_STYLE, node: <View style={HAND_BACK_INSET_STYLE}>
+        <View style={{ marginRight: -spacing.key.width / 2 }}>
+            <IconButton keyLabel={props.handBack.label} accessibilityLabel={props.handBack.label} accessibilityHint={props.handBack.title}
+                accent onPress={props.handBack.onPress} testID={`${testID}-surface-hand-back`} />
+        </View>
     </View> }] : []) : panel === 'modifiers' ? onGrid(EDIT_KEYS.map(keyCell), modifiers.map((modifier): DrawerCell => ({ id: modifier, node:
         <IconButton {...MODIFIER_GLYPHS[modifier]} accessibilityLabel={modifier} accessibilityRole="checkbox"
             checked={actions.modifiers[modifier] === 'locked' ? 'mixed' : actions.modifiers[modifier] !== 'off'}
