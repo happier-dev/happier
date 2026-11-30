@@ -113,10 +113,10 @@ it('replaces a focused tooltip with held-key badges and restores help after rele
         await act(async () => { trigger.focus(); });
         await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
         await act(async () => { shown = true; listeners.forEach(listener => listener()); });
-        expect(container.querySelector('[data-testid="command-hint-key-hint"]')).not.toBeNull();
+        expect(document.body.querySelector('[data-testid="command-hint-key-hint"]')).not.toBeNull();
         expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
         await act(async () => { shown = false; listeners.forEach(listener => listener()); });
-        expect(container.querySelector('[data-testid="command-hint-key-hint"]')).toBeNull();
+        expect(document.body.querySelector('[data-testid="command-hint-key-hint"]')).toBeNull();
         await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
     } finally {
         await act(async () => { root.unmount(); });

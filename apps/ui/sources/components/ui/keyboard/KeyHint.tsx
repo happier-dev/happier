@@ -6,7 +6,7 @@ import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { parseThemeColor } from '@/theme/parseThemeColor';
-import { formatKeybindingInline, formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutHintsShown, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { formatKeybindingCondensed, formatKeycapLabel, splitKeybindingLabel, useKeyboardShortcutHintsShown, useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
 import { shadowLevelStyle } from '@/shadowElevation';
 import { resolveThemeSurfaceChromeStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
 import { resolveThemeRaisedEdge } from '@/components/ui/surfaces/themeRaisedEdge';
@@ -233,7 +233,7 @@ function HeldHintBadge(props: Readonly<{ label: string; testID?: string }>): Rea
         clearEarlierHeldHints(node, edge.parentElement?.getBoundingClientRect());
     }, []);
     const badge = <View ref={badgeRef} testID={props.testID} style={heldStyles.badge} {...{ dataSet: { heldKeyHint: 'true' } }}>
-        <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingInline(props.label)}</Text>
+        <Text style={heldStyles.label} numberOfLines={1}>{formatKeybindingCondensed(props.label)}</Text>
         <SurfaceRim role="floating" radius={KEYCAP_RADIUS_PX} border={null} />
     </View>;
     return (

@@ -83,6 +83,24 @@ export function formatKeybindingInline(label: string): string {
     return keys.map(formatKeycapLabel).join(keys.some(key => MODIFIER_GLYPHS.has(key)) ? '' : '+');
 }
 
+/** Keys every keyboard prints as a glyph, on any platform; Alt stays a word off the Mac, as Primer's condensed hints draw it. */
+const CONDENSED_MODIFIER_GLYPHS: Readonly<Record<string, string>> = { Ctrl: '⌃', Shift: '⇧' };
+const THIN_SPACE = '\u2009';
+
+/**
+ * A combination in the fewest characters, for a badge drawn on the control itself while the modifier is held:
+ * "⌥⇧⌘1" on a Mac, "⌃ Alt ⇧1" elsewhere. Glyphs run together; a key written as a word stands apart by a thin space.
+ * Menus, tooltips and settings keep the full form (`formatKeybindingInline`, the keycaps).
+ */
+export function formatKeybindingCondensed(label: string): string {
+    const keys = splitKeybindingLabel(label).map(key => formatKeycapLabel(CONDENSED_MODIFIER_GLYPHS[key] ?? key));
+    return keys.reduce((text, key, index) => {
+        if (index === 0) return key;
+        const apart = key.length > 1 || keys[index - 1]!.length > 1;
+        return text + (apart ? THIN_SPACE : '') + key;
+    }, '');
+}
+
 const KEYCAP_GLYPHS: Readonly<Record<string, string>> = {
     ArrowUp: '↑',
     ArrowDown: '↓',
