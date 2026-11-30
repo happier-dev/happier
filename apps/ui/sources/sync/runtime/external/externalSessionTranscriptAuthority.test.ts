@@ -173,6 +173,36 @@ describe('resolveExternalSessionTranscriptAuthority', () => {
         })).toEqual({ kind: 'live_agent', sourceKey: liveSourceKey });
     });
 
+    it('reads a recipient’s published snapshot within the server bound when owner link metadata is withheld', () => {
+        const recipient = {
+            linked: false,
+            agentReachable: null,
+            liveSourceKey: null,
+            currentStorageState: 'snapshot_complete',
+            acceptedThroughServerSeq: null,
+            publishedThroughServerSeq: 2,
+            materializedThroughSourceAt: 1_700_000_000_000,
+            transcriptShareable: true,
+            operationPresentation: null,
+            operationProgress: null,
+        } as const;
+
+        expect(resolveExternalSessionTranscriptAuthority(recipient)).toEqual({
+            kind: 'server_snapshot',
+            maxServerSeq: 2,
+            materializedThroughSourceAt: recipient.materializedThroughSourceAt,
+        });
+
+        for (const unpublished of [
+            { transcriptShareable: false },
+            { publishedThroughServerSeq: null },
+            { materializedThroughSourceAt: null },
+            { currentStorageState: 'server_partial', acceptedThroughServerSeq: 2 },
+        ] as const) {
+            expect(resolveExternalSessionTranscriptAuthority({ ...recipient, ...unpublished }).kind).toBe('unavailable');
+        }
+    });
+
     it('serves accepted partial rows only when pushed operation progress matches the server bound', () => {
         const input = {
             linked: true,

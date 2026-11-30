@@ -300,10 +300,13 @@ function resolveAuthority(
     if (input.currentStorageState === 'legacy_external_unknown') {
         return { kind: 'unavailable', reason: 'legacy_external_unknown' };
     }
-    if (!input.linked) {
+    // Recipients have the Home's publication fields without the owner's machine link.
+    if (!input.linked && (
+        input.currentStorageState !== 'snapshot_complete' || input.transcriptShareable !== true
+    )) {
         return { kind: 'unavailable', reason: 'invalid_authority_state' };
     }
-    if (input.agentReachable !== false) {
+    if (input.linked && input.agentReachable !== false) {
         const sourceKey = readNonEmptyString(input.liveSourceKey);
         return sourceKey
             ? { kind: 'live_agent', sourceKey }
