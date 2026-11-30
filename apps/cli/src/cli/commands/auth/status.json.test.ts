@@ -386,13 +386,30 @@ describe('happier auth status --json', () => {
         try {
           envScope.patch({ HAPPIER_HOME_DIR: home });
           reloadConfiguration();
-          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ code: 'Bearer leaked-home-text' }), {
-            status: 500,
-            headers: { 'content-type': 'application/json' },
-          })));
+          const daemonResponse = Promise.withResolvers<Response>();
+          vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+            if ((url instanceof Request ? url.url : String(url)).endsWith('/ping')) {
+              return daemonResponse.promise;
+            }
+            return Response.json({ code: 'Bearer leaked-home-text' }, { status: 500 });
+          }));
           await writeCredentialsTokenOnly({ token: 'token_closed_reason' });
+          writeDaemonState({
+            pid: process.pid,
+            httpPort: 31234,
+            startedAt: Date.now(),
+            startedWithCliVersion: 'test',
+            controlToken: 'status-fixture-daemon',
+          }, 120_000);
 
-          await handleAuthCommand(['status', '--json']);
+          await import('@/daemon/controlClient');
+          const command = handleAuthCommand(['status', '--json']);
+          try {
+            await vi.waitFor(() => expect(output.text()).toContain('auth_status_unavailable'), { timeout: 1_000 });
+          } finally {
+            daemonResponse.resolve(Response.json({ status: 'ok' }));
+            await command;
+          }
 
           const raw = output.text().trim();
           expect(JSON.parse(raw)).toMatchObject({

@@ -24,7 +24,6 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
     },
   });
   const credentials = readiness.credentials;
-  const daemonRunning = await (daemonStatus ?? false);
 
   if (json && !credentials) {
     // credentialState separates a fresh Machine (`missing`) from rejected credentials (`invalid`).
@@ -81,6 +80,7 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   const machineId = readiness.machineId;
   const machineRegistered = readiness.machineRegistered;
+  const daemonRunning = await (daemonStatus ?? false);
 
   if (json) {
     await printJsonEnvelope({
