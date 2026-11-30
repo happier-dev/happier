@@ -41,11 +41,9 @@ import type { OneShotAccountSettingsMutationResult } from '@/sync/engine/setting
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSchema,
     readMachineTerminalHostSetting, buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
-import { MachineInstallablePolicyKeySchema, MachineInstallablePolicyChangeSchema,
-    readMachineInstallablePolicySetting, buildMachineInstallablePolicySettingMutation } from '@happier-dev/protocol/actions/settings/machineInstallablePolicySetting';
+import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actions/settings/machinePreferenceSettingBindings';
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
     readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
-import { ComputerUseSettingsV1Schema, readComputerUseSettingsForMachine } from '@happier-dev/protocol/computer/v1';
 import { machineDirectConnectionStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 import { acceptsSettingsFallbackKeyV1, BUILT_IN_SETTINGS_DECLARATIONS_V1, readBuiltInSettingDeclarationV1, resolveBuiltInAccountSettingResetValueV1, resolveSettingsDeclarationOperationApprovalPolicyV1 } from '@happier-dev/protocol/actions/settings/settingsDeclarations';
 import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
@@ -448,54 +446,28 @@ export function createSettingsDeclarationAction(owner: SettingsDeclarationOwner)
             }
             return { anchor: parsed.anchor, value: change.data };
         }
-        if (parsed.anchor === 'machines.computerUse.providers') {
+        const machinePreference = readMachinePreferenceSettingBinding(parsed.anchor);
+        if (machinePreference) {
             if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
             if (!currentOwner()) return refuse('setting_not_bound');
             if ('target' in parsed && parsed.target) return refuse('setting_target_mismatch');
-            const key = 'key' in parsed ? parsed.key : undefined;
-            if (!key) return refuse('setting_key_required');
-            if (actionId === 'settings.get') {
-                return { anchor: parsed.anchor, value: readComputerUseSettingsForMachine(await owner.readAccountSettings(), key) };
-            }
-            const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            const change = ComputerUseSettingsV1Schema.safeParse(requested.value);
-            if (!change.success) return refuse('invalid_setting_value');
-            try {
-                await owner.mutateAccountSettings(raw => {
-                    throwIfAborted(context?.signal);
-                    if (!currentOwner()) throw new RejectedSettingMutation();
-                    const current = settingsParse(raw).computerUseByMachineId;
-                    const next = ACCOUNT_SETTING_DEFINITIONS.computerUseByMachineId.parseMutationValue({ ...current, [key]: change.data });
-                    if (!next.success) throw new RejectedSettingMutation();
-                    const admitted = ACCOUNT_SETTING_DEFINITIONS.computerUseByMachineId.schema.parse(next.data);
-                    if (!Object.hasOwn(admitted, key)) throw new RejectedSettingMutation();
-                    return { ...raw, computerUseByMachineId: admitted };
-                });
-            } catch (error) {
-                if (error instanceof RejectedSettingMutation) return refuse('invalid_setting_value');
-                throw error;
-            }
-            return { anchor: parsed.anchor, value: change.data };
-        }
-        if (parsed.anchor === 'machines.installables.policy') {
-            if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
-            const key = MachineInstallablePolicyKeySchema.safeParse('key' in parsed ? parsed.key : undefined);
+            const key = machinePreference.key.safeParse('key' in parsed ? parsed.key : undefined);
             if (!key.success) return refuse('setting_key_required');
             if (actionId === 'settings.get') {
                 const settings = await owner.readAccountSettings();
                 const output = SettingsDeclarationActionOutputSchemasV1['settings.get'].safeParse({
-                    anchor: parsed.anchor, value: readMachineInstallablePolicySetting(settings, key.data),
+                    anchor: parsed.anchor, value: machinePreference.read(settings, key.data),
                 });
                 return output.success ? output.data : refuse('invalid_action_output');
             }
             const requested = SettingsDeclarationActionInputSchemasV1['settings.set'].parse(input);
-            const change = MachineInstallablePolicyChangeSchema.safeParse(requested.value);
+            const change = machinePreference.value.safeParse(requested.value);
             if (!change.success) return refuse('invalid_setting_value');
             try {
                 await owner.mutateAccountSettings(raw => {
                     throwIfAborted(context?.signal);
                     if (owner.isCurrent?.() === false) throw new RejectedSettingMutation();
-                    const patch = buildMachineInstallablePolicySettingMutation(settingsParse(raw), key.data, change.data);
+                    const patch = machinePreference.mutate(settingsParse(raw), key.data, change.data);
                     if (!patch) throw new RejectedSettingMutation();
                     return { ...raw, ...patch };
                 });

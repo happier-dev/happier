@@ -406,6 +406,53 @@ describe('CLI declared Account settings', () => {
     } });
   });
 
+  it.each([
+    {
+      anchor: 'machines.computerUse.providers',
+      storageKey: 'computerUseByMachineId',
+      initial: { enabledProviders: ['cua'], defaultProvider: 'cua' },
+      value: { enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'agent-desktop' },
+      invalid: { enabledProviders: ['cua'], defaultProvider: 'agent-desktop' },
+      saved: { enabledProviders: ['cua', 'agent-desktop'], defaultProvider: 'agent-desktop' },
+      neighbor: { enabledProviders: ['agent-desktop'], defaultProvider: 'agent-desktop' },
+    },
+    {
+      anchor: 'machines.installables.policy',
+      storageKey: 'installablesPolicyByMachineId',
+      initial: {},
+      value: { installableKey: 'tool', patch: { autoInstallWhenNeeded: false } },
+      invalid: { installableKey: 'tool', patch: {} },
+      saved: { tool: { autoInstallWhenNeeded: false } },
+      neighbor: { tool: { autoUpdateMode: 'notify' } },
+    },
+  ])('reads and writes $anchor on the native Account executor', async ({ anchor, storageKey, initial, value, invalid, saved, neighbor }) => {
+    const owner = executor();
+    const key = 'machine-a';
+    const agent = { surface: 'agent', authority: 'account_automation', actionsSettings: ActionsSettingsV1Schema.parse({
+      v: 1, approvalWaivedSurfaces: { 'settings.set': ['agent'] },
+    }) } as const;
+    concurrentContent = { t: 'plain', v: { futureSetting: 'preserved', [storageKey]: { neighbor } } };
+    conflict = true;
+
+    expect.soft(await owner.execute('settings.get', { anchor, key }, user))
+      .toEqual({ ok: true, result: { anchor, value: initial } });
+    expect.soft(await owner.execute('settings.set', { anchor, key, value }, agent))
+      .toEqual({ ok: true, result: { anchor, value } });
+    expect(await owner.execute('settings.get', { anchor, key }, agent))
+      .toEqual({ ok: true, result: { anchor, value: saved } });
+
+    expect(await owner.execute('settings.get', { anchor }, user))
+      .toMatchObject({ ok: false, errorCode: 'setting_key_required' });
+    expect(await owner.execute('settings.set', { anchor, value }, agent))
+      .toMatchObject({ ok: false, errorCode: 'setting_key_required' });
+    expect(await owner.execute('settings.set', { anchor, key, value: invalid }, agent))
+      .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+    expect(await owner.execute('settings.set', { anchor, key: '__proto__', value }, agent))
+      .toMatchObject({ ok: false, errorCode: 'invalid_setting_value' });
+    expect(content).toEqual({ t: 'plain', v: { futureSetting: 'preserved', [storageKey]: { neighbor, [key]: saved } } });
+    expect(version).toBe(3);
+  });
+
   it('resets only the declared Account preference through the current CAS writer', async () => {
     content = { t: 'plain', v: { favoriteMachines: ['neighbor'], tabBarGitBadgeMode: 'off',
       futurePreference: { preserved: true } } };

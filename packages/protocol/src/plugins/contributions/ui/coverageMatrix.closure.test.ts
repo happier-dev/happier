@@ -755,8 +755,13 @@ const MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1 = [
   },
   {
     slotKey: 'appPage:machine',
-    sourcePath: 'packages/plugins/machine-docker-sandboxes/src/manifest.ts',
-    codeIdentifier: "container: 'appPage', target: { kind: 'machine' },",
+    sourcePath: 'packages/plugin-sdk/examples/public-authoring/definition.ts',
+    codeIdentifier: [
+      'const reviewMachinePageSurface = defineUiSurfaceDefinition({',
+      "    id: 'review-machine-page',",
+      "    placement: 'appPage',",
+      "    target: { kind: 'machine' },",
+    ].join('\n'),
   },
   {
     slotKey: 'settingsPage:app',
@@ -1327,7 +1332,16 @@ describe('coverage matrix — Stage B (enforcement)', () => {
         expect(authoredInSource, `${declaration.sourcePath} must author ${declaration.slotKey}`).toContain(declaration.slotKey);
       }
     }
+  });
 
+  it('keeps the maintained producer inventory in sync with the declared destination slots', () => {
+    const repoRoot = resolve(import.meta.dirname, '../../../../../..');
+    const admittedSlotKeys = new Set(PLUGIN_UI_DESTINATION_BINDING_SLOTS_V1.map(
+      (slot) => destinationSlotKey(slot.container, slot.targetKind),
+    ));
+    const authoredSlotKeys = new Set<DestinationSlotKey>(
+      MAINTAINED_AUTHORED_DESTINATION_DECLARATIONS_V1.map((declaration) => declaration.slotKey),
+    );
     // The GAIN half. Everything above can only notice a pinned declaration that
     // disappeared; a producer that STARTS authoring an admitted slot moves no
     // pinned row, so without this the ceiling below stays green while going

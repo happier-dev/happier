@@ -42,6 +42,7 @@ import { MachineTerminalHostSettingKeySchema, MachineTerminalHostSettingChangeSc
   readMachineTerminalHostSetting, buildMachineTerminalHostSettingMutation } from '@happier-dev/protocol/actions/settings/machineTerminalHostSetting';
 import { MachineOfflineAlertSettingKeySchema, MachineOfflineAlertSettingChangeSchema,
   readMachineOfflineAlertSetting, buildMachineOfflineAlertSettingMutation } from '@happier-dev/protocol/actions/settings/machineOfflineAlertSetting';
+import { readMachinePreferenceSettingBinding } from '@happier-dev/protocol/actions/settings/machinePreferenceSettingBindings';
 
 const refuse = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
 class RejectedSettingMutation extends Error {
@@ -170,7 +171,8 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     if ('target' in parsed && parsed.target?.kind === 'public_profile_draft') {
       return declaration.targetKinds.includes('public_profile_draft') ? clientActionUnavailable(actionId) : refuse('setting_target_mismatch');
     }
-    const keyedOwner = parsed.anchor === 'machines.terminal.host' ? {
+    const machinePreference = readMachinePreferenceSettingBinding(parsed.anchor);
+    const keyedOwner = machinePreference ?? (parsed.anchor === 'machines.terminal.host' ? {
       key: MachineTerminalHostSettingKeySchema, value: MachineTerminalHostSettingChangeSchema,
       read: readMachineTerminalHostSetting,
       mutate: (settings: AccountSettings, key: string, value: unknown) => buildMachineTerminalHostSettingMutation(
@@ -178,10 +180,11 @@ export function createCliSettingsDeclarationAction(params: Readonly<{
     } : parsed.anchor === 'machines.connection.direct' ? machineDirectConnectionStorage : parsed.anchor === 'notifications.machineOffline' ? {
       key: MachineOfflineAlertSettingKeySchema, value: MachineOfflineAlertSettingChangeSchema,
       read: readMachineOfflineAlertSetting, mutate: buildMachineOfflineAlertSettingMutation,
-    } : null;
+    } : null);
     if (keyedOwner) {
       if (actionId !== 'settings.get' && actionId !== 'settings.set') return refuse('setting_reset_unsupported');
-      if ((parsed.anchor === 'notifications.machineOffline' || parsed.anchor === 'machines.connection.direct') && 'target' in parsed && parsed.target) return refuse('setting_target_mismatch');
+      if ((machinePreference || parsed.anchor === 'notifications.machineOffline' || parsed.anchor === 'machines.connection.direct')
+        && 'target' in parsed && parsed.target) return refuse('setting_target_mismatch');
       const key = keyedOwner.key.safeParse('key' in parsed ? parsed.key : undefined);
       if (!key.success) return refuse('setting_key_required');
       if (lacksCurrentAccountMaterial(context, params.credentials)) return refuse('requester_account_material_unavailable');
