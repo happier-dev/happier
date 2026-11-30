@@ -26,7 +26,7 @@ export function createCurrentDomainEdgeObservation() {
         for (const { callback, scope } of listeners) {
             if (scope.environmentId !== environmentId || scope.targetLinkId !== targetLinkId) continue;
             const selectedDomains = scope.domainIds;
-            if (selectedDomains ? domainIds.some(id => selectedDomains.includes(id)) : edgeChanged) callback();
+            if (edgeChanged || (selectedDomains !== undefined && domainIds.some(id => selectedDomains.includes(id)))) callback();
         }
     };
     const isEdgeEntry = (entry: Entry): entry is EdgeEntry => entry.observation !== null;

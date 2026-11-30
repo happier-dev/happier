@@ -107,4 +107,85 @@ describe('current Domain edge through the installed Action and Resource watch', 
             expect(proof.read(environment.id, targetLink.id)).toBeNull();
         } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
     });
+
+    it('preserves off-page edge proof and wakes selected Domain watches when off-page edge changes', async () => {
+        const mounted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.scm.backend.git'] } });
+        const signal = new AbortController();
+        let watch: Awaited<ReturnType<ReturnType<typeof createDaemonHostResourceRead>['observeAdmitted']>> | undefined;
+        try {
+            const observer = { machineId: 'machine-a', installationId: 'installation-a' };
+            const environment = createDeploymentEnvironmentHeaderV1({ ingress: { kind: 'edgeCaddy', edgeMachineId: 'machine-edge' } });
+            const targetLink = createDeploymentTargetLinkHeaderV1({ machines: ['machine-runtime'],
+                members: [{ machineId: 'machine-runtime', installationId: 'installation-runtime', state: 'active' }] });
+            const selectedDomain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'selected-domain', environmentId: environment.id,
+                targetLinkId: targetLink.id, revision: 1, state: 'active', contentArtifactId: 'artifact-selected',
+                contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-owner',
+                createdAtMs: 1000, updatedAtMs: 1000 });
+            const offPageDomain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'off-page-domain', environmentId: environment.id,
+                targetLinkId: targetLink.id, revision: 1, state: 'active', contentArtifactId: 'artifact-off-page',
+                contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'account-owner',
+                createdAtMs: 1000, updatedAtMs: 1000 });
+            const offPageCheck = HealthCheckDefinitionV1Schema.parse({ checkId: 'http-off-page',
+                kind: { pluginId: 'happier.machine.services', localId: 'http' },
+                binding: { kind: 'domain', domainId: offPageDomain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
+                config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
+            const selectedCertCheck = HealthCheckDefinitionV1Schema.parse({ checkId: 'cert-selected',
+                kind: { pluginId: 'happier.machine.services', localId: 'certificate' },
+                binding: { kind: 'domain', domainId: selectedDomain.id, targetLinkId: targetLink.id, condition: 'domain_probe_failed' },
+                config: {}, periodMs: 1000, consecutiveFailuresBeforeAlerting: 1 });
+            const proof = mounted.registry.currentDomainEdgeObservation;
+            if (!proof) throw new Error('The installed registry did not own current Domain observation');
+            const publishOffPage = (status: 'up' | 'down', observedAt: number) => proof.publish({
+                sourceInstanceId: 'saved', sourceRevision: '1', checkId: offPageCheck.checkId, kind: 'http',
+                caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
+                occurrenceId: 'occurrence', check: offPageCheck, environment, targetLink, domain: offPageDomain, observer,
+                result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'http', observedAt, observedAt - 5, status),
+            });
+            publishOffPage('up', 1000);
+            proof.publish({
+                sourceInstanceId: 'saved', sourceRevision: '1', checkId: selectedCertCheck.checkId, kind: 'certificate',
+                caller: { pluginId: 'happier.machine.services', machineId: observer.machineId, materializationId: 'installed' },
+                occurrenceId: 'occurrence', check: selectedCertCheck, environment, targetLink, domain: selectedDomain, observer,
+                tlsKind: 'custom', result: finiteHealthCheckResult({ observer, vantage: 'outside' }, 'certificate', 2000, 1995, 'up',
+                    { notBefore: 0, notAfter: 9000 }),
+            });
+            vi.spyOn(axios, 'request').mockImplementation(async request => {
+                const path = new URL(String(request.url)).pathname;
+                if (path === `/v1/deployments/environments/${environment.id}`) return { status: 200,
+                    data: { ok: true, environment, targetLinks: [targetLink] } };
+                if (path === `/v1/deployments/environments/${environment.id}/domains/${selectedDomain.id}`) return { status: 200,
+                    data: { ok: true, environmentId: environment.id, revision: environment.revision, domain: selectedDomain } };
+                if (path === `/v1/deployments/environments/${environment.id}/domains/${offPageDomain.id}`) return { status: 200,
+                    data: { ok: true, environmentId: environment.id, revision: environment.revision, domain: offPageDomain } };
+                throw new Error(`Unexpected Home request ${path}`);
+            });
+            const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
+            const deps = createDaemonDeploymentActionDeps({ credentials: { token, encryption: null },
+                serverId: 'home', serverHttpBaseUrl: 'https://home.test', machineId: observer.machineId,
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }),
+                runtime: { async acquire() { throw new Error('A current read cannot acquire native deployment effects'); } } });
+            vi.spyOn(Date, 'now').mockReturnValue(2000);
+            const executor = createActionExecutor(deps);
+            const resource = createDaemonHostResourceRead({ readAccountId: () => 'account-owner',
+                resolveActionExecutor: async () => executor });
+            const reference = { hostRead: 'deployments.health.edge' as const,
+                input: { serverId: 'home', machineId: observer.machineId, environmentId: environment.id,
+                    targetLinkId: targetLink.id, domainIds: [selectedDomain.id] } };
+            const context = { signal: signal.signal, localActionContext: { surface: 'cli' as const,
+                authority: 'present_user' as const, serverId: 'home', runtimeAccountId: 'account-owner' } };
+            let changed = (_digest: string) => {};
+            const invalidated = new Promise<string>(resolve => { changed = resolve; });
+            watch = await resource.observeAdmitted(reference, observer.machineId, context, signal.signal, changed, () => {});
+            const initial = await resource.read(reference, observer.machineId, context);
+            expect(initial.value).toMatchObject({ ok: true, observation: { status: 'up', machineId: 'machine-edge' },
+                domainHealth: [{ domainId: selectedDomain.id }] });
+            publishOffPage('down', 3000);
+            const nextDigest = await invalidated;
+            const updated = await resource.read(reference, observer.machineId, context);
+            expect(nextDigest).toBe(updated.digest);
+            expect(updated.value).toMatchObject({ ok: true, observation: { status: 'down', machineId: 'machine-edge' },
+                domainHealth: [{ domainId: selectedDomain.id }] });
+        } finally { signal.abort(); await watch?.dispose(); vi.restoreAllMocks(); await mounted.dispose(); }
+    });
 });

@@ -20,7 +20,7 @@ import type {
     DeploymentReadSnapshotV1, DeploymentReadTransportV1, DeploymentHistoryPageV1,
     DeploymentEnvironmentReadDetailV1, DeploymentEnvironmentReadCollectionV1, DeploymentReceiptReadDetailV1,
     DeploymentDomainReadPageV1, DeploymentAccountDomainReadPageV1, DeploymentDataServiceReadPageV1,
-    DeploymentDataServiceQueryV1, DeploymentDataServiceReadItemV1,
+    DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1, DeploymentDataServiceReadItemV1,
 } from './deploymentReadControllerTypes.js';
 
 type Resource = Readonly<{
@@ -413,9 +413,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
     /** An Environment holds databases when its definition declares data services (the Databases page's rows). */
     const holdsDatabases = (item: DeploymentDataServiceReadItemV1) => (item.content.template?.data?.length ?? 0) > 0;
     function acquireAccountPage<T extends DeploymentAccountDomainReadPageV1 | DeploymentDataServiceReadPageV1>(
-        kind: 'domainPage' | 'dataServicePage', query: DeploymentDataServiceQueryV1, demand: DeploymentReadDemandV1,
+        kind: 'domainPage' | 'dataServicePage', query: DeploymentAccountDomainPageQueryV1 & DeploymentDataServiceQueryV1, demand: DeploymentReadDemandV1,
     ) {
-        const key = (cursor: string | undefined) => JSON.stringify([kind, cursor ?? null, query.limit ?? null, query.environmentId ?? null, query.database ?? null, query.operationalFacts ?? null]);
+        const domainIds = kind === 'domainPage' && query.domainIds !== undefined ? [...new Set(query.domainIds)].sort() : undefined;
+        const key = (cursor: string | undefined) => JSON.stringify([kind, cursor ?? null, query.limit ?? null,
+            domainIds ?? null, query.environmentId ?? null, query.database ?? null, query.operationalFacts ?? null]);
         return createDeploymentReadPageLease<T>({ initialCursor: query.cursor, demand,
             nextCursor: cursor => entries.get(key(cursor))?.nextCursor ?? null,
             acquire: (cursor, pageDemand) => acquire<T>({ key: key(cursor), kind, previousPage: cursor !== undefined,
@@ -424,7 +426,11 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                     const unavailable = { ok: false as const,
                         failure: withActionFailureDiagnostic({ code: 'deployment_unavailable', retryable: false },
                             { phase: `deployment.read.${kind}`, causeKind: 'client_required' }) };
-                    if (kind === 'domainPage') return await transport.listDomainPage?.(scope, { ...query, cursor }, { signal }) ?? unavailable;
+                    if (kind === 'domainPage') {
+                        if (domainIds !== undefined && domainIds.length === 0) return { ok: true as const, value: { items: [], nextCursor: null } };
+                        return await transport.listDomainPage?.(scope, { ...query,
+                            ...(domainIds === undefined ? {} : { domainIds }), cursor }, { signal }) ?? unavailable;
+                    }
                     const read = transport.listDataServicePage;
                     if (!read) return unavailable;
                     const prior = entries.get(key(cursor))?.projection.getSnapshot().value as DeploymentDataServiceReadPageV1 | undefined;

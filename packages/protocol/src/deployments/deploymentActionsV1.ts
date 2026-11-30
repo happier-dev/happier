@@ -757,11 +757,15 @@ export function decodeDeploymentReceiptHistoryPageV1(value: unknown, environment
 }
 
 /** One admitted Account page; private Artifact content remains opaque on the Home. */
-export const DeploymentDomainPageInputV1Schema = lazyZodSchema(() => z.strictObject({
+const deploymentAccountPageInputShape = () => ({
   ...home, projectSourceId: z.optional(DeploymentIdentifierV1Schema),
   cursor: ProjectSourcesListInputV1Schema.shape.cursor, limit: ProjectSourcesListInputV1Schema.shape.limit,
+});
+export const DeploymentDomainPageInputV1Schema = lazyZodSchema(() => z.strictObject({
+  ...deploymentAccountPageInputShape(),
+  domainIds: z.optional(z.array(DeploymentIdentifierV1Schema).check(z.minLength(1))),
 }));
-export const DeploymentDataPageInputV1Schema = DeploymentDomainPageInputV1Schema;
+export const DeploymentDataPageInputV1Schema = lazyZodSchema(() => z.strictObject(deploymentAccountPageInputShape()));
 export type DeploymentDomainPageInputV1 = z.infer<typeof DeploymentDomainPageInputV1Schema>;
 export type DeploymentDataPageInputV1 = z.infer<typeof DeploymentDataPageInputV1Schema>;
 export const DeploymentDomainPageSuccessV1Schema = lazyZodSchema(() => z.strictObject({

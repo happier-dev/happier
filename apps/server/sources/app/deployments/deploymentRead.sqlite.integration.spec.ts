@@ -746,6 +746,82 @@ describe('deployment detail admission cost', () => {
             items: [{ environment: { id: environment.id } }] });
     });
 
+    it('scopes Account Domain pages to domainIds before pagination and binds continuation cursors to that set', async () => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,
+            { serverId, requestKey: randomUUID(), name: 'Scoped domain Project', audience: [] }));
+        if (!source.ok) throw new Error(source.error);
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, metadata: '{}' } });
+        const content = async (kind: string) => {
+            const artifact = await createArtifact({ actorUserId: owner.id, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Scoped page' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const environment = await db.deploymentEnvironment.create({ data: { id: randomUUID(), projectSourceId: source.source.id,
+            createdByAccountId: owner.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: machine.id, ...await content('deployment-environment.v1') } });
+        const target = await db.deploymentTargetLink.create({ data: { environmentId: environment.id,
+            createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'configured', ...await content('deployment-target-link.v1') } });
+        const created = [];
+        for (const id of ['dom-a', 'dom-b', 'dom-c', 'dom-d']) {
+            created.push(await db.deploymentDomain.create({ data: { id, environmentId: environment.id,
+                targetLinkId: target.id, createdByAccountId: owner.id, state: 'active', ...await content('deployment-domain.v1') } }));
+        }
+        const first = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-d', 'dom-b'], limit: 1 } as never));
+        expect(first).toMatchObject({ ok: true, items: [{ domain: { id: 'dom-b' } }], nextCursor: expect.any(String) });
+        if (!first.ok || !first.nextCursor) throw new Error('Expected scoped Domain continuation');
+        expect(first.artifacts.some(item => item.id === created[0]!.contentArtifactId)).toBe(false);
+        expect(first.artifacts.some(item => item.id === created[2]!.contentArtifactId)).toBe(false);
+        // Same set in different order is canonicalized to the same cursor scope.
+        const second = await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-b', 'dom-d'], limit: 1, cursor: first.nextCursor } as never));
+        expect(second).toMatchObject({ ok: true, items: [{ domain: { id: 'dom-d' } }], nextCursor: null });
+        // Cursor from a scoped query cannot be replayed on an unscoped query or a different domainIds set.
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id, { serverId, cursor: first.nextCursor })))
+            .toMatchObject({ ok: false, error: 'deployment_invalid' });
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-a', 'dom-b'], cursor: first.nextCursor } as never)))
+            .toMatchObject({ ok: false, error: 'deployment_invalid' });
+        // An un-admitted foreign probeId alongside an ownedId with limit=1 must neither hide ownedId nor leak existence via nextCursor.
+        const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const foreignSource = await inTx(tx => createProjectSourceInTx(tx, foreign.id,
+            { serverId, requestKey: randomUUID(), name: 'Foreign domain Project', audience: [] }));
+        if (!foreignSource.ok) throw new Error(foreignSource.error);
+        const foreignMachine = await db.machine.create({ data: { id: randomUUID(), accountId: foreign.id, metadata: '{}' } });
+        const foreignContent = async (kind: string) => {
+            const artifact = await createArtifact({ actorUserId: foreign.id, artifactId: randomUUID(), kind: `v1:other:${kind}`,
+                header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind, title: 'Foreign page' })),
+                body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: '{}' })),
+                dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) });
+            if (!artifact.ok) throw new Error(artifact.error);
+            return { contentArtifactId: artifact.artifact.id, contentHeaderVersion: 1, contentBodyVersion: 1 };
+        };
+        const foreignEnv = await db.deploymentEnvironment.create({ data: { id: randomUUID(), projectSourceId: foreignSource.source.id,
+            createdByAccountId: foreign.id, protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
+            controllerMachineId: foreignMachine.id, ...await foreignContent('deployment-environment.v1') } });
+        const foreignTarget = await db.deploymentTargetLink.create({ data: { environmentId: foreignEnv.id,
+            createdByAccountId: foreign.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
+            targetKind: 'ownServer', state: 'configured', ...await foreignContent('deployment-target-link.v1') } });
+        await db.deploymentDomain.create({ data: { id: 'dom-0-probe', environmentId: foreignEnv.id,
+            targetLinkId: foreignTarget.id, createdByAccountId: foreign.id, state: 'active', ...await foreignContent('deployment-domain.v1') } });
+        await db.deploymentDomain.create({ data: { id: 'dom-z-probe', environmentId: foreignEnv.id,
+            targetLinkId: foreignTarget.id, createdByAccountId: foreign.id, state: 'active', ...await foreignContent('deployment-domain.v1') } });
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-0-probe', 'dom-b'], limit: 1 })))
+            .toMatchObject({ ok: true, items: [{ domain: { id: 'dom-b' } }], nextCursor: null });
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-b', 'dom-z-probe'], limit: 1 })))
+            .toMatchObject({ ok: true, items: [{ domain: { id: 'dom-b' } }], nextCursor: null });
+        expect(await inTx(tx => listDeploymentDomainPageInTx(tx, owner.id,
+            { serverId, domainIds: ['dom-0-probe'], limit: 1 })))
+            .toMatchObject({ ok: true, items: [], nextCursor: null });
+    });
+
     it('carries the serving receipt and current Domains without widening exact Environment header reads', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const source = await inTx(tx => createProjectSourceInTx(tx, owner.id,

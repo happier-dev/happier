@@ -6,7 +6,7 @@ import { selectDeploymentReceiptRetainedHistoryV1 } from '@happier-dev/deploymen
 import type {
     DeploymentReadControllerV1, DeploymentReadDemandV1, DeploymentReadLeaseV1, DeploymentReadSnapshotV1,
     DeploymentReadPageFactsV1, DeploymentReadPageLeaseV1,
-    DeploymentCollectionQueryV1, DeploymentHistoryQueryV1, DeploymentAccountPageQueryV1, DeploymentDataServiceQueryV1,
+    DeploymentCollectionQueryV1, DeploymentHistoryQueryV1, DeploymentAccountDomainPageQueryV1, DeploymentDataServiceQueryV1,
     DeploymentEnvironmentHealthMemberV1,
 } from '@happier-dev/deployments';
 
@@ -117,9 +117,17 @@ export function useDeploymentCollection(controller: DeploymentReadControllerV1 |
 }
 
 export function useDeploymentDomainPage(controller: DeploymentReadControllerV1 | null, demand: DeploymentReadDemandV1,
-    query: DeploymentAccountPageQueryV1 = {}) {
-    const acquire = React.useMemo(() => controller ? (initialDemand: DeploymentReadDemandV1) => controller.acquireDomainPage(query, initialDemand) : null,
-        [controller, query.cursor, query.limit]);
+    query: DeploymentAccountDomainPageQueryV1 = {}) {
+    const domainIds = query.domainIds === undefined ? undefined : [...new Set(query.domainIds)].sort();
+    const domainIdsKey = JSON.stringify(domainIds);
+    const acquire = React.useMemo(() => {
+        if (!controller) return null;
+        const position: DeploymentAccountDomainPageQueryV1 = { cursor: query.cursor, limit: query.limit,
+            ...(domainIds === undefined ? {} : { domainIds }) };
+        return (initialDemand: DeploymentReadDemandV1) => controller.acquireDomainPage(position, initialDemand);
+        // The canonical set key preserves the lease across equivalent inline vectors.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [controller, query.cursor, query.limit, domainIdsKey]);
     return useDeploymentPage(acquire, demand);
 }
 

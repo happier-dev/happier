@@ -28,6 +28,83 @@ const currentEdgeProjection = Object.freeze({
     },
 });
 
+type EdgeHealthBorrower = Readonly<{ domainIds?: readonly string[]; listener: () => void }>;
+const edgeHealthOwners = new WeakMap<ServerAccountScopeLifetime, Map<string, ReturnType<typeof createSharedEdgeHealthOwner>>>();
+
+/** One deployments.health.edge binding per (Account, controller Machine, Environment, runtime link). */
+function createSharedEdgeHealthOwner(lifetime: ServerAccountScopeLifetime,
+    target: Readonly<{ machineId: string; environmentId: string; targetLinkId: string }>) {
+    const borrowers = new Set<EdgeHealthBorrower>();
+    let binding: ReturnType<typeof createMachineServiceResourceBinding<CurrentEdge>> | null = null;
+    let stop: (() => void) | undefined;
+    let domainIdsKey: string | null = null;
+
+    function notify() { for (const borrower of borrowers) borrower.listener(); }
+    function syncBinding() {
+        if (borrowers.size === 0) {
+            stop?.();
+            stop = undefined;
+            binding = null;
+            domainIdsKey = null;
+            return;
+        }
+        const ids = new Set<string>();
+        for (const borrower of borrowers) {
+            if (borrower.domainIds) for (const id of borrower.domainIds) ids.add(id);
+        }
+        const domainIds = ids.size > 0 ? [...ids].sort() : undefined;
+        const nextKey = JSON.stringify(domainIds ?? null);
+        if (binding && domainIdsKey === nextKey) return;
+        stop?.();
+        domainIdsKey = nextKey;
+        binding = createMachineServiceResourceBinding({ accountLifetime: lifetime, reference: {
+            hostRead: 'deployments.health.edge', input: { serverId: lifetime.scope.serverId,
+                machineId: target.machineId, environmentId: target.environmentId, targetLinkId: target.targetLinkId,
+                ...(domainIds ? { domainIds } : {}) },
+        }, projection: currentEdgeProjection });
+        stop = binding.selection.subscribe(notify, true);
+    }
+
+    return {
+        getSnapshot: () => binding?.selection.getSnapshot(),
+        subscribe(borrower: EdgeHealthBorrower) {
+            borrowers.add(borrower);
+            syncBinding();
+        },
+        unsubscribe(borrower: EdgeHealthBorrower) {
+            borrowers.delete(borrower);
+            syncBinding();
+            return borrowers.size === 0;
+        },
+    };
+}
+
+function acquireSharedEdgeHealth(lifetime: ServerAccountScopeLifetime,
+    target: Readonly<{ machineId: string; environmentId: string; targetLinkId: string }>) {
+    const accountLifetime = readServerAccountScopeOwnerLifetime(lifetime);
+    let active = edgeHealthOwners.get(accountLifetime);
+    if (!active) {
+        active = new Map();
+        edgeHealthOwners.set(accountLifetime, active);
+    }
+    const key = JSON.stringify([target.machineId, target.environmentId, target.targetLinkId]);
+    const owner = active.get(key) ?? createSharedEdgeHealthOwner(accountLifetime, target);
+    active.set(key, owner);
+    const map = active;
+    return {
+        getSnapshot: owner.getSnapshot,
+        subscribe(borrower: EdgeHealthBorrower) {
+            let closed = false;
+            owner.subscribe(borrower);
+            return () => {
+                if (closed) return;
+                closed = true;
+                if (owner.unsubscribe(borrower) && map.get(key) === owner) map.delete(key);
+            };
+        },
+    };
+}
+
 /** Domain metadata remains usable while this separate demanded controller read is pending. */
 export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
     readMetadata: (scope: DeploymentReadScopeV1, environmentId: string, options: DeploymentReadOptionsV1) => Promise<DeploymentReadResultV1<Readonly<{
@@ -50,13 +127,10 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
             for (const unsubscribe of subscriptions) unsubscribe();
         };
         options.signal.addEventListener('abort', close, { once: true });
-        const currentEnvironment = options.environmentDetail
-            ? Promise.resolve({ ok: true as const, value: options.environmentDetail })
-            : readMetadata(scope, environmentId, options).then(result => result.ok ? { ok: true as const, value: {
-                environment: result.value.environment,
-                runtimeTargetLink: result.value.targetLinks.find(link => link.id === result.value.environment.runtimeTargetLinkId) ?? null,
-            } } : result);
-        void currentEnvironment.then(result => {
+        const attach = (result: DeploymentReadResultV1<Readonly<{
+            environment: DeploymentEnvironmentHeaderV1;
+            runtimeTargetLink: DeploymentTargetLinkHeaderV1 | null;
+        }>>) => {
             if (closed) return;
             if (!result.ok) { unavailable(result.failure.code); return; }
             const { environment, runtimeTargetLink: link } = result.value;
@@ -70,13 +144,13 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     publish(items);
                     continue;
                 }
-                const owner = createMachineServiceResourceBinding({ accountLifetime: lifetime, reference: {
-                    hostRead: 'deployments.health.edge', input: { serverId: lifetime.scope.serverId,
-                        machineId: environment.controllerMachineId, environmentId, targetLinkId, domainIds },
-                }, projection: currentEdgeProjection });
+                const owner = acquireSharedEdgeHealth(lifetime, {
+                    machineId: environment.controllerMachineId, environmentId, targetLinkId,
+                });
                 const update = () => {
                     if (closed) return;
-                    const snapshot = owner.selection.getSnapshot();
+                    const snapshot = owner.getSnapshot();
+                    if (!snapshot) return;
                     const value = snapshot.value;
                     const reason = snapshot.error?.code ?? (value && !value.ok ? value.error : null);
                     if (!reason && !value) return;
@@ -91,12 +165,20 @@ export function domainHealthObserver(lifetime: ServerAccountScopeLifetime,
                     });
                     publish(items);
                 };
-                subscriptions.push(owner.selection.subscribe(update, true));
+                subscriptions.push(owner.subscribe({ domainIds, listener: update }));
                 update();
             }
-        }).catch(error => {
-            unavailable(isRecord(error) && typeof error.code === 'string' ? error.code : 'deployment_read_failed');
-        });
+        };
+        if (options.environmentDetail) {
+            attach({ ok: true, value: options.environmentDetail });
+        } else {
+            void readMetadata(scope, environmentId, options).then(result => result.ok ? { ok: true as const, value: {
+                environment: result.value.environment,
+                runtimeTargetLink: result.value.targetLinks.find(link => link.id === result.value.environment.runtimeTargetLinkId) ?? null,
+            } } : result).then(attach).catch(error => {
+                unavailable(isRecord(error) && typeof error.code === 'string' ? error.code : 'deployment_read_failed');
+            });
+        }
         if (options.signal.aborted) close();
         return close;
     };
@@ -200,13 +282,10 @@ function nativeHealthWatch(lifetime: ServerAccountScopeLifetime, machineId: stri
 
 function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime, environment: DeploymentEnvironmentHeaderV1,
     link: DeploymentTargetLinkHeaderV1, activeMembers: readonly DeploymentTargetLinkHeaderV1['members'][number][]) {
-    const serverId = lifetime.scope.serverId;
     const needsEdge = link.targetKind === 'ownServer' && environment.ingress?.kind === 'edgeCaddy';
     const edge = needsEdge && environment.controllerMachineId
-        ? createMachineServiceResourceBinding({ accountLifetime: lifetime, reference: {
-            hostRead: 'deployments.health.edge', input: { serverId, machineId: environment.controllerMachineId,
-                environmentId: environment.id, targetLinkId: link.id },
-        }, projection: currentEdgeProjection }) : null;
+        ? acquireSharedEdgeHealth(lifetime, { machineId: environment.controllerMachineId,
+            environmentId: environment.id, targetLinkId: link.id }) : null;
     const borrowers = new Set<HealthBorrower>();
     let nativeEnvironmentId: string | undefined;
     let bindings: { member: typeof activeMembers[number]; owner: ReturnType<typeof nativeHealthWatch> }[] = [];
@@ -254,7 +333,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
         const status = members.length === 0 ? 'unavailable' : members.every(member => member.status === 'ready') ? 'ready'
             : members.some(member => member.status === 'loading') ? 'loading'
             : members.some(member => member.status === 'ready') ? 'partial' : 'unavailable';
-        const currentEdge = edge?.selection.getSnapshot();
+        const currentEdge = edge?.getSnapshot();
         const edgeResult = currentEdge?.freshness === 'fresh' && !currentEdge.error ? currentEdge.value : undefined;
         const edgeReady = edgeResult?.ok === true;
         if (edgeReady && edgeResult.observation) observations.push(edgeResult.observation);
@@ -303,7 +382,7 @@ function createEnvironmentHealthObservation(lifetime: ServerAccountScopeLifetime
             if (feed && (!borrower.collection || facts?.aggregate)) borrower.publish(feed, facts?.aggregate);
             const nativeChanged = syncNative();
             if (first) {
-                stopEdge = edge?.selection.subscribe(update, true);
+                stopEdge = edge?.subscribe({ listener: update });
                 savedCheckWatch = observeDeploymentSavedChecks(lifetime, environment.id, next => { savedChecks = next; update(); });
             } else if (nativeChanged) update();
         },

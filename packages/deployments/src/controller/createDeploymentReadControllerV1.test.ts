@@ -181,6 +181,30 @@ describe('deployment demand read controller', () => {
         expect(observeEnvironmentHealth).toHaveBeenCalledTimes(0);
         lease.release(); controller.retire();
     });
+    it('canonicalizes domainIds on acquireDomainPage and keeps scoped leases isolated from unscoped reads', async () => {
+        const base = networkBoundary();
+        const queries: unknown[] = [];
+        const read = vi.fn(async (_scope: unknown, query: { cursor?: string; domainIds?: readonly string[] }) => {
+            queries.push(query);
+            return { ok: true as const, value: { items: [], nextCursor: null } };
+        });
+        const controller = createDeploymentReadControllerV1({ scope, transport: { ...base.transport, listDomainPage: read } });
+        const first = controller.acquireDomainPage({ domainIds: ['dom-b', 'dom-a', 'dom-b'] } as never, active);
+        await first.refresh();
+        const peer = controller.acquireDomainPage({ domainIds: ['dom-a', 'dom-b'] } as never, active);
+        expect(peer.getSnapshot().status).toBe('ready');
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(queries[0]).toMatchObject({ domainIds: ['dom-a', 'dom-b'] });
+        const unscoped = controller.acquireDomainPage({}, active);
+        await unscoped.refresh();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(queries[1]).not.toHaveProperty('domainIds');
+        const empty = controller.acquireDomainPage({ domainIds: [] } as never, active);
+        await empty.refresh();
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(empty.getSnapshot().value).toEqual({ items: [], hasNextPage: false, hasPreviousPage: false });
+        empty.release(); unscoped.release(); peer.release(); first.release(); controller.retire();
+    });
     it('keeps a complete preview collection independent from a navigated page', async () => {
         const base = networkBoundary();
         const later = createDeploymentEnvironmentHeaderV1({ id: 'later', projectSourceId: scope.projectSourceId });

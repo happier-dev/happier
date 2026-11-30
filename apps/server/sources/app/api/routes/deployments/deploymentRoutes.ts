@@ -120,9 +120,11 @@ export function registerDeploymentRoutes(app: Fastify): void {
     });
     app.get('/v1/deployments/domains', {
         preHandler: app.authenticate, config: { allowApiToken: true }, attachValidation: true,
-        schema: { querystring: z.extend(inputs['deployments.domains.page'], {
+        schema: { querystring: z.pipe(z.looseObject({
             limit: z.optional(z.coerce.number().check(z.int(), z.positive())),
-        }), response: responses(outputs['deployments.domains.page']) },
+            domainIds: z.optional(z.pipe(z.union([z.string(), z.array(z.string())]),
+                z.transform(value => typeof value === 'string' ? [value] : value))),
+        }), inputs['deployments.domains.page']), response: responses(outputs['deployments.domains.page']) },
     }, async (request, reply) => {
         if (request.validationError) return reply.code(400).send(invalid);
         const result = await inReadSnapshot(tx => listDeploymentDomainPageInTx(tx, request.userId, request.query,

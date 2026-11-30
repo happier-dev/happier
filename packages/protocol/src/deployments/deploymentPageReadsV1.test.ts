@@ -55,4 +55,17 @@ describe('Account deployment inventory pages', () => {
       .toEqual({ ok: true, result: { ok: true, items: [], artifacts: [], nextCursor: null } });
     expect({ requests, artifactRequests }).toEqual({ requests: 1, artifactRequests: 0 });
   });
+
+  it('accepts domainIds only on deployments.domains.page and binds them as repeated query parameters', () => {
+    const domainsSpec = getActionSpec('deployments.domains.page');
+    const dataSpec = getActionSpec('deployments.data.page');
+    const scoped = { serverId: 'home', domainIds: ['domain-a', 'domain-b'] };
+    expect(domainsSpec.inputSchema.parse(scoped)).toEqual(scoped);
+    expect(domainsSpec.inputSchema.safeParse({ serverId: 'home', domainIds: [] }).success).toBe(false);
+    expect(dataSpec.inputSchema.safeParse(scoped).success).toBe(false);
+    const request = bindHomeDomainHttpRequestV1({ inputSchema: domainsSpec.inputSchema, input: scoped, transport: domainsSpec.serverTransport! });
+    const url = new URL(request.path, 'https://home.invalid');
+    expect(url.pathname).toBe('/v1/deployments/domains');
+    expect(url.searchParams.getAll('domainIds')).toEqual(['domain-a', 'domain-b']);
+  });
 });

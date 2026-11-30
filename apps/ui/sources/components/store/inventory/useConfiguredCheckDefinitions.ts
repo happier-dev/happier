@@ -120,7 +120,9 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     }, [presented, read, lifetime, automations, opened]);
     const base = React.useMemo(() => sources.map(entry => ({ ...entry,
         checks: entry.source ? readServiceCheckDefinitions(entry.source) : null })), [sources]);
-    const needsDomains = base.some(entry => entry.checks?.some(check => check.domainId !== null));
+    const domainIds = React.useMemo(() => [...new Set(base.flatMap(entry => entry.checks?.flatMap(check =>
+        check.domainId === null ? [] : [check.domainId]) ?? []))].sort(), [base]);
+    const needsDomains = domainIds.length > 0;
     const domainDemand = React.useMemo(() => ({ mounted: presented && needsDomains, visible: presented && needsDomains, focused: presented && needsDomains }),
         [presented, needsDomains]);
     const localEnvironmentIds = React.useMemo(() => base.flatMap(entry => entry.checks?.flatMap(check =>
@@ -134,7 +136,7 @@ export function useConfiguredCheckDefinitions(lifetime: ServerAccountScopeLifeti
     const environments = environmentPage.snapshot.value?.items;
     const environmentNames = React.useMemo(() => environments
         ? new Map(environments.map(row => [row.environment.id, row.title])) : undefined, [environments]);
-    const domainPage = useDeploymentDomainPage(controller, domainDemand);
+    const domainPage = useDeploymentDomainPage(controller, domainDemand, needsDomains ? { domainIds } : {});
     const domains = domainPage.snapshot.value?.items ?? NO_DOMAINS;
     const byTrigger = React.useMemo(() => {
         const declarations = reader?.readCurrentAccountExecutionDeclarations() ?? [];

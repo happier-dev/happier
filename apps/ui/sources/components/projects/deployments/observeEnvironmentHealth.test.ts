@@ -448,3 +448,94 @@ it('shares current edge health between a three-Environment list and the selected
     } finally { abort.abort(); stopCollection(); socket.mockRestore(); }
     expect(retirementCallbacks.size).toBe(0);
 });
+
+it('shares one deployments.health.edge binding between Overview and Domains on the same Environment and link', async () => {
+    const base = createDeploymentEnvironmentDetailV1();
+    const link = createDeploymentTargetLinkHeaderV1({ machines: ['joining'],
+        members: [{ machineId: 'joining', installationId: 'joining-installation', state: 'joining' }] });
+    const detail = { ...base, environment: { ...base.environment, serverId, protection: 'production' as const, controllerMachineId: 'controller',
+        runtimeTargetLinkId: link.id, ingress: { kind: 'edgeCaddy' as const, edgeMachineId: 'edge' } },
+        runtimeTargetLink: link, builtInUrls: null, memberVersions: {}, secretRevisions: [] };
+    const domain = DeploymentDomainHeaderV1Schema.parse({ v: 1, id: 'selected-domain', environmentId: detail.environment.id,
+        targetLinkId: link.id, revision: 1, state: 'active', contentArtifactId: 'domain-content', contentHeaderVersion: 1,
+        contentBodyVersion: 1, createdByAccountId: 'account', createdAtMs: 1, updatedAtMs: 1 });
+    const item: DeploymentDomainReadItemV1 = { domain, title: 'Application', content: {
+        hostname: 'app.test', target: { service: 'web', containerPort: 80 } } };
+    const domainFacts = { availability: 'observed', unavailableReason: null, observedAt: 1000, vantage: 'outside',
+        certificate: { state: 'valid', expiresAt: 9000 }, needsYou: null } as const;
+    const proof = { environmentId: detail.environment.id, targetLinkId: link.id, targetLinkRevision: link.revision,
+        machineId: 'edge', role: 'edge', status: 'up' as 'up' | 'down', observedAtMs: 100,
+        source: { kind: 'domain', observerMachineId: 'controller' } };
+    let observation: typeof proof | null = proof;
+    const content = () => {
+        const bytes = Buffer.from(JSON.stringify({ ok: true, environmentId: detail.environment.id, targetLinkId: link.id,
+            observation, domainHealth: [{ domainId: domain.id, domainRevision: domain.revision, facts: domainFacts, observations: [] }] }));
+        return { bytesBase64: bytes.toString('base64'), digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };
+    };
+    const row = { ...createPlainMachineRowFixture({ id: 'controller', accountId: 'account' }), installationId: 'installation' };
+    homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
+        body: await createMachineReadBatchResponseFixture(body, () => row).json(),
+    }) });
+    const actionId = 'deployments.health.current';
+    const actionPath = `/v1/actions/${actionId}`;
+    homes.answer(serverId, `${actionPath}/execution-authorization`, { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
+        return { body: { v: 1, token: 'shared-edge-proof', binding: {
+            serverIdentityId: 'srv_current_edge', accountId: 'account', authentication: { kind: 'account', tokenEpoch: 0 },
+            actionId, requestId: envelope.requestId, target: { kind: 'machine', machineId: 'controller' },
+            machineId: 'controller', installationId: 'installation', custodianAccountId: 'account', accountEncryptionMode: 'plain',
+            deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, envelope.input),
+            requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+        } } };
+    } });
+    let deliver: (() => void) | undefined;
+    let reads = 0;
+    let watchOpens = 0;
+    homes.answer(serverId, actionPath, { select: body => {
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
+        if (envelope.resourceContinuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) throw new Error('Expected a current-edge Resource read');
+        reads++;
+        return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true,
+            result: { ok: true, resource: envelope.resourceContinuation.params.resource, contentType: 'application/json', ...content() } } } };
+    } });
+    const socket = installHostResourceWatchSocket({ actionId, digest: () => content().digest, onOpen(watch) {
+        watchOpens++;
+        deliver = () => watch.invalidate(content().digest);
+    } });
+    const createBinding = machineServiceResource.createMachineServiceResourceBinding;
+    const edgeBindings: unknown[] = [];
+    const measureBindings = vi.spyOn(machineServiceResource, 'createMachineServiceResourceBinding').mockImplementation(input => {
+        if (input.reference.hostRead === 'deployments.health.edge') edgeBindings.push(input.reference.input);
+        return createBinding(input);
+    });
+    const abort = new AbortController();
+    const scope = { serverId, accountId: 'account' };
+    const transport = createDeploymentReadTransport({ scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) });
+    let items: readonly DeploymentDomainReadItemV1[] = [item];
+    let aggregate: DeploymentEnvironmentHealthAggregateV1 | undefined;
+    const stopDomains = transport.observeDomainHealth!(scope, detail.environment.id, items, next => { items = next; }, {
+        signal: abort.signal, environmentDetail: { environment: detail.environment, runtimeTargetLink: link },
+    });
+    const stopOverview = transport.observeEnvironmentHealth!(scope, detail, (_feed, value) => { aggregate = value; }, { signal: abort.signal });
+    try {
+        await vi.waitFor(() => {
+            expect(items[0]).toMatchObject({ health: domainFacts });
+            expect(aggregate).toMatchObject({ status: 'up' });
+        });
+        expect(edgeBindings).toHaveLength(1);
+        expect(reads).toBe(1);
+        expect(watchOpens).toBe(1);
+        await vi.waitFor(() => expect(deliver).toBeTypeOf('function'));
+        observation = { ...proof, status: 'down', observedAtMs: 101 };
+        deliver?.();
+        await vi.waitFor(() => expect(aggregate).toMatchObject({ status: 'down', edgeUnreachable: true }));
+        expect(items[0]).toMatchObject({ health: domainFacts });
+        expect(watchOpens).toBe(1);
+    } finally {
+        abort.abort();
+        stopOverview();
+        stopDomains();
+        measureBindings.mockRestore();
+        socket.mockRestore();
+    }
+});

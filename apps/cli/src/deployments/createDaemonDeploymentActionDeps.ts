@@ -1544,11 +1544,35 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         if (!admitted?.current) lease = host.acquirePluginRuntimeRegistryLease
             ? await host.acquirePluginRuntimeRegistryLease() : tryAcquireAuthoritativePluginRuntimeRegistryLease();
         const current = admitted?.current ?? lease?.registry.currentDomainEdgeObservation;
+        const proof = current?.readProof(environment.id, link.id);
+        const validateEdgeProof = async (candidate: NonNullable<typeof proof>) => {
+            let validObservation: typeof candidate.observation | null = candidate.observation;
+            if (environment.ingress?.kind !== 'edgeCaddy'
+                || candidate.observation.machineId !== environment.ingress.edgeMachineId
+                || candidate.observation.targetLinkRevision !== link.revision) validObservation = null;
+            if (validObservation) {
+                const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
+                    environmentId: environment.id, domainId: candidate.domainId }, context);
+                if ('errorCode' in loaded) { current?.withdrawDomain(environment.id, candidate.domainId); return { error: loaded } as const; }
+                const domain = DeploymentDomainMutationResultV1Schema.parse(loaded);
+                if (!domain.ok) {
+                    if (domain.error !== 'deployment_unavailable') {
+                        current?.withdrawDomain(environment.id, candidate.domainId);
+                        return { error: failure(domain.error) } as const;
+                    }
+                    validObservation = null;
+                } else if (domain.environmentId !== environment.id || domain.domain.id !== candidate.domainId
+                    || domain.domain.environmentId !== environment.id || domain.domain.targetLinkId !== link.id
+                    || domain.domain.revision !== candidate.domainRevision
+                    || domain.domain.deletedAtMs !== undefined) validObservation = null;
+            }
+            if (!validObservation) current?.withdrawDomain(environment.id, candidate.domainId);
+            return { observation: validObservation } as const;
+        };
         if (request.domainIds !== undefined) {
             const readAt = Date.now();
             const domainHealth = [];
             let observation = null;
-            const proof = current?.readProof(environment.id, link.id);
             const uniqueDomainIds = [...new Set(request.domainIds)];
             const admittedDomains = admitted?.domains
                 ? new Map(admitted.domains.map(domain => [domain.id, domain])) : undefined;
@@ -1608,31 +1632,21 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (proof && retained.includes(proof) && environment.ingress?.kind === 'edgeCaddy'
                     && proof.observation.machineId === environment.ingress.edgeMachineId) observation = proof.observation;
             }
+            if (proof && !uniqueDomainIds.includes(proof.domainId)) {
+                const checked = await validateEdgeProof(proof);
+                if ('error' in checked) return checked.error;
+                observation = checked.observation;
+            }
             await assertHttpAuthority(context);
             return DeploymentActionOutputSchemasV1['deployments.health.current'].parse({ ok: true,
                 environmentId: environment.id, targetLinkId: link.id, observation, domainHealth });
         }
-        const proof = current?.readProof(environment.id, link.id);
-        let observation = proof?.observation ?? null;
-        if (proof && (environment.ingress?.kind !== 'edgeCaddy'
-            || proof.observation.machineId !== environment.ingress.edgeMachineId
-            || proof.observation.targetLinkRevision !== link.revision)) observation = null;
-        if (proof && observation) {
-            const loaded = await storage('deployments.domains.get', { serverId: host.serverId,
-                environmentId: environment.id, domainId: proof.domainId }, context);
-            if ('errorCode' in loaded) { current?.withdrawDomain(environment.id, proof.domainId); return loaded; }
-            const domain = DeploymentDomainMutationResultV1Schema.parse(loaded);
-            if (!domain.ok) {
-                if (domain.error !== 'deployment_unavailable') {
-                    current?.withdrawDomain(environment.id, proof.domainId);
-                    return failure(domain.error);
-                }
-                observation = null;
-            } else if (domain.domain.id !== proof.domainId || domain.domain.environmentId !== environment.id
-                || domain.domain.targetLinkId !== link.id || domain.domain.revision !== proof.domainRevision
-                || domain.domain.deletedAtMs !== undefined) observation = null;
+        let observation = null;
+        if (proof) {
+            const checked = await validateEdgeProof(proof);
+            if ('error' in checked) return checked.error;
+            observation = checked.observation;
         }
-        if (!observation && proof) current?.withdrawDomain(environment.id, proof.domainId);
         await assertHttpAuthority(context);
         return DeploymentActionOutputSchemasV1['deployments.health.current'].parse({ ok: true,
             environmentId: environment.id, targetLinkId: link.id, observation });

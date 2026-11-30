@@ -7,10 +7,11 @@ import { deploymentFailure } from './deploymentAdmission';
 
 const sealed = z.strictObject({ t: z.literal('sealed_v1'), c: z.string().check(z.minLength(1)) });
 type DeploymentListCursorInput = DeploymentEnvironmentListInputV1 | DeploymentTargetLinksListInputV1 | Readonly<{
-    serverId: string; projectSourceId?: string; cursor?: string; pageKind: 'domains' | 'data';
+    serverId: string; projectSourceId?: string; domainIds?: readonly string[]; cursor?: string; pageKind: 'domains' | 'data';
 }>;
 const path = (actorAccountId: string, input: DeploymentListCursorInput) => 'pageKind' in input ? [
-    'deployments', input.pageKind, 'page', 'v1', JSON.stringify([actorAccountId, input.serverId, input.projectSourceId ?? null]),
+    'deployments', input.pageKind, 'page', 'v1', JSON.stringify([actorAccountId, input.serverId, input.projectSourceId ?? null,
+        ...(input.domainIds === undefined ? [] : [[...new Set(input.domainIds)].sort()])]),
 ] : 'scope' in input ? [
     'deployments', 'targets', 'list', 'v1',
     JSON.stringify([actorAccountId, input.serverId, input.scope.kind,

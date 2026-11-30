@@ -156,3 +156,64 @@ it('names a Check for a local Environment with one Artifact header read', async 
     && JSON.stringify(request.input).includes(detail.environment.contentArtifactId));
   expect(reads.map(request => request.input)).toEqual([{ artifactIds: [detail.environment.contentArtifactId], projection: 'headers' }]);
 });
+
+it('scopes Monitoring Domain reads to the referenced domainIds instead of reading the whole-Account Domain page', async () => {
+  const { sealAutomationTriggerDefinitionStoredEnvelopeV1 } = await import('@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent');
+  const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
+  const { AutomationSourceSelectorIdV1Schema } = await import('@happier-dev/protocol/automations/automationEventDeclarationV1');
+  const { DeploymentDomainHeaderV1Schema } = await import('@happier-dev/protocol/deployments/deploymentDomainV1');
+  const { DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1 } = await import('@happier-dev/protocol/artifacts/deploymentArtifactKindsV1');
+  const serverIdentityId = 'srv_monitoring_checks_domains';
+  const detail = createDeploymentEnvironmentDetailV1({
+    environment: createDeploymentEnvironmentHeaderV1({ id: 'shop', serverId: serverIdentityId }),
+  });
+  const domain = DeploymentDomainHeaderV1Schema.parse({
+    v: 1, id: 'domain-shop', environmentId: detail.environment.id, targetLinkId: 'target-shop', revision: 1,
+    state: 'active', contentArtifactId: 'artifact-domain-shop', contentHeaderVersion: 1, contentBodyVersion: 1,
+    createdByAccountId: 'account', createdAtMs: 1, updatedAtMs: 1,
+  });
+  const summary = healthCheckSummary('1');
+  const { detail: _privateDetail, linkedExistingSessionId: _linkedSession, ...summaryInput } = summary;
+  const trigger = summary.triggers[0]!;
+  if (trigger.kind !== 'pluginEvent') throw new Error('Expected health Event fixture');
+  const domainCheckDetail = AutomationDefinitionDetailSchema.parse({ ...summaryInput, targetType: null, existingSessionId: null,
+    observationOnly: { kind: 'observationOnly', templateVersion: summary.templateVersion },
+    triggers: [{ ...trigger, triggerDefinitionEnvelope: JSON.stringify(sealAutomationTriggerDefinitionStoredEnvelopeV1({
+      mode: 'plain' as const,
+      binding: { v: 1, automationId: summary.id, triggerId: trigger.id, triggerRevision: trigger.revision,
+        triggerKind: 'pluginEvent', eventRef: trigger.eventRef, sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse(trigger.sourceSelectorId) },
+      definition: { v: 1, sourceInstanceId: 'health:shop:domain', displayLabel: 'Domain check',
+        sourceConfig: { v: 1, subject: { kind: 'environment', environmentId: 'shop' }, checks: [{ checkId: 'domain-http',
+          kind: { pluginId: HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, localId: 'http' },
+          binding: { kind: 'domain', domainId: domain.id, targetLinkId: domain.targetLinkId, condition: 'domain_probe_failed' },
+          config: {}, periodMs: 300_000, consecutiveFailuresBeforeAlerting: 1 }] },
+        filter: null, maximumObservationAgeMs: null },
+    })) }] });
+  const domainQueries: string[][] = [];
+  const { serverId } = await account.restore({ serverIdentityId, machines: [], httpAnswers: {
+    'POST /v3/automations/query': { body: { automations: [domainCheckDetail], nextCursor: null } },
+    '/v1/deployments/domains': { select: (_body, request) => {
+      const url = new URL(request.url);
+      domainQueries.push(url.searchParams.getAll('domainIds'));
+      return { body: { ok: true, items: [{ domain, environment: detail.environment }], artifacts: [], nextCursor: null } };
+    } },
+  } });
+  const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+  const writer = await captureLazyActionAccountContext(serverId);
+  try {
+    await writer.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+      header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' },
+      body: JSON.stringify({ ...detail.content, name: 'Shop' }) });
+    await writer.createArtifactDocument({ artifactId: domain.contentArtifactId,
+      header: { kind: DEPLOYMENT_DOMAIN_ARTIFACT_KIND_V1, title: 'shop.example' },
+      body: JSON.stringify({ hostname: 'shop.example', target: { service: 'web', containerPort: 80 } }) });
+  } finally {
+    writer.dispose();
+  }
+  await act(async () => { storage.setState({ automations: { '1': summary }, isDataReady: true, automationDefinitionNextCursor: null }); });
+  const screen = await renderScreen(<InboxArtifactSourceBoundary>
+    <AppPaneProvider><MonitoringScreen /></AppPaneProvider>
+  </InboxArtifactSourceBoundary>);
+  await vi.waitFor(() => expect(domainQueries.length).toBeGreaterThan(0));
+  expect(domainQueries).toEqual([[domain.id]]);
+});

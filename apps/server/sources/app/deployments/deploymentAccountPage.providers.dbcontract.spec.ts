@@ -170,6 +170,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('a
                         { id: sharedSource.id, name: sharedSource.name }]);
                     expect(page.artifacts.length).toBeGreaterThan(0);
                 }
+                const scopedRoute = await app.inject({ method: 'GET',
+                    url: `/v1/deployments/domains?serverId=${serverId}&domainIds=${domains[1]!.id}` });
+                expect(scopedRoute.statusCode, scopedRoute.body).toBe(200);
+                const scopedPage = DeploymentDomainPageSuccessV1Schema.parse(scopedRoute.json());
+                expect(scopedPage.items.map(row => row.domain.id)).toEqual([domains[1]!.id]);
             } finally { await app.close(); }
             // A stale head is partial content, never a current body silently attached to an older reference.
             await db.artifact.update({ where: { id: base.contentArtifactId }, data: { headerVersion: 2 } });
