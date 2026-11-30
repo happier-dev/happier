@@ -38,6 +38,7 @@ const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessi
 const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
 const { ItemList } = await import('@/components/ui/lists/ItemList');
 const { Modal } = await import('@/modal');
+const { router } = await import('expo-router');
 
 beforeEach(() => { installReactDomPortalBoundaryForTests(); });
 afterEach(() => { standardCleanup(); vi.restoreAllMocks(); probe.rpc.mockReset(); });
@@ -130,6 +131,27 @@ it('detail-navigation.Machine: lists core pages without mounting siblings and se
     await act(async () => { expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab: 'guard' })).toEqual({ ok: true }); });
     expect(screen.findByTestId('machine-page-tab-body.guard')).not.toBeNull();
     expect(screen.findByTestId('machine-page-tab-body.storage')).toBeNull();
+    for (const [tab, body] of [
+        ['services', 'machine-services'],
+        ['scheduled', 'machine-scheduled-lede'],
+        ['processes', 'machine-processes'],
+        ['storage', 'machine-page-tab-body.storage'],
+        ['setup', 'machine-setup'],
+        ['sandboxes', 'machine-sandboxes-tab'],
+        ['security', 'machine-security-tab'],
+    ] as const) {
+        await act(async () => {
+            expect(await invokeScopeAction('shell.column.set', { column: 'main', visible: true, tab })).toEqual({ ok: true });
+        });
+        expect(screen.findByTestId(body)).not.toBeNull();
+    }
+    for (const page of ['network', 'sharing', 'isolation'] as const) {
+        await act(async () => { router.setParams({ tab: 'security', page }); });
+        expect(screen.findByTestId(`machine-security-${page}-page`)).not.toBeNull();
+        expect(screen.findByTestId('machine-security-page-back')).not.toBeNull();
+    }
+    await act(async () => { router.setParams({ tab: 'overview', page: undefined }); });
+    expect(screen.findByTestId('machine-page-tab-body.overview')).not.toBeNull();
     // A stopped Machine is navigable; describing/selecting chrome must not start it.
     expect(probe.rpc.mock.calls.some(([call]) => /wake|power|start/i.test(String(call.method)))).toBe(false);
     await screen.unmount();

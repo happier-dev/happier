@@ -30,7 +30,7 @@ await loadSyncSingletonForTests();
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { workflowRunRowFromSummary } = await import('@/sync/store/domains/workflowRuns');
 const { useServerCredentialAccountScopeBindings } = await import('@/sync/domains/scope/useServerCredentialAccountScopes');
-const { AllDeploymentsGroups } = await import('./AllDeploymentsScreen');
+const { AllDeploymentsGroups } = await import('./AllDeploymentsGroups');
 const { SERVICES_APPS_COLLECTION_ID } = await import('./DeploymentEnvironmentRows');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const declarations = await import('@/components/appShell/plugins/AppShellPluginUiProjection');

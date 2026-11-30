@@ -100,17 +100,21 @@ export function parseStorageParams(raw: Readonly<Record<string, string | undefin
     return STORAGE_PARAMS;
 }
 
+// Metro inlines named imports at their first use. Read each closed tab's component only when the page needs it,
+// so switching tabs and opening a link still render synchronously.
 export const MACHINE_PAGE_TABS: readonly MachinePageTabEntry[] = [
     { id: 'overview', icon: 'desktop', titleKey: 'machineDetailPage.tabs.overview', Body: MachineOverview, parseParams: () => OVERVIEW_PARAMS },
-    { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', Body: MachineServicesTab, suspendWhenHidden: true, parseParams: parseServicesParams },
-    { id: 'scheduled', icon: 'clock', titleKey: 'machineScheduled.title', Body: MachineScheduledTab, suspendWhenHidden: true, parseParams: () => SCHEDULED_PARAMS },
-    { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', Body: MachineProcessesTab, hiddenMode: 'activity', parseParams: parseMachineProcessesParams },
-    { id: 'storage', icon: 'hard-drives', titleKey: 'machineStorage.tab', Body: MachineStorageTab, hiddenMode: 'activity', BarAccessory: StorageTabBarAccessory, parseParams: parseStorageParams,
+    { id: 'services', icon: 'stack', titleKey: 'machineServices.tab', get Body() { return MachineServicesTab; }, suspendWhenHidden: true, parseParams: parseServicesParams },
+    { id: 'scheduled', icon: 'clock', titleKey: 'machineScheduled.title', get Body() { return MachineScheduledTab; }, suspendWhenHidden: true, parseParams: () => SCHEDULED_PARAMS },
+    { id: 'processes', icon: 'cpu', titleKey: 'machineProcesses.tab', get Body() { return MachineProcessesTab; }, hiddenMode: 'activity', parseParams: raw => parseMachineProcessesParams(raw) },
+    { id: 'storage', icon: 'hard-drives', titleKey: 'machineStorage.tab', get Body() { return MachineStorageTab; }, hiddenMode: 'activity',
+        get BarAccessory() { return StorageTabBarAccessory; }, parseParams: parseStorageParams,
         ownsScroll: params => params.id === 'storage' && params.page === 'suggestions' },
-    { id: 'guard', icon: 'shield', titleKey: 'machineGuard.tab', Body: GuardTab, hiddenMode: 'activity', BarAccessory: GuardBarAccessory, parseParams: parseGuardParams },
-    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', Body: MachineSecurityTab, suspendWhenHidden: true, parseParams: parseSecurityParams },
-    { id: 'setup', icon: 'file-text', titleKey: 'machineDetailPage.tabs.setup', Body: MachineSetupTab, suspendWhenHidden: true, parseParams: parseMachineSetupParams },
-    { id: 'sandboxes', icon: 'cube', titleKey: 'machineDetailPage.isolation.host.tab', Body: MachineSandboxesTab, suspendWhenHidden: true, parseParams: () => SANDBOXES_PARAMS },
+    { id: 'guard', icon: 'shield', titleKey: 'machineGuard.tab', get Body() { return GuardTab; }, hiddenMode: 'activity',
+        get BarAccessory() { return GuardBarAccessory; }, parseParams: parseGuardParams },
+    { id: 'security', icon: 'shield-check', titleKey: 'machineDetailPage.subPages.security', get Body() { return MachineSecurityTab; }, suspendWhenHidden: true, parseParams: parseSecurityParams },
+    { id: 'setup', icon: 'file-text', titleKey: 'machineDetailPage.tabs.setup', get Body() { return MachineSetupTab; }, suspendWhenHidden: true, parseParams: raw => parseMachineSetupParams(raw) },
+    { id: 'sandboxes', icon: 'cube', titleKey: 'machineDetailPage.isolation.host.tab', get Body() { return MachineSandboxesTab; }, suspendWhenHidden: true, parseParams: () => SANDBOXES_PARAMS },
 ];
 
 export type MachinePagePluginTabEntry = MachinePageTabEntry & Readonly<{ id: 'plugin'; key: string; pluginId: string; localId: string; label: string }>;
@@ -130,7 +134,7 @@ export function machinePagePluginTabEntry(page: Readonly<{ pluginId: string; loc
     return {
         id: 'plugin', key: machinePageTabKey(root), pluginId: page.pluginId, localId: page.localId, label: page.label,
         icon: page.icon ?? 'puzzle-piece', disabledReason: page.disabledReason,
-        Body: MachinePluginPageTab,
+        get Body() { return MachinePluginPageTab; },
         // A plugin page runs arbitrary plugin regions: it keeps its effects while another tab shows.
         parseParams: raw => parseMachinePagePluginParams(raw) ?? root,
     };

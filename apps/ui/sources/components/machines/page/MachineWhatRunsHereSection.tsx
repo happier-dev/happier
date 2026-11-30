@@ -1,7 +1,7 @@
 import * as React from 'react';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { AllDeploymentsGroups } from '@/components/projects/deployments/AllDeploymentsScreen';
+import { AllDeploymentsGroups } from '@/components/projects/deployments/AllDeploymentsGroups';
 import { useDeploymentInventory } from '@/components/projects/deployments/useDeploymentProject';
 import { SectionActionButton } from '@/components/ui/lists/SectionActionButton';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';

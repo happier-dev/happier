@@ -28,7 +28,8 @@ import { useDeploymentPresentationDemand } from './useDeploymentPresentationDema
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
-import { DeploymentEnvironmentRows, deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext, type DeploymentEnvironmentColumnsBinding } from './DeploymentEnvironmentRows';
+import { AllDeploymentsGroups } from './AllDeploymentsGroups';
+import { deploymentEnvironmentColumns, SERVICES_APPS_COLLECTION_ID, ServicesPageSheetAfterContext } from './DeploymentEnvironmentRows';
 import { CollectionColumnsMenuButton, collectionColumnsMenuColumns } from '@/components/ui/lists/collection/CollectionColumnsMenu';
 import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -421,34 +422,6 @@ function ServicesPageHeader(props: Readonly<{
       />
       {spaceHeader.overlays}
     </>
-  );
-}
-
-/** Environment rows banded by Project: the one Environment row (DeploymentEnvironmentRows), also a Machine's What runs here. */
-export function AllDeploymentsGroups(
-  props: Readonly<{
-    items: readonly EnvironmentItem[];
-    serverId: string;
-    lifetime: ServerAccountScopeLifetime | null;
-    /** Rows shown for "Not backed up" open where that Environment's backups are set up. */
-    openBackups?: boolean;
-    /** On a Machine's own page: rows leave out the Machine they all run on (lab hereMachine). */
-    hereMachine?: boolean;
-    /** Services → Apps: the table's Columns choice. */
-    columns?: DeploymentEnvironmentColumnsBinding;
-  }>,
-) {
-  return (
-    <DeploymentEnvironmentRows
-      items={props.items}
-      serverId={props.serverId}
-      lifetime={props.lifetime}
-      testID="all-deployments"
-      accessibilityLabel={t('projects.deployments.services.apps')}
-      {...(props.openBackups ? { openBackups: true } : {})}
-      {...(props.hereMachine ? { hereMachine: true } : {})}
-      {...(props.columns ? { columns: props.columns } : {})}
-    />
   );
 }
 
