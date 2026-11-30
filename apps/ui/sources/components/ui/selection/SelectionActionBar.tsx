@@ -23,6 +23,7 @@ import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/f
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface';
+import { SelectionBarVerbStrip } from './SelectionBarVerbStrip';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from './selectionBarPresentation';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 
@@ -42,11 +43,15 @@ function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionAction
 }
 
 const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
+    VerbStrip: SelectionBarVerbStrip,
     Text: CoreSelectionBarText,
     OverflowMenu: CoreSelectionBarOverflowMenu,
     ActionHint: CoreSelectionBarActionHint,
     renderGlyph: (glyph, color, size) => <Icon name={glyph === 'dismiss' ? 'x' : glyph === 'more' ? 'dots-three' : 'caret-down'} size={size} color={color} />,
 };
+
+// A sheet preview scrolls within the sheet; it never claims the Session band's horizontal axis.
+const CORE_SELECTION_BAR_PREVIEW_HOST: HappierSelectionActionBarHost = { ...CORE_SELECTION_BAR_HOST, VerbStrip: undefined };
 
 /** One verb on the bar; its shortcut is a keyboard command the app already runs. */
 export type SelectionActionBarAction = Omit<HappierSelectionActionBarAction, 'shortcutCommandId'> & Readonly<{ shortcutCommandId?: KeyboardCommandId }>;
@@ -92,7 +97,7 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
     }), [theme.colors.text.primary, theme.colors.button.primary.background, theme.colors.button.primary.tint,
         theme.colors.state.danger.foreground, theme.colors.state.danger.textForeground]);
     const renderPreview = React.useCallback((actions: readonly HappierSelectionActionBarAction[]) => (
-        <HappierSelectionActionBar {...props} visible colors={colors} host={CORE_SELECTION_BAR_HOST}
+        <HappierSelectionActionBar {...props} visible colors={colors} host={CORE_SELECTION_BAR_PREVIEW_HOST}
             reducedMotion moreLabel={t('common.moreActions')} shape={claimsPhoneBottom ? 'capsule' : 'pill'}
             dismiss={props.dismiss ? { ...props.dismiss, onPress() {} } : undefined}
             selectAll={props.selectAll ? { ...props.selectAll, onPress() {} } : undefined}
@@ -104,7 +109,6 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
         <HappierSelectionActionBar
             {...props}
             actions={selectionPlacement.actions}
-            onLayoutChange={selectionPlacement.onLayoutChange}
             colors={colors}
             shape={claimsPhoneBottom ? 'capsule' : 'pill'}
             host={CORE_SELECTION_BAR_HOST}

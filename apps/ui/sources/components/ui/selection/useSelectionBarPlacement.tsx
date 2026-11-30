@@ -21,21 +21,14 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
     const [held, setHeld] = React.useState<Readonly<{ id: string; anchor: Readonly<{ current: unknown }> }> | null>(null);
     const { theme } = useUnistyles();
     const shortcuts = React.use(KeyboardShortcutLabelsContext);
-    const [widthFoldedIds, setWidthFoldedIds] = React.useState<readonly string[]>([]);
     const barWidth = React.useRef<number | undefined>(undefined);
     const onContainerLayout = React.useCallback((event: LayoutChangeEvent) => {
         barWidth.current = event.nativeEvent.layout.width;
     }, []);
-    const onLayoutChange = React.useCallback((layout: Readonly<{ overflow: readonly HappierSelectionActionBarAction[] }>) => {
-        setWidthFoldedIds(current => {
-            const next = layout.overflow.filter(action => action.placement !== 'menu').map(action => action.id);
-            return current.length === next.length && current.every((id, index) => id === next[index]) ? current : next;
-        });
-    }, []);
     const items = React.useMemo(() => selectionBarPlacementItems(actions, {
-        widthFoldedIds, narrowLabel: t('navigationPlacement.selectionBarNarrow'), shortcutLabels: shortcuts,
+        shortcutLabels: shortcuts,
         iconColor: theme.colors.text.secondary, iconSize: ICON_SIZE.md,
-    }), [actions, widthFoldedIds, shortcuts, theme.colors.text.secondary]);
+    }), [actions, shortcuts, theme.colors.text.secondary]);
     const customize = React.useCallback(() => {
         Modal.show({ component: NavigationPlacementCustomizer, props: {
             surfaceId: `selectionBar:${listType}`, address, items,
@@ -60,7 +53,7 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
         onOpenChange={open => { if (!open) setHeld(null); }} onCustomize={customize}
         // The customizer's own word for the menu (In ⋯) and the menu row that opens it.
         placementLabels={{ overflow: t('navigationPlacement.inMenu') }} customizeLabel={t('navigationPlacement.customizeBar')} /> : null;
-    return { actions: resolvedActions, menu, onLayoutChange, onContainerLayout };
+    return { actions: resolvedActions, menu, onContainerLayout };
 }
 
 function customizeBarAction(onPress: () => void): HappierSelectionActionBarAction {

@@ -356,7 +356,7 @@ export type PluginUiPresentationHost = Readonly<{
   /** The incumbent host material owner; no settings or platform policy enters the author API. */
   renderMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
   /** Same-realm app menu and hints, shared with the app's own selection bars. */
-  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint'>;
+  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint' | 'VerbStrip'>;
   /**
    * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
    * its own bars, so a plugin's bar and core's are one surface. Absent, the bar paints `renderMaterialSurface`.

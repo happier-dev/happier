@@ -1,5 +1,6 @@
+import { resolveHappierBarFit } from '@happier-dev/plugin-ui/presentation';
 import { resolveDetailPhoneNavigationItem } from '@/components/appShell/rightSidebar/detailNavigationItems';
-import { resolveNavigationOverflow, resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacementPolicy, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
+import { resolveNavigationPlacements, resolveNavigationVisitor, type NavigationPlacementPolicy, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 
 export type PhonePlacementItem = NavigationPlacementPolicy & Readonly<{
     id: string;
@@ -34,14 +35,11 @@ export function resolveDetailPhoneBarFit<T extends PhonePlacementItem>(
     options?: Readonly<{ activeId?: string | null }>,
 ) {
     const fitAt = (availableSize: number | null) => {
-        const fit = resolveNavigationOverflow(placement.bottom, placement.placements.overflow,
-            { availableSize, itemSize: 1, reserveOverflowSlot: true });
-        const held = placement.bottom.slice(fit.shown.length);
-        const scroll = overflowBehavior === 'scroll' && held.length > 0;
-        const overflow = scroll ? placement.placements.overflow : fit.overflow;
-        return { shown: scroll ? placement.bottom : fit.shown, held: scroll ? [] : held,
-            behindMore: placement.placements.ordered.filter(item => overflow.some(entry => entry.id === item.id)),
-            mode: scroll ? 'scroll' as const : held.length > 0 ? 'more' as const : 'fit' as const };
+        const fit = resolveHappierBarFit(placement.bottom, placement.placements.overflow,
+            { availableSize, itemSize: 1, reserveOverflowSlot: true, overflowBehavior });
+        return { shown: fit.shown, held: placement.bottom.slice(fit.shown.length),
+            behindMore: placement.placements.ordered.filter(item => fit.overflow.some(entry => entry.id === item.id)),
+            mode: fit.mode };
     };
     const visitorOf = (shown: readonly T[]): T | null => {
         const id = options?.activeId;

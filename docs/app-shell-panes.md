@@ -442,7 +442,10 @@ In 0.3 development, selection bars use the same `navigationPlacement.ts` owner t
 `{ selectionBar: listType }` addresses. The optional `selectionBars` map in device-local
 `navigationSurfacePlacementsV1` stores each list's order and pinned/overflow intent.
 Existing values without the map remain readable. Actions cannot be hidden; each surface
-supplies its default order and placement, and the shared bar owns folding to available width.
+supplies its default order and placement. The shared plugin-ui `resolveHappierBarFit` owner
+fits rails, phone tabs and selection bars. Selection verbs show labels when they fit,
+then glyphs; pinned verbs that still exceed the width scroll horizontally on desktop and
+phone. Only explicitly overflow-placed verbs wait in ⋯; the count, ⋯ and close stay fixed.
 The overflow menu opens the existing placement customizer.
 
 The right-sidebar catalog supplies each tab's default placement. Session essentials lead the rail:

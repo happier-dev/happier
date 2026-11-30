@@ -1,3 +1,4 @@
+import { SelectionBarVerbStrip } from '@/components/ui/selection/SelectionBarVerbStrip';
 import { useCollectionShownFieldKeys } from '@/components/ui/lists/collection/useCollectionColumnPreferences';
 import { CodeEditor } from '@/components/ui/code/editor/CodeEditor';
 import type { HappierCodeEditorRequest } from '@happier-dev/plugin-ui/presentation';
@@ -582,7 +583,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     // its module is still loading. Resolve its binding when a host is consumed.
     get localDateTimePicker() { return resolveAppLocalDateTimePicker(); },
     renderMaterialSurface: renderThemeMaterialSurface,
-    selectionBarHost: { OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint },
+    selectionBarHost: {
+        VerbStrip: SelectionBarVerbStrip, OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint },
     // A plugin's selection bar floats on core's own bar material: one surface, not a second edgeless one.
     renderSelectionBarMaterialSurface,
     renderMarkdown(input: HappierMarkdownRenderInput) {

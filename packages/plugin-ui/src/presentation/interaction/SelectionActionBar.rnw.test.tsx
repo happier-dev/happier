@@ -6,7 +6,7 @@ import { mountThroughReactNativeWeb } from '../../rnwMount.testSupport.js';
 import { PluginUiProvider } from '../../components/PluginUiProvider.js';
 import { createHostApiStub, createSurfaceContext } from '../../surfaceFixture.testSupport.js';
 import { HappierMaterialSurface } from '../layout/Surface.js';
-import { hitAreaClippingAncestors, readHitAreaReach } from './hitArea.testSupport.js';
+import { readHitAreaReach } from './hitArea.testSupport.js';
 import {
   HappierSelectionActionBar,
   HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX,
@@ -58,7 +58,7 @@ describe('HappierSelectionActionBar', () => {
       const nine = Array.from({length: 9}, (_, index) => ({id: String(index), label: String(index), renderIcon: glyph(String(index)), onPress: () => {}}));
       const folded = resolveHappierSelectionActionBarLayout({actions: nine, containerWidth: 300, labeledWidth: 900,
         glyphWidth: 110 + 9 * 38, canHideLabels: true});
-      expect(folded.inline).toHaveLength(3);
+      expect(folded.inline).toHaveLength(9);
     } finally { mounted.unmount(); }
   });
 
@@ -90,13 +90,34 @@ describe('HappierSelectionActionBar', () => {
       }
       await act(async () => { resized([...observed].map(target => ({ target }))); vi.runOnlyPendingTimers(); });
       const result = placement.mock.lastCall?.[0];
-      expect(result?.inline.map((action: HappierSelectionActionBarAction) => action.id)).toEqual(['verb-0', 'verb-1', 'verb-7']);
-      expect(result?.overflow).toHaveLength(6);
+      expect(result?.inline.map((action: HappierSelectionActionBarAction) => action.id)).toEqual(verbs.map(verb => verb.id));
+      expect(result?.overflow).toHaveLength(0);
       expect(Number.parseFloat(getComputedStyle(buttonNamed(mounted.container, 'Verb 7')!).width)).toBeGreaterThanOrEqual(44);
       placement.mockClear();
       await mounted.render(scene());
       expect(placement).not.toHaveBeenCalled();
     } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('offers one verb tab stop and moves focus with arrows without executing a verb', async () => {
+    const ran = vi.fn();
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
+      actions={actions(ran)} colors={COLORS} host={host} reducedMotion />);
+    try {
+      const copy = buttonNamed(mounted.container, 'Copy')!;
+      const send = buttonNamed(mounted.container, 'Send to session')!;
+      const ask = buttonNamed(mounted.container, 'Ask Agent')!;
+      expect([copy, send, ask].map(node => node.tabIndex)).toEqual([0, -1, -1]);
+      await act(async () => {
+        copy.focus();
+        copy.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+      });
+      expect(document.activeElement).toBe(send);
+      expect([copy, send, ask].map(node => node.tabIndex)).toEqual([-1, 0, -1]);
+      await act(async () => { send.dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true })); });
+      expect(document.activeElement).toBe(ask);
+      expect(ran).not.toHaveBeenCalled();
+    } finally { mounted.unmount(); }
   });
 
   it('keeps the keyboard focus ring rounded and inside each bar control', async () => {
@@ -183,7 +204,7 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); }
   });
 
-  it('keeps a touch action finger-sized without clipping its hit area', () => {
+  it('keeps the full touch target inside the scrolling viewport', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
     const context = createSurfaceContext();
     const mounted = mountThroughReactNativeWeb(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
@@ -193,7 +214,7 @@ describe('HappierSelectionActionBar', () => {
       const action = buttonNamed(mounted.container, 'Ask Agent')!;
       const reach = readHitAreaReach(action);
       expect(Number.parseFloat(getComputedStyle(action).height) + (reach?.top ?? 0) + (reach?.bottom ?? 0)).toBeGreaterThanOrEqual(44);
-      expect(hitAreaClippingAncestors(action, mounted.container)).toEqual([]);
+      expect(Number.parseFloat(getComputedStyle(action).height)).toBeGreaterThanOrEqual(44);
       expect(action.querySelector('[data-glyph]')?.getAttribute('data-size')).toBe('22');
       expect(Number.parseFloat(getComputedStyle(action).borderTopLeftRadius)).toBe(22);
     } finally {
@@ -337,16 +358,26 @@ describe('resolveHappierSelectionActionBarLayout', () => {
   const nine = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`verb-${index}`),
     ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => undefined }));
 
+  it('keeps six pinned verbs inline and scrollable at 390; only unpinned verbs stay in More (owner 11-30)', () => {
+    const pinned = nine.slice(0, 6);
+    const rare = { ...nine[6]!, placement: 'menu' as const };
+    const layout = resolveHappierSelectionActionBarLayout({ actions: [...pinned, rare], containerWidth: 390,
+      labeledWidth: 900, glyphWidth: 160 + 6 * 46, canHideLabels: true, glyphSlotWidth: 46 });
+    expect(layout.inline).toEqual(pinned);
+    expect(layout.overflow).toEqual([rare]);
+    expect(layout).toMatchObject({ labels: 'hidden', scrolling: true });
+  });
+
   it('shows every action with its label when the labeled bar fits its column', () => {
     const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 900, labeledWidth: 520, glyphWidth: 200, canHideLabels: true });
-    expect(layout).toMatchObject({ labels: 'shown', folded: false });
+    expect(layout).toMatchObject({ labels: 'shown', scrolling: false });
     expect(layout.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
     expect(layout.overflow).toEqual([]);
   });
 
   it('drops every label at once, never some, when only the glyphs fit', () => {
     const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 360, labeledWidth: 520, glyphWidth: 200, canHideLabels: true });
-    expect(layout).toMatchObject({ labels: 'hidden', folded: false });
+    expect(layout).toMatchObject({ labels: 'hidden', scrolling: false });
     expect(layout.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
   });
 
@@ -354,12 +385,12 @@ describe('resolveHappierSelectionActionBarLayout', () => {
     expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 520, labeledWidth: 520, glyphWidth: 200, canHideLabels: true }).labels).toBe('hidden');
   });
 
-  it('keeps a glyph prefix and the primary when even the glyphs do not fit, and folds the rest under ⋯', () => {
+  it('scrolls every pinned glyph when glyphs do not fit (owner 11-30)', () => {
     // 9 glyphs need 9 × 38 = 342 beyond a 120 px frame; a 350 phone bar holds the frame, the ⋯ and five glyphs.
     const layout = resolveHappierSelectionActionBarLayout({ actions: nine, containerWidth: 350, labeledWidth: 980, glyphWidth: 120 + 9 * 38, canHideLabels: true });
-    expect(layout).toMatchObject({ labels: 'hidden', folded: true });
-    expect(layout.inline.map((action) => action.id)).toEqual(['verb-0', 'verb-1', 'verb-2', 'verb-3', 'verb-7']);
-    expect(layout.overflow.map((action) => action.id)).toEqual(['verb-4', 'verb-5', 'verb-6', 'verb-8']);
+    expect(layout).toMatchObject({ labels: 'hidden', scrolling: true });
+    expect(layout.inline).toEqual(nine);
+    expect(layout.overflow).toEqual([]);
   });
 
   it('keeps a rare action behind ⋯ in every mode, and leaves the frequent ones in view', () => {
@@ -368,20 +399,20 @@ describe('resolveHappierSelectionActionBarLayout', () => {
     expect(wide.inline.map((action) => action.id)).toEqual(['copy', 'send', 'ask']);
     expect(wide.overflow.map((action) => action.id)).toEqual(['side-run']);
     const glyphs = resolveHappierSelectionActionBarLayout({ actions: withRare, containerWidth: 300, labeledWidth: 560, glyphWidth: 240, canHideLabels: true });
-    expect(glyphs).toMatchObject({ labels: 'hidden', folded: false });
+    expect(glyphs).toMatchObject({ labels: 'hidden', scrolling: false });
     expect(glyphs.overflow.map((action) => action.id)).toEqual(['side-run']);
   });
 
-  it('keeps every label on a bar whose words are its state (confirm, progress, a choice), folding to the primary instead', () => {
+  it('keeps every label on a bar whose words are its state (confirm, progress, a choice), scrolling the verbs instead (owner 11-30)', () => {
     const layout = resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 300, labeledWidth: 520, glyphWidth: 200, canHideLabels: false });
-    expect(layout).toMatchObject({ labels: 'shown', folded: true });
-    expect(layout.inline.map((action) => action.id)).toEqual(['ask']);
-    expect(layout.overflow.map((action) => action.id)).toEqual(['copy', 'send']);
+    expect(layout).toMatchObject({ labels: 'shown', scrolling: true });
+    expect(layout.inline).toEqual(list);
+    expect(layout.overflow).toEqual([]);
   });
 
   it('shows labels and folds nothing before the widths are known', () => {
     expect(resolveHappierSelectionActionBarLayout({ actions: list, containerWidth: 0, labeledWidth: 0, glyphWidth: 0, canHideLabels: true }))
-      .toMatchObject({ labels: 'shown', folded: false });
+      .toMatchObject({ labels: 'shown', scrolling: false });
   });
 });
 

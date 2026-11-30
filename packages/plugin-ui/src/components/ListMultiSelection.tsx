@@ -341,6 +341,7 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
   const presentationHost = useOptionalPluginUiPresentationHost();
   return useMemo(() => ({
     Text: PluginSelectionBarText,
+    VerbStrip: presentationHost?.selectionBarHost?.VerbStrip,
     OverflowMenu: presentationHost?.selectionBarHost?.OverflowMenu ?? PluginSelectionBarOverflowMenu,
     ActionHint: presentationHost?.selectionBarHost?.ActionHint,
     // The plugin Menu draws its own trigger, so the count is never a chip here and has no chevron to draw.

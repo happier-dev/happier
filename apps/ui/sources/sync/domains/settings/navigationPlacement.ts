@@ -1,3 +1,4 @@
+import { resolveHappierBarFit } from '@happier-dev/plugin-ui/presentation';
 import { z } from 'zod/mini';
 import { resolveAnchoredListMoveV1, type AnchoredListPositionV1 } from '@happier-dev/protocol/actions/anchoredListOrderV1';
 
@@ -232,20 +233,13 @@ export function resolveNavigationVisitor<T>(onBar: readonly T[], candidates: rea
     return candidates.find(isOpen) ?? null;
 }
 
-/** Fit the measured prefix, accounting for separators and a single overflow trigger. */
+/** The shared presentation owner fits rails, phone tabs and selection verbs. */
 export function resolveNavigationOverflow<T extends Readonly<{ id: string; group?: string }>>(
     pinned: readonly T[], explicitOverflow: readonly T[],
     options: Readonly<{ availableSize: number | null; itemSize: number; separatorSize?: number; reserveOverflowSlot?: boolean }>,
 ): Readonly<{ shown: readonly T[]; overflow: readonly T[] }> {
-    const separatorSize = options.separatorSize ?? 0;
-    const prefixSizes = [0];
-    pinned.forEach((item, index) => prefixSizes.push(prefixSizes[index]! + options.itemSize + (index > 0 && item.group !== undefined && pinned[index - 1]!.group !== item.group ? separatorSize : 0)));
-    if (options.availableSize === null || (!options.reserveOverflowSlot && explicitOverflow.length === 0 && prefixSizes[pinned.length]! <= options.availableSize)) {
-        return { shown: pinned, overflow: explicitOverflow };
-    }
-    let shownCount = pinned.length;
-    while (shownCount > 0 && prefixSizes[shownCount]! + options.itemSize > options.availableSize) shownCount--;
-    return { shown: pinned.slice(0, shownCount), overflow: [...pinned.slice(shownCount), ...explicitOverflow] };
+    const { shown, overflow } = resolveHappierBarFit(pinned, explicitOverflow, options);
+    return { shown, overflow };
 }
 
 function normalizeSurfaceId(value: unknown): string | null {
