@@ -1604,6 +1604,14 @@ permissions. Grant withdrawal advances the revision in its existing transaction.
 Already-open response bodies finish, and affected recipients start again to
 obtain a fresh admission, including recipients unaffected by the withdrawn grant.
 
+A fresh Team broker open evaluates the requester and source entitlement once.
+Placement and source projection use that decision, and the Home checks job
+activity and the exact transport at grant issuance. Endpoint discovery retains
+the source for the member it opened. A model request can reuse that source
+after the Home admits the same member. Closing a private stream releases its
+local join. Explicit retirement and the operation's existing lifecycle own
+credential custody.
+
 Home and custodian refresh together under the unpublished 0.3 direct cut.
 Earlier development admissions fail the new fingerprint comparison and require
 a fresh Start. A cold private endpoint request sends `includeRequestPolicy: true`

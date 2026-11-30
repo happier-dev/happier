@@ -373,13 +373,14 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
         ...(rawInput.admittedSourceMember ? { admittedSourceMember: rawInput.admittedSourceMember } : {}),
         signal: rawInput.signal,
       });
-      const admissionKey = JSON.stringify([
+      const admissionKeyForSourceMember = (member: TeamCredentialSourceMemberV1 | null) => JSON.stringify([
         'source',
         rawInput.brokerAdmissionFingerprint ?? null,
         rawInput.resourceId, rawInput.resourceRevision, input.machineId,
         rawInput.operation, source.data, rawInput.application,
-        rawInput.sourceRevision ?? null, rawInput.admittedSourceMember ?? null,
+        rawInput.sourceRevision ?? null, member,
       ]);
+      const admissionKey = admissionKeyForSourceMember(rawInput.admittedSourceMember ?? null);
       const retainedConsumer = rawInput.operation.kind === 'session' || rawInput.operation.kind === 'execution_run';
       const ownerKey = operationKey(rawInput.operation, rawInput.application);
       const admittedSource = retainedConsumer ? admittedOperations.get(ownerKey)?.get(admissionKey) : undefined;
@@ -489,9 +490,16 @@ export function createTeamCredentialBrokerSourceOwner(input: Readonly<{
           reasonCode: 'broker_unavailable' as const,
         });
       }
-      if (retainedConsumer && opened.reopen && !admittedSource) retainAdmission(ownerKey, admissionKey, {
-        kind: 'source', reopen: opened.reopen,
-      });
+      if (retainedConsumer && opened.reopen && !admittedSource) {
+        const admission = { kind: 'source' as const, reopen: opened.reopen };
+        retainAdmission(ownerKey, admissionKey, admission);
+        if (!rawInput.admittedSourceMember) {
+          // Endpoint discovery opens before the first model request's Home
+          // admission. The next request can reuse this join only if Home
+          // admits the same member that the source owner actually opened.
+          retainAdmission(ownerKey, admissionKeyForSourceMember(sourceMember), admission);
+        }
+      }
       return Object.freeze({
         ok: true as const,
         sourceMemberKey: computeTeamCredentialSourceMemberKeyV1(sourceMember),

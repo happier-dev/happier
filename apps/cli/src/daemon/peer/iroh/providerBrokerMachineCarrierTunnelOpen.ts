@@ -247,9 +247,9 @@ export function createProviderBrokerMachineCarrierTunnelOpen(input: Readonly<{
     };
     const fixedAdmission = watcher || payload.v === 3 || payload.v === 2 && payload.consumer.kind === 'execution_run';
     const sessionConsumerId = !watcher && payload.v === 1 && payload.consumer.kind === 'session' ? payload.consumer.sessionId : undefined;
-    // A Session can spend the grant opened for this dial on its first stream.
-    // Pre-opened Session grants and later streams still refresh through Home.
-    let firstHandshake = fixedAdmission || (sessionConsumerId && openedForThisDial)
+    // A new dial can spend the grant it just opened on its first stream.
+    // Pre-opened grants and later streams still refresh through Home.
+    let firstHandshake = fixedAdmission || openedForThisDial
       ? handshake
       : refreshBrokerOpen ? await refreshHandshake() : null;
     const transportInput: ProviderBrokerMachineCarrierTransportOpenInput = {

@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { TeamCredentialBrokerPlacementV1Schema, type TeamCredentialBrokerPlacementV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
-import { inTx, type Tx } from "@/storage/inTx";
+import type { Tx } from "@/storage/inTx";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
 import {
+    getMachinePoolCandidateSnapshot,
     getMachinePoolCandidateSnapshotInTx,
     type MachinePoolCandidateSnapshot,
 } from "@/app/machines/pools/machinePoolService";
@@ -61,10 +62,10 @@ export async function readTeamCredentialBrokerPresenceDemand(input: Readonly<{
     if (input.pinnedMachineId) return [input.pinnedMachineId];
     if (read.placement.kind === 'machine') return [read.placement.machineId];
     const poolId = read.placement.poolId;
-    const snapshot = await inTx(tx => getMachinePoolCandidateSnapshotInTx(tx, {
+    const snapshot = await getMachinePoolCandidateSnapshot({
         accountId: input.resource.custodianAccountId, poolId,
         presence: { state: 'unavailable' },
-    }));
+    });
     return snapshot.ok ? snapshot.value.members.filter(member => member.enabled).map(member => member.machineId) : [];
 }
 

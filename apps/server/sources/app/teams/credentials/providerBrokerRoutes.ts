@@ -11,7 +11,6 @@ import type { Fastify } from '@/app/api/types';
 import { getMachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { resolvePeerMediationGrantSigningConfig } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { verifyProviderBrokerRouteGrantSignatureV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
-import { verifyRunnerBrokerOpenSelectionInTx } from '@/app/ephemeralRunner/runnerBrokerOpenSelection';
 import { readSessionAccessAuthenticationFromRequest } from '@/app/session/access/sessionAccessAuthentication';
 import { inTx } from '@/storage/inTx';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
@@ -255,15 +254,6 @@ export function registerTeamCredentialProviderBrokerRoutes(app: Fastify, persona
             { ok: false, reasonCode: 'update_required', refusalReason: signing.reasonCode }));
         const sessionRuntimePrincipal = request.sessionRuntimePrincipal;
         const openRequest = parsed.data;
-        if (sessionRuntimePrincipal && openRequest.v !== 3 && !('scope' in openRequest)) {
-            const runnerSelection = await inTx(tx => verifyRunnerBrokerOpenSelectionInTx(tx, {
-                principal: sessionRuntimePrincipal,
-                request: openRequest,
-            }), { isolationLevel: "Serializable" /* Runner broker selection verification composes frozen selection, entitlement and resource currentness. */ });
-            if (!runnerSelection) {
-                return reply.send({ ok: false, reasonCode: 'resource_forbidden' });
-            }
-        }
         const readCurrentPresence: TeamCredentialProviderBrokerOpenInput['readCurrentPresence'] = async presence => {
             const [currentInitiatorPresence, currentBrokerPresence] = await Promise.all([
                 getMachineDaemonPresenceInventory({

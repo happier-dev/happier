@@ -331,7 +331,7 @@ it('keeps admitted Team custody through a missing Home resource on wakes and clo
   expect(homeReads).toEqual([]);
 });
 
-it('composes personal stream close with the exact shared gateway selector through real registry custody', async () => {
+it('keeps personal gateway custody after transport closes and retires it on daemon shutdown', async () => {
   const warnings = vi.spyOn(logger, 'warnLocalFile');
   onTestFinished(() => warnings.mockRestore());
   await withConfiguredDaemonTestHome({ prefix: 'personal-broker-composition-',
@@ -421,15 +421,17 @@ it('composes personal stream close with the exact shared gateway selector throug
         socket.once('close', resolve);
         socket.once('connect', () => socket.end(target.localCapability, 'ascii'));
       });
-      await vi.waitFor(() => expect(selected!.isCurrent()).toBe(false));
-      expect(await waitForProcessExit(selectedPid)).toBe(true);
-      expect(reads).toEqual(['selected-connection']);
+      expect(selected!.isCurrent()).toBe(true);
       expect(unrelated!.isCurrent()).toBe(true);
+      expect(process.kill(selectedPid, 0)).toBe(true);
       expect(process.kill(unrelatedPid, 0)).toBe(true);
+      expect(reads).toEqual([]);
       await runtime.close();
+      expect(selected!.isCurrent()).toBe(false);
       expect(unrelated!.isCurrent()).toBe(false);
+      expect(await waitForProcessExit(selectedPid)).toBe(true);
       expect(await waitForProcessExit(unrelatedPid)).toBe(true);
-      expect(reads).toEqual(['selected-connection']);
+      expect(reads).toEqual([]);
     } finally {
       await runtime.close();
       await fixture.cleanup();

@@ -193,10 +193,6 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   /** The Session or Execution Run the verified authority names. */
   operation: TeamCredentialBrokerOperation;
   brokerAdmissionFingerprint?: string;
-  revalidateOperationCurrentness?(input: Readonly<{
-    operation: TeamCredentialBrokerOperation;
-    application: ProviderBrokerApplicationBindingV1;
-  }>, signal?: AbortSignal): Promise<void>;
 }>): ProviderBrokerApplicationStreamLifetime {
   const lifetimeController = new AbortController();
   let bindingKey: string | null = null;
@@ -207,7 +203,6 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
   let retired = false;
   let released = false;
   let closeInFlight: Promise<void> | null = null;
-  let currentnessChecked = false;
 
   const releaseProjection = async (
     acquired: Extract<Awaited<ReturnType<TeamCredentialBrokerSourceOwner['acquire']>>, { ok: true }> | null,
@@ -215,37 +210,20 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
     if (acquired) await acquired.projection.cleanup();
   };
 
-  const revalidateClosedOperation = async (): Promise<void> => {
-    if (currentnessChecked) return;
-    currentnessChecked = true;
-    // The stream's signal is already aborted. Operation custody has its own
-    // lifetime and survives a live consumer closing one of its streams.
-    await input.revalidateOperationCurrentness?.({
-      operation: input.operation,
-      application: input.application,
-    }).catch(() => undefined);
-  };
-
   const close = (): Promise<void> => {
     if (released) return Promise.resolve();
     retired = true;
     lifetimeController.abort();
     closeInFlight ??= (async () => {
-      try {
-        await poolRefreshChain.catch(() => undefined);
-        if (currentPoolSource) {
-          const acquired = currentPoolSource;
-          currentPoolSource = null;
-          await releaseProjection(acquired);
-          return;
-        }
-        const acquired = await projectionPromise?.catch(() => null);
-        if (acquired?.ok) await releaseProjection(acquired);
-      } finally {
-        // A prior stream may hold this exact operation even when this stream
-        // disconnected before making its first application request.
-        await revalidateClosedOperation();
+      await poolRefreshChain.catch(() => undefined);
+      if (currentPoolSource) {
+        const acquired = currentPoolSource;
+        currentPoolSource = null;
+        await releaseProjection(acquired);
+        return;
       }
+      const acquired = await projectionPromise?.catch(() => null);
+      if (acquired?.ok) await releaseProjection(acquired);
     })().then(
       () => {
         released = true;
@@ -387,7 +365,6 @@ export function createPrivateProviderBrokerStreamLifetime(input: Readonly<{
       // which has acquired nothing, so the operation named by the verified
       // authority — not a projection this stream happens to hold — is what is
       // retired. Releasing this stream's own join stays part of closing it.
-      currentnessChecked = true;
       await close();
       await input.sourceOwner.retireOperation({
         operation: input.operation,
@@ -415,7 +392,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
     accountId: string;
     open(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2; signal: AbortSignal }>): Promise<ProviderBrokerAccountConnectionAccess | null>;
     retire(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>): Promise<void>;
-    revalidateCurrentness?(request: Readonly<{ authority: SignedProviderBrokerRouteGrantV2 }>, signal?: AbortSignal): Promise<void>;
   }>;
   watcherReads?(request: Readonly<{
     authority: SignedProviderBrokerWatcherRouteGrantV1;
@@ -433,10 +409,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
   }>) => ProviderBrokerRouteGrantVerificationResultV1;
   resolveRequestPolicy: Parameters<typeof createProviderBrokerRequestHandler>[0]['resolveRequestPolicy'];
   admitRequest(input: SelectedProviderBrokerRequestAdmission): Promise<ProviderBrokerRequestAdmissionResponseV1>;
-  revalidateOperationCurrentness?(input: Readonly<{
-    operation: TeamCredentialBrokerOperation;
-    application: ProviderBrokerApplicationBindingV1;
-  }>, signal?: AbortSignal): Promise<void>;
   authorizeModelCatalog: NonNullable<Parameters<typeof createProviderBrokerRequestHandler>[0]['authorizeModelCatalog']>;
   resolveExternalRequestPolicy?(input: Readonly<{
     binding: Extract<ProviderBrokerRelayApplicationBindingV1, { kind: 'external_api_key' }>;
@@ -787,21 +759,15 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           enforceExpiry: false,
         });
         if (!verification.valid) return null;
-        let currentnessCheck: Promise<void> | undefined;
-        const revalidateClosedOperation = (): Promise<void> => currentnessCheck ??= (async () => {
-          await owner.revalidateCurrentness?.({ authority });
-        })().catch(() => undefined);
         if (request.handshake.intent === 'release' || authority.payload.expiresAt <= input.nowMs()) {
           return await application.createStreamTarget({
             kind: 'account_connection', authority, releaseOnly: true,
             authenticatedRemoteEndpointId: request.authenticatedRemoteEndpointId,
             acquireSource: async () => null,
             streamLifetime: {
-              close: revalidateClosedOperation,
-              retire: async () => {
-                currentnessCheck ??= Promise.resolve();
-                await owner.retire({ authority });
-              },
+              // A release-only stream never acquires a source join.
+              close: async () => {},
+              retire: () => owner.retire({ authority }),
             },
           }, request.signal);
         }
@@ -817,12 +783,8 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           closed = true;
           lifetime.abort();
           closing ??= (async () => {
-            try {
-              const opened = await opening?.catch(() => null);
-              await opened?.cleanup();
-            } finally {
-              await revalidateClosedOperation();
-            }
+            const opened = await opening?.catch(() => null);
+            await opened?.cleanup();
           })().catch(error => { closing = undefined; throw error; });
           return closing;
         };
@@ -846,7 +808,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
             streamLifetime: {
               close,
               retire: async () => {
-                currentnessCheck ??= Promise.resolve();
                 await close();
                 await owner.retire({ authority });
               },
@@ -911,9 +872,6 @@ export async function startDaemonProviderBrokerRuntime(input: Readonly<{
           application: authority.payload.application,
           operation: authority.payload.consumer,
           brokerAdmissionFingerprint: authority.payload.brokerPlacementFingerprint,
-          ...(input.revalidateOperationCurrentness ? {
-            revalidateOperationCurrentness: input.revalidateOperationCurrentness,
-          } : {}),
         }),
       }, request.signal);
     },

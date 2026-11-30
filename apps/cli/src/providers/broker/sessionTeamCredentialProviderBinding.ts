@@ -272,7 +272,7 @@ async function openBrokeredSessionTeamCredentialProviderBinding(
   const tunnel = await observePhase('broker_carrier_open', () =>
     discovery.openTunnel(() => input.openTunnel({
       brokerOpen: opened,
-      ...(consumer.kind === 'session' ? { openedForThisDial: true } : {}),
+      openedForThisDial: true,
       // An established tunnel renews by presenting the prior signed authority it
       // already holds. How the Home first selected this exact target is not a
       // runtime renewal policy, so every established open refreshes the same way.

@@ -14,6 +14,8 @@ import { type TeamCredentialUsageLimitDenialV1 } from '@happier-dev/protocol/tea
 import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 
 import { auth } from '@/app/auth/auth';
+import { db } from '@/storage/db';
+import { hasCurrentSessionScopedMachineAccessInTx } from '@/app/api/socket/sessionScopedBinding';
 import { readActiveBrokerJobRowsInTx } from './activeBrokerJobRead';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
@@ -87,10 +89,7 @@ type BrokerRefusalReason = Extract<TeamCredentialBrokerPlacementResolution, { er
     | 'broker_job_resource_moved'
     | 'binding_resource_revision_mismatch' | 'resource_revision_mismatch' | 'execution_run_entitlement_revision_mismatch'
     | 'request_catalog_resource_revision_mismatch'
-    | 'prepared_resource_team_changed' | 'prepared_resource_custodian_changed' | 'prepared_resource_machine_changed'
-    | 'prepared_resource_pool_changed' | 'prepared_resource_revision_changed' | 'prepared_resource_source_binding_changed'
-    | 'prepared_resource_request_policy_changed' | 'prepared_resource_source_changed'
-    | 'prepared_resource_model_policy_changed' | 'prepared_resource_pool_eligibility_changed'
+    | 'prepared_resource_revision_changed' | 'prepared_resource_pool_eligibility_changed'
     | 'runner_selection_resource_mismatch' | 'runner_selection_revision_mismatch'
     | 'runner_selection_application_mismatch' | 'runner_selection_source_revision_mismatch';
 
@@ -335,8 +334,6 @@ type BrokerOpenPreparation = Readonly<{
         brokerMachineId: string | null;
         brokerPoolId: string | null;
         revision: number;
-        sourceBindingJson: string;
-        requestPolicyJson: string | null;
     }>;
     source: TeamCredentialSourceBindingV1;
     allowedModelIds: readonly string[] | null;
@@ -393,22 +390,6 @@ function preparationChangeFailure(
     left: BrokerOpenPreparation,
     right: BrokerOpenPreparation,
 ): Failure | null {
-    if (left.sessionId !== right.sessionId
-        || left.executionRunOccurrenceId !== right.executionRunOccurrenceId) {
-        return failure('operation_not_current');
-    }
-    if (left.resource.teamId !== right.resource.teamId) return resourceChanged('prepared_resource_team_changed');
-    if (left.resource.custodianAccountId !== right.resource.custodianAccountId) return resourceChanged('prepared_resource_custodian_changed');
-    if (left.resource.brokerMachineId !== right.resource.brokerMachineId) return resourceChanged('prepared_resource_machine_changed');
-    if (left.resource.brokerPoolId !== right.resource.brokerPoolId) return resourceChanged('prepared_resource_pool_changed');
-    if (left.resource.revision !== right.resource.revision) {
-        return resourceChanged('prepared_resource_revision_changed',
-            { expectedRevision: left.resource.revision, observedRevision: right.resource.revision });
-    }
-    if (left.resource.sourceBindingJson !== right.resource.sourceBindingJson) return resourceChanged('prepared_resource_source_binding_changed');
-    if (left.resource.requestPolicyJson !== right.resource.requestPolicyJson) return resourceChanged('prepared_resource_request_policy_changed');
-    if (!pluginJsonValuesEqual(left.source, right.source)) return resourceChanged('prepared_resource_source_changed');
-    if (!pluginJsonValuesEqual(left.allowedModelIds, right.allowedModelIds)) return resourceChanged('prepared_resource_model_policy_changed');
     if (!poolSnapshotsEqual(left.poolSnapshot, right.poolSnapshot)) return resourceChanged('prepared_resource_pool_eligibility_changed');
     const exactBrokerChanged = left.broker !== null && (
         right.broker === null
@@ -461,25 +442,25 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     }>,
     request: ProviderBrokerOpenRequestV1,
     executionRun: CurrentExecutionRun | null,
-    finalInitiatorCustodianAccountId?: string,
 ): Promise<BrokerOpenDurableAuthorization | Failure> {
+    // A restricted Runner consumes the exact placement its reviewed activation
+    // froze. Ordinary fresh opens let the placement owner select a Pool member.
+    const runnerSelection = input.runnerPrincipal
+        ? await verifyRunnerBrokerOpenSelectionInTx(tx, {
+            principal: input.runnerPrincipal,
+            request,
+        })
+        : null;
+    if (input.runnerPrincipal && !runnerSelection) {
+        return closedFailure('resource_forbidden', 'runner_selection_missing');
+    }
     const resourceIdentity = await tx.teamCredentialResource.findUnique({
         where: { id: request.resourceId }, select: { custodianAccountId: true },
     });
     const admissionSessionId = request.consumer.kind === 'session' ? request.consumer.sessionId : executionRun?.parentSessionId;
     const admissionAudience = await readSessionAccountCursorAudienceInTx(tx, admissionSessionId ? [admissionSessionId] : [],
         [input.actorAccountId, ...(resourceIdentity ? [resourceIdentity.custodianAccountId] : [])]);
-    if (finalInitiatorCustodianAccountId !== undefined) {
-        // Preparation supplies custody only as a cohort hint. The final
-        // endpoint/consumer reads and preparation comparison recheck it;
-        // acquire the whole cohort together, never extend a held requester lock.
-        await acquireProviderBrokerConsumerAdmissionInTx(tx, {
-            accountIds: admissionAudience.accountIds,
-            custodianAccountIds: [finalInitiatorCustodianAccountId],
-        });
-    } else {
-        await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
-    }
+    await acquireAccountChangePublicationLocksInTx(tx, admissionAudience.accountIds, { includeSingleAccount: true });
     if (!await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: input.authentication.tokenEpoch })) {
         return failure('operation_not_current');
     }
@@ -497,17 +478,6 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
         consumer: request.consumer, executionRun,
     });
     if (!consumerAdmission.ok) return consumerAdmissionFailure(consumerAdmission.reasonCode);
-    // A restricted Runner consumes the exact placement its reviewed activation
-    // froze. Ordinary fresh opens let the placement owner select a Pool member.
-    const runnerSelection = input.runnerPrincipal
-        ? await verifyRunnerBrokerOpenSelectionInTx(tx, {
-            principal: input.runnerPrincipal,
-            request,
-        })
-        : null;
-    if (input.runnerPrincipal && !runnerSelection) {
-        return closedFailure('resource_forbidden', 'runner_selection_missing');
-    }
     const establishedBrokerMachineId = runnerSelection?.brokerMachineId ?? null;
     const establishedPlacement = establishedBrokerMachineId === null
         ? {}
@@ -638,30 +608,14 @@ async function authorizeTeamCredentialProviderBrokerOpenDurableInTx(
     };
 }
 
-/**
- * Reads and validates durable broker-open authority only. Presence is a
- * caller-captured snapshot for this stage; orchestration refreshes it before
- * the final signing stage. No daemon or other external RPC is permitted here.
- */
-async function prepareTeamCredentialProviderBrokerOpenInTx(
+/** Resolves transport placement for an already-authorized broker open. */
+async function prepareBrokerOpenPlacement(
     tx: Tx,
-    input: TeamCredentialProviderBrokerPreparedInput & Readonly<{
-        runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
-    }>,
-    request: ProviderBrokerOpenRequestV1,
-    executionRun: CurrentExecutionRun | null,
+    input: Pick<TeamCredentialProviderBrokerPreparedInput, 'initiatorPresence' | 'brokerPresence'>,
+    authorized: BrokerOpenDurableAuthorization,
     selectedPoolMachineId: string | null,
     poolEligibleMachineIds: ReadonlySet<string> | null,
-    finalInitiatorCustodianAccountId?: string,
 ): Promise<BrokerOpenPreparationResult> {
-    const authorized = await authorizeTeamCredentialProviderBrokerOpenDurableInTx(
-        tx,
-        input,
-        request,
-        executionRun,
-        finalInitiatorCustodianAccountId,
-    );
-    if (isFailure(authorized)) return authorized;
     const { request: parsedRequest, resource, pinnedMachineId } = authorized;
     const initiatorEndpoint = authorized.initiatorEndpoint;
     const initiatorPresence = classifyMachineDaemonPresence(input.initiatorPresence, parsedRequest.initiatorMachineId);
@@ -825,6 +779,7 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
     // Gate that call behind current resource entitlement so a missing or
     // foreign resource cannot be used to trigger or observe external work.
     if (request.consumer.kind === 'execution_run') {
+        if (input.runnerPrincipal) return closedFailure('resource_forbidden', 'runner_selection_missing');
         const entitlement = await inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
             resourceId: request.resourceId,
             accountId: input.actorAccountId,
@@ -881,12 +836,19 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         if (executionRun !== null && !executionRun.ok) return executionRun;
         // Renewal replaces only the carrier proof's lifetime. The signed job
         // already owns source, application and placement admission.
-        const job = await inTx(tx => readActiveBrokerJobInTx(tx, {
-            grant,
-            expectedResourceRevision: parsed.data.expectedResourceRevision,
-            generation: false,
-            executionRun,
-        }), { isolationLevel: 'ReadCommitted' });
+        const job = await inTx(async tx => {
+            const active = await readActiveBrokerJobInTx(tx, {
+                grant,
+                expectedResourceRevision: parsed.data.expectedResourceRevision,
+                generation: false,
+                executionRun,
+            });
+            if ((active.ok || active.refusalReason === 'broker_job_resource_moved')
+                && input.runnerPrincipal && !await verifyRunnerBrokerOpenSelectionInTx(tx, {
+                    principal: input.runnerPrincipal, request: parsed.data,
+                })) return closedFailure('resource_forbidden', 'runner_selection_missing');
+            return active;
+        }, { isolationLevel: 'ReadCommitted' });
         // A job the resource revision moved past (withdrawal, restoration,
         // policy or placement edit) is over and is never renewed. After using
         // the open grant for the first stream, each Session refresh is its
@@ -943,21 +905,7 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
     } catch {
         return brokerUnavailable('presence_read_failed');
     }
-    const preparedInput: TeamCredentialProviderBrokerPreparedInput & Readonly<{
-        runnerPrincipal?: VerifiedEphemeralSessionRunnerPrincipal;
-    }> = {
-        ...input,
-        initiatorPresence: initialPresence.initiatorPresence,
-        brokerPresence: initialPresence.brokerPresence,
-    };
-    const initial = await inTx(tx => prepareTeamCredentialProviderBrokerOpenInTx(
-        tx,
-        preparedInput,
-        parsed.data,
-        preauthorized.executionRun,
-        null,
-        null,
-    ));
+    const initial = await prepareBrokerOpenPlacement(db, initialPresence, preauthorized.authorization, null, null);
     if (isFailure(initial)) return initial;
 
     let selectedPoolMachineId: string | null = initial.broker?.machineId ?? null;
@@ -983,14 +931,9 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         if (signal.aborted) return brokerUnavailable('eligibility_aborted');
         if (!eligibility) return brokerUnavailable('eligibility_read_failed');
         poolEligibleMachineIds = eligibility.eligibleMachineIds;
-        const selected = await inTx(tx => prepareTeamCredentialProviderBrokerOpenInTx(
-            tx,
-            preparedInput,
-            parsed.data,
-            preauthorized.executionRun,
-            null,
-            poolEligibleMachineIds,
-        ));
+        const selected = await prepareBrokerOpenPlacement(
+            db, initialPresence, preauthorized.authorization, null, poolEligibleMachineIds,
+        );
         if (isFailure(selected)) return selected;
         const changed = preparationChangeFailure(initial, selected);
         if (changed) return changed;
@@ -1013,44 +956,56 @@ async function openTeamCredentialProviderBrokerWithPrincipal(
         return failure('resource_unavailable');
     }
 
-    const workflowOriginSessionId = preauthorized.executionRun?.workflowOriginSessionId;
-    const finalRun = await resolveOpenExecutionRunCurrentness(input, parsed.data,
-        workflowOriginSessionId !== undefined && preauthorized.executionRun
-            ? { expectedOccurrenceId: preauthorized.executionRun.occurrenceId } : undefined);
-    if (finalRun !== null && !finalRun.ok) return finalRun;
-    const admittedRun = finalRun && workflowOriginSessionId !== undefined
-        ? { ...finalRun, workflowOriginSessionId } : finalRun;
-    let currentPresence: Awaited<ReturnType<BrokerOpenPresenceReader>>;
-    try {
-        currentPresence = await input.readCurrentPresence({
+    const [finalRun, currentPresence] = await Promise.all([
+        resolveOpenExecutionRunCurrentness(input, parsed.data),
+        input.readCurrentPresence({
             initiatorAccountId: preProjection.initiatorEndpoint.custodianAccountId,
             initiatorMachineId: parsed.data.initiatorMachineId,
             brokerAccountId: preProjection.resource.custodianAccountId,
-            brokerMachineIds: selectedPoolMachineId ? [selectedPoolMachineId] : [],
-        });
-    } catch {
-        return brokerUnavailable('presence_read_failed');
+            brokerMachineIds: [selectedPoolMachineId],
+        }).catch(() => null),
+    ]);
+    if (finalRun !== null && !finalRun.ok) return finalRun;
+    if (finalRun !== null && (finalRun.occurrenceId !== preProjection.executionRunOccurrenceId
+        || finalRun.parentSessionId !== preProjection.sessionId)) {
+        return closedFailure('operation_not_current', 'execution_run_occurrence_mismatch');
     }
+    if (!currentPresence) return brokerUnavailable('presence_read_failed');
     return await inTx(async tx => {
-        const current = await prepareTeamCredentialProviderBrokerOpenInTx(
-            tx,
-            {
-                ...input,
-                initiatorPresence: currentPresence.initiatorPresence,
-                brokerPresence: currentPresence.brokerPresence,
-            },
-            parsed.data,
-            admittedRun,
-            selectedPoolMachineId,
-            poolEligibleMachineIds,
-            preProjection.initiatorEndpoint.custodianAccountId,
+        const audience = await readSessionAccountCursorAudienceInTx(tx,
+            preProjection.sessionId ? [preProjection.sessionId] : [],
+            [input.actorAccountId, preProjection.resource.custodianAccountId],
+        );
+        await acquireProviderBrokerConsumerAdmissionInTx(tx, {
+            accountIds: audience.accountIds,
+            custodianAccountIds: [preProjection.initiatorEndpoint.custodianAccountId],
+        });
+        if (preProjection.sessionId !== null && !await hasCurrentSessionScopedMachineAccessInTx({
+            tx, accountId: input.actorAccountId, machineId: parsed.data.initiatorMachineId, sessionId: preProjection.sessionId,
+        })) return consumerAdmissionFailure('resource_forbidden');
+        const initiatorEndpoint = await readProviderBrokerInitiatorEndpointInTx(tx, {
+            accountId: input.actorAccountId, machineId: parsed.data.initiatorMachineId, sessionId: preProjection.sessionId,
+        });
+        if (!initiatorEndpoint) return brokerUnavailable('initiator_endpoint_missing');
+        const current = await prepareBrokerOpenPlacement(
+            tx, currentPresence, { ...preauthorized.authorization, initiatorEndpoint },
+            selectedPoolMachineId, poolEligibleMachineIds,
         );
         if (isFailure(current)) return current;
         const changed = preparationChangeFailure(preProjection, current);
         if (changed) return changed;
-        // Full serializing Account admission precedes deciding reads; after a
-        // lock wait ReadCommitted observes the winning withdrawal before signing.
-        return finalizePreparedBrokerOpen(input, current, projectionResponse);
+        const opened = finalizePreparedBrokerOpen(input, current, projectionResponse);
+        if (!opened.ok) return opened;
+        // The signed candidate is returned only if its admitted job survived
+        // projection. This read checks liveness without traversing authority,
+        // entitlement, binding, and qualification again.
+        const job = await readActiveBrokerJobInTx(tx, {
+            grant: opened.authority.payload, expectedResourceRevision: current.resource.revision,
+            generation: false, executionRun: finalRun,
+        });
+        if (!job.ok) return job.refusalReason === 'broker_job_resource_moved'
+            ? resourceChanged('prepared_resource_revision_changed') : job;
+        return opened;
     }, { isolationLevel: 'ReadCommitted' });
 }
 

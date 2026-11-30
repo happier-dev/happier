@@ -15,7 +15,6 @@ import {
 import {
   createProviderBrokerRouteGrantSigningInputV1,
   encodeProviderBrokerAuthorityV1,
-  type ProviderBrokerApplicationBindingV1,
   type SignedProviderBrokerRouteGrantV1,
 } from '@happier-dev/protocol';
 import { createPeerMediationLoopbackApp } from '@/daemon/peer/mediation/loopback/server';
@@ -26,6 +25,7 @@ import { AccountSettingsSchema, DEFAULT_PROVIDER_SETTINGS_V1, ProviderConnection
   ProviderContributionV1Schema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
 import { createProviderManagedRuntimeBindingFingerprintV1 } from '@happier-dev/protocol/providers/contributions';
 import { DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
+import { startDaemonProviderBrokerRuntimeWithCustody } from './startDaemonProviderBrokerRuntimeWithCustody';
 import { PROVIDER_BROKER_PRIVATE_CLOSE_PATH, PROVIDER_BROKER_PRIVATE_ENDPOINT_PATH,
   PROVIDER_BROKER_MODEL_ID_HEADER, PROVIDER_BROKER_ENDPOINT_PATH_HEADER } from './providerBrokerPrivateProtocol';
 import { createBrokerProviderRegistry } from './providerBroker.testkit';
@@ -1910,9 +1910,12 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       },
       retire: async input => await managed.retireManagedProviderExplicitStart(claim(input.operationClaim.operation)),
       retireExternalApiKey: unused,
-      revalidateRetainedClaims: async (signal, selector, invalidation) => await managed.revalidateManagedProviderExplicitStarts(
-        signal, selector ? claim(selector.operationClaim.operation) : undefined, invalidation,
-      ),
+      revalidateRetainedClaims: async (signal, selector, invalidation) => {
+        if (selector) streamChecks.push(operationKey(selector.operationClaim.operation));
+        return await managed.revalidateManagedProviderExplicitStarts(
+          signal, selector ? claim(selector.operationClaim.operation) : undefined, invalidation,
+        );
+      },
       retireAll: async () => await managed.retireManagedProviderExplicitStarts('providerBroker'),
     };
     closeTasks.push(async () => { await custody.retireAll(); });
@@ -2030,13 +2033,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         retire: async ({ authority: signed }: { authority: SignedProviderBrokerRouteGrantV2 }) => await retireAccountConnectionBrokerSource({
           homeId: 'home-1', accountId: 'custodian-account', machineId: 'broker-machine', custody, authority: signed,
         }),
-        revalidateCurrentness: async ({ authority: signed }: { authority: SignedProviderBrokerRouteGrantV2 }) => {
-          await custody.revalidateRetainedClaims(undefined, { identity: signed.payload.application.implementationIdentity,
-            operationClaim: { kind: 'providerBroker', operation: signed.payload.consumer },
-            sharedGateway: { homeId: 'home-1', accountId: 'custodian-account', machineId: 'broker-machine',
-              connectionId: signed.payload.source.connectionId, consumerId: JSON.stringify(signed.payload.consumer) } });
-          streamChecks.push(operationKey(signed.payload.consumer));
-        } };
+      };
     })() : null;
     const runtimeInput = {
       machineId: 'broker-machine', resolveTrustRoots: () => { trustRootReads++; return trustRootsAvailable ? homeTrustRoots : []; }, nowMs: () => 150,
@@ -2066,15 +2063,11 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
         return { ok: true as const, ...(request.expectedResourceRevision === undefined
           ? { requestPolicySnapshot: { resourceRevision, source, policy: brokerResource.requestPolicy } } : {}) };
       }, sourceOwner,
-      revalidateOperationCurrentness: async (input: { operation: TeamCredentialBrokerOperation; application: ProviderBrokerApplicationBindingV1 }, signal?: AbortSignal) => {
-        await custody.revalidateRetainedClaims(signal, {
-          identity: input.application.implementationIdentity,
-          operationClaim: { kind: 'providerBroker', operation: input.operation },
-        });
-        streamChecks.push(operationKey(input.operation));
-      },
     };
-    const runtime = await startDaemonProviderBrokerRuntime(runtimeInput);
+    const runtime = await startDaemonProviderBrokerRuntimeWithCustody({
+      runtime: runtimeInput, custody,
+      apiMachine: { onManagedProviderRetainedCurrentnessInvalidation: () => () => {} },
+    });
     closeTasks.push(runtime.close);
     let streamGrantId = 0;
     const streamHandshake = (consumer: Consumer = authority.payload.consumer, expired = false) => {
@@ -2262,6 +2255,9 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       expect(target.resourceReads()).toBe(0);
       expect(target.homeAdmissions()).toBe(0);
       expect(target.catalogReads() + target.sourceProjectionReads()).toBe(1);
+      await target.infer();
+      expect(target.catalogReads() + target.sourceProjectionReads()).toBe(1);
+      expect(target.homeAdmissions()).toBe(1);
     });
 
     it('lists only admitted Codex models in the Responses envelope after source publication changes', async () => {
@@ -2348,7 +2344,7 @@ describe('Provider-broker admission precedes source custody (machine/1 admission
       const readsBeforeStop = target.homeReads.length;
       await target.closeRuntime();
       expect(target.homeReads).toHaveLength(readsBeforeStop);
-      await target.custody.retireAll();
+      expect(target.streamChecks).toEqual([]);
       expect(target.child()).toMatchObject({ current: false, cleanupAttempts: 1 });
     });
   });

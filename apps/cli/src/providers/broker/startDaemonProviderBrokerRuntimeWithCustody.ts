@@ -29,47 +29,12 @@ export async function readTeamCredentialBrokerResource(
 
 /** Production composition of broker streams, retained custody and Home wakes. */
 export async function startDaemonProviderBrokerRuntimeWithCustody(input: Readonly<{
-  runtime: Omit<BrokerRuntimeInput,
-    'revalidateOperationCurrentness' | 'accountConnection'> & Readonly<{
-      accountConnection?: Omit<NonNullable<BrokerRuntimeInput['accountConnection']>, 'revalidateCurrentness'>;
-    }>;
+  runtime: BrokerRuntimeInput;
   apiMachine: Pick<ApiMachineClient, 'onManagedProviderRetainedCurrentnessInvalidation'>;
   custody: ManagedProviderExplicitStartCustody;
 }>): Promise<DaemonProviderBrokerRuntime & Readonly<{ retireAllClaims(): Promise<void> }>> {
   let current = true;
-  const accountConnection = input.runtime.accountConnection;
-  const runtime = await startDaemonProviderBrokerRuntime({
-    ...input.runtime,
-    ...(accountConnection ? {
-      accountConnection: {
-        ...accountConnection,
-        revalidateCurrentness: async (
-          { authority }: Parameters<NonNullable<NonNullable<BrokerRuntimeInput['accountConnection']>['revalidateCurrentness']>>[0],
-          signal?: AbortSignal,
-        ) => {
-          if (!current) return;
-          await input.custody.revalidateRetainedClaims(signal, {
-            identity: authority.payload.application.implementationIdentity,
-            operationClaim: { kind: 'providerBroker', operation: authority.payload.consumer },
-            sharedGateway: {
-              homeId: accountConnection.homeId,
-              accountId: accountConnection.accountId,
-              machineId: input.runtime.machineId,
-              connectionId: authority.payload.source.connectionId,
-              consumerId: JSON.stringify(authority.payload.consumer),
-            },
-          });
-        },
-      },
-    } : {}),
-    revalidateOperationCurrentness: async ({ operation, application }, signal) => {
-      if (!current) return;
-      await input.custody.revalidateRetainedClaims(signal, {
-        identity: application.implementationIdentity,
-        operationClaim: { kind: 'providerBroker', operation },
-      });
-    },
-  });
+  const runtime = await startDaemonProviderBrokerRuntime(input.runtime);
   const unsubscribeCurrentness = input.apiMachine.onManagedProviderRetainedCurrentnessInvalidation(
     async ({ signal, facts, connectedServiceRefs }) => {
       if (!current) return;

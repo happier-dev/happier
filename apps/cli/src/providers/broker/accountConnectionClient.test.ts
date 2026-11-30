@@ -52,6 +52,7 @@ describe('personal connection broker consumer', () => {
     let retirementAcknowledged = false;
     let nativeOpens = 0;
     let homeReads = 0;
+    let openStream: (() => Promise<unknown>) | undefined;
     // A real closed HTTP connection reproduces c72's no-status discovery shape.
     const discoveryServer = variant === 'socket' ? createServer((request) => request.socket.destroy()) : null;
     let localPort = 43123;
@@ -65,9 +66,10 @@ describe('personal connection broker consumer', () => {
     // Home issuance/admission, native transport, and HTTP are system boundaries.
     // The signed binding verifier and Account broker consumer remain real.
     const openTunnel = createProviderBrokerMachineCarrierTunnelOpen({ homeId: 'home-1', accountId: 'account-1', localMachineId: 'worker-1',
-      runtime: { endpoint: { endpointId: 'a'.repeat(64) }, openHttpTunnel: async () => {
+      runtime: { endpoint: { endpointId: 'a'.repeat(64) }, openHttpTunnel: async (transport) => {
         if (reason === 'tunnel_open_failed') throw new Error('synthetic-private-native-error?token=do-not-log');
         const first = nativeOpens++ === 0;
+        if (first) openStream = transport.handshakeProvider;
         return { localPort, localCapability: 'c'.repeat(64), observedPath: 'unknown', remoteEndpointId: 'b'.repeat(64),
           close: async () => { if (first) publishedClosed = true; } };
       } }, resolveTrustRoots: () => [{ keyId: 'home', publicKey: Buffer.from(key.publicKey).toString('base64url') }], nowMs: () => 150,
@@ -88,6 +90,13 @@ describe('personal connection broker consumer', () => {
         },
         openTunnel,
         fetchImpl: async (request, options) => {
+          if (variant === 'refresh') {
+            if (!openStream) throw new Error('Missing native stream opener');
+            await openStream();
+            expect(homeReads).toBe(1);
+            // Discovery tries a new connection after a socket loss.
+            await openStream();
+          }
           if (variant === 'socket') return await fetch(request, options);
           if (variant === 'timeout') throw new DOMException('private-url?token=do-not-log', 'TimeoutError');
           if (variant === 'abort') throw new DOMException('private-url?token=do-not-log', 'AbortError');
@@ -120,10 +129,8 @@ describe('personal connection broker consumer', () => {
       for (const privateValue of ['do-not-log', 'synthetic-private', 'home-1', 'account-1', 'gateway-1', 'worker-1', 'hub-1', 'a'.repeat(64), opened.authority.signature.valueBase64Url]) {
         expect(serialized).not.toContain(privateValue);
       }
-      if (variant === 'refresh') {
-        expect(homeReads).toBe(2); // Refusal settles without a new Home read or native dial.
-        expect(nativeOpens).toBe(0);
-      } else if (reason === 'endpoint_discovery_failed') {
+      if (variant === 'refresh') expect(homeReads).toBe(2);
+      if (reason === 'endpoint_discovery_failed') {
         expect(publishedClosed).toBe(true);
         expect(retirementAcknowledged).toBe(true);
       }

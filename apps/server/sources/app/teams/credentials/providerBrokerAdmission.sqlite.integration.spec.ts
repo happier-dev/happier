@@ -88,12 +88,17 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 
 // Observe the real database boundary: each invocation traverses signed
 // Account and Session authority once, in its deciding transaction.
-async function observeAdmission<T>(operation: () => Promise<T>, expectedReads = { account: 1, session: 1 }): Promise<T> {
+async function observeAdmission<T>(
+    operation: () => Promise<T>,
+    expectedReads: { account: number; session: number; transactions?: number } = { account: 1, session: 1 },
+): Promise<T> {
     const originalTransaction = db.$transaction;
     const reads = { account: 0, session: 0 };
+    let transactions = 0;
     db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
         const callback: unknown = args[0];
         if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
+        transactions += 1;
         const observed = new Proxy(callback, { apply(fn, context, callbackArgs) {
             const native = callbackArgs[0];
             const counted = new Proxy(native, { get(client, property) {
@@ -119,7 +124,8 @@ async function observeAdmission<T>(operation: () => Promise<T>, expectedReads = 
     } });
     try {
         const result = await operation();
-        expect(reads).toEqual(expectedReads);
+        expect(reads).toEqual({ account: expectedReads.account, session: expectedReads.session });
+        if (expectedReads.transactions !== undefined) expect(transactions).toBe(expectedReads.transactions);
         return result;
     } finally {
         db.$transaction = originalTransaction;
@@ -3453,7 +3459,7 @@ describe('Team credential Provider broker admission', () => {
             data: { revision: resource.revision },
         });
 
-        const opened = await openTeamCredentialProviderBroker({
+        const opened = await observeAdmission(() => openTeamCredentialProviderBroker({
             actorAccountId: requester.id,
             authentication: { env: process.env, authority: 'present_user', authenticationEvidence: [] },
             request,
@@ -3473,7 +3479,7 @@ describe('Team credential Provider broker admission', () => {
                 expect(input.brokerMachineId).toBe(fallback.id);
                 return projection;
             },
-        });
+        }), { account: 1, session: 1, transactions: 2 });
         if (!opened.ok) throw new Error(`expected Pool broker open: ${opened.reasonCode}`);
         expect(opened).toMatchObject({
             ok: true,
@@ -4417,7 +4423,9 @@ describe('Team credential Provider broker admission', () => {
         const resource = await fixture.createResource('connection-models');
         const session = await fixture.createSession();
         await fixture.selectForSession(session.id, resource, TEST_AUTHENTICATION);
-        const opened = await fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION });
+        const opened = await observeAdmission(() =>
+            fixture.open({ resource, sessionId: session.id, authentication: TEST_AUTHENTICATION }),
+        { account: 1, session: 1, transactions: 2 });
         if (!opened.ok) throw new Error(`expected the broker open to succeed: ${opened.reasonCode}`);
         expect(opened.authority.payload).not.toHaveProperty('modelId');
 
@@ -4703,8 +4711,12 @@ describe('Team credential Provider broker admission', () => {
             signingKey,
             payload: { ...opened.authority.payload, issuedAt, expiresAt: issuedAt + PROVIDER_BROKER_ROUTE_GRANT_TTL_MS },
         });
-        const brokerToken = await auth.createToken(fixture.custodian.id, undefined, { kind: 'terminal', authority: 'account_automation' });
-        const requesterToken = await auth.createToken(fixture.requester.id, undefined, { kind: 'terminal', authority: 'account_automation' });
+        const brokerToken = await auth.createToken(fixture.custodian.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
+        const requesterToken = await auth.createToken(fixture.requester.id, undefined, {
+            signIn: { none: 'readiness' }, kind: 'terminal', authority: 'account_automation',
+        });
         await withAuthenticatedTestApp(registerTeamCredentialProviderBrokerRoutes, async (app) => {
             const authorize = (token: string, selection: { expectedResourceRevision: number } | { includeRequestPolicy: true }) => app.inject({
                 method: 'POST',

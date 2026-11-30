@@ -66,6 +66,7 @@ export async function openAccountConnectionProviderBrokerAccess(input: Parameter
   openBroker(request: ProviderBrokerAccountOpenRequestV2, signal: AbortSignal): Promise<ProviderBrokerAccountOpenResponseV2>;
   openTunnel(request: Readonly<{
     brokerOpen: Extract<ProviderBrokerAccountOpenResponseV2, { ok: true }>;
+    openedForThisDial?: true;
     refreshBrokerOpen(signal?: AbortSignal): Promise<ProviderBrokerAccountOpenResponseV2>;
     signal: AbortSignal;
   }>): Promise<BrokerTunnel>;
@@ -120,7 +121,7 @@ export async function openAccountConnectionProviderBrokerAccess(input: Parameter
     failedReason = 'tunnel_open_failed';
     let tunnel: BrokerTunnel;
     try {
-      tunnel = await discovery.openTunnel(() => input.openTunnel({ brokerOpen: opened, signal: input.signal,
+      tunnel = await discovery.openTunnel(() => input.openTunnel({ brokerOpen: opened, openedForThisDial: true, signal: input.signal,
         refreshBrokerOpen: (signal = input.signal) => discovery.refreshBrokerOpen(
           () => input.openBroker({ ...request, refreshAuthority: opened.authority }, signal), signal),
       }), input.signal);
