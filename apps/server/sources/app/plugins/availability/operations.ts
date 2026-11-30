@@ -55,7 +55,7 @@ import { classifyMachineAvailabilityState } from "@/app/machines/machineStateGua
 import { persistentMachineWhere } from "@/app/machines/machineSelection";
 import { db, isPrismaErrorCode } from "@/storage/db";
 import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
-import { getActivePrismaRuntime } from "@/storage/prisma";
+import { getActivePrismaRuntime, getDbProviderFromEnv } from "@/storage/prisma";
 import { storageSql } from "@/app/artifacts/artifactStorageService";
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { warn } from "@/utils/logging/log";
@@ -1998,6 +1998,10 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 throw new PluginAvailabilityOperationError("plugin_account_not_found");
             }
             const machines = await tx.machine.findMany({
+                // Large fleets repeat wide JSON rows under each Machine. Batch the
+                // relation inside this snapshot to avoid a per-Machine PostgreSQL JSON aggregate.
+                ...(getDbProviderFromEnv(process.env, "postgres") === "postgres"
+                    ? { relationLoadStrategy: "query" as const } : {}),
                 // Only machines the claim path would accept (`isClaimableMachineRowV1`):
                 // a revoked or replaced machine's retained rows are not current availability.
                 where: {

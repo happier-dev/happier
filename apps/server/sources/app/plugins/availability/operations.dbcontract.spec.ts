@@ -68,6 +68,47 @@ describe("plugin Availability report transaction contract", () => {
         await db.$disconnect();
     });
 
+    it.skipIf(provider !== "postgres")("batches a scoped Materialization census without aggregating each Machine's JSON", async () => {
+        const accountId = `${accountIdPrefix}${randomUUID()}`;
+        activeAccountId = accountId;
+        const serverIdentityId = "srv_materializationContract";
+        const pluginId = "com.acme.selected";
+        const [first, second, empty, revoked] = ["a", "b", "empty", "revoked"].map(suffix => `${accountId}-${suffix}`);
+        await db.account.create({ data: { id: accountId } });
+        await db.machine.createMany({ data: [first!, second!, empty!, revoked!].map(id => ({
+            id, accountId, metadata: "", pluginMaterializationRevision: 1n,
+            ...(id === revoked ? { revokedAt: new Date(1) } : {}),
+        })) });
+        await db.pluginMachineMaterialization.createMany({ data: [first!, second!, revoked!].flatMap(machineId =>
+            [pluginId, "com.acme.other"].map(id => ({
+                accountId, serverIdentityId, machineId, pluginId: id, materializationId: id, version: "1.0.0",
+                sourceClass: "bundledFirstParty", portableRelease: false, enabled: true, trustState: "trusted",
+                observedAt: new Date(1), uiArtifacts: [],
+            }))) });
+        const statements: string[] = [];
+        const client = await createDbMaintenanceClient("postgres", undefined, {
+            onDriverStatement: recordDriverStatements(({ query }) => statements.push(query)),
+        });
+        const transaction = db.$transaction;
+        try {
+            db.$transaction = new Proxy(transaction, {
+                apply(_target, _receiver, args) { return Reflect.apply(client.$transaction, client, args); },
+            });
+            const result = await createPluginAvailabilityOperations({ resolveServerIdentityId: async () => serverIdentityId })
+                .readMaterializations({ accountId, input: { pluginIds: [pluginId] } });
+            expect(result.inventoryComplete).toBe(true);
+            expect(result.snapshots.map(({ machineId, materializations }) => [machineId, materializations.map(row => row.pluginId)]))
+                .toEqual([[first, [pluginId]], [second, [pluginId]], [empty, []]]);
+            const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql));
+            expect(reads).toHaveLength(3);
+            expect(reads.filter(sql => /"PluginMachineMaterialization"/.test(sql))).toHaveLength(1);
+            expect(reads.some(sql => /JOIN LATERAL|JSONB_AGG/i.test(sql))).toBe(false);
+        } finally {
+            db.$transaction = transaction;
+            await client.$disconnect();
+        }
+    });
+
     it("identifies the retained Triage session-links contract when Cut 64c widens its query at v2", async () => {
         const accountId = `${accountIdPrefix}${randomUUID()}`;
         activeAccountId = accountId;
