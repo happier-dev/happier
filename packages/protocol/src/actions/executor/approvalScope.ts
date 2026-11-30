@@ -50,11 +50,18 @@ export async function readActionApprovalScopeAdmissionV1(args: Readonly<{
   const operandFacts = automationSubjects?.length ? { automationSubjects } : {};
   const environmentScoped = declaredScope === 'environment'
     || actionId === 'deployments.environments.create' && readRecord(input).purpose === 'preview';
+  const dynamicMachineOrEnvironmentScope = declaredScope !== null && typeof declaredScope === 'object'
+    && declaredScope.subjectKinds.includes('machine')
+    && declaredScope.subjectKinds.includes('environment');
   if (args.phase === 'replay' && (environmentScoped || context.approvedActionReplay?.environmentApproval)) {
     const retained = context.approvedActionReplay?.environmentApproval;
-    const admission = consumeApprovedEnvironmentApprovalScopeV1(
-      environmentScoped, retained?.actionId === actionId ? retained.scope : undefined,
-    );
+    if (retained && (retained.actionId !== actionId || retained.scope === undefined)) {
+      return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+    }
+    const retainedScope = retained?.scope;
+    const expectsEnvironmentScope = environmentScoped
+      || (dynamicMachineOrEnvironmentScope && retainedScope?.kind === 'environment');
+    const admission = consumeApprovedEnvironmentApprovalScopeV1(expectsEnvironmentScope, retainedScope);
     if (admission && 'ok' in admission) return admission;
     return { ...operandFacts, ...(admission?.scope ? { approvalScope: admission.scope } : {}) };
   }

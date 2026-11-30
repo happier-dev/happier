@@ -3,6 +3,9 @@ import { createActionExecutor } from './actionExecutor.js';
 import { ActionIdSchema } from './actionIds.js';
 import { getActionSpec } from './actionSpecs.js';
 import { ActionsSettingsV1Schema, setScopedActionApprovalPreference, type ActionApprovalScopeV1 } from './actionSettings.js';
+import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { decideApprovalRequestTransition } from '../approvals/approvalRequestTransition.js';
+import { readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
 
 describe('Machine service log Action', () => {
   it('runs a finite exact-service command through Action policy and preserves its result', async () => {
@@ -29,6 +32,165 @@ describe('Machine service log Action', () => {
     expect(await executor.execute(actionId, { ...input, serverId: 'other' }, context))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
     expect(requests).toHaveLength(1);
+  });
+
+  it.each(['machines.services.control', 'machines.services.exec'] as const)(
+    'replays approved %s for an Environment service using its persisted environmentApprovalScope without re-resolving scope',
+    async actionId => {
+      const scope = { kind: 'environment' as const, environmentId: 'env-prod' };
+      const input = actionId === 'machines.services.control'
+        ? { serverId: 'home', machineId: 'machine', serviceId: 'env-prod/db', expectedGeneration: 'gen-1', operation: 'stop' as const }
+        : { serverId: 'home', machineId: 'machine',
+            target: { kind: 'current' as const, serviceId: 'env-prod/db', expectedGeneration: 'gen-1' },
+            mode: 'exec' as const, argv: ['pg_isready'] };
+      let stored: ApprovalRequestV2 | undefined;
+      let scopeCalls = 0;
+      const dispatches: Array<{ input: unknown; approvalScope?: ActionApprovalScopeV1 }> = [];
+      // Approval persistence, session outcome delivery, and the target daemon are the boundaries; scope admission and replay stay real.
+      const executor = createActionExecutor({
+        isApprovalExecutionOriginCurrent: async () => true,
+        sessionSendMessage: async () => ({ status: 'accepted' as const, localId: 'local-1' }),
+        approvalsCreate: async ({ request }) => {
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { artifactId: `approval-${actionId}` };
+        },
+        approvalsGet: async () => stored ?? null,
+        approvalsUpdate: async ({ request }) => {
+          if (!stored) throw new Error('Missing stored approval request');
+          const transition = decideApprovalRequestTransition(stored, request);
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { ok: true };
+        },
+        machineServiceScope: async () => {
+          scopeCalls += 1;
+          return scope;
+        },
+        machineServiceControl: async request => {
+          dispatches.push({ input: request.input, approvalScope: request.approvalScope });
+          return { kind: 'observed', serviceId: 'env-prod/db', generation: 'gen-1', state: 'stopped',
+            operation: { operationId: 'control-op-1' } };
+        },
+        machineServiceExec: async request => {
+          dispatches.push({ input: request.input, approvalScope: request.approvalScope });
+          return { exitCode: 0, stdout: 'accepting connections', stderr: '' };
+        },
+      });
+      const agent = { surface: 'agent' as const, authority: 'account_automation' as const,
+        serverId: 'home', runtimeAccountId: 'owner',
+        actionCaller: { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 } };
+      const created = await executor.execute(actionId, input, agent);
+      expect(created, JSON.stringify(created)).toMatchObject({
+        ok: true, result: { kind: 'approval_request_created', artifactId: `approval-${actionId}` },
+      });
+      expect(stored?.environmentApprovalScope).toEqual(scope);
+      expect(scopeCalls).toBe(1);
+      expect(dispatches).toHaveLength(0);
+
+      const decided = await executor.execute('approval.request.decide',
+        { artifactId: `approval-${actionId}`, decision: 'approve' },
+        { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+          serverId: 'home', runtimeAccountId: 'owner' });
+      expect(decided, JSON.stringify(decided)).toMatchObject({
+        ok: true, result: { status: 'executed', execution: { ok: true } },
+      });
+      expect(scopeCalls).toBe(1);
+      expect(dispatches).toEqual([{ input, approvalScope: scope }]);
+    },
+  );
+
+  it('fails closed when dynamic service replay carries null or mismatched environmentApprovalScope and still replays adopted Machine services', async () => {
+    const actionId = 'machines.services.control';
+    const input = { serverId: 'home', machineId: 'machine', serviceId: 'adopted/worker',
+      expectedGeneration: 'gen-1', operation: 'stop' as const };
+    const machineScope: ActionApprovalScopeV1 = { kind: 'machine', machineId: 'machine' };
+    let stored: ApprovalRequestV2 | undefined;
+    let scopeCalls = 0;
+    const dispatches: Array<{ input: unknown; approvalScope?: ActionApprovalScopeV1 }> = [];
+    const executor = createActionExecutor({
+      isApprovalExecutionOriginCurrent: async () => true,
+      sessionSendMessage: async () => ({ status: 'accepted' as const, localId: 'local-1' }),
+      approvalsCreate: async ({ request }) => {
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { artifactId: 'approval-service-control' };
+      },
+      approvalsGet: async () => stored ?? null,
+      approvalsUpdate: async ({ request }) => {
+        if (!stored) throw new Error('Missing stored approval request');
+        const transition = decideApprovalRequestTransition(stored, request);
+        if (!transition.ok) return transition;
+        stored = ApprovalRequestV2Schema.parse(request);
+        return { ok: true };
+      },
+      machineServiceScope: async () => {
+        scopeCalls += 1;
+        return machineScope;
+      },
+      machineServiceControl: async request => {
+        dispatches.push({ input: request.input, approvalScope: request.approvalScope });
+        return { kind: 'observed', serviceId: input.serviceId, generation: input.expectedGeneration,
+          state: 'stopped', operation: { operationId: 'control-op-adopted' } };
+      },
+    });
+    const agent = { surface: 'agent' as const, authority: 'account_automation' as const,
+      serverId: 'home', runtimeAccountId: 'owner',
+      actionCaller: { kind: 'session' as const, sessionId: 's1', starterDepth: 0, turnDepth: 0 } };
+    const created = await executor.execute(actionId, input, agent);
+    expect(created, JSON.stringify(created)).toMatchObject({
+      ok: true, result: { kind: 'approval_request_created', artifactId: 'approval-service-control' },
+    });
+    expect(stored?.environmentApprovalScope).toBeUndefined();
+    expect(scopeCalls).toBe(1);
+
+    // Negative control: null environmentApprovalScope on a dynamic machine/environment Action must fail closed.
+    const originalStored = stored!;
+    stored = ApprovalRequestV2Schema.parse({ ...originalStored, environmentApprovalScope: null });
+    const rejected = await executor.execute('approval.request.decide',
+      { artifactId: 'approval-service-control', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: 'home', runtimeAccountId: 'owner' });
+    expect(rejected, JSON.stringify(rejected)).toMatchObject({
+      ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } },
+    });
+    expect(dispatches).toHaveLength(0);
+
+    // Negative control: mismatched retained.actionId on replay must fail closed rather than falling open.
+    const mismatched = await readActionApprovalScopeAdmissionV1({
+      actionId,
+      spec: getActionSpec(actionId),
+      input,
+      phase: 'replay',
+      context: {
+        surface: 'agent',
+        serverId: 'home',
+        approvedActionReplay: {
+          artifactId: 'approval-service-control',
+          origin: { surface: 'agent', caller: { kind: 'session', sessionId: 's1', starterDepth: 0, turnDepth: 0 } },
+          environmentApproval: { actionId: 'machines.services.exec', scope: { kind: 'environment', environmentId: 'env-prod' } },
+        },
+      },
+      deps: {
+        machineServiceScope: async () => {
+          scopeCalls += 1;
+          return machineScope;
+        },
+      },
+      isSameHome: (a, b) => a === b,
+    });
+    expect(mismatched).toEqual({ ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false });
+    expect(scopeCalls).toBe(1);
+
+    // Adopted Machine service (no environmentApprovalScope) replays cleanly via machineServiceScope.
+    stored = originalStored;
+    const approved = await executor.execute('approval.request.decide',
+      { artifactId: 'approval-service-control', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: 'home', runtimeAccountId: 'owner' });
+    expect(approved, JSON.stringify(approved)).toMatchObject({
+      ok: true, result: { status: 'executed', execution: { ok: true } },
+    });
+    expect(scopeCalls).toBe(2);
+    expect(dispatches).toEqual([{ input, approvalScope: machineScope }]);
   });
 
   it('publishes one exact-installation reboot Action with ordinary Ask and closed input/output', async () => {
