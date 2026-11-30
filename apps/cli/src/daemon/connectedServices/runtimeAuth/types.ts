@@ -69,6 +69,6 @@ export type ConnectedServiceProviderRuntimeAuthAdapter = Readonly<{
   hotApply(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   verifyActiveAccount?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceAccountTransitionVerificationResult>;
   verifyProviderOutcome?(input: ConnectedServiceProviderOutcomeInput): Promise<ConnectedServiceProviderOutcomeVerificationResult>;
-  probeQuota(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
+  probeQuota?(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
   refreshActiveProfile(input: ConnectedServiceRuntimeAuthTargetInput): Promise<ConnectedServiceRuntimeAuthAdapterResult>;
 }>;

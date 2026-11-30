@@ -370,16 +370,20 @@ export function projectAgentConnectedAccountLaunchCatalogEntry(params: Readonly<
                     },
                 }
                 : {}),
-            probeQuota: async (input: RuntimeAuthTargetInput) => {
-                if (!params.isCurrent()) return retiredAdapterResult;
-                const result = await contributedAdapter.probeQuota({
-                    ...commonRuntimeAuthInput(input),
-                    ...(input.readProviderUsage
-                        ? { readProviderUsage: input.readProviderUsage as (params?: JsonValue) => Promise<unknown> }
-                        : {}),
-                });
-                return params.isCurrent() ? result : retiredAdapterResult;
-            },
+            ...(contributedAdapter.probeQuota
+                ? {
+                    probeQuota: async (input: RuntimeAuthTargetInput) => {
+                        if (!params.isCurrent()) return retiredAdapterResult;
+                        const result = await contributedAdapter.probeQuota!({
+                            ...commonRuntimeAuthInput(input),
+                            ...(input.readProviderUsage
+                                ? { readProviderUsage: input.readProviderUsage as (params?: JsonValue) => Promise<unknown> }
+                                : {}),
+                        });
+                        return params.isCurrent() ? result : retiredAdapterResult;
+                    },
+                }
+                : {}),
             refreshActiveProfile: async (input: RuntimeAuthTargetInput) => {
                 if (!params.isCurrent()) return retiredAdapterResult;
                 const result = await contributedAdapter.refreshActiveProfile(commonRuntimeAuthInput(input));

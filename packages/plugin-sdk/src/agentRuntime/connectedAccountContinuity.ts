@@ -273,7 +273,7 @@ export type AgentConnectedAccountRuntimeAuthAdapterV1 = Readonly<{
   verifyProviderOutcome?(
     input: AgentConnectedAccountProviderOutcomeInputV1,
   ): Promise<AgentConnectedAccountProviderOutcomeVerificationResultV1>;
-  probeQuota(
+  probeQuota?(
     input: AgentConnectedAccountRuntimeAuthUsageInputV1,
   ): Promise<AgentConnectedAccountRuntimeAuthAdapterResultV1>;
   refreshActiveProfile(

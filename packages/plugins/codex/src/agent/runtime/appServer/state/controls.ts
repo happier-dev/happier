@@ -3,7 +3,7 @@ import type { AgentSessionModel } from '@happier-dev/plugin-sdk/agents/runtime';
 import { resolveModelDisplayName } from '@happier-dev/plugin-sdk/agents';
 import { formatReasoningEffortTierLabel } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
-import { SPAWN_SESSION_ERROR_CODES, type SessionRuntimeIssueV1 } from '@happier-dev/plugin-sdk/sessions';
+import { SPAWN_SESSION_ERROR_CODES, type SessionRuntimeFailureCauseV1Schema } from '@happier-dev/plugin-sdk/sessions';
 
 import { isCodexAuthenticationError } from '../../../auth/services/runtime/auth/failure.js';
 import { isCodexAppServerFastServiceTier } from '../serviceTier.js';
@@ -48,7 +48,7 @@ export type CodexAppServerSessionControlsSnapshot = Readonly<{
     currentModeId: string | null;
     availableModels: SessionModelOption[];
     modelsObserved: boolean;
-    modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | NonNullable<SessionRuntimeIssueV1['failureCause']>;
+    modelFailureCause?: ReturnType<typeof projectActionFailureCauseV1> | ReturnType<typeof SessionRuntimeFailureCauseV1Schema.parse>;
     currentModelId: string | null;
     configOptions: SessionConfigOption[];
 }>;

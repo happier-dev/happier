@@ -570,7 +570,6 @@ describe('Agent registration catalog projections', () => {
       materializeActiveProfile: async () => ({ supported: true }),
       canHotApply: () => ({ supported: true }),
       hotApply,
-      probeQuota: async () => ({ status: 'unsupported' }),
       refreshActiveProfile: async () => ({ status: 'unsupported' }),
     };
     const readFiles = vi.fn(async () => ({
@@ -601,6 +600,7 @@ describe('Agent registration catalog projections', () => {
       },
     });
     const adapter = await projected.getConnectedServiceRuntimeAuthAdapter?.();
+    expect(adapter).not.toHaveProperty('probeQuota');
     const result = await adapter?.hotApply({
       target: { agentId: 'acme.external' },
       selection: {
