@@ -37,8 +37,22 @@ test('alpha mobile release selects dedicated native profiles and rolls the APK',
   assert.equal(eas.build['alpha-apk'].extends, 'alpha');
   assert.equal(eas.build['alpha-apk'].android.buildType, 'apk');
   assert.equal(eas.submit.alpha.ios.bundleIdentifier, 'dev.happier.app.alpha');
-  assert.notEqual(eas.submit.alpha.ios.ascAppId, eas.submit.publicdev.ios.ascAppId);
+  assert.equal(eas.submit.alpha.ios.ascAppId, '6841081113');
   assert.equal(resolveMobileReleaseMetadata({ environment: 'alpha', appVersion: '0.3.4' }).tag, 'ui-mobile-alpha');
+});
+
+test('alpha iOS submit admits the alpha profile for TestFlight', () => {
+  const output = execFileSync(process.execPath, [
+    'scripts/pipeline/expo/submit.mjs', '--environment', 'alpha', '--platform', 'ios',
+    '--path', 'out/happier-alpha-ios.ipa', '--interactive', 'false', '--dry-run',
+  ], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      APPLE_API_PRIVATE_KEY: '-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----\n',
+    },
+  });
+  assert.match(output, /submit .*--platform ios .*--profile alpha(?: |$)/m);
 });
 
 test('alpha OTA refuses a 0.2 runtime override', () => {

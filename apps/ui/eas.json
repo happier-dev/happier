@@ -315,7 +315,7 @@
     },
     "alpha": {
       "ios": {
-        "ascAppId": "PROVISION_ALPHA_ASC_APP_ID",
+        "ascAppId": "6841081113",
         "bundleIdentifier": "dev.happier.app.alpha",
         "appleTeamId": "L86V3EF623",
         "ascApiKeyId": "58Q493BG53",

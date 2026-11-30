@@ -309,7 +309,7 @@ test('stable version allocation ignores an empty explicit version override', asy
   assert.equal(result.version, '0.2.6');
 });
 
-test('rolling version allocation merges remote git tags when GitHub release lookup is available but incomplete', async () => {
+test('dev and alpha rolling allocation skip remote tags with no GitHub Release', async () => {
   const { resolveRollingPublishVersion } = await import('../pipeline/release/lib/rolling-version-allocation.mjs');
 
   const root = join(tmpdir(), `happier-rolling-version-${process.pid}-${Date.now()}`);
@@ -333,12 +333,12 @@ test('rolling version allocation merges remote git tags when GitHub release look
     git(repo, ['remote', 'add', 'origin', origin]);
     git(repo, ['commit', '--allow-empty', '-m', 'seed']);
     git(repo, ['tag', 'cli-v99.99.99-dev.5']);
+    git(repo, ['tag', 'cli-v0.3.0-alpha.5']);
     git(repo, ['push', 'origin', 'HEAD', '--tags']);
 
-    const result = await resolveRollingPublishVersion({
+    const options = {
       repoRoot: repo,
       productId: 'cli',
-      channel: 'publicdev',
       baseVersion: '99.99.99',
       publishSurface: 'github',
       env: {
@@ -347,9 +347,12 @@ test('rolling version allocation merges remote git tags when GitHub release look
         GH_REPO: 'happier-dev/happier',
         PATH: `${bin}:${process.env.PATH ?? ''}`,
       },
-    });
+    };
+    const dev = await resolveRollingPublishVersion({ ...options, channel: 'publicdev' });
+    assert.equal(dev.version, '99.99.99-dev.6');
 
-    assert.equal(result.version, '99.99.99-dev.6');
+    const alpha = await resolveRollingPublishVersion({ ...options, channel: 'alpha' });
+    assert.equal(alpha.version, '0.3.0-alpha.6');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

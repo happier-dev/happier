@@ -42,24 +42,22 @@ function titleCase(value) {
  */
 function createReleaseRingBackedMobileReleaseConfig(environment) {
   const ring = getReleaseRingCatalogEntry(environment);
-  const rollingSuffix = ring.rollingReleaseSuffix;
-  const supportsApkReleasePublishing = ring.supportsMobileStoreSubmit || environment === 'alpha';
-  const supportsRollingRelease = Boolean(supportsApkReleasePublishing && rollingSuffix);
-  const publicLabel = ring.publicLabel;
+  const { rollingReleaseSuffix: rollingSuffix, supportsMobileStoreSubmit, publicLabel } = ring;
+  const supportsRollingRelease = Boolean(supportsMobileStoreSubmit && rollingSuffix);
 
   return {
     id: environment,
     pipelineDeployEnvironment: ring.embeddedPolicyEnv === 'production' ? 'production' : 'preview',
     profilePrefix: environment,
-    supportsNativeSubmit: ring.supportsMobileStoreSubmit,
-    supportsApkReleasePublishing,
+    supportsNativeSubmit: supportsMobileStoreSubmit,
+    supportsApkReleasePublishing: supportsMobileStoreSubmit,
     releaseTag: supportsRollingRelease ? `ui-mobile-${rollingSuffix}` : '',
     releaseTitle: supportsRollingRelease ? `Happier UI Mobile ${titleCase(publicLabel)}` : '',
     releaseNotes: supportsRollingRelease ? `Rolling ${publicLabel} build.` : '',
     prerelease: ring.id !== 'stable',
     rollingTag: supportsRollingRelease,
     generateNotes: false,
-    submitAllowFailure: ring.visibility === 'public' && ring.id !== 'stable' && ring.supportsMobileStoreSubmit,
+    submitAllowFailure: ring.visibility === 'public' && ring.id !== 'stable' && supportsMobileStoreSubmit,
   };
 }
 

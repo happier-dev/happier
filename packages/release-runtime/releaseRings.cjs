@@ -88,7 +88,7 @@ const releaseRingCatalog = Object.freeze({
     appScheme: 'happier-alpha',
     appBundleId: 'dev.happier.app.alpha',
     defaultHomeDirName: '.happier-alpha',
-    supportsMobileStoreSubmit: false,
+    supportsMobileStoreSubmit: true,
   },
   internalpreview: {
     id: 'internalpreview',
