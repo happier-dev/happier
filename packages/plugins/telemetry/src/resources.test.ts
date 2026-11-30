@@ -279,7 +279,9 @@ describe('capture demanded Resource through real public Actions', () => {
                 expect(invalidations).toBe(1);
                 const snapshot = database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
                 expect(snapshot).toMatchObject({ view: 'costs', result: { ok: true, coverage: { callCount: 1 }, items: [{ tokens }] } });
-                if (mode === 'rolling') expect(admitTelemetryRead).toHaveBeenCalledTimes(1);
+                expect(admitTelemetryRead).toHaveBeenCalledTimes(1);
+                await lease.runtime.store.write([{ id: 'unrelated-log', kind: 'log', source: 'otlp', worktree: partition, at: 2 }]);
+                expect(invalidations).toBe(1);
                 await observation.dispose(); await producer.dispose();
                 await lease.runtime.clear(partition);
                 expect(invalidations).toBe(1);

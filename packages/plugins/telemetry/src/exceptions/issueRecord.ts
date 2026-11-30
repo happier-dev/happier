@@ -141,7 +141,13 @@ export function refreshExceptionIssue(
     lastServiceVersion: _v,
     ...lifecycle
   } = record;
-  return { ...lifecycle, ...summary(group, now), updatedAtMs: now };
+  const facts = summary(group, now);
+  const unchanged = record.count === facts.count && record.firstSeenAtMs === facts.firstSeenAtMs
+    && record.lastSeenAtMs === facts.lastSeenAtMs && record.title === facts.title
+    && record.serviceName === facts.serviceName && record.type === facts.type
+    && record.topFrame === facts.topFrame && record.lastServiceVersion === facts.lastServiceVersion
+    && (facts.applicationOrigin === undefined || record.applicationOrigin === facts.applicationOrigin);
+  return unchanged ? record : { ...lifecycle, ...facts, updatedAtMs: now };
 }
 
 /**

@@ -585,6 +585,9 @@ function StackTracePanel({
   const text = usePluginTranslation();
   const { active } = useTabPanelActivity();
   const { demand, demandStack, selected, state, stack } = controller;
+  const source = React.useMemo(() => ({
+    kind: 'environment' as const, serverId: address.serverId, environmentId: address.environmentId,
+  }), [address.serverId, address.environmentId]);
   React.useEffect(() => {
     if (!active) return;
     demand();
@@ -660,11 +663,7 @@ function StackTracePanel({
         )}
       </ItemGroup>
       <OccurrenceRequest
-        source={{
-          kind: 'environment',
-          serverId: address.serverId,
-          environmentId: address.environmentId,
-        }}
+        source={source}
         occurrence={selected}
         locale={locale}
         signal={signal}

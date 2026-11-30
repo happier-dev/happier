@@ -1,4 +1,7 @@
-import type { DaemonDatabase, DaemonDatabaseMigration } from '@happier-dev/plugin-sdk/storage';
+import {
+    PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits, type DaemonDatabase, type DaemonDatabaseMigration, type DaemonDatabaseRow,
+    type DaemonDatabaseValue,
+} from '@happier-dev/plugin-sdk/storage';
 import type { PluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
 
 export const productionFindingRetention = { table: 'captureFindingRepresentatives', timeColumn: 'at', changeKeyColumn: 'worktree' } as const;
@@ -14,7 +17,7 @@ export const productionFindingMigration: DaemonDatabaseMigration = {
     },
 };
 
-export const databaseFindingRetention = { table: 'captureDatabaseFindingOccurrences', timeColumn: 'at', changeKeyColumn: 'worktree' } as const;
+export const databaseFindingRetention = { table: 'captureDatabaseFindings', timeColumn: 'at', changeKeyColumn: 'worktree' } as const;
 
 export const databaseFindingMigration: DaemonDatabaseMigration = {
     version: 12,
@@ -27,16 +30,44 @@ export const databaseFindingMigration: DaemonDatabaseMigration = {
     },
 };
 
-export function createProductionFindingStore(db: DaemonDatabase) {
+export const compactDatabaseFindingsMigration: DaemonDatabaseMigration = {
+    version: 14,
+    id: 'compact-database-findings',
+    async up(tx) {
+        await tx.execute(`CREATE TABLE captureDatabaseFindings (
+            worktree TEXT NOT NULL, findingId TEXT NOT NULL, at INTEGER NOT NULL,
+            PRIMARY KEY(worktree, findingId))`);
+        let cursor: { worktree: string; findingId: string } | undefined;
+        for (;;) {
+            const result = await tx.execute(`INSERT INTO captureDatabaseFindings(worktree,findingId,at)
+                SELECT worktree,findingId,MAX(at) FROM captureDatabaseFindingOccurrences
+                ${cursor ? 'WHERE (worktree,findingId) > (?,?)' : ''}
+                GROUP BY worktree,findingId ORDER BY worktree,findingId LIMIT ?`,
+                cursor ? [cursor.worktree, cursor.findingId, limits.maximumAffectedRows] : [limits.maximumAffectedRows]);
+            if (result.changes < limits.maximumAffectedRows) break;
+            [cursor] = await tx.query<{ worktree: string; findingId: string }>(
+                'SELECT worktree,findingId FROM captureDatabaseFindings ORDER BY worktree DESC,findingId DESC LIMIT 1');
+        }
+        await tx.execute('DROP TABLE captureDatabaseFindingOccurrences');
+        await tx.execute('CREATE INDEX captureDatabaseFindingTime ON captureDatabaseFindings(at)');
+    },
+};
+
+export function createProductionFindingStore(
+    db: DaemonDatabase,
+    queryPage: <T extends DaemonDatabaseRow>(sql: string, params: readonly DaemonDatabaseValue[], requested: number)
+        => Promise<{ rows: readonly T[]; pageSize: number }>,
+) {
     return {
         async hasDatabaseFinding(worktree: string, findingId: string): Promise<boolean> {
-            const rows = await db.query(`SELECT 1 FROM captureDatabaseFindingOccurrences WHERE worktree = ? AND findingId = ? LIMIT 1`,
+            const rows = await db.query(`SELECT 1 FROM captureDatabaseFindings WHERE worktree = ? AND findingId = ?`,
                 [worktree, findingId]);
             return rows.length > 0;
         },
-        async retainDatabaseFindingOccurrence(worktree: string, findingId: string, traceId: string, at: number) {
-            await db.execute(`INSERT INTO captureDatabaseFindingOccurrences(worktree,findingId,traceId,at) VALUES(?,?,?,?)
-                ON CONFLICT(worktree,findingId,traceId) DO NOTHING`, [worktree, findingId, traceId, at]);
+        async retainDatabaseFinding(worktree: string, findingId: string, at: number) {
+            await db.execute(`INSERT INTO captureDatabaseFindings(worktree,findingId,at) VALUES(?,?,?)
+                ON CONFLICT(worktree,findingId) DO UPDATE SET at = excluded.at
+                WHERE excluded.at > captureDatabaseFindings.at`, [worktree, findingId, at]);
         },
         async retainProductionFindings(worktree: string, observations: readonly PluginEventObservationV1[]) {
             if (observations.length === 0) return;
@@ -49,13 +80,16 @@ export function createProductionFindingStore(db: DaemonDatabase) {
                 }
             });
         },
-        async pendingProductionFinding(worktree: string): Promise<PluginEventObservationV1 | undefined> {
-            const [row] = await db.query<{ body: string }>(`SELECT body FROM captureFindingRepresentatives
-                WHERE worktree = ? AND published = 0 ORDER BY at, occurrenceId LIMIT 1`, [worktree]);
-            return row ? JSON.parse(row.body) : undefined;
+        async pendingProductionFindings(worktree: string): Promise<readonly PluginEventObservationV1[]> {
+            const { rows } = await queryPage<{ body: string }>(`SELECT body FROM captureFindingRepresentatives
+                WHERE worktree = ? AND published = 0 ORDER BY at, occurrenceId LIMIT ?`, [worktree],
+                Math.min(limits.maximumResultRows, limits.maximumAffectedRows));
+            return rows.map(row => JSON.parse(row.body));
         },
-        async settleProductionFinding(worktree: string, observationId: string) {
-            await db.execute('UPDATE captureFindingRepresentatives SET published = 1 WHERE worktree = ? AND occurrenceId = ?', [worktree, observationId]);
+        async settleProductionFindings(worktree: string, observationIds: readonly string[]) {
+            await db.execute(`UPDATE captureFindingRepresentatives SET published = 1
+                WHERE worktree = ? AND occurrenceId IN (SELECT value FROM json_each(?))`,
+                [worktree, JSON.stringify(observationIds)]);
         },
     };
 }

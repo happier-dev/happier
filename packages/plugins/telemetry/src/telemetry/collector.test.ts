@@ -150,6 +150,25 @@ describe('production collector assignment lifecycle', () => {
         } finally { await collector.stop(); database.close(); }
     });
 
+    it('publishes only changed assignment snapshots, including a changed token', async () => {
+        const database = await fixture();
+        let tokenHash = hash('initial');
+        const reconciled: (readonly TelemetryAssignment[])[] = [];
+        const collector = await startTelemetryCollector({ port: 0, runtime: database.runtime,
+            subscribeAssignmentsChanged: () => () => {},
+            readAssignments: async () => [{ environmentId: 'A', tokenHash, capabilities: { exceptions: true } }],
+            onAssignmentsReconciled: assignments => reconciled.push(assignments),
+        });
+        try {
+            await collector.refresh();
+            expect(reconciled).toHaveLength(1);
+            tokenHash = hash('rotated');
+            await collector.refresh();
+            expect(reconciled).toHaveLength(2);
+            expect(reconciled[1]?.[0]?.tokenHash).toBe(tokenHash);
+        } finally { await collector.stop(); database.close(); }
+    });
+
     it('keeps no receiver with zero assignments and opens on the next pushed assignment', async () => {
         const database = await fixture();
         let notify: (() => Promise<void>) | undefined;

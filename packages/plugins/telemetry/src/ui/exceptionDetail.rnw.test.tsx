@@ -333,6 +333,14 @@ describe('the Happier exception detail', () => {
         },
       },
     ]);
+    await act(async () => {
+      await page.updateSurface(createSurfaceContextFixture({
+        locale: 'en-GB',
+        accountScope: { serverId: 'home-1', accountId: 'account-1' },
+        textScale: 1.2,
+      }));
+    });
+    expect(calls.filter((call) => call.localId === 'capture/trace/get')).toHaveLength(1);
     // The span this occurrence threw in says so; the request line names its route and time.
     await vi.waitFor(async () => {
       await expect(page.getByText('POST /checkout · 412 ms · v1.43')).resolves.toBeDefined();

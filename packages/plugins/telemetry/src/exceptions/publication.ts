@@ -39,7 +39,7 @@ export function createExceptionIssuePublisher(
     const listing = TriageReadConfiguredSourceInstancesResultV1Schema.parse(
       await context.services.actions.execute(
         TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
-        { v: 1 },
+        { v: 1, source: TELEMETRY_EXCEPTION_SOURCE_V1 },
         { signal: context.signal },
       ),
     );

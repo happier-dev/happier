@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
 import type { DatabaseCaptureQueryGetResultV1, DatabaseCaptureTracesListInputV1 } from '@happier-dev/database-protocol';
 import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 as limits } from '@happier-dev/plugin-sdk/storage';
-import { createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
+import { compactDatabaseFindingsMigration, createProductionFindingStore, databaseFindingMigration, databaseFindingRetention, productionFindingMigration, productionFindingRetention } from './productionFindingStore.js';
 import { createMetricStore, metricMigration, metricRetention, writeMetricPoint } from './metrics.js';
 import { costMigration, createCostStore } from './costs.js';
 import { worktreeMigration, createCaptureWorktrees, writeCaptureWorktree } from './worktrees.js';
@@ -48,7 +48,7 @@ export const captureMigrations: readonly DaemonDatabaseMigration[] = [{ version:
  await tx.execute('CREATE INDEX captureDetailRetention ON captureDetails(at)');
  await tx.execute('CREATE INDEX captureExceptionRetention ON captureExceptions(at)');
  await tx.execute('CREATE INDEX captureKindTime ON captureSummaries(worktree,kind,at,id)');
-} }];
+} }, compactDatabaseFindingsMigration];
 const summaryFields = ['id','worktree','kind','source','at','shape','traceId','spanId','durationMs','outcome','parentSpanId','spanKind','serviceName','endpointMethod','endpointRoute','httpStatusCode','statementKind','parameterIdentity','executionIdentity','callsite','transactionId','retryOf','connectionId','severityNumber'] as const;
 const summaryWriteFields = [...summaryFields, 'serviceVersion', 'genAi', 'databaseMemberKey'] as const;
 const changingFields = summaryWriteFields.filter(field => field !== 'id' && field !== 'worktree');
@@ -230,7 +230,7 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
  }
  return {
   ...metricStore,
-  ...createProductionFindingStore(db),
+  ...createProductionFindingStore(db, queryPage),
   ...createCaptureWorktrees(db, queryPage),
   ...createCostStore(queryPage),
   async environmentStatus(partition: string) {

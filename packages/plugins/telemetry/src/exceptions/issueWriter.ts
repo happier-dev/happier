@@ -278,11 +278,11 @@ export function createExceptionIssueWriter(
         });
         if (!group) return current;
         return (
-          (await write(input.rowId, (existing) =>
-            existing
-              ? refreshExceptionIssue(existing.value, group, now())
-              : null,
-          )) ?? current
+          (await write(input.rowId, (existing) => {
+            if (!existing) return null;
+            const refreshed = refreshExceptionIssue(existing.value, group, now());
+            return refreshed === existing.value ? null : refreshed;
+          })) ?? current
         );
       });
     },

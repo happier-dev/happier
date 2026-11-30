@@ -20,7 +20,7 @@ export function startProductionFindingObserver(
     const reader = createCaptureReader(runtime.store);
     const armed = new Map<string, ArmedSource>();
     let wake: ((sourceInstanceId?: string) => Promise<void>) | undefined;
-    const source: PluginCheckpointedEventSourceAdapterV1<SourceConfig, string> = {
+    const source: PluginCheckpointedEventSourceAdapterV1<SourceConfig, readonly string[]> = {
         checkpointOnOccurrenceConflict: true,
         decode(definition) {
             if (definition.eventRef.localId !== productionFindingEventParts.eventRef.localId) return null;
@@ -47,22 +47,20 @@ export function startProductionFindingObserver(
                     await runtime.store.retainProductionFindings(partition, observations);
                     state.pendingTraces.delete(traceId);
                 }
-                // An earlier collector may have queued a database finding before the new owner was installed.
-                for (;;) {
-                    const pending = await runtime.store.pendingProductionFinding(partition);
-                    if (!pending) return undefined;
-                    const captured = productionFindingEventParts.payloadSchema.safeParse(pending.payload);
-                    if (captured.success && readProductionCaptureFindingGroupKeyV1(captured.data.observation)) return pending;
-                    await runtime.store.settleProductionFinding(partition, pending.occurrenceId);
-                }
+                return runtime.store.pendingProductionFindings(partition);
             });
-            return current ? {
-                observations: [current], checkpoint: current.occurrenceId, complete: true, nextEligibleAt: null,
+            const observations = current.filter(pending => {
+                // Earlier collectors queued database findings before their new owner was installed.
+                const captured = productionFindingEventParts.payloadSchema.safeParse(pending.payload);
+                return captured.success && readProductionCaptureFindingGroupKeyV1(captured.data.observation) !== undefined;
+            });
+            return current.length > 0 ? {
+                observations, checkpoint: current.map(finding => finding.occurrenceId), complete: true, nextEligibleAt: null,
             } : { observations: [], complete: true, nextEligibleAt: null };
         },
         async save({ source: { subject }, definition, checkpoint }) {
-            await runtime.store.settleProductionFinding(telemetryPartition(subject.environmentId), checkpoint);
-            // Only a settled checkpoint can advance the queue. An unsettled admission waits for a source wake.
+            await runtime.store.settleProductionFindings(telemetryPartition(subject.environmentId), checkpoint);
+            // Advance one settled page at a time. An unsettled admission waits for a source wake.
             void wake?.(definition.sourceInstanceId).catch(() => {});
         },
         async retire({ definitions }) {

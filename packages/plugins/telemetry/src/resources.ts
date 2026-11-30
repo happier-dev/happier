@@ -118,7 +118,7 @@ function isRollingCaptureDemand(demand: database.DatabaseCaptureResourceInputV1)
     return Object.hasOwn(database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1, demand.view);
 }
 
-const rollingCaptureKinds = {
+const listCaptureKinds = {
     metrics: ['metric', 'span'],
     costs: ['span', 'query'],
     endpoints: ['span', 'query'],
@@ -126,6 +126,27 @@ const rollingCaptureKinds = {
     traces: ['span'],
     queries: ['query'],
 } as const satisfies Record<RollingCaptureDemand['view'], readonly import('./store/capture.js').CaptureEvent['kind'][]>;
+
+type FiniteCaptureDemand = Exclude<database.DatabaseCaptureResourceInputV1, { view: 'costs' | 'metrics' | 'status' }>
+    | { view: 'costs'; input: database.DatabaseCaptureCostsReadInputV1 };
+
+function finiteCaptureKinds(demand: FiniteCaptureDemand): readonly import('./store/capture.js').CaptureEvent['kind'][] {
+    if (demand.view === 'query') return demand.input.kind ? [demand.input.kind] : ['query', 'span', 'log', 'exception', 'transaction'];
+    if (demand.view === 'trace') return ['span', 'query', 'log', 'exception', 'transaction'];
+    return listCaptureKinds[demand.view];
+}
+
+async function readFiniteCapture(demand: FiniteCaptureDemand, readers: ReturnType<typeof createCaptureSelectedSourceReaders>) {
+    switch (demand.view) {
+        case 'costs': return { view: demand.view, result: await readers.readCapturedCosts(demand.input) };
+        case 'endpoints': return { view: demand.view, result: await readers.listCapturedEndpoints(demand.input) };
+        case 'logs': return { view: demand.view, result: await readers.listCapturedLogs(demand.input) };
+        case 'traces': return { view: demand.view, result: await readers.listCapturedTraces(demand.input) };
+        case 'queries': return { view: demand.view, result: await readers.listCapturedQueries(demand.input) };
+        case 'query': return { view: demand.view, result: await readers.getCapturedQuery(demand.input) };
+        case 'trace': return { view: demand.view, result: await readers.getCapturedTrace(demand.input) };
+    }
+}
 
 async function readRollingCapturePage(demand: RollingCaptureDemand,
     readers: ReturnType<typeof createCaptureSelectedSourceReaders>, admission: AdmittedCaptureSource, windowMs: number):
@@ -167,7 +188,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
                     ? { kind: 'all-retained-queries' as const, input: capture }
                 : capture && isRollingCaptureDemand(capture) && capture.windowMs !== undefined
                     ? { kind: 'rolling' as const, input: capture, windowMs: capture.windowMs }
-                    : null;
+                    : options.acquireSelection && capture.view !== 'metrics' && capture.view !== 'status'
+                        ? { kind: 'finite' as const, input: capture.view === 'costs'
+                            ? { view: capture.view, input: database.DatabaseCaptureCostsReadInputV1Schema.parse(capture.input) }
+                            : capture }
+                        : null;
             if (follow) {
                 const selected = follow.input;
                 const acquire = options.acquireSelection;
@@ -181,8 +206,11 @@ export function createCaptureResourceRuntime(options: Readonly<{
                     ? { kind: 'environment' as const, serverId: selected.input.serverId, environmentId: selected.input.environmentId }
                     : selected.input.source;
                 const actionId = selected.view === 'status' ? database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1
+                    : selected.view === 'query' ? database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1
+                    : selected.view === 'trace' ? database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1
                     : database.DATABASE_CAPTURE_LIST_ACTION_BY_VIEW_V1[selected.view];
-                const databaseTarget = selected.view === 'queries' ? selected.input.databaseTarget : undefined;
+                const databaseTarget = selected.view === 'queries' || selected.view === 'query' || selected.view === 'trace'
+                    ? selected.input.databaseTarget : undefined;
                 const binding = acquire({ source, databaseTarget }, context, actionId,
                     (action, input) => readResourceAction(context, action, input, context.signal))
                     .then(async admission => {
@@ -191,7 +219,10 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             throw new PluginError({ code: 'plugin_resource_aborted' });
                         }
                         stop = options.subscribe([admission.partition], () => invalidate?.(),
-                            follow.kind === 'status' ? undefined : { kinds: rollingCaptureKinds[follow.input.view], databaseMember: admission.databaseMember });
+                            follow.kind === 'status' ? undefined : {
+                                kinds: follow.kind === 'finite' ? finiteCaptureKinds(follow.input) : listCaptureKinds[follow.input.view],
+                                databaseMember: admission.databaseMember,
+                            });
                         return { readers: createCaptureSelectedSourceReaders(admission), admission };
                     });
                 // The host calls observe before its baseline read. Keep the first typed failure for that read.
@@ -209,6 +240,7 @@ export function createCaptureResourceRuntime(options: Readonly<{
                             return JSON.stringify({ view: follow.input.view, result,
                                 coverage: admission.runtime.ingest.coverage(admission.partition) });
                         }
+                        if (follow.kind === 'finite') return JSON.stringify(await readFiniteCapture(follow.input, readers));
                         const page = await readRollingCapturePage(follow.input, readers, admission, follow.windowMs);
                         return JSON.stringify('window' in page ? { ...page, coverage: admission.runtime.ingest.coverage(admission.partition) } : page);
                     },

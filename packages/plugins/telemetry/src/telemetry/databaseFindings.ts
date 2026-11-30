@@ -76,7 +76,7 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                     if (!await runtime.store.hasDatabaseFinding(partition, evidenceIdentity)) {
                         await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
                     }
-                    await runtime.store.retainDatabaseFindingOccurrence(partition, evidenceIdentity, traceId, observedWindow.toMs);
+                    await runtime.store.retainDatabaseFinding(partition, evidenceIdentity, observedWindow.toMs);
                 }
             });
         }

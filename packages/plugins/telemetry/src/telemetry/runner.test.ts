@@ -2,10 +2,10 @@ import { createHash } from 'node:crypto';
 import { createServer } from 'node:net';
 import { describe, expect, it, vi } from 'vitest';
 import type { BackgroundServiceContext, PluginCheckpointedEventSourceDefinitionV1 } from '@happier-dev/plugin-sdk/background-services';
-import type { DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
+import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1, type DaemonDatabaseService } from '@happier-dev/plugin-sdk/storage';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createCaptureBackgroundOwner } from '../background.js';
-import { createCaptureStore } from '../store/capture.js';
+import { captureMigrations, createCaptureStore } from '../store/capture.js';
 import { createCaptureSqliteFixture } from '../testing/sqlite.js';
 import { runTelemetryCollector, telemetryCollectorRunner } from './runner.js';
 
@@ -116,6 +116,30 @@ describe('registered production collector runner', () => {
             finally { fixture.close(); }
         }
     });
+});
+
+it('upgrades legacy finding rows across multiple migration pages without losing live dedupe', async () => {
+    const fixture = createCaptureSqliteFixture();
+    try {
+        const compact = captureMigrations.at(-1)!;
+        for (const migration of captureMigrations.slice(0, -1)) await migration.up(fixture.db);
+        const findings = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumAffectedRows + 1;
+        await fixture.db.execute(`INSERT INTO captureDatabaseFindingOccurrences VALUES
+            ('a', 'first', 'trace-early', 10), ('a', 'first', 'trace-late', 20)`);
+        await fixture.db.execute(`WITH RECURSIVE old(id) AS (
+            SELECT 1 UNION ALL SELECT id + 1 FROM old WHERE id < ?
+        ) INSERT INTO captureDatabaseFindingOccurrences SELECT 'b', CAST(id AS TEXT), 'trace', 30 FROM old`, [findings]);
+        await fixture.db.transaction(tx => compact.up(tx));
+        expect(await fixture.db.query('SELECT worktree,COUNT(*) AS findings FROM captureDatabaseFindings GROUP BY worktree')).toEqual([
+            { worktree: 'a', findings: 1 }, { worktree: 'b', findings },
+        ]);
+        expect(await fixture.db.query(`SELECT at FROM captureDatabaseFindings WHERE worktree = 'a'`)).toEqual([{ at: 20 }]);
+        const store = createCaptureStore(fixture.db, () => {});
+        expect(await store.hasDatabaseFinding('a', 'first')).toBe(true);
+        await store.clear('a');
+        expect(await store.hasDatabaseFinding('a', 'first')).toBe(false);
+        expect(await store.hasDatabaseFinding('b', String(findings))).toBe(true);
+    } finally { fixture.close(); }
 });
 
 it('groups armed production findings and consumes a recurrence after Clear before admitting the next group', async () => {
@@ -305,13 +329,13 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         }));
         expect(databaseFindings).toHaveLength(3);
         await vi.waitFor(async () => {
-            expect(await fixture.db.query(`SELECT COUNT(*) AS occurrences FROM captureDatabaseFindingOccurrences
+            expect(await fixture.db.query(`SELECT COUNT(*) AS occurrences FROM captureDatabaseFindings
                 WHERE worktree = ? GROUP BY findingId ORDER BY occurrences DESC`, [partition])).toEqual([
-                { occurrences: 1_000 }, { occurrences: 1 }, { occurrences: 1 },
+                { occurrences: 1 }, { occurrences: 1 }, { occurrences: 1 },
             ]);
         });
         expect(selectedBindingReads).toBe(3);
-        await vi.waitFor(async () => expect(await store.pendingProductionFinding(partition)).toBeUndefined());
+        await vi.waitFor(async () => expect(await store.pendingProductionFindings(partition)).toHaveLength(0));
         await store.clear(partition);
         await sendTrace(token);
         await vi.waitFor(() => expect(conflicts).toContain(admissions[0].occurrenceId));
@@ -321,6 +345,15 @@ it('groups armed production findings and consumes a recurrence after Clear befor
             environmentObservation: { reportedService: { name: 'after-clear' } },
         } });
         expect(conflicts).toEqual([admissions[0].occurrenceId]);
+        await vi.waitFor(async () => expect(await store.pendingProductionFindings(partition)).toHaveLength(0));
+        // Recreate a restart with two saved observations and a third arriving on the wake.
+        await fixture.db.execute('UPDATE captureFindingRepresentatives SET published = 0 WHERE worktree = ?', [partition]);
+        const start = fixture.statements.length;
+        await sendTrace(token, 'after-reload');
+        await vi.waitFor(() => expect(admitted.size).toBe(5));
+        await vi.waitFor(async () => expect(await store.pendingProductionFindings(partition)).toHaveLength(0));
+        expect(fixture.statements.slice(start).filter(sql =>
+            sql.startsWith('UPDATE captureFindingRepresentatives SET published = 1'))).toHaveLength(1);
     } finally {
         lifetime.abort();
         try { await running; }

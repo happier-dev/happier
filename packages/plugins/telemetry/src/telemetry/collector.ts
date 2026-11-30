@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type { CaptureRuntime } from '../runtime.js';
 import { createTelemetryAssignments, telemetryPartition, TELEMETRY_PARTITION_PREFIX, type TelemetryAssignment } from './assignments.js';
 
@@ -33,6 +34,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
     }
     let pending = Promise.resolve();
     let assignmentReads = Promise.resolve();
+    let appliedAssignments: readonly TelemetryAssignment[] = [];
     let queuedMissRefresh: Promise<void> | undefined;
 
     function readAndApplyAssignments(onStart?: () => void): Promise<readonly TelemetryAssignment[]> {
@@ -40,7 +42,8 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
             onStart?.();
             if (stopped) return [];
             const assignments = await options.readAssignments();
-            if (!stopped) {
+            if (!stopped && !isDeepStrictEqual(appliedAssignments, assignments)) {
+                appliedAssignments = assignments;
                 admission.replace(assignments);
                 options.onAssignmentsReconciled?.(assignments);
             }

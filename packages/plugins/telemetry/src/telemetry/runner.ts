@@ -39,13 +39,12 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
         }
         collector = await startTelemetryCollector({ port: deployedAppPort ?? 0,
             host: deployedAppPort === undefined ? '127.0.0.1' : '0.0.0.0', runtime: acquisition.runtime,
-            readAssignments: async () => {
-                const assignments = await context.services.deploymentTelemetry.readAssignments({ signal: context.signal });
-                teams = new Map(assignments.flatMap(assignment => assignment.teamId ? [[assignment.environmentId, assignment.teamId] as const] : []));
-                return assignments;
-            },
+            readAssignments: () => context.services.deploymentTelemetry.readAssignments({ signal: context.signal }),
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
-            onAssignmentsReconciled: assignments => databaseFindings?.assignmentsChanged(assignments.map(assignment => assignment.environmentId)),
+            onAssignmentsReconciled(assignments) {
+                teams = new Map(assignments.flatMap(assignment => assignment.teamId ? [[assignment.environmentId, assignment.teamId] as const] : []));
+                databaseFindings?.assignmentsChanged(assignments.map(assignment => assignment.environmentId));
+            },
             onExceptionsCommitted: (environment, fingerprints) => issues.observe(environment, fingerprints),
             onTraceBatchCommitted: (partition, traceIds) => {
                 findings?.tracesCommitted(partition, traceIds);

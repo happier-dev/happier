@@ -215,8 +215,9 @@ describe('native exception issue writer on the collector', () => {
       await f.post(payload('app.backend.errors', clock + 2), 'logs');
       const [group] = await f.runtime.store.exceptionGroups({ worktree: environment.partition, limit: 10 });
       expect(group).toMatchObject({ count: 3, applicationOrigin: 'browser' });
+      const [settled] = await f.rows();
       expect(await f.writer.refresh({ environment, rowId: browser!.rowId }))
-        .toMatchObject({ value: { count: 3, applicationOrigin: 'browser' } });
+        .toMatchObject({ revision: settled!.revision, value: { count: 3, applicationOrigin: 'browser' } });
       expect(f.published).toHaveLength(1); // A provenance update is not a new issue transition.
       const context = {
         signal: new AbortController().signal,
