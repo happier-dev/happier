@@ -416,7 +416,7 @@ export function createMachineResourceStore(clients: MachineResourceClients, nowM
                 invalidateHistories(input);
             }
         },
-        reset() { store.reset(); histories.reset(); unsupported.clear(); daemonVersions.clear(); publishedHosts.clear(); views.clear(); serviceHistoryDemands.clear(); },
+        reset() { store.reset(); histories.reset(); unsupported.clear(); daemonVersions.clear(); publishedHosts.clear(); publishedAttentions.clear(); views.clear(); serviceHistoryDemands.clear(); },
     };
 }
 

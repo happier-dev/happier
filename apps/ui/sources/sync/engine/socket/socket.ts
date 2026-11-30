@@ -2134,7 +2134,10 @@ export async function handleUpdateContainer(params: {
                     ...updatedMachine,
                     ...(access.success ? { access: access.data, isShared: access.data.custodian.accountId !== viewerAccountId } : {}),
                 }], false, { sourceServerId });
-                return;
+                if ((updatedMachine.storageMode === 'plain' && readMachineInventoryRowReadiness(updatedMachine) === 'available')
+                    || encryption?.getMachineEncryption(machineId)) {
+                    return;
+                }
             }
             invalidateMachines(machineId);
             return;

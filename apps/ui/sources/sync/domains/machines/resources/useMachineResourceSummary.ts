@@ -131,8 +131,8 @@ export function useMachineResourceSummary(input: MachineResourceKey): MachineRes
         if (target.accountMatches) machineResourceStore.setPublishedHost(key, publishedHost);
     }, [key, publishedHost, target.accountMatches]);
     React.useEffect(() => {
-        if (publishedAttention) machineResourceStore.setPublishedAttention(key, publishedAttention);
-    }, [key, publishedAttention]);
+        if (target.accountMatches && publishedAttention) machineResourceStore.setPublishedAttention(key, publishedAttention);
+    }, [key, publishedAttention, target.accountMatches]);
     useMachineDaemonRevisionObserver(key, React.useCallback(version => {
         machineResourceStore.daemonStateChanged(key, version);
     }, [key]));

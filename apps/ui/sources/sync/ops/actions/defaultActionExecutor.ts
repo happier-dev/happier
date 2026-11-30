@@ -4003,11 +4003,7 @@ type VoiceActionExecutorBinding = Readonly<{
         let selected: Machine | undefined;
         await fetchAndApplyMachines({
           credentials: accountContext.credentials, encryption, expectedAccountMode: accountMode,
-          machineDataKeys: sync?.getMachineDataKeysForScope?.(
-            accountContext.serverIdentityId ?? accountContext.serverId,
-            accountContext.accountLifetime.scope.accountId,
-          ) ?? new Map(),
-          machineIds: [machineId], exactSelection: true,
+          machineDataKeys: new Map(), machineIds: [machineId], exactSelection: true,
           sourceServerId: accountContext.serverIdentityId ?? accountContext.serverId,
           request: accountContext.request, readTransport: accountContext.readTransport, signal, throwOnError: true,
           shouldContinue: () => accountContext.accountLifetime.isCurrent() && !signal?.aborted,

@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import type { MachineVitalsSampleV1, MachineVitalsSnapshotV1 } from '@happier-dev/protocol/machines/vitals/machineVitalsRpcV1';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { createMachineFixture, renderHook, standardCleanup } from '@/dev/testkit';
-import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
+import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useMachineDaemonRevisionObserver } from '../useMachineDaemonReadTarget';
 import { machineResourceStore } from './machineResourceStore';
@@ -12,6 +14,7 @@ const baseline = storage.getState();
 
 afterEach(() => {
     standardCleanup();
+    machineResourceStore.reset();
     vi.restoreAllMocks();
     storage.setState(baseline, true);
 });
@@ -70,7 +73,9 @@ describe('W3-5 vitals revision observer & published attention contracts', () => 
     });
 
     it('useMachineResourceSummary does not re-call setPublishedAttention on 2s vitals sample ticks when publishedAttention is unchanged', async () => {
-        const serverId = getActiveServerSnapshot().serverId;
+        const serverId = (await upsertAndActivateServer({ serverUrl: 'https://vitals-attention-w3-5.test', name: 'Vitals W3-5' })).id;
+        storage.getState().activateProfileScope({ serverId, accountId: 'acct-w3-5' });
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token: createAccountTokenForTests('acct-w3-5') });
         const attention = {
             level: 'look' as const,
             reasons: [
@@ -100,8 +105,10 @@ describe('W3-5 vitals revision observer & published attention contracts', () => 
         const setAttentionSpy = vi.spyOn(machineResourceStore, 'setPublishedAttention');
         await renderHook(() => useMachineResourceSummary({ serverId, machineId: machine.id }));
 
+        await vi.waitFor(() => {
+            expect(setAttentionSpy.mock.calls.length).toBeGreaterThanOrEqual(1);
+        });
         const settledCalls = setAttentionSpy.mock.calls.length;
-        expect(settledCalls).toBeGreaterThanOrEqual(1);
 
         // Updating unrelated fields on the machine (e.g. activeAt heartbeat) must NOT re-call setPublishedAttention.
         for (let tick = 1; tick <= 5; tick += 1) {
