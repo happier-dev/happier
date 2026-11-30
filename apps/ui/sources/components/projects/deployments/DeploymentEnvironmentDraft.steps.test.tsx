@@ -318,6 +318,7 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
   it.each([
     { label: 'no domains', domains: [] },
     { label: 'required domain', domains: [{ key: 'web', service: 'app', containerPort: 20128, protocol: 'http', required: true }] },
+    { label: 'Machine review', domains: [], machineReview: true },
     { label: 'Umami with required variables', domains: [], umami: true },
   ] as const)('a catalog app carries its exact pin and required choices through Setup’s one press ($label)', async (testCase) => {
     const umami = 'umami' in testCase ? await readUmamiTemplate() : null;
@@ -329,26 +330,33 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
     const previous = storage.getState();
     const authored: Record<string, unknown>[] = [];
     const frames: DeploymentDraftFrame[] = [];
+    const machineReview = 'machineReview' in testCase;
+    const reviewDigest = 'R'.repeat(43);
     const templateRef = umami?.templateRef
       ?? { sourceId: 'apps', itemId: 'plausible', version: '2.1.0', ref: { kind: 'content' as const, digest: `sha256:${'a'.repeat(64)}` } };
     const catalogApp = { templateRef, title, template: umami?.template ?? catalogTemplate(title, [...domains]) };
     try {
       homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
       await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
-        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: input => {
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input, context) => {
           const intent = DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
           authored.push(intent);
           if (umami && authored.length === 1) return { refusedVariable: 'POSTGRES_DB' };
-          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link,
-            bindings: _bindings, domainBindings: _domainBindings, ...selectors } = intent;
-          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors,
-            controllerMachineId: 'runtime', contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+          if (machineReview && intent.mode !== 'preview' && context.invocation.presentUserConfirmation?.reviewDigest !== reviewDigest) {
+            return { reviewInput: intent };
+          }
+          if (intent.mode !== 'preview') return { ok: true, environmentId: 'created-catalog-app', revision: 1, projectSourceId: 'created-project' };
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...intent, mode: 'apply', controllerMachineId: 'runtime' },
             review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
               sources: { controllerMachineId: 'explicit', retainPreviousDeployments: 'builtin' } } } });
         },
-        failure: result => typeof result === 'object' && result !== null && 'refusedVariable' in result
-          ? { errorCode: 'template_variable_required', error: 'template_variable_required', details: { key: result.refusedVariable } }
-          : null });
+        failure: result => {
+          if (typeof result !== 'object' || result === null) return null;
+          if ('refusedVariable' in result) return { errorCode: 'template_variable_required', error: 'template_variable_required', details: { key: result.refusedVariable } };
+          if ('reviewInput' in result) return { errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required',
+            details: { review: { actionArgs: result.reviewInput, preview: { summary: 'Check the catalog placement' } }, reviewDigest } };
+          return null;
+        } });
       await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
       function CatalogDraft() {
@@ -395,8 +403,17 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       }
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
-      // The one press prepares through the draft's own Action from the exact pin and choices.
-      await settle(() => expect(authored).toHaveLength(umami ? 2 : 1));
+      if (machineReview) {
+        await settle(() => {
+          expect(authored).toHaveLength(1);
+          expect(frame().step).toBe('configure');
+          expect(frame().primary.disabled).toBe(false);
+        });
+        await act(async () => frame().press());
+      }
+      await settle(() => expect(frame().step).toBe('deploying'));
+      // The receiving Action prepares the exact pin and choices. Setup does not request another preview.
+      expect(authored.map(intent => intent.mode === 'preview' ? 'preview' : 'create')).toEqual(umami || machineReview ? ['create', 'create'] : ['create']);
       const intent = authored.at(-1);
       expect(intent).toMatchObject({ newProject: { name: title }, definition: { from: 'catalogApp', templateRef },
         firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] } });

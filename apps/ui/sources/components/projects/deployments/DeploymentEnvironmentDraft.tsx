@@ -41,6 +41,7 @@ import { PluginMark } from '@/components/settings/plugins/PluginMark';
 import { PLUGINS_APP_ROUTE } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { HappyError } from '@/utils/errors/errors';
 import { buildDeploymentEnvironmentHref, SERVICES_ROUTE } from './deploymentNavigation';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
@@ -120,7 +121,8 @@ import {
 } from './deploymentActionOutcome';
 
 type Actions = ReturnType<typeof createDeploymentActions>;
-type PreparedCreate = Pick<Awaited<ReturnType<Actions['prepareCreate']>>, 'review' | 'run'>;
+type CreatePreparation = Awaited<ReturnType<Actions['prepareCreate']>>;
+type PreparedCreate = Pick<CreatePreparation, 'run'> & { review: NonNullable<CreatePreparation['review']> };
 type SavedEnvironment = Readonly<{ environmentId: string; projectSourceId?: string; revision: number }>;
 
 function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment): DeploymentActionOutcome {
@@ -576,8 +578,9 @@ export const DeploymentEnvironmentDraft = React.memo(
               firstTargetLink: { machines: [{ machineId: chosen.id, installationId: chosen.installationId }] },
               ...deploymentManagedRetention(retention),
             }),
-          }, undefined, stepped ? confirmFromPress : stepConfirm);
+          }, undefined, stepped ? confirmFromPress : stepConfirm, !stepped || !props.catalogApp);
           if (!stepped) {
+            if (!next.review) throw new HappyError('invalid_action_output', false, { code: 'invalid_action_output' });
             setPrepared({ review: next.review, run: next.run });
             return;
           }

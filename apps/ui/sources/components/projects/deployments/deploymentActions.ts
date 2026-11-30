@@ -6,7 +6,7 @@ import { MachineServicesListResultV1Schema } from '@happier-dev/protocol/actions
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { z } from 'zod/mini';
 import type { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, DeploymentEnvironmentCreateActionResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { DeploymentDomainAttachedVerifyResultV1Schema, DeploymentActionOutputSchemasV1, DeploymentEnvironmentCreateResultV1Schema, type DeploymentEnvironmentCreateInputV1, type DeploymentEnvironmentCreateIntentInputV1, type DeploymentTargetLinkInputV1, type DeploymentTargetLinkIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentUpdateInputV1, type DeploymentDeployInputV1, type DeploymentRollbackInputV1, type DeploymentTargetUnlinkInputV1, type DeploymentEnvironmentDeleteInputV1, type DeploymentCancelInputV1, type DeploymentRestartInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploymentBindingsPatchInputV1, DeploymentTeardownActionInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { type DeploymentDeployIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import type { DeploymentPromoteIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentPromoteIntentV1';
@@ -23,7 +23,7 @@ import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, Deploymen
 import { type DeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
-import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, requireActionSuccess, readActionApprovalRequestCreatedError,
+import { createFrontDoorActionExecute, createFrontDoorUiActionExecutor, prepareFrontDoorDeploymentCreate, requireActionSuccess, readActionApprovalRequestCreatedError,
     type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { applyEnvironmentSecretBindingsPatchV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { EnvironmentSecretBindingInputV1Schema } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -473,25 +473,19 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * Explicit authoring intent only; mounting a draft never calls this preparation. The review step is the
          * person's confirmation host: a controller that carries its review back presents it through `confirmation`.
          */
-        async prepareCreate(input: DeploymentUiCreateInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation) {
-            assertCurrent();
-            const preview = DeploymentEnvironmentCreateActionResultV1Schema.parse(await invoke(
-                'deployments.environments.create', { ...input, mode: 'preview', requestKey: input.requestKey ?? randomUUID(),
-                    serverId: lifetime.scope.serverId, ...(projectSourceId ? { projectSourceId } : {}) }, operation));
-            if ('ok' in preview) {
-                const code = preview.ok ? 'invalid_action_output' : preview.error;
-                throw new HappyError(code, false, { code, details: preview });
-            }
+        async prepareCreate(input: DeploymentUiCreateInput, operation?: UiActionOperation, confirmation?: DeploymentStepConfirmation, retainReview = true) {
             assertCurrent();
             const frontDoor = createFrontDoorActionExecute(undefined, confirmation ? { presentUserActionConfirmation: confirmation } : undefined);
-            const prepared = await frontDoor.prepare('deployments.environments.create', preview.input, {
+            const authored = { ...input, requestKey: input.requestKey ?? randomUUID(),
+                serverId: lifetime.scope.serverId, ...(projectSourceId ? { projectSourceId } : {}) };
+            const { input: reviewed, review, prepared } = await prepareFrontDoorDeploymentCreate(frontDoor, authored, {
                 surface: 'ui', serverId: lifetime.scope.serverId, expectedAccountId: lifetime.scope.accountId,
                 ...operation,
-            });
+            }, { retainReview, confirmed: operation?.confirmed, assertCurrent });
             assertCurrent();
             return {
-                input: preview.input,
-                review: preview.review,
+                input: reviewed,
+                review,
                 async run() {
                     assertCurrent();
                     const result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;

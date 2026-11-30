@@ -6,6 +6,9 @@ export { requireActionSuccess, readActionApprovalRequestCreatedError } from './a
 import type { createDefaultActionExecutor, UiActionExecutorContext } from './defaultActionExecutor';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import type { DeploymentEnvironmentCreateIntentInputV1, DeploymentEnvironmentCreatePreviewV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { HappyError } from '@/utils/errors/errors';
 
 type ActionExecutorLike = Pick<ReturnType<typeof createDefaultActionExecutor>, 'execute'> &
   Partial<Pick<ReturnType<typeof createDefaultActionExecutor>, 'prepare' | 'executeConfirmed'>>;
@@ -89,6 +92,28 @@ export function createFrontDoorActionExecute(
       };
     },
   });
+}
+
+/** Prepare Create for the existing Machine owner. Only a separate Review screen needs a preview read. */
+export async function prepareFrontDoorDeploymentCreate(
+  execute: FrontDoorActionExecute,
+  input: DeploymentEnvironmentCreateIntentInputV1,
+  context: UiActionExecutorContext,
+  options: Readonly<{ retainReview: boolean; confirmed?: true; assertCurrent: () => void }>,
+) {
+  const actionId = DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+  let preview: DeploymentEnvironmentCreatePreviewV1 | null = null;
+  if (options.retainReview) {
+    const result = await (options.confirmed ? execute.confirmed : execute)(actionId, { ...input, mode: 'preview' }, context);
+    requireActionSuccess(result, actionId);
+    const { DeploymentEnvironmentCreatePreviewV1Schema } = await import('@happier-dev/protocol/deployments/deploymentActionsV1');
+    const parsed = DeploymentEnvironmentCreatePreviewV1Schema.safeParse(result.result);
+    if (!parsed.success) throw new HappyError('invalid_action_output', false, { code: 'invalid_action_output' });
+    preview = parsed.data;
+  }
+  options.assertCurrent();
+  const actionInput = preview?.input ?? { ...input, mode: 'apply' as const };
+  return { input: actionInput, review: preview?.review ?? null, prepared: await execute.prepare(actionId, actionInput, context) };
 }
 
 /**
