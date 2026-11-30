@@ -41,16 +41,25 @@ export function useTriageListWindowViewDemand(
     // Only its actual owner, activity, or admission facts produce new demand.
     const mountOrScopeChanged = preceding === null || preceding.readOwner !== readOwner;
     const regainedActivity = preceding !== null && !preceding.active && active;
-    const reacquire = preceding !== null && (
-      readiness.revision > preceding.readiness.revision
-      || preceding.readiness.pending || preceding.readiness.ready === false
+    const recoveredFromUnready = preceding !== null && (
+      preceding.readiness.pending || preceding.readiness.ready === false
     );
+    const revisionAdvanced = preceding !== null && readiness.revision > preceding.readiness.revision;
+    const reacquire = recoveredFromUnready || revisionAdvanced;
     // A retained inactive surface must stay demand-silent. The host's active
     // fact gates both view demand and the shared owner's re-acquisition.
     // Readiness is supplied by the host, independently from public activity.
     // Hand the declared read's readiness edge to the same window/coalescing owner.
     if (!active || readiness.pending || readiness.ready === false || (!mountOrScopeChanged && !regainedActivity && !reacquire)) return;
 
-    void refresh(reacquire ? 'manual' : 'view');
+    // A revision tick while an already-ready mount's pass is still in flight
+    // joins that pass (`view`) instead of queueing a duplicate `manual` rescan.
+    const ownerPending = (readOwner as Readonly<{ getSnapshot?: () => Readonly<{ pending?: string }> }> | null)
+      ?.getSnapshot?.().pending;
+    const trigger: TriageRefreshTriggerV1 = reacquire
+      && (recoveredFromUnready || ownerPending === undefined || ownerPending === 'idle')
+      ? 'manual'
+      : 'view';
+    void refresh(trigger);
   }, [active, refresh, readOwner, readiness]);
 }

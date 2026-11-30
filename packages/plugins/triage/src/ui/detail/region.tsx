@@ -569,7 +569,7 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   // A send names the Session it went to (N13), read through the host's one Session state owner.
   const noticeSessionId = readTriageEntrySessionNoticeSessionV1(controller.phase)?.sessionId;
   const noticeSessionIds = React.useMemo(() => noticeSessionId === undefined ? [] : [noticeSessionId], [noticeSessionId]);
-  const noticeSessionState = useSessionStates(noticeSessionIds).sessions.get(noticeSessionId ?? '')?.state ?? null;
+  const noticeSessionState = useSessionStates(noticeSessionIds, { includeActivity: false }).sessions.get(noticeSessionId ?? '')?.state ?? null;
   const sessionName = noticeSessionState === null
     ? text('plugins.triage.surface.session.selectedSessionName', 'the selected Session')
     : noticeSessionState.title?.trim() || text('session.untitled', 'Untitled session');

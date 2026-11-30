@@ -306,4 +306,87 @@ describe('the list relationship join', () => {
         await expect(fixture.getByText('status:ready')).resolves.toBeDefined();
         expect(firstEntryRenders).toBe(baseline);
     });
+
+    it('does not re-read session links when taskProjection changes reference for unrelated entries or when reactivating the same pass', async () => {
+        const entryRef = testkitEntryRef();
+        const taskEntryRef = testkitEntryRef({ entryId: 'task-99', kindId: 'task' });
+        let calls = 0;
+        let bumpTaskProjection!: () => void;
+        let setSurfaceActive!: (active: boolean) => void;
+        let bumpAcquisition!: () => void;
+        const sharedScope = {
+            values: new Map<string, unknown>(),
+            acquire<T>(key: string, create: () => { value: T }) {
+                if (!this.values.has(key)) this.values.set(key, create().value);
+                return { value: this.values.get(key) as T, release() {} };
+            },
+        };
+        const surface = defineUiSurface(() => {
+            const [projectionVersion, setProjectionVersion] = React.useState(0);
+            const [active, setActive] = React.useState(true);
+            const [acquisition, setAcquisition] = React.useState(1);
+            bumpTaskProjection = () => setProjectionVersion(v => v + 1);
+            setSurfaceActive = setActive;
+            bumpAcquisition = () => setAcquisition(v => v + 1);
+            const taskProjection = React.useMemo(() => ({
+                sourceInstanceId: 'internal-tasks-instance',
+                entries: [{
+                    entryRef: taskEntryRef,
+                    result: { kind: 'complete' as const, links: [], lanes: completeCoverage(taskEntryRef) },
+                }],
+            }), [projectionVersion]);
+            const activity = useTriageListSessionActivityV1({
+                entryRefs: [entryRef],
+                acquisition,
+                active,
+                taskProjection,
+            });
+            return <Text value={`status:${activity.linksStatus}`} />;
+        });
+        let fixture!: PluginUiTestkit;
+        await act(async () => {
+            fixture = await createPluginUiTestkit({
+                identity: { instanceId: 'storm-dedupe-list', mountNonce: 'storm-dedupe-list-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: sharedScope }),
+                handlers: {
+                    executeAction: async () => {
+                        calls += 1;
+                        return {
+                            kind: 'entries',
+                            entries: [{
+                                entryRef,
+                                result: {
+                                    kind: 'complete',
+                                    links: [{ entryRef, sessionId: 'sess-1', linkedAtMs: 1, displayPath: 'PR #1' }],
+                                    lanes: completeCoverage(entryRef),
+                                },
+                            }],
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(fixture);
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(1);
+
+        // Unrelated taskProjection object-reference churn must NOT re-read GitHub session links.
+        await act(async () => { bumpTaskProjection(); });
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(1);
+
+        // Hiding and reactivating the list on the exact same acquisition pass must NOT re-read session links.
+        await act(async () => { setSurfaceActive(false); });
+        await act(async () => { setSurfaceActive(true); });
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(1);
+
+        // Advancing acquisition (a new list window pass) DOES re-read once.
+        await act(async () => { bumpAcquisition(); });
+        await act(async () => { await Promise.resolve(); });
+        expect(calls).toBe(2);
+    });
 });

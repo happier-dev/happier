@@ -295,7 +295,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
   const onSecondaryAction = React.useCallback((actionId: string) => {
     if (actionId === PIN_ACTION_ID) handlers.onSetPinned(row);
   }, [handlers, row]);
-  return {
+  return React.useMemo(() => ({
     busy,
     secondaryActions: triageListRowSecondaryActionsV1({
       pinLabel: row.pinned
@@ -307,7 +307,7 @@ export function useTriageListRowActions(item: TriageListItemV1): CollectionRowAc
     // Triage does not declare, so dropping this would degrade to English rather than inherit a translation.
     secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: row.title }),
     onSecondaryAction,
-  };
+  }), [busy, disabled, onSecondaryAction, row.pinned, row.title, text]);
 }
 
 /** The peek: the source's own summary, what the row already knows, and what a reader does next. */
@@ -445,7 +445,7 @@ export function readTriageRowBylinePlaceV1(
  * `keep` (the designation) is said after the place and is the last thing a narrow row gives up; `trail` (who
  * opened it) goes after it and gives way before it.
  */
-function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
+const TriageRowWhere = React.memo(function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; localId: string }>; label: string; keep?: string | null; trail?: string | null; pinned?: boolean }>): React.ReactElement {
   return (
     <Row gap="xsmall" align="center" style={TRIAGE_CELL_STATE_STYLE_V1}>
       {props.pinned ? <Icon name="pin" size="small" tone="secondary" /> : null}
@@ -465,7 +465,7 @@ function TriageRowWhere(props: Readonly<{ source: Readonly<{ pluginId: string; l
       )}
     </Row>
   );
-}
+});
 
 function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
   const { label } = useTriageTaskStatusLabel(item.row.entryRef, item.task?.statusLabel ?? null);
@@ -527,12 +527,28 @@ export function useTriageListAnatomyV1(input: Readonly<{
 }>): CollectionAnatomy<TriageListItemV1> {
   const text = usePluginTranslation();
   const { locale, targetedContributions } = useSurfaceContext();
-  // Row facts read these serialized contributions and the locale. Other
-  // host-context pushes must not replace every row's anatomy and callbacks.
-  const contributionSnapshotJson = React.useMemo(() => JSON.stringify(targetedContributions), [targetedContributions]);
   const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
   const withSignal = !tasks;
   const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine' } = input;
+  // When readSourceDescriptor is already supplied by the shell, never JSON.stringify the
+  // multi-hundred-KB targetedContributions payload on every mount. When omitted (fallback),
+  // fingerprint only the small triage source descriptors that row anatomy actually reads.
+  const fallbackContributionFingerprint = React.useMemo(() => {
+    if (readSourceDescriptor !== undefined || targetedContributions === undefined) return null;
+    const descriptors: Array<readonly [string, string, unknown]> = [];
+    for (const point of targetedContributions.points) {
+      for (const protocol of point.protocols) {
+        for (const contribution of protocol.contributions) {
+          descriptors.push([
+            contribution.contributor.pluginId,
+            contribution.contributor.contributionId,
+            contribution.descriptor,
+          ]);
+        }
+      }
+    }
+    return JSON.stringify(descriptors);
+  }, [readSourceDescriptor, targetedContributions]);
   const taskItemsRef = React.useRef(taskItems);
   taskItemsRef.current = taskItems;
   const orderByGroup = React.useMemo(() => {
@@ -553,6 +569,28 @@ export function useTriageListAnatomyV1(input: Readonly<{
   return React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => {
     const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions);
     const descriptorOf = (item: TriageListItemV1) => readDescriptor(item.row.entryRef.source);
+    // Hoist constant row-wrapper copy once per anatomy instead of calling text() 5-7x per row (300+ calls/render).
+    const linkSessionVerb = text('plugins.triage.surface.drop.linkSession', 'Link Session');
+    const linkReassurance = text('plugins.triage.sessionLinks.linkReassurance', 'Linking doesn’t change anything at the source.');
+    const taskOrderCopy = tasks ? {
+      external: text('plugins.triage.tasks.order.external', 'External tasks keep their source order.'),
+      unavailable: text('plugins.triage.tasks.order.unavailable', 'Task order is unavailable. Refresh and try again.'),
+      unfinished: text('plugins.triage.tasks.order.unfinished', 'Only unfinished personal tasks in the same group can be reordered.'),
+      before: text('plugins.triage.tasks.order.before', 'Move before'),
+      after: text('plugins.triage.tasks.order.after', 'Move after'),
+    } : null;
+    // Per-item WeakMap memoization for expensive Intl age/announcement formatting on warm list returns.
+    const encodedKeyCache = new WeakMap<TriageListItemV1, string>();
+    const encodedKeyOf = (item: TriageListItemV1): string => {
+      let encoded = encodedKeyCache.get(item);
+      if (encoded === undefined) {
+        encoded = encodeURIComponent(item.row.key);
+        encodedKeyCache.set(item, encoded);
+      }
+      return encoded;
+    };
+    const ageCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | null }>>();
+    const hintCache = new WeakMap<TriageListItemV1, Readonly<{ minute: number; value: string | undefined }>>();
     const glyph = (item: TriageListItemV1) => {
       const category = item.task?.category ?? null;
       if (category !== null) return <TaskStatusGlyph category={category} />;
@@ -578,22 +616,41 @@ export function useTriageListAnatomyV1(input: Readonly<{
       wrapItem: (item, children) => {
         const { row, locator } = item;
         if (!row.materialized || row.sourceInstanceId === null || locator == null) return children;
+        const encodedKey = encodedKeyOf(item);
         const context = readTriageEntryRowContextV1(row, descriptorOf(item), row.entryRef.source);
         const sessionTarget = <DropTarget
           targetId={TRIAGE_ENTRY_SESSION_DROP_TARGET_ID_V1}
           input={{ entryRef: row.entryRef, display: { locator, scopeLabel: row.scopeLabel }, preview: {
-            verb: text('plugins.triage.surface.drop.linkSession', 'Link Session'), target: row.title,
-            consequence: text('plugins.triage.sessionLinks.linkReassurance', 'Linking doesn’t change anything at the source.'),
-          } }} testID={`triage-entry-session-drop:${encodeURIComponent(row.key)}`}>{children}</DropTarget>;
+            verb: linkSessionVerb, target: row.title,
+            consequence: linkReassurance,
+          } }} testID={`triage-entry-session-drop:${encodedKey}`}>{children}</DropTarget>;
+        if (!tasks) {
+          return (
+            <DragSource
+              sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
+              organizing={organizing}
+              reference={{
+                entryRef: row.entryRef,
+                sourceInstance: { source: row.entryRef.source, sourceInstanceId: row.sourceInstanceId },
+                lastKnownLocator: locator,
+                title: row.title,
+                subtitle: context.label,
+              }}
+              testID={`triage-entry-drag:${encodedKey}`}
+            >
+              {sessionTarget}
+            </DragSource>
+          );
+        }
         const personal = isPersonalTaskReferenceV1(row.entryRef, personalTaskOrder?.scope.accountId);
-        const unavailableReason = !personal ? text('plugins.triage.tasks.order.external', 'External tasks keep their source order.')
-          : personalTaskOrder == null ? text('plugins.triage.tasks.order.unavailable', 'Task order is unavailable. Refresh and try again.')
-            : text('plugins.triage.tasks.order.unfinished', 'Only unfinished personal tasks in the same group can be reordered.');
+        const unavailableReason = !personal ? taskOrderCopy!.external
+          : personalTaskOrder == null ? taskOrderCopy!.unavailable
+            : taskOrderCopy!.unfinished;
         return (
           <DragSource
             sourceId={TRIAGE_ENTRY_DRAG_SOURCE_ID_V1}
             organizing={organizing}
-            {...(tasks ? { onDropOutcome: () => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); } } : {})}
+            onDropOutcome={() => { if (personal) onTaskOrderOutcome?.(); else void onTaskApplied(); }}
             reference={{
               entryRef: row.entryRef,
               sourceInstance: { source: row.entryRef.source, sourceInstanceId: row.sourceInstanceId },
@@ -601,14 +658,14 @@ export function useTriageListAnatomyV1(input: Readonly<{
               title: row.title,
               subtitle: context.label,
             }}
-            testID={`triage-entry-drag:${encodeURIComponent(row.key)}`}
+            testID={`triage-entry-drag:${encodedKey}`}
           >
-            {tasks ? <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}
+            <DropTarget targetId={TRIAGE_PERSONAL_TASK_ORDER_TARGET_ID_V1}
               input={{ ...(personalTaskOrder == null ? {} : { scope: personalTaskOrder.scope }),
                 targetId: row.entryRef.entryId, orderedIds: personal ? orderByGroupRef.current.get(groupOf(item)) ?? [] : [],
-                preview: { before: text('plugins.triage.tasks.order.before', 'Move before'), after: text('plugins.triage.tasks.order.after', 'Move after'), target: row.title },
+                preview: { before: taskOrderCopy!.before, after: taskOrderCopy!.after, target: row.title },
                 unavailableReason,
-              }} testID={`triage-task-order-drop:${encodeURIComponent(row.key)}`}>{sessionTarget}</DropTarget> : sessionTarget}
+              }} testID={`triage-task-order-drop:${encodedKey}`}>{sessionTarget}</DropTarget>
           </DragSource>
         );
       },
@@ -705,23 +762,38 @@ export function useTriageListAnatomyV1(input: Readonly<{
         },
       } : {}),
       ...(!(tasks && taskAudience === 'agents') ? { agent } : {}),
-      age: (item) => (item.row.activityAtMs === null
-        ? null
-        : formatTriageCompactAgeV1(locale, item.row.activityAtMs, Date.now())),
+      age: (item) => {
+        if (item.row.activityAtMs === null) return null;
+        const nowMs = Date.now();
+        const minute = Math.floor(nowMs / 60_000);
+        const cached = ageCache.get(item);
+        if (cached !== undefined && cached.minute === minute) return cached.value;
+        const value = formatTriageCompactAgeV1(locale, item.row.activityAtMs, nowMs);
+        ageCache.set(item, { minute, value });
+        return value;
+      },
       peek: (item) => <TriageListPeek item={item} descriptor={descriptorOf(item)} />,
       accessibilityLabel: (item) => item.row.title,
-      accessibilityHint: (item) => triageListRowItemProps(item.row, false, {
-        nowMs: Date.now(),
-        locale,
-        descriptor: descriptorOf(item),
-        source: item.row.entryRef.source,
-        text,
-        cells: {
-          ...(withSignal && item.signal !== null ? { signalLabel: item.signal.label } : {}),
-          ...(item.agent === null ? {} : { agentLabel: text(item.agent.labelKey, item.agent.label, item.agent.labelParams) }),
-        },
-      }).accessibilityHint,
-      testID: (item) => triageListRowTestId(item.row.key),
+      accessibilityHint: (item) => {
+        const nowMs = Date.now();
+        const minute = Math.floor(nowMs / 60_000);
+        const cached = hintCache.get(item);
+        if (cached !== undefined && cached.minute === minute) return cached.value;
+        const value = triageListRowItemProps(item.row, false, {
+          nowMs,
+          locale,
+          descriptor: descriptorOf(item),
+          source: item.row.entryRef.source,
+          text,
+          cells: {
+            ...(withSignal && item.signal !== null ? { signalLabel: item.signal.label } : {}),
+            ...(item.agent === null ? {} : { agentLabel: text(item.agent.labelKey, item.agent.label, item.agent.labelParams) }),
+          },
+        }).accessibilityHint;
+        hintCache.set(item, { minute, value });
+        return value;
+      },
+      testID: (item) => `triage-entry-row:${encodedKeyOf(item)}`,
       columnTitles: {
         title: tasks ? text('plugins.triage.tasks.column.task', 'Task') : text('plugins.triage.surface.column.entry', 'Entry'),
         where: text('plugins.triage.surface.column.where', 'Where'),
@@ -731,5 +803,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, contributionSnapshotJson, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
+  }, [sortFields, fallbackContributionFingerprint, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
 }

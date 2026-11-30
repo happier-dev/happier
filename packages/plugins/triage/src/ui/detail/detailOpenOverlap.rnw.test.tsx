@@ -21,7 +21,10 @@ import { TRIAGE_UNREAD_ACTIONS_V1 } from '../actions/actionsCommand.js';
 import type { TriageMountedActionsV1 } from '../actions/useTriageActions.js';
 import { projectTriageWindowRow } from '../marks/pinnedRows.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
+import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { TriageDetailRegion } from './region.js';
+import { TriageSessionPanel } from './sessionPanel.js';
+import { useTriageEntryDetail, useTriageEntryDetailPrefetch } from './useTriageEntryDetail.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -379,5 +382,168 @@ describe('detail open and action click overlap cost contracts', () => {
         // Switching to Activity tab requests includeActivity: true.
         await act(async () => { switchTab('activity'); });
         await vi.waitFor(() => expect(sessionReads.some((call) => call.includeActivity === true)).toBe(true));
+    });
+
+    it('overlaps read-detail-v1 while observation is still pending on direct detail open without issuing a duplicate read', async () => {
+        const { fixture, entryRef, row } = createFixtureRow(1000);
+        const sourceInstanceId = fixture.configuredInstance.instance.sourceInstanceId;
+        const observation = readTriageSelectedObservationV1(row)!.observation;
+        let detailReads = 0;
+        let resolveDetail!: (value: JsonValue) => void;
+        let deliverObservation!: () => void;
+        let observedState: ReturnType<typeof useTriageEntryDetail> = null;
+
+        const Surface = defineUiSurface(() => {
+            const [hasObservation, setHasObservation] = React.useState(false);
+            deliverObservation = () => setHasObservation(true);
+            observedState = useTriageEntryDetail({
+                selection: { entryRef, sourceInstanceId },
+                observation: hasObservation ? observation : undefined,
+            });
+            return <span>{observedState?.kind ?? 'null'}</span>;
+        });
+
+        let testkit!: PluginUiTestkit;
+        await act(async () => {
+            testkit = await createPluginUiTestkit({
+                identity: { instanceId: 'direct-detail-overlap', mountNonce: 'direct-detail-overlap-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface: Surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({
+                    ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+                    sessions: true,
+                }),
+                handlers: {
+                    executeAction: async ({ action }) => {
+                        const id = typeof action === 'string' ? action : action.localId;
+                        if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+                            detailReads += 1;
+                            return await new Promise<JsonValue>((resolve) => { resolveDetail = resolve; });
+                        }
+                        throw new Error(`Unexpected action: ${id}`);
+                    },
+                },
+            });
+        });
+        mounted.push(testkit);
+
+        // read-detail-v1 MUST start immediately even while observation is still undefined (e.g. get-github-entry in flight).
+        await vi.waitFor(() => expect(detailReads).toBe(1));
+        expect(observedState?.kind).toBe('reading');
+
+        // Settling read-detail-v1 and then delivering the observation must produce 'ready' with ZERO duplicate reads.
+        await act(async () => {
+            resolveDetail({
+                kind: 'read',
+                instance: fixture.configuredInstance,
+                linkedSessions: [],
+            } as unknown as JsonValue);
+        });
+        await act(async () => { deliverObservation(); });
+        await vi.waitFor(() => expect(observedState?.kind).toBe('ready'));
+        expect(detailReads).toBe(1);
+    });
+
+    it('adopts prefetched read-detail-v1 when TriageDetailRegion mounts after direct-route get-entry settles', async () => {
+        const { fixture, entryRef, row } = createFixtureRow(1000);
+        const sourceInstanceId = fixture.configuredInstance.instance.sourceInstanceId;
+        const observation = readTriageSelectedObservationV1(row)!.observation;
+        let detailReads = 0;
+        let resolveDetail!: (value: JsonValue) => void;
+        let mountDetail!: () => void;
+        let detailState: ReturnType<typeof useTriageEntryDetail> = null;
+
+        function MountedDetail() {
+            detailState = useTriageEntryDetail({ selection: { entryRef, sourceInstanceId }, observation });
+            return <span>{detailState?.kind ?? 'null'}</span>;
+        }
+
+        const Surface = defineUiSurface(() => {
+            const [rowReady, setRowReady] = React.useState(false);
+            mountDetail = () => setRowReady(true);
+            useTriageEntryDetailPrefetch(rowReady ? null : { entryRef, sourceInstanceId });
+            return rowReady ? <MountedDetail /> : <span>loading-entry</span>;
+        });
+
+        let testkit!: PluginUiTestkit;
+        await act(async () => {
+            testkit = await createPluginUiTestkit({
+                identity: { instanceId: 'prefetch-detail-adopt', mountNonce: 'prefetch-detail-adopt-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface: Surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({
+                    ephemeralSharedScope: createTriageEphemeralSharedScopeFixture(),
+                    sessions: true,
+                }),
+                handlers: {
+                    executeAction: async ({ action }) => {
+                        const id = typeof action === 'string' ? action : action.localId;
+                        if (id === TRIAGE_READ_ENTRY_DETAIL_ACTION_LOCAL_ID_V1) {
+                            detailReads += 1;
+                            return await new Promise<JsonValue>((resolve) => { resolveDetail = resolve; });
+                        }
+                        throw new Error(`Unexpected action: ${id}`);
+                    },
+                },
+            });
+        });
+        mounted.push(testkit);
+
+        // Prefetch starts read-detail-v1 before MountedDetail even mounts.
+        await vi.waitFor(() => expect(detailReads).toBe(1));
+        await act(async () => {
+            resolveDetail({
+                kind: 'read',
+                instance: fixture.configuredInstance,
+                linkedSessions: [],
+            } as unknown as JsonValue);
+        });
+        // Mounting MountedDetail adopts the prefetched read without firing a 2nd read-detail-v1.
+        await act(async () => { mountDetail(); });
+        await vi.waitFor(() => expect(detailState?.kind).toBe('ready'));
+        expect(detailReads).toBe(1);
+    });
+
+    it('reads linked session states in TriageSessionPanel with includeActivity: false', async () => {
+        const sessionReads: Array<Readonly<{ sessionId: string; includeActivity: boolean | undefined }>> = [];
+        const Surface = defineUiSurface(() => (
+            <TriageSessionPanel
+                sessions={[
+                    { sessionId: 'sess-panel-1', updatedAtMs: 1000 },
+                    { sessionId: 'sess-panel-2', updatedAtMs: 2000 },
+                ]}
+                hasMore={false}
+            />
+        ));
+        let testkit!: PluginUiTestkit;
+        await act(async () => {
+            testkit = await createPluginUiTestkit({
+                identity: { instanceId: 'session-panel-no-activity', mountNonce: 'session-panel-no-activity-1' },
+                authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+                surface: Surface,
+                surfaceContext: createSurfaceContextFixture(),
+                adapter: createPluginUiRnwSemanticSurfaceAdapter({ sessions: true }),
+                handlers: {
+                    readSession: ({ sessionId, includeActivity }) => {
+                        sessionReads.push({ sessionId, includeActivity });
+                        return {
+                            sessionId,
+                            title: `Session ${sessionId}`,
+                            lifecycle: 'active',
+                            runtime: 'waiting',
+                            operational: 'ready',
+                            workStatus: { state: 'ready', bucket: 'idle', tone: 'neutral', attentionType: null, word: 'Ready' },
+                            pendingPermissions: [],
+                        };
+                    },
+                },
+            });
+        });
+        mounted.push(testkit);
+
+        await vi.waitFor(() => expect(sessionReads.length).toBeGreaterThanOrEqual(2));
+        expect(sessionReads.every((call) => call.includeActivity === false)).toBe(true);
     });
 });

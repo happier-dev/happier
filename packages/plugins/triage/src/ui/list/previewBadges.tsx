@@ -143,18 +143,22 @@ export function TriageListPreviewBadges({ items, serverId, children }: React.Pro
   );
 }
 
-function TriagePreviewStatus({ query, preview, text }: Readonly<{ query: Query; preview: PreviewKey; text: PluginTranslate }>) {
-  const { value } = useLivePluginResourceProjection(query, previews, snapshot =>
-    snapshot.error === undefined ? snapshot.value?.get(preview.key) : undefined);
+const TriagePreviewStatus = React.memo(function TriagePreviewStatus({ query, preview, text }: Readonly<{ query: Query; preview: PreviewKey; text: PluginTranslate }>) {
+  const select = React.useCallback(
+    (snapshot: Readonly<{ error?: unknown; value?: ReadonlyMap<string, readonly Preview[]> }>) =>
+      snapshot.error === undefined ? snapshot.value?.get(preview.key) : undefined,
+    [preview.key],
+  );
+  const { value } = useLivePluginResourceProjection(query, previews, select);
   return value === undefined || value.length === 0 ? null : (
     <PullRequestPreviewSection presentation="badge" closed={false} serverId={query.input.serverId} retry={() => {}} text={text}
       result={{ kind: 'preview', headSha: preview.headSha, previews: value.map(child => ({
         ...child, ...applyDeploymentPreviewHeadV1(child, preview.headSha),
       })) }} />
   );
-}
+});
 
-export function TriageListPreviewBadge({ preview, text }: Readonly<{ preview: PreviewKey; text: PluginTranslate }>) {
+export const TriageListPreviewBadge = React.memo(function TriageListPreviewBadge({ preview, text }: Readonly<{ preview: PreviewKey; text: PluginTranslate }>) {
   const query = React.useContext(QueryContext)?.get(repositoryKey(preview.repository));
   return query === undefined ? null : <TriagePreviewStatus key={preview.key} query={query} preview={preview} text={text} />;
-}
+});

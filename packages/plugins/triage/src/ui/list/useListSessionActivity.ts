@@ -13,10 +13,33 @@ import type { TriageAgentStateV1 } from '../detail/agentState.js';
 import { TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1, TriageReadSourceSessionLinksActionResultV1Schema, normalizeTriageSourceSessionLinksCoverageV1 } from '../../actions/sessionLinksProtocol.js';
 
 const EMPTY_SESSION_IDS: readonly string[] = Object.freeze([]);
+const TRIAGE_LIST_SESSION_LINKS_SHARED_KEY_V1 = 'triage.list-session-links.v1';
 
 type LinksByEntry = ReadonlyMap<string, readonly string[]>;
 type LinkRead = Readonly<{ owner: PluginUiEphemeralSharedScope | null; links: LinksByEntry;
   status: 'reading' | 'ready' | 'unavailable'; linkedReadFailed: boolean }>;
+
+type SharedSessionLinksState = {
+  completed: Readonly<{ readKey: string; links: LinksByEntry }> | null;
+  inFlight: Readonly<{ readKey: string; promise: Promise<LinksByEntry> }> | null;
+};
+
+function acquireSharedSessionLinksState(owner: PluginUiEphemeralSharedScope | null): Readonly<{
+  state: SharedSessionLinksState | null;
+  release(): void;
+}> {
+  if (owner === null) return { state: null, release() {} };
+  const lease = owner.acquire<SharedSessionLinksState>(
+    TRIAGE_LIST_SESSION_LINKS_SHARED_KEY_V1,
+    () => ({
+      value: { completed: null, inFlight: null },
+      retainWhenIdle: true,
+      dispose() {},
+    }),
+  );
+  if (lease === null || lease === undefined) return { state: null, release() {} };
+  return { state: lease.value, release: () => lease.release() };
+}
 
 /** Produce the keyed Session-id projection against its admitted baseline. */
 function projectLinkRead(previous: LinkRead, owner: LinkRead['owner'], links: LinksByEntry,
@@ -89,6 +112,41 @@ export function useTriageListSessionActivityV1(input: Readonly<{
   const owner = usePluginUiEphemeralSharedScope();
   const keys = useMemo(() => input.entryRefs.map(triageEntryRowKey).sort(), [input.entryRefs]);
   const keysIdentity = useMemo(() => JSON.stringify(keys), [keys]);
+  const sourceInstanceIdsSignature = useMemo(() => {
+    if (input.sourceInstanceIds === undefined || input.sourceInstanceIds.size === 0) return '';
+    return JSON.stringify(keys.map((key) => [key, input.sourceInstanceIds?.get(key) ?? null]));
+  }, [keys, input.sourceInstanceIds]);
+  // Only task-projection entries belonging to this displayed window affect the link read;
+  // unrelated taskProjection object churn (e.g. PRs & Issues list) must not re-fetch source links.
+  const relevantTaskProjectionSignature = useMemo(() => {
+    const projection = input.taskProjection;
+    if (projection === undefined || keys.length === 0) return '';
+    const keySet = new Set(keys);
+    const matchingEntries = projection.entries
+      .filter((entry) => keySet.has(triageEntryRowKey(entry.entryRef)))
+      .map((entry) => [triageEntryRowKey(entry.entryRef), entry.result]);
+    const hasMissingFromTaskSource = keys.some(
+      (key) => input.sourceInstanceIds?.get(key) === projection.sourceInstanceId
+        && !matchingEntries.some(([entryKey]) => entryKey === key),
+    );
+    if (matchingEntries.length === 0 && !hasMissingFromTaskSource) return '';
+    return JSON.stringify([
+      projection.sourceInstanceId,
+      hasMissingFromTaskSource ? projection.failure ?? null : null,
+      matchingEntries,
+    ]);
+  }, [input.taskProjection, input.sourceInstanceIds, keys]);
+  const readKey = useMemo(
+    () => JSON.stringify([input.acquisition ?? null, keysIdentity, sourceInstanceIdsSignature, relevantTaskProjectionSignature]),
+    [input.acquisition, keysIdentity, sourceInstanceIdsSignature, relevantTaskProjectionSignature],
+  );
+  const entryRefsRef = useRef(input.entryRefs);
+  entryRefsRef.current = input.entryRefs;
+  const sourceInstanceIdsRef = useRef(input.sourceInstanceIds);
+  sourceInstanceIdsRef.current = input.sourceInstanceIds;
+  const taskProjectionRef = useRef(input.taskProjection);
+  taskProjectionRef.current = input.taskProjection;
+  const completedReadRef = useRef<Readonly<{ owner: PluginUiEphemeralSharedScope | null; readKey: string; demand: number; links: LinksByEntry }> | null>(null);
   const [read, setRead] = useState<LinkRead>({ owner, links: new Map(), status: 'reading', linkedReadFailed: false });
   const [demand, setDemand] = useState(0);
 
@@ -100,8 +158,23 @@ export function useTriageListSessionActivityV1(input: Readonly<{
         : { owner, links: new Map(), status: 'ready', linkedReadFailed: false }));
       return;
     }
+    const sharedLease = acquireSharedSessionLinksState(owner);
+    const shared = sharedLease.state;
+    // Reuse a completed read for the exact same (owner, acquisition pass, window keys, source instances,
+    // relevant task projection) unless the user explicitly requested a retry (`demand` advanced).
+    const localMatch = completedReadRef.current?.owner === owner
+      && completedReadRef.current.readKey === readKey
+      && completedReadRef.current.demand === demand
+      ? completedReadRef.current.links : null;
+    const sharedMatch = demand === 0 && shared?.completed?.readKey === readKey
+      ? shared.completed.links : null;
+    const retainedLinks = localMatch ?? sharedMatch;
+    if (retainedLinks !== null) {
+      setRead((previous) => projectLinkRead(previous, owner, retainedLinks, 'ready'));
+      return () => sharedLease.release();
+    }
     const cancellation = new AbortController();
-    const entries = new Map(input.entryRefs.map((entryRef) => [triageEntryRowKey(entryRef), entryRef]));
+    const entries = new Map(entryRefsRef.current.map((entryRef) => [triageEntryRowKey(entryRef), entryRef]));
     // Links already read stay the answer while they are re-read (last known good); only a read that has not
     // answered yet, or one that failed, says it is reading.
     setRead((previous) => previous.owner !== owner ? { owner, links: new Map(), status: 'reading', linkedReadFailed: false }
@@ -114,41 +187,63 @@ export function useTriageListSessionActivityV1(input: Readonly<{
       // identifies the exact entries whose relationship coverage is incomplete.
       let failedEntries: ReadonlySet<string> | null = null;
       try {
-        const admitted = new Map(input.taskProjection?.entries.map(entry => [triageEntryRowKey(entry.entryRef), entry]));
-        const projected = [];
-        const selected = [];
+        if (demand === 0 && shared?.inFlight?.readKey === readKey) {
+          const joined = await shared.inFlight.promise;
+          throwIfAborted(cancellation.signal);
+          completedReadRef.current = { owner, readKey, demand, links: joined };
+          setRead((previous) => projectLinkRead(previous, owner, joined, 'ready'));
+          return;
+        }
+        const currentTaskProjection = taskProjectionRef.current;
+        const currentSourceInstanceIds = sourceInstanceIdsRef.current;
+        const admitted = new Map(currentTaskProjection?.entries.map(entry => [triageEntryRowKey(entry.entryRef), entry]));
+        const projected: Array<InternalTaskListProjection['entries'][number]> = [];
+        const selected: Array<Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId?: string }>> = [];
         for (const entryRef of entries.values()) {
-          const sourceInstanceId = input.sourceInstanceIds?.get(triageEntryRowKey(entryRef));
+          const sourceInstanceId = currentSourceInstanceIds?.get(triageEntryRowKey(entryRef));
           const entry = admitted.get(triageEntryRowKey(entryRef));
           if (entry !== undefined) projected.push(entry);
-          else if (sourceInstanceId !== undefined && sourceInstanceId === input.taskProjection?.sourceInstanceId) {
+          else if (sourceInstanceId !== undefined && sourceInstanceId === currentTaskProjection?.sourceInstanceId) {
             projected.push({ entryRef, result: { kind: 'failed' as const, links: [], lanes: [{ source: entryRef.source,
               sourceInstanceId, displayLabel: sourceInstanceId, kindIds: [entryRef.kindId], health: { kind: 'failed' as const,
-                failure: input.taskProjection.failure ?? INTERNAL_TASK_DATA_UNAVAILABLE_V1 } }] } });
+                failure: currentTaskProjection.failure ?? INTERNAL_TASK_DATA_UNAVAILABLE_V1 } }] } });
           } else selected.push({ entryRef, ...(sourceInstanceId === undefined ? {} : { sourceInstanceId }) });
         }
-        const result = selected.length === 0 ? { kind: 'entries' as const, entries: [] }
-          : TriageReadSourceSessionLinksActionResultV1Schema.parse(await host.executeAction(
-          TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
-          { v: 1, entries: selected },
-          { signal: cancellation.signal },
-        ));
-        if (result.kind !== 'entries') throw new Error('triage:sessionLinks:invalidBatchResult');
-        const incomplete = new Set<string>();
-        for (const entry of [...projected, ...result.entries]) {
-          const relation = normalizeTriageSourceSessionLinksCoverageV1(entry.result);
-          const key = triageEntryRowKey(entry.entryRef);
-          if (!entries.has(key)) throw new Error('triage:sessionLinks:unexpectedEntry');
-          if (relation.kind === 'complete' || relation.links.length > 0) {
-            links.set(key, Array.from(new Set(relation.links.map(link => link.sessionId))));
+        const runRead = async (): Promise<LinksByEntry> => {
+          const result = selected.length === 0 ? { kind: 'entries' as const, entries: [] }
+            : TriageReadSourceSessionLinksActionResultV1Schema.parse(await host.executeAction(
+            TRIAGE_READ_SOURCE_SESSION_LINKS_ACTION_LOCAL_ID_V1,
+            { v: 1, entries: selected },
+            { signal: cancellation.signal },
+          ));
+          if (result.kind !== 'entries') throw new Error('triage:sessionLinks:invalidBatchResult');
+          const incomplete = new Set<string>();
+          for (const entry of [...projected, ...result.entries]) {
+            const relation = normalizeTriageSourceSessionLinksCoverageV1(entry.result);
+            const key = triageEntryRowKey(entry.entryRef);
+            if (!entries.has(key)) throw new Error('triage:sessionLinks:unexpectedEntry');
+            if (relation.kind === 'complete' || relation.links.length > 0) {
+              links.set(key, Array.from(new Set(relation.links.map(link => link.sessionId))));
+            }
+            if (relation.kind !== 'complete') incomplete.add(key);
           }
-          if (relation.kind !== 'complete') incomplete.add(key);
+          if (projected.length + result.entries.length !== entries.size) throw new Error('triage:sessionLinks:incomplete');
+          failedEntries = incomplete;
+          if (incomplete.size > 0) throw new Error('triage:sessionLinks:incomplete');
+          return links;
+        };
+        const promise = runRead();
+        if (shared !== null) shared.inFlight = { readKey, promise };
+        let resolved: LinksByEntry;
+        try {
+          resolved = await promise;
+        } finally {
+          if (shared?.inFlight?.promise === promise) shared.inFlight = null;
         }
-        if (projected.length + result.entries.length !== entries.size) throw new Error('triage:sessionLinks:incomplete');
-        failedEntries = incomplete;
-        if (incomplete.size > 0) throw new Error('triage:sessionLinks:incomplete');
         throwIfAborted(cancellation.signal);
-        setRead(previous => projectLinkRead(previous, owner, links, 'ready'));
+        completedReadRef.current = { owner, readKey, demand, links: resolved };
+        if (shared !== null) shared.completed = { readKey, links: resolved };
+        setRead(previous => projectLinkRead(previous, owner, resolved, 'ready'));
       } catch (error) {
         if (cancellation.signal.aborted) return;
         host.diagnostic({
@@ -169,10 +264,13 @@ export function useTriageListSessionActivityV1(input: Readonly<{
         });
       }
     })();
-    return () => cancellation.abort();
-    // keysIdentity is the exact window membership; unrelated render/row facts
-    // do not start another link read.
-  }, [owner, demand, host, input.acquisition, input.active, input.sourceInstanceIds, input.taskProjection, keysIdentity]);
+    return () => {
+      cancellation.abort();
+      sharedLease.release();
+    };
+    // readKey encodes the exact acquisition pass, window membership, selected source instances,
+    // and relevant task-projection entries; unrelated render/projection churn does not re-read.
+  }, [owner, demand, host, input.active, readKey]);
 
   const currentRead = read.owner === owner ? read : { owner, links: new Map<string, readonly string[]>(),
     status: 'reading' as const, linkedReadFailed: false };

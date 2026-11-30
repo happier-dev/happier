@@ -88,7 +88,8 @@ export function TriageSessionPanel(props: Readonly<{
   // The Agent mark comes only from the host's canonical Session projection: its admitted
   // `agent.brand` is the exact BrandMark target. Without it the title stays unmarked; the
   // Session title or any default never stands in for an Agent.
-  const sessionStates = useSessionStates(props.sessions.map((session) => session.sessionId)).sessions;
+  const sessionIds = React.useMemo(() => props.sessions.map((session) => session.sessionId), [props.sessions]);
+  const sessionStates = useSessionStates(sessionIds, { includeActivity: false }).sessions;
   const agentBrandPluginId = sessionStates.get(selected?.sessionId ?? '')?.state?.agent?.brand?.pluginId;
   if (selected === undefined) return null;
   const titleOf = (session: TriageLinkedSessionProjectionV1) => (

@@ -177,4 +177,40 @@ describe('the mounted Triage list view-demand producer', () => {
       clock.mockRestore();
     }
   });
+
+  it('joins an already-in-flight pass instead of queueing a second list scan when readiness.revision ticks during boot', async () => {
+    const scope = createTriageEphemeralSharedScopeFixture();
+    const readiness = Object.freeze({ pending: false, ready: true, revision: 0 });
+    const result: TriageListEntriesResultV1 = {
+      v: 1, configuredSources: [], configuredSourcesStatus: 'complete',
+      window: { v: 1, rows: [], lanes: [], coverage: 'complete', assembledAtMs: 1 },
+    };
+    const gate = Promise.withResolvers<TriageListEntriesResultV1>();
+    let listCalls = 0;
+    const host: TriageListWindowHostV1 = {
+      async executeAction() {
+        listCalls += 1;
+        return listCalls === 1 ? await gate.promise : result;
+      },
+    };
+    const lease = acquireTriageListWindow(host, scope, readiness);
+    const owner = readTriageListWindowReadOwner(host, scope);
+    let lastRefresh = Promise.resolve();
+    const demand = (trigger: TriageRefreshTriggerV1) => {
+      lastRefresh = refreshTriageListWindow(trigger, host, scope);
+      return lastRefresh;
+    };
+    try {
+      const harness = render({ active: true, demand, readiness, readOwner: owner });
+      await vi.waitFor(() => expect(listCalls).toBe(1));
+      // Readiness revision ticks while the initial pass is still in flight under an already-ready host.
+      await harness.update({ active: true, demand, readiness: { pending: false, ready: true, revision: 1 }, readOwner: owner });
+      gate.resolve(result);
+      await lastRefresh;
+      await act(async () => { await Promise.resolve(); });
+      expect(listCalls).toBe(1);
+    } finally {
+      lease.release();
+    }
+  });
 });

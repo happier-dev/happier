@@ -90,6 +90,7 @@ import {
   TriageInlineDetailIdentity,
   TriageDetailRegion,
 } from '../detail/region.js';
+import { useTriageEntryDetailPrefetch } from '../detail/useTriageEntryDetail.js';
 import {
   resolveTriageSourcePrepareReviewWorkspaceOperationV1,
   projectTriageSourceDescriptorsV1,
@@ -425,13 +426,17 @@ export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
   }));
 }
 
-function TriageColdListVisibility({ onChange }: Readonly<{ onChange(visible: boolean): void }>): null {
+function TriageListVisibility({ onChange }: Readonly<{ onChange(visible: boolean): void }>): null {
   React.useLayoutEffect(() => {
     onChange(true);
     return () => onChange(false);
   }, [onChange]);
   return null;
 }
+
+const NOOP_UNSUBSCRIBE = () => undefined;
+const NOOP_SUBSCRIBE = () => NOOP_UNSUBSCRIBE;
+const READ_EMPTY_BLOCKERS = () => 'null';
 
 const TriageEntryPublicationContext = React.createContext<Readonly<{
   store: TriageListWindowStoreV1 | null;
@@ -444,7 +449,7 @@ const TriageHeaderPublicationContext = React.createContext<((key: string, row: T
 function useTriagePublishedEntry(key: string | null): TriageListRowV1 | null {
   const store = React.useContext(TriageEntryPublicationContext)?.store;
   const subscribe = React.useCallback((listener: () => void) => key === null || store == null
-    ? () => undefined : store.subscribeRow(key, listener), [key, store]);
+    ? NOOP_UNSUBSCRIBE : store.subscribeRow(key, listener), [key, store]);
   const read = React.useCallback(() => key === null ? null : store?.getRow(key) ?? null, [key, store]);
   return React.useSyncExternalStore(subscribe, read, read);
 }
@@ -454,6 +459,7 @@ function useTriagePublishedListItem(item: TriageListItemV1): TriageListItemV1 {
   const row = useTriagePublishedEntry(item.key);
   const current = React.useMemo(() => row === null || publication === null ? item : publication.readItem(item.key) ?? item, [item, publication, row]);
   const blockers = current.task?.relations?.blockedBy;
+  const hasBlockers = blockers !== undefined && blockers.length > 0;
   // A dependent row reads only its referenced blocker names. A name update does
   // not replace the Collection's anatomy or notify unrelated rows.
   const subscribe = React.useCallback((listener: () => void) => {
@@ -462,7 +468,7 @@ function useTriagePublishedListItem(item: TriageListItemV1): TriageListItemV1 {
   }, [blockers, publication]);
   const read = React.useCallback(() => JSON.stringify(blockers?.map(ref =>
     readTriageTaskBlockerNameV1(publication?.readItem(triageEntryRowKey(ref)))) ?? null), [blockers, publication]);
-  React.useSyncExternalStore(subscribe, read, read);
+  React.useSyncExternalStore(hasBlockers ? subscribe : NOOP_SUBSCRIBE, hasBlockers ? read : READ_EMPTY_BLOCKERS, hasBlockers ? read : READ_EMPTY_BLOCKERS);
   return current;
 }
 
@@ -589,6 +595,24 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
   const sourceInstanceIds = useTriageListSessionActivitySourcesV1(listedWindow);
   const refresh = React.useCallback(() => window.refresh('manual'), [window]);
+  const [listVisible, setListVisible] = React.useState(false);
+  const routeRef = React.useRef<{
+    observed: string | undefined;
+    settled: TriageSettledRouteV1;
+    intent: TriageSettledRouteV1;
+  } | null>(null);
+  if (routeRef.current === null) {
+    const initial = { subPath: canonicalTriageSubPathV1(props.subPath), state: surface };
+    routeRef.current = { observed: props.subPath, settled: initial, intent: initial };
+  }
+  const route = routeRef.current;
+  // The location owns which detail is visible before the read owns its connection.
+  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
+  const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
+  const openEntry = surface.selection?.entryRef ?? routedEntry;
+  // When detail is pushed full-screen (list unmounted), pause list-level session-link
+  // and session-state hydration so detail navigation does not race against 60 hidden rows.
+  const listActive = surfaceActivity.active && (openEntry === null || listVisible);
   const sessionActivity = useTriageListSessionActivityV1({
     entryRefs: listedEntryRefs,
     sourceInstanceIds,
@@ -596,7 +620,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     refreshList: refresh,
     // One link read per pass that read, and only then: a paced-away demand and an unchanged window read nothing.
     acquisition: window.snapshot.passes,
-    active: surfaceActivity.active,
+    active: listActive,
     withSessionTitle: surface.filters.tasks === 'agents',
     // Keep exact terminal events observed within this page when switching to a readiness filter.
     observeClaimRelease: true,
@@ -613,16 +637,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const sessionActivityUnavailable = sessionActivity.unavailable
     || (taskAudience === 'agents' && sessionActivity.linksStatus === 'unavailable');
   const pageTitle = taskAudience === undefined ? TRIAGE_DISPLAY_NAME : text('plugins.triage.tasks.title', 'Tasks');
-  const routeRef = React.useRef<{
-    observed: string | undefined;
-    settled: TriageSettledRouteV1;
-    intent: TriageSettledRouteV1;
-  } | null>(null);
-  if (routeRef.current === null) {
-    const initial = { subPath: canonicalTriageSubPathV1(props.subPath), state: surface };
-    routeRef.current = { observed: props.subPath, settled: initial, intent: initial };
-  }
-  const route = routeRef.current;
   // Seeded with the location at mount; later host moves reach the queue as adoptions.
   const routeQueue = React.useMemo(() => createTriageRouteWriteQueueV1(hostApi, route.settled.subPath), [hostApi, route]);
   React.useEffect(() => {
@@ -662,10 +676,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const refreshState = resolveTriageListRefreshV1(window.snapshot, eligibilityNowMs);
 
   const selectedKey = surface.selection === null ? null : triageEntryRowKey(surface.selection.entryRef);
-  // The location owns which detail is visible before the read owns its connection.
-  const detailSubPath = route.observed === props.subPath ? route.intent.subPath : props.subPath;
-  const routedEntry = React.useMemo(() => parseTriageRouteSubPathV1(detailSubPath).selection, [detailSubPath]);
-  const openEntry = surface.selection?.entryRef ?? routedEntry;
   const adoptedLaunchRef = React.useRef<TriageEntryDetailLaunchInputV1 | undefined>(undefined);
   if (props.launch !== undefined && surface.selection !== null
     && sameTriageEntryRefV1(surface.selection.entryRef, props.launch.entryRef)
@@ -679,11 +689,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     || hasPendingLaunch
     || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
   );
-  const [coldListVisible, setColdListVisible] = React.useState(false);
   // Keep view demand attached to the shell so the same window and activity
-  // survive toolbar moves. Collection reports visibility only for a cold detail.
+  // survive toolbar moves. Collection reports list visibility via header mount.
   useTriageListWindowViewDemand(
-    surfaceActivity.active && (!coldDetailCanQualifyWithoutWindow || coldListVisible),
+    listActive || (surfaceActivity.active && window.snapshot.window === undefined && !coldDetailCanQualifyWithoutWindow),
     window.refresh,
     window.readiness,
     window.readOwner,
@@ -1367,6 +1376,21 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     window.readOwner,
     selectedSourceSummary?.configurationRowId,
   );
+  // On direct detail open (before get-entry settles into selectedRow), overlap
+  // entries/read-detail-v1 (session links) with get-entry so they do not serialize.
+  const detailPrefetchSelection = React.useMemo(
+    () => selectedRow === null && surface.selection !== null
+      ? {
+          entryRef: surface.selection.entryRef,
+          sourceInstanceId: surface.selection.sourceInstanceId,
+          ...(selectedSourceSummary?.configurationRowId === undefined
+            ? {}
+            : { sourceInstanceRowId: selectedSourceSummary.configurationRowId }),
+        }
+      : null,
+    [selectedRow, selectedSourceSummary?.configurationRowId, surface.selection],
+  );
+  useTriageEntryDetailPrefetch(detailPrefetchSelection);
   // The page's one refresh (lab: "Updated · ⟳"): a press re-reads the list and, once, the open entry through its
   // existing exact read; the generation tells the mounted detail's Activity to re-read its source as well.
   const [detailRefreshGeneration, setDetailRefreshGeneration] = React.useState(0);
@@ -2903,8 +2927,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           loading={state.kind === 'initial'}
           header={(slots) => (
             <Stack gap="small">
-              {/* Collection mounts this header when the parent list is visible. */}
-              {coldDetailCanQualifyWithoutWindow ? <TriageColdListVisibility onChange={setColdListVisible} /> : null}
+              {/* Collection mounts this header whenever the parent list is visible. */}
+              <TriageListVisibility onChange={setListVisible} />
           <TriageOrderPlacement>{(orderedByTable) => renderListToolbar(slots, orderedByTable)}</TriageOrderPlacement>
               {/* A linked Session problem is a note under the toolbar: the page's name leads. A read in progress says
                   nothing here: each row's Agent cell already holds its place, so no line appears and goes and moves the list. */}
