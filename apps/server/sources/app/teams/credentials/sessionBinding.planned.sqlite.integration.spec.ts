@@ -1116,7 +1116,18 @@ describe("planned Session Team credential selection (SQLite)", () => {
             expect(rejected.statusCode, rejected.body).toBe(409);
             expect(rejected.json()).toEqual({ error: "session_team_credential_binding_rejected", reason: "disabled" });
             await expect(db.sessionGrant.count({ where: { principalKind: 'team', sessionId: session.id } })).resolves.toBe(0);
-            await db.teamCredentialResource.update({ where: { id: current.resource.id }, data: { enabled: true } });
+            await db.teamCredentialResource.update({
+                where: { id: current.resource.id }, data: { enabled: true, sessionUsePolicy: "personal_allowed" },
+            });
+            const unnecessaryVisibility = await post();
+            expect(unnecessaryVisibility.statusCode, unnecessaryVisibility.body).toBe(409);
+            expect(unnecessaryVisibility.json()).toEqual({
+                error: "session_team_credential_binding_rejected", reason: "invalid_input",
+            });
+            await expect(db.sessionGrant.count({ where: { principalKind: 'team', sessionId: session.id } })).resolves.toBe(0);
+            await db.teamCredentialResource.update({
+                where: { id: current.resource.id }, data: { sessionUsePolicy: "team_visibility_required" },
+            });
             const granted = await post();
             expect(granted.statusCode, granted.body).toBe(200);
             expect(granted.json()).toMatchObject({ changed: true, grant: { subject: payload.subject, accessLevel: "edit", canApprovePermissions: false } });

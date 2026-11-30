@@ -56,6 +56,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 import { MachinePoolErrorV1Schema } from '@happier-dev/protocol/machines/pools/v1';
 import { SessionPublicLinkCreateActionInputV1Schema, projectSessionPublicLinkActionResultV1, projectSessionPublicLinkCreateActionResultV1 } from '@happier-dev/protocol/sessions/access/sessionAccessActionsV1';
 import { SessionAccessErrorCodeV1Schema, SetSessionAccessContextRequestV1Schema } from '@happier-dev/protocol/sessions/access/sessionAccessOperationsV1';
+import { SessionTeamCredentialBindingMutationRejectionV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingRejectionV1';
 import { z } from 'zod/mini';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 
@@ -106,7 +107,7 @@ import { MCP_SERVER_CATALOG_ROWS_ROUTE_V1, McpServerCatalogRowReadResponseV1Sche
 import { createCliAccountKvJsonTransport, resolveCliAccountStorageContext } from '@/api/client/accountKvJsonTransport';
 import { createUsageCoachSuppressionPort, USAGE_COACH_SUPPRESSIONS_KV_KEY, type UsageCoachSuppressionStateV1 } from '@happier-dev/protocol/usage/coach/coachActions';
 import { readAccountSettingsV2Raw } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
-import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { createActionExecuteFailureError, ActionExecuteFailureSchema, parseActionExecuteFailure, readActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1, type AccountActionHttpFailureDetailsV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isServerProfileHomeIdentity } from '@/server/serverProfiles';
 import { readVerifiedDaemonReplayHome } from '@happier-dev/protocol/actions/actionExecutor';
 
@@ -1745,6 +1746,17 @@ export function createAccountServerActionDeps(input: Readonly<{
               `${code}: this Session uses the legacy metadata layout. Run ${repairActionId} for it, then share again.` };
           }
           return { ok: false, errorCode: code, error: code };
+        }
+        const bindingCode = actionId === 'session.access.grant.set' && response.status === 409
+          ? SessionTeamCredentialBindingMutationRejectionV1Schema.shape.code.safeParse(body?.error)
+          : undefined;
+        if (bindingCode?.success) {
+          const reason = SessionTeamCredentialBindingMutationRejectionV1Schema.shape.reason.safeParse(body?.reason);
+          return { ok: false, errorCode: 'action_failed', error: 'Session access Action request failed',
+            failureCause: readActionFailureCauseV1({
+              phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: bindingCode.data, httpStatus: response.status,
+              ...(reason.success ? { nativeErrorReason: reason.data } : {}),
+            }) };
         }
         if (actionId === 'session.public_link.remove' && response.status === 404 && body?.error === 'Share not found') {
           return spec.outputSchema?.parse({ changed: false }) ?? { changed: false };

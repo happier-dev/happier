@@ -2075,6 +2075,40 @@ describe('Session access HTTP adapter', () => {
     })).resolves.toEqual({ ok: false, errorCode, error: errorCode });
   });
 
+  it('keeps the typed Home conflict from a conditional Team visibility grant', async () => {
+    let body: unknown = { error: 'session_team_credential_binding_rejected', reason: 'resource_changed',
+      statusCode: 422, message: 'PRIVATE_HOME_RESPONSE' };
+    app.post('/v2/sessions/access-grants/set', async (request, reply) => {
+      expect(request.headers.authorization).toBe('Bearer bound-home-token');
+      expect(request.body).toMatchObject({ sessionId: 'guest-session', subject: { kind: 'team', teamId: 'reviewers' },
+        requiredTeamCredential: { resourceId: 'reviewer-model', expectedResourceRevision: 1, deliveryMode: 'brokered' } });
+      return reply.code(409).send(body);
+    });
+    const deps = createAccountServerActionDeps({ token: 'bound-home-token', serverId: 'home', serverHttpBaseUrl: 'http://access.test' });
+    const grant = () => deps.sessionAccessAction!({
+      actionId: 'session.access.grant.set',
+      input: { sessionId: 'guest-session', subject: { kind: 'team', teamId: 'reviewers' }, accessLevel: 'edit',
+        canApprovePermissions: false, requiredTeamCredential: { resourceId: 'reviewer-model', expectedResourceRevision: 1, deliveryMode: 'brokered' } },
+      context: { surface: 'cli', serverId: 'home' },
+    });
+    const expectedCause = { phase: 'dispatch', errorClass: 'HttpStatusError', errorCode: 'session_team_credential_binding_rejected',
+      httpStatus: 409 };
+    const rejected = await grant();
+    expect(rejected).toMatchObject({ ok: false, errorCode: 'action_failed',
+      failureCause: { ...expectedCause, nativeErrorReason: 'resource_changed' } });
+    expect(JSON.stringify(rejected)).not.toContain('PRIVATE_');
+
+    body = { error: 'session_team_credential_binding_rejected', reason: 'PRIVATE_NEW_REASON' };
+    const newer = await grant();
+    expect(newer).toMatchObject({ ok: false, errorCode: 'action_failed', failureCause: expectedCause });
+    expect(JSON.stringify(newer)).not.toContain('PRIVATE_');
+
+    body = { error: 'PRIVATE_UNRECOGNIZED_CONFLICT' };
+    const unknown = await grant().catch((error: unknown) => error);
+    expect(unknown).toMatchObject({ name: 'HttpStatusError', response: { status: 409 } });
+    expect(JSON.stringify(unknown)).not.toContain('PRIVATE_');
+  });
+
   it('preserves confirmed Session-access rollback without disclosing untrusted response content', async () => {
     let responseBody: unknown = { error: 'database_transaction_conflict_exhausted', statusCode: 503 };
     app.post('/v2/sessions/responsibility/set', async (_request, reply) => reply.code(503).send(responseBody));
