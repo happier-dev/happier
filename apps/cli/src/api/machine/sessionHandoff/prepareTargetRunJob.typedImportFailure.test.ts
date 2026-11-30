@@ -9,6 +9,9 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createSessionHandoffPrepareTargetJobStore } from '../../../session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import { runSessionHandoffPrepareTargetJob } from './prepareTargetRunJob';
+import type { MachineTransferChannel } from '@/machines/transfer/serverRoutedTransport';
+import { createSessionHandoffPrepareTargetResultGetActionHandler } from './prepareTargetResultGet';
+import { isTerminalHandoffStatus, readPersistedPrepareJob } from './prepareTargetState';
 import { createWorkspaceSyncSeedExport } from '@/workspaces/sync/workspaceSyncSeedTransfer';
 
 describe('runSessionHandoffPrepareTargetJob typed native-import failures', () => {
@@ -17,6 +20,45 @@ describe('runSessionHandoffPrepareTargetJob typed native-import failures', () =>
     runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [] } });
   });
   afterAll(async () => { await runtime?.dispose(); });
+  it('publishes the relay refusal before attempting member import', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-target-relay-refusal-'));
+    try {
+      const handoffId = 'handoff_row33';
+      const jobId = 'prepare_handoff_row33';
+      const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+      let receive: Parameters<MachineTransferChannel['onEnvelope']>[0] | undefined;
+      const machineTransferChannel: MachineTransferChannel = {
+        onEnvelope(handler) {
+          receive = handler;
+          return () => { receive = undefined; };
+        },
+        sendEnvelope({ targetMachineId, envelope }) {
+          if (envelope.kind !== 'open') return;
+          receive?.({ sourceMachineId: targetMachineId, targetMachineId: 'destination',
+            envelope: { kind: 'abort', transferId: envelope.transferId, reason: 'transport_unavailable' } });
+        },
+      };
+      const importMember = vi.fn(async () => { throw new Error('Unexpected member import'); });
+      await runSessionHandoffPrepareTargetJob({
+        activeServerDir, runtimeConfig: { activeServerDir }, handoffId, jobId, createdAtMs: 1,
+        request: { handoffId, sourceMachineId: 'foreign-source', targetMachineId: 'destination',
+          targetPath: activeServerDir, stateTransfer: 'transfer', sourceSessionStorageMode: 'persisted',
+          negotiatedTransportStrategy: 'server_routed_stream', endpointCandidates: [] },
+        actualTransportStrategy: 'server_routed_stream',
+        pendingStatus: { handoffId, jobId, status: 'pending', phase: 'staging_target', recoveryActions: [] },
+        prepareJobStore, sourceExportStore: createSessionHandoffSourceExportStore({ activeServerDir }),
+        prepareTargetJobLeaseOwnerId: `row33:${process.pid}`, machineTransferChannel, directPeerTransfer: undefined,
+        memberImport: { agentUid: 997, workspaceRoot: activeServerDir, import: importMember },
+        importSessionBundle: async () => { throw new Error('Unexpected host import'); },
+      });
+      const getResult = createSessionHandoffPrepareTargetResultGetActionHandler({
+        prepareJobStore, readPersistedPrepareJob, isTerminalHandoffStatus,
+        invalidRequest: () => ({ ok: false, errorCode: 'invalid_request' }),
+      });
+      await expect(getResult({ handoffId })).resolves.toMatchObject({ ok: false, errorCode: 'transport_unavailable' });
+      expect(importMember).not.toHaveBeenCalled();
+    } finally { await rm(activeServerDir, { recursive: true, force: true }); }
+  });
   it('expands a same-machine target using the canonical environment home rather than the state-directory spelling', async () => {
     const root = await mkdtemp(join(tmpdir(), 'handoff-target-home-'));
     const homeDir = join(root, 'canonical-home');

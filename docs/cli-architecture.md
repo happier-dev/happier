@@ -2788,6 +2788,14 @@ target outside the member's folder gets the checkout owner's
 `workspace_private_checkout_review_required` before any job starts. Host plugin
 services are not bridged into the child, so an Agent whose import needs them
 fails with a typed error.
+
+In 0.3 development, target preparation fetches the Session bundle before it
+starts the member child. The Machine socket relay resolves both Machines
+within the socket's Account. If that lookup refuses a transfer open, the
+requesting socket receives a transfer abort for that exact request. Handoff
+publishes `transport_unavailable` through its prepare result and retains
+the source recovery path.
+
 Machine-level shell, setup scripts, package installs,
 service execution/control, reboot, elevation and firewall configuration require
 Manage. Home decides the role once; the terminal intent/custody owner consumes

@@ -871,7 +871,7 @@ async function requestServerRoutedTransfer<TPayload>(params: Readonly<{
           }
 
           if (payload.envelope.kind === 'abort') {
-            throw new Error(`Machine transfer aborted: ${payload.envelope.reason}`);
+            throw new ServerRoutedAbortTransferError(payload.envelope.reason, `Machine transfer aborted: ${payload.envelope.reason}`);
           }
 
           if (payload.envelope.kind === 'finish') {

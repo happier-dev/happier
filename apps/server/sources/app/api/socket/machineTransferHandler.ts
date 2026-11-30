@@ -129,19 +129,21 @@ export function machineTransferHandler(
       machineIds: [sourceMachineId, parsed.data.targetMachineId],
     });
     const sourceState = states.get(sourceMachineId) ?? 'missing';
-    if (sourceState === 'revoked' || sourceState === 'replaced' || sourceState === 'missing') {
-      socket.emit(SOCKET_RPC_EVENTS.ERROR, {
-        type: 'machine-transfer',
-        error: sourceState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
-      });
-      return;
-    }
-
     const targetState = states.get(parsed.data.targetMachineId) ?? 'missing';
-    if (targetState === 'revoked' || targetState === 'replaced' || targetState === 'missing') {
+    const unavailableState = sourceState !== 'available' ? sourceState : targetState;
+    if (unavailableState !== 'available') {
+      if (parsed.data.envelope.kind === 'open') {
+        // The requester settles by transfer id. Only its socket receives this
+        // refusal, since the peer was never admitted to the transfer.
+        socket.emit(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
+          sourceMachineId: parsed.data.targetMachineId,
+          targetMachineId: sourceMachineId,
+          envelope: { kind: 'abort', transferId: parsed.data.envelope.transferId, reason: 'transport_unavailable' },
+        });
+      }
       socket.emit(SOCKET_RPC_EVENTS.ERROR, {
         type: 'machine-transfer',
-        error: targetState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
+        error: unavailableState === 'replaced' ? 'Machine replaced' : 'Machine unavailable',
       });
       return;
     }

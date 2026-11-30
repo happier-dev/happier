@@ -4,7 +4,7 @@ import { SessionHandoffTypedImportError, readSessionHandoffTypedImportFailureCod
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import type { RuntimeDescriptorV1, SessionHandoffPrepareTargetFailure, SessionHandoffPrepareTargetRequest, SessionHandoffPrepareTargetResultGetSuccessResponse, SessionHandoffResumePlan, SessionHandoffStatus } from '@happier-dev/protocol';
 
-import type { MachineTransferChannel } from '../../../machines/transfer/serverRoutedTransport';
+import { ServerRoutedAbortTransferError, type MachineTransferChannel } from '../../../machines/transfer/serverRoutedTransport';
 import { readSessionHandoffAgentBundleFile } from '../../../session/handoff/agentBundle/file';
 import { createSessionHandoffSourceExportStore } from '../../../session/handoff/state/sessionHandoffSourceExportStore';
 import {
@@ -90,6 +90,9 @@ function resolveTypedImportFailureMessage(
 }
 
 function resolvePrepareTargetFailureCode(message: string, error: unknown): string | undefined {
+  if (error instanceof ServerRoutedAbortTransferError && error.reason === 'transport_unavailable') {
+    return error.reason;
+  }
   if (error && typeof error === 'object' && 'code' in error
     && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required')) {
     return error.code;

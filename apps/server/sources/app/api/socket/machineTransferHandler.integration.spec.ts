@@ -170,6 +170,30 @@ describe('machineTransferHandler', () => {
     });
   });
 
+  it('settles an open to a Machine outside the requester socket Account without forwarding it', async () => {
+    const { machineTransferHandler } = await import('./machineTransferHandler');
+    machineFindMany.mockResolvedValueOnce([
+      { id: 'destination', revokedAt: null, replacedByMachineId: null },
+    ]);
+    const to = vi.fn();
+    const socket = createFakeSocket({ emit: vi.fn(), id: 'destination-socket' }) as any;
+    socket.data = { clientType: 'machine-scoped', machineId: 'destination' };
+    machineTransferHandler('destination-owner', socket, { io: { to } as any });
+
+    await getSocketHandler(socket, SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE)({
+      targetMachineId: 'foreign-source',
+      envelope: { kind: 'open', transferId: 'session-handoff:handoff_row33:provider-bundle-file',
+        manifestHash: 'pending', recipientPublicKeyBase64: Buffer.alloc(32).toString('base64') },
+    });
+
+    expect(to).not.toHaveBeenCalled();
+    expect(socket.emit).toHaveBeenCalledWith(SOCKET_RPC_EVENTS.MACHINE_TRANSFER_ENVELOPE, {
+      sourceMachineId: 'foreign-source',
+      targetMachineId: 'destination',
+      envelope: { kind: 'abort', transferId: 'session-handoff:handoff_row33:provider-bundle-file', reason: 'transport_unavailable' },
+    });
+  });
+
   it('rejects server-routed transfer when the server feature is disabled', async () => {
     const { machineTransferHandler } = await import('./machineTransferHandler');
     const emit = vi.fn();
