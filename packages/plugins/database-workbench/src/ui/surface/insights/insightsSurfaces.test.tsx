@@ -876,6 +876,8 @@ describe('Database Insights surfaces', () => {
       await page.press(await page.getByRole('button', { name: findingTitle }));
       await settle();
       expect(sourceRead).toHaveBeenCalledTimes(2);
+      expect(sourceWatches.mock.calls.filter(([call]) => typeof call.resource === 'object'
+        && 'pluginId' in call.resource && call.resource.pluginId === contributorPluginId)).toHaveLength(1);
       const selectedDetail = await pick.mock.results.at(-1)?.value;
       expect(sourceRead.mock.calls.find(([call]) => call.selectedActionInput?.operation.role === 'detail')?.[0].input).toEqual({
         target: descriptor.target, role: 'detail', recordKey: 'n-plus-one-17', sourceSelection: selectedDetail?.selection,

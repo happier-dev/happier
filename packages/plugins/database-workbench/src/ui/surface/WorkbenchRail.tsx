@@ -62,20 +62,24 @@ export function AccessWord(
   if (!access) return null;
   const unavailable = selected.status === 'unavailable' || selected.status === 'stale';
   const failure = isPluginError(selected.error) ? selected.error : undefined;
-  const word = unavailable
+  const liveViewerAccess = !!host?.useEnvironmentViewerAccess;
+  const showLiveViewerAccess = !open && liveViewerAccess && environmentTarget !== null;
+  const word = unavailable && !showLiveViewerAccess
     ? translate('plugins.database.access.unavailable', 'Access unavailable')
-    : selected.canWrite
+    : (showLiveViewerAccess ? access.canWrite : selected.canWrite)
     ? translate('plugins.database.access.canEdit', 'Can edit')
     : translate('plugins.database.access.readOnly', 'Read only');
   return <>
-    {environmentTarget ? host?.renderEnvironmentAccessObserver?.({
+    {environmentTarget && (open || !liveViewerAccess) ? host?.renderEnvironmentAccessObserver?.({
       target: environmentTarget, environment: origin.environment,
       policyEnvironmentId: policy?.environmentId, onChanged: selected.refresh,
     }) : null}
     <Popover
       open={open}
       onOpenChange={next => {
-        if (next && !environmentTarget && selected.status !== 'loading') selected.refresh();
+        if (next && (!environmentTarget || liveViewerAccess) && selected.status !== 'loading') {
+          selected.refresh();
+        }
         setOpen(next);
       }}
       trigger={word}

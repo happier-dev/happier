@@ -61,13 +61,15 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
             // Publish the producer before opening so notifications can match its target immediately.
             void opening.catch(() => {});
             let ownWriteRevision = 0;
-            const relationRevisions = new Map<string, { relation: DatabaseRelationV1; revision: number }>();
+            // A level-triggered observer may skip snapshots. A consecutive revision
+            // identifies one relation. A gap asks the reader to refresh the target.
+            let lastRelationWrite: { relation: DatabaseRelationV1; revision: number } | undefined;
             let invalidate: (() => void) | undefined;
             return {
                 async read() {
                     const { descriptor } = await opening;
                     const snapshot: DatabaseDemandSnapshotV1 = { descriptor, ownWriteRevision,
-                        relationRevisions: [...relationRevisions.values()] };
+                        relationRevisions: lastRelationWrite ? [lastRelationWrite] : [] };
                     return JSON.stringify(snapshot);
                 },
                 async observe(callback: () => void) {
@@ -91,15 +93,16 @@ export function createDatabaseConnectionResourceRuntime(options: Readonly<{
                     const change = DatabaseOwnWriteV1Schema.parse(operand);
                     if (workbenchTargetKey(change.target) !== targetKey) return;
                     if (change.relation) {
-                        const relationKey = JSON.stringify(change.relation);
-                        const current = relationRevisions.get(relationKey);
-                        relationRevisions.set(relationKey, { relation: change.relation, revision: (current?.revision ?? 0) + 1 });
-                    } else ownWriteRevision++;
+                        lastRelationWrite = { relation: change.relation, revision: (lastRelationWrite?.revision ?? 0) + 1 };
+                    } else {
+                        ownWriteRevision++;
+                        lastRelationWrite = undefined;
+                    }
                     invalidate?.();
                 },
                 async dispose() {
                     invalidate = undefined;
-                    relationRevisions.clear();
+                    lastRelationWrite = undefined;
                     const opened = await opening.catch(() => undefined);
                     await opened?.connection.close();
                 },

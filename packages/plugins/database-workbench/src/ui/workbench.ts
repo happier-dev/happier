@@ -191,15 +191,10 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 input: projectStagedApplyInput(target(first.targetKey).target, first.relation, selected) };
         },
         target,
-        /** Account/target retirement shares close's resource cancellation owner. */
-        retireTarget(targetKey: string) {
-            for (const [resourceKey, held] of resources) {
-                if (held.targetKey !== targetKey) continue;
-                held.resource.dispose?.();
-                resources.delete(resourceKey);
-            }
-            targets.delete(targetKey);
-            consoleStores.delete(targetKey);
+        releaseTargetReads(targetKey: string) {
+            const descriptor = targets.get(targetKey);
+            if (descriptor) client.releaseReadDemand?.(descriptor.target);
+            invalidate(targetKey);
         },
         activity(targetKey: string, request: Extract<DatabaseStatsReadV1, { group: 'activity' }>): WorkbenchActivityResource<DatabaseStatsObservationV1> {
             if (closed) throw new Error('Workbench instance is closed');

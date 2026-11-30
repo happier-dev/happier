@@ -20,6 +20,7 @@ import {
 } from '../hooks.js';
 import type { WorkbenchLocation, WorkbenchTarget } from '../models.js';
 import type { WorkbenchPaneIdentity } from '../state.js';
+import type { WorkbenchInstance } from '../workbench.js';
 import {
   DatabaseIdentity,
   WorkbenchRailList,
@@ -158,6 +159,17 @@ function RailTab(
     picker.targets.find(
       (target) => target.targetKey === picker.selectedTargetKey,
     ) ?? picker.targets[0];
+  const currentKey = current?.targetKey;
+  const previousSelection = React.useRef<Readonly<{ instance: WorkbenchInstance; key?: string }>>(undefined);
+  React.useEffect(() => {
+    const previous = previousSelection.current;
+    previousSelection.current = { instance, key: currentKey };
+    // The previous Rail list has unmounted. Release its demand and let the
+    // selected list reacquire it on return.
+    if (previous?.instance === instance && previous.key && previous.key !== currentKey) {
+      instance.releaseTargetReads(previous.key);
+    }
+  }, [instance, currentKey]);
   const [openedKey, setOpenedKey] = React.useState<string | null>(null);
   const [connecting, setConnecting] = React.useState(false);
   const scope = props.launch.scope;

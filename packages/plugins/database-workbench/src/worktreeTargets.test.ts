@@ -51,6 +51,18 @@ it('carries the existing dotenv scan evidence across the empty target-list Actio
 
 it('starts the dotenv scan while the launched service projection is pending and preserves service precedence', async () => {
     const targets = createWorktreeDatabaseTargets();
+    let unrelatedReads = 0;
+    const unrelated = await targets.launch.prepare({
+        workspace: { ...workspace, id: workspace.workspaceId, projectKey: scope.projectKey },
+        project: { serverId: workspace.serverId, projectId: scope.projectKey },
+        requester: { accountId: scope.accountId, installationId: scope.installationId },
+        serviceId: 'frontend', physicalRootIdentity: workspace.rootPath,
+        executionPlacement: { mode: 'spawn', machineId: workspace.machineId }, assignedPorts: {},
+        async readEnvironment() {
+            unrelatedReads++;
+            return { projectedEnvironment: { PORT: '8080', NODE_ENV: 'development' }, provenance: {} };
+        },
+    });
     const projection = { projectedEnvironment: { DATABASE_URL: 'postgresql://app@localhost/launched' }, provenance: {} };
     let launchedRead = Promise.resolve(projection);
     const prepared = await targets.launch.prepare({
@@ -82,7 +94,11 @@ it('starts the dotenv scan while the launched service projection is pending and 
         ]);
         expect(scansBeforeProjection).toBe(1);
         expect(dotenvScans).toBe(1);
-    } finally { if (prepared.kind === 'unchanged') await prepared.release?.(); }
+        expect(unrelatedReads).toBe(1);
+    } finally {
+        if (prepared.kind === 'unchanged') await prepared.release?.();
+        if (unrelated.kind === 'unchanged') await unrelated.release?.();
+    }
 });
 
 it('discovers the selected launched service from prepared originals, isolates custody and removes it on service release', async () => {

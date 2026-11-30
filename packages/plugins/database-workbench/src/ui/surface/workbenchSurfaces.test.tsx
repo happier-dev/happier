@@ -55,7 +55,7 @@ import { RelationStructure } from './RelationStructure.js';
 import { renderSurface as renderPanel } from './DatabasesPanel.js';
 import { activate, openWorkbenchPage, renderSurface as renderPage } from './WorkbenchPage.js';
 import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
-import { WorkbenchProvider } from '../hooks.js';
+import { useDatabasePaneState, WorkbenchProvider } from '../hooks.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
@@ -1076,9 +1076,16 @@ describe('Database workbench surfaces', () => {
       return host.invokeAction(readAccess, request.input ?? null);
     });
     let publish: (() => void) | undefined;
+    let viewerAccess = { canRead: true, canWrite: true };
+    const viewerListeners = new Set<() => void>();
+    const subscribeViewerAccess = (listener: () => void) => {
+      viewerListeners.add(listener);
+      return () => { viewerListeners.delete(listener); };
+    };
     const databaseWorkbench = {
       activityResource: () => { throw new Error('Unexpected Activity demand'); },
       lastLook: () => { throw new Error('Unexpected Last Look demand'); },
+      useEnvironmentViewerAccess: () => useSyncExternalStore(subscribeViewerAccess, () => viewerAccess),
       renderEnvironmentAccessObserver: ({ onChanged }: { onChanged: () => void }) => {
         publish = onChanged;
         return null;
@@ -1116,13 +1123,17 @@ describe('Database workbench surfaces', () => {
       ]));
       const reads = () => executeAction.mock.calls.filter(([request]) => request.action === readAccess);
       expect(reads()).toHaveLength(0);
-      expect(publish).toBeTypeOf('function');
-      await act(async () => { publish?.(); });
-      await settle(20);
+      expect(publish).toBeUndefined();
+      await act(async () => {
+        viewerAccess = { canRead: true, canWrite: false };
+        for (const listener of viewerListeners) listener();
+      });
+      expect(reads()).toHaveLength(0);
       const button = await fixture.queryByRole('button', { name: 'Read only' });
       expect(button).toBeTruthy();
       await fixture.press(button!);
-      expect(document.body.textContent).toContain('You aren’t in this Environment’s database editors.');
+      expect(publish).toBeTypeOf('function');
+      expect(document.body.textContent).toContain('You can browse tables and run read-only SQL.');
       expect(reads()).toHaveLength(1);
       commits.mockClear();
       vi.useFakeTimers();
@@ -2915,6 +2926,49 @@ describe('Database workbench surfaces', () => {
       await fixture.dispose();
     }
   });
+  it('releases the outgoing Rail connection and reacquires it when selected again', async () => {
+    const other: DatabaseDescriptorV1 = { ...descriptor, label: 'warehouse_dev', target: {
+      ...scope, source: { kind: 'service', serviceId: 'warehouse', variable: 'DATABASE_URL' },
+    } };
+    const watchResource = vi.fn<NonNullable<PluginUiTestkitHostHandlers['watchResource']>>(async () => ({ digest: `sha256:${'a'.repeat(64)}` }));
+    const pane = { kind: 'session', sessionId: 'switch-targets', tab: 'database' } as const;
+    const surfaceContext = createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+      pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+      target: { kind: pane.kind, sessionId: pane.sessionId } });
+    const selection: { set?: ReturnType<typeof useDatabasePaneState>['setPane'] } = {};
+    function SelectTarget() {
+      const { setPane } = useDatabasePaneState(scope, pane);
+      useEffect(() => { selection.set = setPane; }, [setPane]);
+      return null;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-target-switch', mountNonce: 'rail-target-switch' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: (context) => <><SelectTarget />{renderRail(context)}</>,
+      launchInput: projectNativeJsonValueForTransport({ scope }), surfaceContext,
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), watchResource, executeAction: daemonAnswers([descriptor, other]) },
+    });
+    const select = async (target: DatabaseDescriptorV1) => {
+      expect(selection.set).toBeDefined();
+      await act(async () => { selection.set!({ targetKey: databaseTargetKey(target), location: null }); });
+    };
+    try {
+      await settle(20);
+      expect(watchResource).toHaveBeenCalledTimes(1);
+      await select(other);
+      await settle(20);
+      expect(watchResource).toHaveBeenCalledTimes(2);
+      expect(watchResource.mock.calls[0]?.[0].signal.aborted).toBe(true);
+      expect(watchResource.mock.calls[1]?.[0].signal.aborted).toBe(false);
+      await select(descriptor);
+      await settle(20);
+      expect(watchResource).toHaveBeenCalledTimes(3);
+      expect(watchResource.mock.calls[1]?.[0].signal.aborted).toBe(true);
+      expect(watchResource.mock.calls[2]?.[0].signal.aborted).toBe(false);
+    } finally { await fixture.dispose(); }
+  });
+
   it('opens a table from the Session rail tab as a details tab at that table', async () => {
     const executeAction = daemonAnswers([descriptor]);
     const openSurface = vi.fn<NonNullable<PluginUiTestkitHostHandlers['openSurface']>>(async () => {});

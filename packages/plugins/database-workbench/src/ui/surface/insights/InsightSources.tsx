@@ -22,7 +22,7 @@ import {
 } from '@happier-dev/plugin-sdk/ui';
 import { Button, EmptyState, ErrorState, Item, ItemGroup, Stack, Text, usePluginTranslation, useSurfaceContext } from '@happier-dev/plugin-ui';
 import { isPluginUiResourceReadAuthorityLost } from '@happier-dev/plugin-ui/advanced';
-import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { usePluginHostApi, usePluginSurfaceActivity } from '@happier-dev/plugin-ui/hostApi';
 import { formatCount } from './format.js';
 import { FindingBrief } from './FindingBrief.js';
 
@@ -63,13 +63,16 @@ type ReadState<TResult> = { kind: 'pending' | 'cancelled' }
   | { kind: 'result'; result: TResult; selection: PluginTargetedContributionSelectionV1 }
   | { kind: 'failed'; error: unknown; retired?: true };
 
-function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContributionOperationV1, draft: PluginUiJsonObjectV1, parse: (raw: unknown) => TResult) {
+function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContributionOperationV1, draft: PluginUiJsonObjectV1,
+  parse: (raw: unknown) => TResult, invalidateDetail: React.RefObject<(() => void) | null>) {
   const host = usePluginHostApi();
+  const { active } = usePluginSurfaceActivity();
   const [state, setState] = React.useState<ReadState<TResult>>({ kind: 'pending' });
   const [revision, retrySelection] = React.useReducer(value => value + 1, 0);
   const readCurrent = React.useRef<(() => void) | null>(null);
   const refresh = React.useCallback(() => { if (readCurrent.current) readCurrent.current(); else retrySelection(); }, []);
   React.useEffect(() => {
+    if (!active) return;
     const controller = new AbortController();
     const { signal } = controller;
     let subscription: Awaited<ReturnType<typeof host.watchResource>> | undefined;
@@ -110,23 +113,28 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
             if (!signal.aborted) setState({ kind: 'failed', error });
           } finally { reading = false; }
         };
-        try {
-          // Subscribe before the baseline so changes during watch setup are included in one read.
-          subscription = await host.watchResource(source.changeResource, event => {
+        if (operation === source.list) {
+          try {
+            // One source-level watch covers its list and selected finding.
+            subscription = await host.watchResource(source.changeResource, event => {
+              if (signal.aborted) return;
+              if (event.kind === 'invalidated') {
+                if (subscription) {
+                  void read();
+                  invalidateDetail.current?.();
+                }
+              } else if (event.kind === 'error') {
+                retire(new PluginError({
+                  code: event.code,
+                  diagnostics: event.diagnostics.map(code => ({ code, severity: 'error' })),
+                }));
+              }
+            }, { signal, input: draft, selectedActionInput });
+            if (signal.aborted) { subscription.dispose(); return; }
+          } catch (error) {
+            if (!signal.aborted && isPluginError(error)) retire(error);
             if (signal.aborted) return;
-            if (event.kind === 'invalidated') {
-              if (subscription) void read();
-            } else if (event.kind === 'error') {
-              retire(new PluginError({
-                code: event.code,
-                diagnostics: event.diagnostics.map(code => ({ code, severity: 'error' })),
-              }));
-            }
-          }, { signal, input: draft, selectedActionInput });
-          if (signal.aborted) { subscription.dispose(); return; }
-        } catch (error) {
-          if (!signal.aborted && isPluginError(error)) retire(error);
-          if (signal.aborted) return;
+          }
         }
         readCurrent.current = () => { void read(); };
         await read();
@@ -136,7 +144,7 @@ function useSourceRead<TResult>(source: Source, operation: PluginUiTargetedContr
     }
     void selectAndObserve();
     return () => { readCurrent.current = null; controller.abort(); subscription?.dispose(); };
-  }, [host, source, operation, draft, revision, parse]);
+  }, [active, host, source, operation, draft, revision, parse, invalidateDetail]);
   return { state, refresh };
 }
 
@@ -176,8 +184,9 @@ export function InsightSources({ sources, target }: Readonly<{ sources: readonly
 function SourceFindings({ source, target }: Readonly<{ source: Source; target: DatabaseTargetV1 }>) {
   const t = usePluginTranslation();
   const [recordKey, selectFinding] = React.useState<string | null>(null);
+  const invalidateDetail = React.useRef<(() => void) | null>(null);
   const draft = React.useMemo(() => ({ target: projectNativeJsonValueForTransport(target) }), [target]);
-  const read = useSourceRead(source, source.list, draft, schemas.listResult.parse);
+  const read = useSourceRead(source, source.list, draft, schemas.listResult.parse, invalidateDetail);
   if (read.state.kind !== 'result' || !read.state.result.ok) return <SourceReadStatus {...read} />;
   const { findings } = read.state.result;
   const selected = findings.find(finding => finding.recordKey === recordKey);
@@ -189,13 +198,19 @@ function SourceFindings({ source, target }: Readonly<{ source: Source; target: D
           count: formatCount(finding.summary.records) ?? String(finding.summary.records),
         })} selected={recordKey === finding.recordKey} onPress={() => selectFinding(finding.recordKey)} />)}
     </ItemGroup>}
-    {selected ? <SourceFinding key={selected.recordKey} source={source} target={target} recordKey={selected.recordKey} /> : null}
+    {selected ? <SourceFinding key={selected.recordKey} source={source} target={target} recordKey={selected.recordKey} invalidateDetail={invalidateDetail} /> : null}
   </Stack>;
 }
 
-function SourceFinding({ source, target, recordKey }: Readonly<{ source: Source; target: DatabaseTargetV1; recordKey: string }>) {
+function SourceFinding({ source, target, recordKey, invalidateDetail }: Readonly<{
+  source: Source; target: DatabaseTargetV1; recordKey: string; invalidateDetail: React.RefObject<(() => void) | null>;
+}>) {
   const draft = React.useMemo(() => ({ target: projectNativeJsonValueForTransport(target), recordKey }), [target, recordKey]);
-  const read = useSourceRead(source, source.detail, draft, schemas.detailResult.parse);
+  const read = useSourceRead(source, source.detail, draft, schemas.detailResult.parse, invalidateDetail);
+  React.useEffect(() => {
+    invalidateDetail.current = read.refresh;
+    return () => { invalidateDetail.current = null; };
+  }, [invalidateDetail, read.refresh]);
   if (read.state.kind !== 'result' || !read.state.result.ok) return <SourceReadStatus {...read} />;
   const { finding } = read.state.result;
   const shape = finding.normalizedShape ? displayDatabaseStatementShape(finding.normalizedShape) : undefined;

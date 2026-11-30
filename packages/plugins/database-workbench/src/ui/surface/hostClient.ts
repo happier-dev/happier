@@ -116,20 +116,13 @@ export function createHostWorkbenchClient(
       previous = next;
       if (subscriptionId) resolveReady(next);
       if (!before) return;
+      const lastWrite = next.relationRevisions[0];
+      const beforeRevision = before.relationRevisions[0]?.revision ?? 0;
       if (before.ownWriteRevision !== next.ownWriteRevision) {
         for (const listener of listeners) listener({ target });
-        return;
-      }
-      const revisions = new Map(before.relationRevisions.map(item => [JSON.stringify(item.relation), item]));
-      for (const item of next.relationRevisions) {
-        const relationKey = JSON.stringify(item.relation);
-        if (revisions.get(relationKey)?.revision !== item.revision) {
-          for (const listener of listeners) listener({ target, relation: item.relation });
-        }
-        revisions.delete(relationKey);
-      }
-      for (const item of revisions.values()) {
-        for (const listener of listeners) listener({ target, relation: item.relation });
+      } else if (lastWrite && lastWrite.revision !== beforeRevision) {
+        const change = lastWrite.revision === beforeRevision + 1 ? { target, relation: lastWrite.relation } : { target };
+        for (const listener of listeners) listener(change);
       }
     }
     const unsubscribe = selected.subscribe(changed, true);

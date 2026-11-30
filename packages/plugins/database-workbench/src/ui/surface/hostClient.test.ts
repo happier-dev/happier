@@ -142,6 +142,7 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
   let releases = 0;
   let reads = 0;
   let resourceReads = 0;
+  let deliverInvalidations = true;
   const readInvocations: string[] = [];
   const controllers = [new AbortController(), new AbortController()];
   const runtime = createDatabaseConnectionResourceRuntime({ resolve: async input => {
@@ -175,7 +176,7 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
       async watchResource({ signal }) {
         const observation = await producer.observe(async () => {
           const value = await content();
-          if (!signal.aborted) fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, value.digest);
+          if (deliverInvalidations && !signal.aborted) fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, value.digest);
         }, options);
         signal.addEventListener('abort', () => { releases++; void observation.dispose(); }, { once: true });
         return { digest: (await content()).digest };
@@ -239,6 +240,21 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
       for (const page of pages) expect(page.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'after' });
     });
     expect(resourceReads).toBe(3 * mounts.length);
+    const beforeGap = readInvocations.length;
+    const gapSnapshots = pages.map(page => page.get().data);
+    // The host delivers only the most recent level-triggered invalidation.
+    deliverInvalidations = false;
+    await Promise.all(producers.map(async ({ producer, options }, index) => {
+      for (const name of ['first', 'second', 'first']) await producer.notify!({ target, relation: { schema: 'main', name } });
+      const latest = String(await producer.read(options));
+      mounts[index]!.fixture.invalidateResource(DATABASE_CONNECTION_RESOURCE_ID_V1, `sha256:${computeSha256HexDigest(latest)}`);
+    }));
+    await vi.waitFor(async () => {
+      await Promise.all(pages.map(page => page.demand()));
+      for (const [index, page] of pages.entries()) expect(page.get().data).not.toBe(gapSnapshots[index]);
+    });
+    expect(resourceReads).toBe(4 * mounts.length);
+    expect(readInvocations.slice(beforeGap).filter(operation => operation === 'rows.read')).toHaveLength(pages.length);
     expect(connections).toBe(2);
     expect(reads).toBeGreaterThan(0);
     instances.forEach(instance => instance.close());

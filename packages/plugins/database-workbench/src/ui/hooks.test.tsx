@@ -2,6 +2,8 @@
 import { act, createElement } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it } from 'vitest';
+import { createResource } from './resource.js';
+import { useResource } from './resourceHooks.js';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { WorkbenchChange, WorkbenchClient, WorkbenchLocation } from './models.js';
 import { workbenchTargetKey, createWorkbenchInstance } from './workbench.js';
@@ -22,6 +24,29 @@ function workbench(operation?: WorkbenchClient['operation']) {
         workspace: { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/project' } }, location, selectedTarget: descriptor,
         cataloguePageRows: 40, statementRanges: () => [], consoleStorage: () => ({ read: async () => null, write: async () => {} }) });
 }
+
+it('defers invalidated reads while a retained consumer is hidden', async () => {
+    let reads = 0;
+    const resource = createResource(async () => ++reads);
+    function Probe({ active }: { active: boolean }) {
+        const snapshot = useResource(resource, active);
+        return createElement('div', {}, snapshot.data);
+    }
+    const container = document.createElement('div');
+    const root = createRoot(container);
+    const render = (active: boolean) => act(async () => root.render(createElement(Probe, { active })));
+    try {
+        await render(true);
+        expect(container.textContent).toBe('1');
+        await render(false);
+        await act(async () => resource.invalidate());
+        expect(reads).toBe(1);
+        expect(container.textContent).toBe('1');
+        await render(true);
+        expect(reads).toBe(2);
+        expect(container.textContent).toBe('2');
+    } finally { await act(async () => root.unmount()); }
+});
 
 it('reviews, counts, discards and applies only the selected relation transaction while retaining other drafts', async () => {
     const instance = workbench();

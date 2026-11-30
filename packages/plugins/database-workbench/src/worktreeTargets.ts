@@ -3,7 +3,7 @@ import { createCanonicalJsonSigningInput, PluginError, type DatabaseEnginesServi
     type PluginServiceLaunchEnvironmentInputV1, type PluginServiceLaunchEnvironmentRuntimeV1 } from '@happier-dev/plugin-sdk';
 import type { StorageScopeService } from '@happier-dev/plugin-sdk/storage';
 import { DatabaseAgentAccessV1Schema, type DatabaseAgentAccessV1 } from '@happier-dev/plugin-sdk/database';
-import { builtinDatabaseConnectionEngine, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
+import { builtinDatabaseConnectionEngine, databaseConnectionScheme, DatabaseConnectionUrlError, decideDatabaseAccessV1, summarizeDatabaseAccessV1 } from '@happier-dev/databases';
 import type {
     DatabaseDescriptorV1,
     DatabaseOperationClassV1,
@@ -154,7 +154,14 @@ export function createWorktreeDatabaseTargets(): Readonly<{
             if (!input.requester || !input.workspace.projectKey || input.executionPlacement.machineId !== input.workspace.machineId) return { kind: 'unchanged' };
             const readEnvironment = input.readDeclaredEnvironment ?? input.readEnvironment;
             const projection = await readEnvironment();
-            const variables = Object.keys(projection.projectedEnvironment);
+            // Keep custom database schemes eligible. Values without a URL cannot name any engine.
+            const variables = Object.entries(projection.projectedEnvironment).flatMap(([variable, value]) => {
+                try { databaseConnectionScheme(value); return [variable]; }
+                catch (error) {
+                    if (!(error instanceof DatabaseConnectionUrlError)) throw error;
+                    return [];
+                }
+            });
             if (!variables.length) return { kind: 'unchanged' };
             const scope: WorktreeScope = { kind: 'worktree', accountId: input.requester.accountId,
                 installationId: input.requester.installationId, projectKey: input.workspace.projectKey,

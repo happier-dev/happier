@@ -62,7 +62,7 @@ describe('database connection Resource', () => {
         } finally { await producer.dispose(); }
     });
 
-    it('retains revisions for two committed tables before a read and a separate unknown-table write', async () => {
+    it('publishes only the latest relation revision for a burst of committed writes', async () => {
         const unavailableSubject: DatabaseDescriptorV1 = {
             ...descriptor, automationSubject: { ok: false, code: 'subject_kind_unavailable' },
         };
@@ -82,6 +82,7 @@ describe('database connection Resource', () => {
             resources: { describe: unavailable, read: unavailable, watch: unavailable, invokeDemand: unavailable, notifyDemands: unavailable },
             readAction: unavailable, observeAction: unavailable };
         const producer = await runtime.createProducer!(options);
+        await producer.read(options);
         const write = await openManualDatabaseConnection({ target, secretValue, access: 'write' });
         const first = { schema: 'main', name: 'first' };
         const second = { schema: 'main', name: 'second' };
@@ -94,14 +95,14 @@ describe('database connection Resource', () => {
                 await producer.notify!({ target, relation });
             }
             await producer.notify!({ target: { ...target, savedSecretId: 'unrelated' }, relation: first });
-            const relationRevisions = [{ relation: first, revision: 2 }, { relation: second, revision: 1 }];
+            const relationRevisions = [{ relation: first, revision: 3 }];
             expect(JSON.parse(String(await producer.read(options))))
                 .toEqual({ descriptor: unavailableSubject, ownWriteRevision: 0, relationRevisions });
             expect(await write.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction',
                 statements: [{ sql: "INSERT INTO first VALUES ('console')", parameters: [] }] })).toMatchObject({ ok: true });
             await producer.notify!({ target });
             expect(JSON.parse(String(await producer.read(options))))
-                .toEqual({ descriptor: unavailableSubject, ownWriteRevision: 1, relationRevisions });
+                .toEqual({ descriptor: unavailableSubject, ownWriteRevision: 1, relationRevisions: [] });
         } finally { await write.close(); controller.abort(); await producer.dispose(); }
     });
 
