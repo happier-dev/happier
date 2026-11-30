@@ -95,6 +95,26 @@ describe('Open VSX theme acquisition through the registry host', () => {
     expect(f.calls).toHaveLength(1);
     expect(new URL(f.calls[0]!).searchParams.get('category')).toBe('Themes');
   });
+  it('advances through Open VSX pages when the response offset is always zero', async () => {
+    const f = await fixture();
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [source], http: { ...f.http,
+      async getJson(url) {
+        const requested = Number(new URL(url).searchParams.get('offset') ?? 0);
+        return { ok: true, fetchedAt: 1, value: {
+          offset: 0, totalSize: 3, extensions: [{ namespace: 'sample', name: `theme-${requested}`, version: '1.0.0' }],
+        } };
+      },
+    } });
+    const request = { op: 'list', sourceId: source.id, kind: 'theme' } as const;
+    const first = await host.fetchRequest(request);
+    expect(first).toMatchObject({ op: 'list', page: { nextCursor: '1', items: [{ itemId: 'sample/theme-0' }] } });
+    if (first.op !== 'list') throw new Error('Expected a theme page');
+    const second = await host.fetchRequest({ ...request, cursor: first.page.nextCursor });
+    expect(second).toMatchObject({ op: 'list', page: { nextCursor: '2', items: [{ itemId: 'sample/theme-1' }] } });
+    if (second.op !== 'list') throw new Error('Expected a theme page');
+    const third = await host.fetchRequest({ ...request, cursor: second.page.nextCursor });
+    expect(third).toMatchObject({ op: 'list', page: { nextCursor: null, items: [{ itemId: 'sample/theme-2' }] } });
+  });
   it('reads metadata without package bytes, then acquires all faces with the shared include mapper', async () => {
     const f = await fixture();
     const metadata = await f.host.fetchRequest({ op: 'read', sourceId: source.id, kind: 'theme', itemId: 'sample/palette', version: '1.0.0' });

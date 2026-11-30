@@ -1,7 +1,7 @@
 import { z } from '../../zodRuntimePolicy.js';
 import { githubRegistryAdapterV1, readGitHubRepositoryV1, registryRelativePathV1 } from './github.js';
-import type { RegistryFetchContextV1, RegistryFormatAdapterV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
-import type { RegistrySourceV1 } from '../registrySourcesV1.js';
+import type { RegistryDetectedSourceV1, RegistryFetchContextV1, RegistryFormatAdapterV1, RegistrySkillFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import { REGISTRY_FORMAT_KINDS_V1, type RegistrySourceV1 } from '../registrySourcesV1.js';
 import { RegistryVendorPluginSummaryV1Schema } from '../registryItemsV1.js';
 import type { RegistryContentRefV1, RegistryItemSummaryV1, RegistryRemoteProvenanceV1, RegistrySkillItemV1, RegistryVendorPluginSummaryV1 } from '../registryItemsV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
@@ -64,20 +64,79 @@ function pluginPresentation(plugin: z.infer<typeof pluginSchema>): Pick<Registry
     ...(Object.keys(vendorPlugin).length ? { vendorPlugin } : {}),
   };
 }
+const marketplaceFormat = 'claude-marketplace';
+const marketplaceKinds = REGISTRY_FORMAT_KINDS_V1[marketplaceFormat];
+const marketplaceFilename = 'marketplace.json';
+const marketplaceIndexPaths = [
+  `.claude-plugin/${marketplaceFilename}`,
+  `.agents/plugins/${marketplaceFilename}`,
+  `.cursor-plugin/${marketplaceFilename}`,
+];
+const marketplaceIndexSchema = z.object({ plugins: z.array(z.unknown()) });
+
+function endsWithPath(path: string, suffix: string): boolean {
+  return path === suffix || path.endsWith('/' + suffix);
+}
+
+async function readMarketplaceIndex(
+  ctx: RegistryFetchContextV1,
+  source: Pick<RegistrySourceV1, 'url' | 'path' | 'ref'>,
+  credentials?: RegistrySourceV1,
+) {
+  const url = new URL(source.url);
+  const github = readGitHubRepositoryV1(source.url);
+  const raw = url.hostname === 'raw.githubusercontent.com' && endsWithPath(url.pathname, marketplaceFilename)
+    ? /^\/([^/]+)\/([^/]+)\/([^/]+)\/(.+)$/.exec(url.pathname)
+    : null;
+  const repo = raw ? {
+    owner: raw[1]!, repo: raw[2]!, url: `https://github.com/${raw[1]}/${raw[2]}`,
+    ref: decodeURIComponent(raw[3]!), path: decodeURIComponent(raw[4]!),
+  } : github;
+  const repoPath = repo?.path ?? '';
+  const explicitIndex = endsWithPath(repoPath, marketplaceFilename);
+  const indexSuffix = marketplaceIndexPaths.find(indexPath => endsWithPath(repoPath, indexPath)) ?? marketplaceFilename;
+  const catalogPath = source.path ?? (explicitIndex ? repoPath.slice(0, -indexSuffix.length).replace(/\/$/, '') : repoPath);
+  const path = github ? registryRelativePathV1(catalogPath) : catalogPath;
+  const ref = source.ref ?? repo?.ref;
+  const indexUrls = github
+    ? (explicitIndex ? [indexSuffix] : marketplaceIndexPaths).map(indexPath => {
+      const encodedPath = (path ? `${path}/${indexPath}` : indexPath).split('/').map(encodeURIComponent).join('/');
+      return `https://raw.githubusercontent.com/${github.owner}/${github.repo}/${encodeURIComponent(ref ?? 'HEAD')}/${encodedPath}`;
+    })
+    : [source.url];
+  for (const indexUrl of indexUrls) {
+    const result = await ctx.http.getJson(indexUrl, credentials ? { source: credentials } : undefined);
+    if (!result.ok) {
+      if (indexUrls.length === 1 || result.status.state !== 'invalid_source') return result;
+      continue;
+    }
+    const value = marketplaceIndexSchema.safeParse(result.value).data;
+    if (value || indexUrls.length === 1) return { ...result, value, repo, path, ref };
+  }
+  return { ok: false as const, status: { state: 'invalid_source' as const } };
+}
+
+async function detectMarketplace(ctx: RegistryFetchContextV1, url: string): Promise<RegistryDetectedSourceV1 | null> {
+  const repo = readGitHubRepositoryV1(url);
+  const parsedUrl = new URL(url);
+  if (!repo && !endsWithPath(parsedUrl.pathname, marketplaceFilename)) return null;
+
+  const result = await readMarketplaceIndex(ctx, { url });
+  if (!result.ok && result.status.state === 'rate_limited') throw new RegistryFetchErrorV1(result.status);
+  if (!result.ok) {
+    return repo ? null : { unsupported: result.status.state === 'auth_failed' ? 'needs_token' : 'unreachable' };
+  }
+  if (!result.value) return repo ? null : { unsupported: 'unknown_format' };
+  return { format: marketplaceFormat, kinds: marketplaceKinds, title: repo?.repo ?? parsedUrl.hostname };
+}
+
 async function plugins(ctx:RegistryFetchContextV1,source:RegistrySourceV1) {
-  const raw=/^https:\/\/raw\.githubusercontent\.com\/([^/]+)\/([^/]+)\/([^/]+)\/(.*?)(?:\.claude-plugin|\.cursor-plugin|\.agents\/plugins)\/marketplace\.json$/.exec(source.url);
-  const github=readGitHubRepositoryV1(source.url);
-  const repo=raw?{owner:raw[1]!,repo:raw[2]!,url:`https://github.com/${raw[1]}/${raw[2]}`,ref:raw[3]!,path:raw[4]!.replace(/\/$/,'')}:github;
-  const path=source.path??repo?.path?.replace(/(?:^|\/)\.claude-plugin\/marketplace\.json$/,'')??'';
-  const catalogSource={...source,path,ref:source.ref??repo?.ref};
-  const url=raw ? source.url : repo ? `https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${catalogSource.ref ?? 'HEAD'}/${path ? registryRelativePathV1(path)+'/' : ''}.claude-plugin/marketplace.json` : source.url;
-  const result=await ctx.http.getJson(url,{source});
+  const result = await readMarketplaceIndex(ctx, source, source);
   if (!result.ok) throw new RegistryFetchErrorV1(result.status);
-  const parsedBody=z.object({plugins:z.array(z.unknown())}).safeParse(result.value);
-  if(!parsedBody.success)throw new RegistryFetchErrorV1({state:'invalid_source'});
-  const body=parsedBody.data;
+  const { value: body, repo, path, ref } = result;
+  if (!body) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
   const declaredNames=new Set(body.plugins.flatMap(raw=>raw&&typeof raw==='object'&&'name' in raw&&typeof raw.name==='string'?[raw.name]:[]));
-  return {fetchedAt:result.fetchedAt,repo,source:catalogSource,declaredNames,items:body.plugins.flatMap(raw=>{const parsed=pluginSchema.safeParse(raw);return parsed.success?[parsed.data]:[];})};
+  return {fetchedAt:result.fetchedAt,repo,source:{...source,path,ref},declaredNames,items:body.plugins.flatMap(raw=>{const parsed=pluginSchema.safeParse(raw);return parsed.success?[parsed.data]:[];})};
 }
 function pluginSource(source:RegistrySourceV1,plugin:z.infer<typeof pluginSchema>,repo:ReturnType<typeof readGitHubRepositoryV1>):RegistrySourceV1|null {
   const entry = plugin.source;
@@ -96,6 +155,7 @@ function pluginSource(source:RegistrySourceV1,plugin:z.infer<typeof pluginSchema
 }
 function count(value: unknown): number { return declaredCount(value) ?? (value ? 1 : 0); }
 type ClaudeMarketplaceAdapterV1 = RegistryFormatAdapterV1 & Readonly<{
+  detect: typeof detectMarketplace;
   read(ctx: RegistryFetchContextV1, req: Parameters<RegistryFormatAdapterV1['read']>[1] & { kind: 'skill' }): Promise<RegistrySkillItemV1>;
 }>;
 
@@ -134,7 +194,8 @@ export function createClaudeMarketplaceRegistryAdapterV1(github: RegistrySkillFo
       notImported:{hooks:count(metadata.hooks??plugin.hooks),commands:count(metadata.commands??plugin.commands),mcpServers:count(metadata.mcpServers??plugin.mcpServers),agents:count(metadata.agents??plugin.agents)}}}};
   }
 return {
-  format:'claude-marketplace',kinds:['skill', 'plugin'],supportsQuery:true,browserFetchable:source=>readGitHubRepositoryV1(source.url)!==null || /^https:\/\//.test(source.url),
+  format: marketplaceFormat, kinds: marketplaceKinds, detect: detectMarketplace,
+  supportsQuery:true,browserFetchable:source=>readGitHubRepositoryV1(source.url)!==null || /^https:\/\//.test(source.url),
   async list(ctx,req) {
     const catalog=await plugins(ctx,req.source);
     if (req.kind === 'plugin') {

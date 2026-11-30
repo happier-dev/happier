@@ -155,6 +155,14 @@ async function readDiscoveryListings(ctx: RegistryFetchContextV1, source: Regist
   return { items: [...items.values()], groups, featuredItem };
 }
 
+function extensionListing(item: StoreResult): RegistryItemSummaryV1['browserExtensionListing'] {
+  if (!item.version || !item.manifest) return undefined;
+  const strings = (value: unknown) => Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0) : [];
+  return { version: item.version, permissions: strings(item.manifest.permissions),
+    hostPermissions: strings(item.manifest.host_permissions) };
+}
+
 function summary(source: RegistrySourceV1, item: StoreResult): RegistryItemSummaryV1 {
   const publisher = item.publisher ?? (typeof item.manifest?.author === 'string' ? item.manifest.author.trim() : undefined);
   return { sourceId: source.id, kind: 'browserExtension', itemId: item.extensionId, title: item.title,
@@ -178,7 +186,10 @@ export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
       const items = listing?.items ?? parseResults(search);
       const continuation = Array.isArray(search) && Array.isArray(search[2]) ? search[2][0] : undefined;
       const nextCursor = typeof continuation === 'string' && continuation ? continuation : null;
-      const summaries = items.map(item => summary(req.source, item));
+      const summaries = items.map(item => {
+        const browserExtensionListing = extensionListing(item);
+        return { ...summary(req.source, item), ...(browserExtensionListing ? { browserExtensionListing } : {}) };
+      });
       return { sourceId: req.source.id, status: { state: 'ok', fetchedAt: Date.now() }, items: summaries, nextCursor,
         ...(listing ? { discovery: discovery(req.source, summaries, listing.groups, listing.featuredItem) } : {}) };
 
@@ -189,10 +200,7 @@ export const chromeWebStoreRegistryAdapterV1: RegistryFormatAdapterV1 = {
     if (item.extensionId !== req.itemId) throw new RegistryFetchErrorV1({ state: 'invalid_source' });
     const extension: RegistryBrowserExtensionV1 = { kind: 'webStore', extensionId: item.extensionId };
     const ref = { kind: 'content' as const, digest: digest(item) };
-    const strings = (value: unknown) => Array.isArray(value)
-      ? value.filter((entry): entry is string => typeof entry === 'string' && entry.trim().length > 0) : [];
-    const listing = item.version ? { version: item.version, permissions: strings(item.manifest?.permissions),
-      hostPermissions: strings(item.manifest?.host_permissions) } : undefined;
+    const listing = extensionListing(item);
     const value = { summary: { ...summary(req.source, item), version: ref.digest },
       payload: { kind: 'browserExtension' as const, extension, ref, ...(listing ? { listing } : {}) }, fetchedAt: Date.now() };
     return value;

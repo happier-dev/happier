@@ -1,8 +1,9 @@
 import { z } from '../../zodRuntimePolicy.js';
-import { McpRegistryServerV1Schema, RegistryItemV1Schema, type McpRegistryInputV1, type RegistryItemSummaryV1 } from '../registryItemsV1.js';
+import { McpRegistryServerV1Schema, RegistryItemV1Schema, type McpRegistryInputV1, type McpRegistryServerV1, type RegistryItemSummaryV1 } from '../registryItemsV1.js';
 import { RegistryFetchErrorV1 } from '../registryListV1.js';
 import type { RegistrySourceV1 } from '../registrySourcesV1.js';
 import type { RegistryFetchContextV1, RegistryFormatAdapterV1 } from './registryFormatAdapterV1.js';
+import { selectMcpRegistryServerAddTransportV1 } from '../../mcp/servers/registry/mapMcpRegistryServerV1.js';
 
 // v0.1 API and published 2025-12-11 server schema, captured 2026-10-13.
 const input = z.object({ description: z.optional(z.string()), isRequired: z._default(z.boolean(), false),
@@ -65,16 +66,25 @@ function normalize(item: z.infer<typeof record>) {
 }
 /** Standalone server.json import uses the same wire decoder as registry reads. */
 export function readMcpRegistryServerV1(raw: unknown) { return normalize(record.parse({ server: raw })); }
+function listingProblem(server: McpRegistryServerV1, status: z.infer<typeof official>['status'] | undefined): RegistryItemSummaryV1['problem'] {
+  if (status === 'deleted') return { code: 'removed_from_source' };
+  try { selectMcpRegistryServerAddTransportV1(server); }
+  catch (error) {
+    if (!(error instanceof Error) || !('code' in error) || error.code !== 'unsupported_entry') throw error;
+    return { code: 'unsupported_entry', reason: 'package_type' };
+  }
+  return undefined;
+}
+
 function summary(source: RegistrySourceV1, item: z.infer<typeof record>, server = normalize(item)): RegistryItemSummaryV1 {
   const meta = item._meta?.['io.modelcontextprotocol.registry/official'];
+  const problem = listingProblem(server, meta?.status);
   return { sourceId: source.id, kind: 'mcpServer', itemId: server.name, title: server.title ?? server.name, description: server.description, version: server.version,
     ...(server.iconUrl ? { iconUrl: server.iconUrl } : {}), ...(server.iconDarkUrl ? { iconDarkUrl: server.iconDarkUrl } : {}), publisher: { name: server.name.split('/')[0]!,
       ...(new URL(source.url).origin === 'https://registry.modelcontextprotocol.io' && meta ? { verification: 'registry-checked' as const } : {}) },
     ...(server.repository || server.websiteUrl ? { links: { ...(server.repository ? { repository: server.repository } : {}), ...(server.websiteUrl ? { website: server.websiteUrl } : {}) } } : {}),
     ...(meta?.updatedAt && Number.isFinite(Date.parse(meta.updatedAt)) ? { updatedAt: Date.parse(meta.updatedAt) } : {}), ...(server.status === 'deprecated' ? { flags: { deprecated: true } } : {}),
-    ...(meta?.status === 'deleted' ? { problem: { code: 'removed_from_source' as const } }
-      : server.remotes.length === 0 && !server.packages.some(pkg => ['npm', 'pypi', 'oci'].includes(pkg.ecosystem) && pkg.transport === 'stdio')
-      ? { problem: { code: 'unsupported_entry' as const, reason: 'package_type' as const } } : {}),
+    ...(problem ? { problem } : {}),
   };
 }
 function listSummary(source: RegistrySourceV1, raw: unknown): RegistryItemSummaryV1 {

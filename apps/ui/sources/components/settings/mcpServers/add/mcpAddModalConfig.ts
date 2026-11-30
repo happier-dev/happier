@@ -1,5 +1,5 @@
 import type { McpServerCatalogEntryV1 } from '@happier-dev/protocol/mcp/servers/settingsV1';
-import { selectMcpRegistryServerTransportV1 } from '@happier-dev/protocol/mcp/servers/registry/mapMcpRegistryServerV1';
+import { selectMcpRegistryServerAddTransportV1 } from '@happier-dev/protocol/mcp/servers/registry/mapMcpRegistryServerV1';
 import type {
   McpRegistryArgumentV1,
   McpRegistryInputV1,
@@ -156,15 +156,13 @@ function hostOf(url: string): string | null {
 export function buildMcpAddDetailModel(
   server: McpRegistryServerV1,
 ): McpAddDetailModel {
-  const remote = server.remotes[0];
-  const signIn =
-    remote !== undefined && remote.inputs.every((input) => !input.required);
-  let selected: ReturnType<typeof selectMcpRegistryServerTransportV1>;
+  let admission: ReturnType<typeof selectMcpRegistryServerAddTransportV1>;
   try {
-    selected = selectMcpRegistryServerTransportV1(server, { oauth: signIn });
+    admission = selectMcpRegistryServerAddTransportV1(server);
   } catch {
     return { supported: false };
   }
+  const { selected, oauth } = admission;
   if (selected.transport === 'stdio') {
     const command = selected.stdio.command;
     return {
@@ -180,7 +178,7 @@ export function buildMcpAddDetailModel(
       signIn: false,
     };
   }
-  const useSignIn = signIn && selected.remote.url === remote?.url;
+  const useSignIn = oauth && selected.remote.url === server.remotes[0]?.url;
   return {
     supported: true,
     transport: 'remote',

@@ -84,6 +84,12 @@ export const RegistryVendorPluginSummaryV1Schema = lazyZodSchema(() => {
 });
 export type RegistryVendorPluginSummaryV1 = z.infer<typeof RegistryVendorPluginSummaryV1Schema>;
 
+const RegistryBrowserExtensionListingV1Schema = lazyZodSchema(() => z.strictObject({
+  version: z.string().check(z.minLength(1)),
+  permissions: z.array(z.string().check(z.minLength(1))),
+  hostPermissions: z.array(z.string().check(z.minLength(1))),
+}));
+
 export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   sourceId: z.string().check(z.minLength(1)), kind: RegistryKindV1Schema, itemId: z.string(), title: z.string().check(z.minLength(1)),
   description: z.optional(z.string()), version: z.optional(z.string().check(z.minLength(1))), iconUrl: z.optional(z.string()),
@@ -104,6 +110,7 @@ export const RegistryItemSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   pluginListing: z.optional(RegistryPluginListingSummaryV1Schema),
   pluginGit: z.optional(PluginGitCatalogSourceV1Schema),
   vendorPlugin: z.optional(RegistryVendorPluginSummaryV1Schema),
+  browserExtensionListing: z.optional(RegistryBrowserExtensionListingV1Schema),
   themeMetadata: z.optional(RegistryThemeListingV1Schema),
   petMetadata: z.optional(RegistryPetMetadataV1Schema),
 }));
@@ -171,8 +178,7 @@ export const RegistryItemPayloadV1Schema = lazyZodSchema(() => z.union([z.discri
   z.strictObject({ kind: z.literal('browserExtension'), extension: RegistryBrowserExtensionV1Schema,
     ref: RegistryContentDigestRefV1Schema,
     /** Informational upstream manifest facts; acquired package consent remains the browser owner's review. */
-    listing: z.optional(z.strictObject({ version: z.string().check(z.minLength(1)),
-      permissions: z.array(z.string().check(z.minLength(1))), hostPermissions: z.array(z.string().check(z.minLength(1))) })) }),
+    listing: z.optional(RegistryBrowserExtensionListingV1Schema) }),
   z.strictObject({ kind: z.literal('starter'), starter: RegistryStarterV1Schema, ref: RegistryContentRefV1Schema }),
   ]),
   z.strictObject({ kind: z.literal('plugin'), listing: MarketplaceIndexEntryV1Schema,

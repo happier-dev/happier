@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {readFileSync} from 'node:fs';
-import {createRegistryHostV1} from './registryHostV1.js';
+import {createRegistryHostV1, detectRegistrySourceV1} from './registryHostV1.js';
 import {listRegistrySourcesV1,type RegistrySourceDescriptorV1} from './registrySourcesV1.js';
 import type {RegistryHttpV1} from './formats/registryFormatAdapterV1.js';
 import {computeGitBlobShaV1,computeGitTreeShaV1} from './registryGitTreeV1.js';
@@ -280,6 +280,43 @@ describe('registry final transport failure classification',()=>{
     const original=new Error('programmer failure');const failed=async()=>{throw original;};
     const host=createRegistryHostV1({host:'native',http:{getJson:failed,getText:failed,getBytes:failed},readSources:async()=>[source('healthy')]});
     await expect(host.execute('registries.items.list',{kind:'skill'})).rejects.toBe(original);
+  });
+});
+
+describe('vendor marketplace detection', () => {
+  const rawRoot = 'https://raw.githubusercontent.com/owner/market/HEAD/';
+  const repoUrl = 'https://github.com/owner/market';
+
+  it.each([
+    ['Claude index', rawRoot + '.claude-plugin/marketplace.json', rawRoot + '.claude-plugin/marketplace.json'],
+    ['Codex index', rawRoot + '.agents/plugins/marketplace.json', rawRoot + '.agents/plugins/marketplace.json'],
+    ['Cursor index', rawRoot + '.cursor-plugin/marketplace.json', rawRoot + '.cursor-plugin/marketplace.json'],
+    ['Claude repo', repoUrl, rawRoot + '.claude-plugin/marketplace.json'],
+    ['Codex repo', repoUrl, rawRoot + '.agents/plugins/marketplace.json'],
+    ['Cursor repo', repoUrl, rawRoot + '.cursor-plugin/marketplace.json'],
+    ['Codex index on a GitHub branch', repoUrl + '/blob/release/collections/.agents/plugins/marketplace.json',
+      'https://raw.githubusercontent.com/owner/market/release/collections/.agents/plugins/marketplace.json'],
+  ])('advertises plugins and skills for a %s', async (_layout, url, indexUrl) => {
+    const unused = async () => { throw new Error('Detection should only fetch JSON'); };
+    const http: RegistryHttpV1 = {
+      getJson: async target => target === indexUrl
+        ? { ok: true, fetchedAt: 1, value: { plugins: [{ name: 'review', source: './plugins/review' }] } }
+        : target === 'https://api.github.com/repos/owner/market'
+          ? { ok: true, fetchedAt: 1, value: { name: 'market' } }
+          : { ok: false, status: { state: 'invalid_source' } },
+      getText: unused,
+      getBytes: unused,
+    };
+    expect(await detectRegistrySourceV1({ http }, url)).toMatchObject({
+      format: 'claude-marketplace', kinds: ['skill', 'plugin'],
+    });
+  });
+
+  it('does not admit unrelated JSON as a marketplace based on its filename', async () => {
+    const unused = async () => { throw new Error('Detection should only fetch JSON'); };
+    const http: RegistryHttpV1 = { getJson: async () => ({ ok: true, fetchedAt: 1, value: { plugins: {} } }),
+      getText: unused, getBytes: unused };
+    expect(await detectRegistrySourceV1({ http }, 'https://owner.example/marketplace.json')).toEqual({ unsupported: 'unknown_format' });
   });
 });
 

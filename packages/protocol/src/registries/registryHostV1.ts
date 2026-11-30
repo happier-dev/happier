@@ -4,8 +4,8 @@ import type { RegistryContentRefV1, RegistryProvenanceV1 } from './registryItems
 import { decodeBase64,encodeBase64 } from '../crypto/base64.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1,REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,type RegistryActionIdV1 } from './registryActionsV1.js';
 import { REGISTRY_FORMAT_ADAPTERS_V1 } from './formats/index.js';
-import { githubRegistryAdapterV1,createGitHubRegistryOperationV1,readGitHubRepositoryV1,registryRelativePathV1 } from './formats/github.js';
-import { createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarketplace.js';
+import { githubRegistryAdapterV1,createGitHubRegistryOperationV1,readGitHubRepositoryV1 } from './formats/github.js';
+import { claudeMarketplaceRegistryAdapterV1, createClaudeMarketplaceRegistryAdapterV1 } from './formats/claudeMarketplace.js';
 import { couldReadWellKnownSkillsV1, readWellKnownSkillsV1 } from './formats/wellKnownSkills.js';
 import { composeCatalogRegistryAdapterV1 } from './formats/composeCatalog.js';
 import type { RegistryDetectedSourceV1,RegistryFetchContextV1,RegistryHttpV1,RegistryFormatAdapterV1 } from './formats/registryFormatAdapterV1.js';
@@ -89,10 +89,8 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
     if (!new URL(normalized).pathname.endsWith('/SKILL.md')) {
       const appCatalog = kind === 'skill' ? null : await composeCatalogRegistryAdapterV1.detect?.(ctx, normalized);
       if (appCatalog) return appCatalog;
-      const path = registryRelativePathV1(repo.path ?? '').replace(/(?:^|\/)\.claude-plugin\/marketplace\.json$/, '');
-      const marketplace=await ctx.http.getJson(`https://raw.githubusercontent.com/${repo.owner}/${repo.repo}/${encodeURIComponent(repo.ref ?? 'HEAD')}/${path ? path.split('/').map(encodeURIComponent).join('/')+'/' : ''}.claude-plugin/marketplace.json`);
-      if (!marketplace.ok && marketplace.status.state === 'rate_limited') throw new RegistryFetchErrorV1(marketplace.status);
-      if(marketplace.ok && marketplace.value && typeof marketplace.value==='object' && 'plugins' in marketplace.value) return {format:'claude-marketplace',kinds:['skill'],title:repo.repo};
+      const marketplace = await claudeMarketplaceRegistryAdapterV1.detect(ctx, normalized);
+      if (marketplace) return marketplace;
     }
     const response=await ctx.http.getJson(`https://api.github.com/repos/${repo.owner}/${repo.repo}`);
     if (!response.ok && response.status.state === 'rate_limited') throw new RegistryFetchErrorV1(response.status);
@@ -100,11 +98,6 @@ export async function detectRegistrySourceV1(ctx:RegistryFetchContextV1,url:stri
     return {format:'git',kinds:['skill'],title:repo.repo};
   }
   if(/^https:\/\/github\.com\/[^/?#]+\/?$/.test(normalized)) return {unsupported:'organisation'};
-  if(normalized.endsWith('/marketplace.json')) {
-    const response=await ctx.http.getJson(normalized);
-    if (!response.ok && response.status.state === 'rate_limited') throw new RegistryFetchErrorV1(response.status);
-    return response.ok?{format:'claude-marketplace',kinds:['skill'],title:new URL(normalized).hostname}:{unsupported:response.status.state==='auth_failed'?'needs_token':'unreachable'};
-  }
   if(new URL(normalized).hostname==='skills.sh') return {format:'skills-sh',kinds:['skill'],title:'skills.sh'};
   if(normalized.endsWith('.git')) return {format:'git',kinds:['skill'],title:new URL(normalized).pathname.split('/').at(-1)!.replace(/\.git$/,'')};
   const detectionAdapters: readonly RegistryFormatAdapterV1[] = Object.values(REGISTRY_FORMAT_ADAPTERS_V1);

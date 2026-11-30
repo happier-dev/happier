@@ -76,8 +76,9 @@ export const openVsxThemesRegistryAdapterV1: RegistryFormatAdapterV1 = {
       if (req.query) url.searchParams.set('query', req.query);
       if (req.cursor !== undefined && req.cursor !== null) { if (!/^\d+$/.test(req.cursor)) throw invalid(); url.searchParams.set('offset', req.cursor); }
       const response = await json(ctx, req.source, url.toString());
-      const search = parse(z.object({ extensions: z.array(summarySchema), offset: z.number().check(z.int(), z.nonnegative()), totalSize: z.number().check(z.int(), z.nonnegative()) }), response.value);
-      const offset = search.offset + search.extensions.length;
+      const search = parse(z.object({ extensions: z.array(summarySchema), totalSize: z.number().check(z.int(), z.nonnegative()) }), response.value);
+      // Open VSX can return offset zero even when it serves a later page.
+      const offset = Number(req.cursor ?? 0) + search.extensions.length;
       return { sourceId: req.source.id, status: { state: 'ok', fetchedAt: response.fetchedAt }, items: search.extensions.map(item => summary(req.source, item)),
         total: search.totalSize, nextCursor: search.extensions.length > 0 && offset < search.totalSize ? String(offset) : null };
     } catch (error) { if (error instanceof RegistryFetchErrorV1) return { sourceId: req.source.id, status: error.status, items: [], nextCursor: null }; throw error; }

@@ -13,6 +13,7 @@ export const skillsShRegistryAdapterV1: RegistrySkillFormatAdapterV1 = {
     const base = req.source.url.replace(/\/$/,'');
     let entries: z.infer<typeof catalogRef>[] = [];
     let fetchedAt:number;
+    let total: number | undefined;
     if (req.query?.trim()) {
       const result=await ctx.http.getJson(`${base}/api/search?q=${encodeURIComponent(req.query.trim())}`,{source:req.source});
       if (!result.ok) return {sourceId:req.source.id,status:result.status,items:[],nextCursor:null};
@@ -23,6 +24,11 @@ export const skillsShRegistryAdapterV1: RegistrySkillFormatAdapterV1 = {
       const result=await ctx.http.getText(base,{source:req.source});
       if (!result.ok) return {sourceId:req.source.id,status:result.status,items:[],nextCursor:null};
       fetchedAt=result.fetchedAt;
+      const reported = /\bAll Time \(([\d,]+)\)<\/a>/.exec(result.value)?.[1];
+      if (reported !== undefined) {
+        const count = Number(reported.replaceAll(',', ''));
+        if (Number.isSafeInteger(count)) total = count;
+      }
       entries=[...result.value.matchAll(/href="\/([^/"?#]+)\/([^/"?#]+)\/([^/"?#]+)"/g)]
         .flatMap(match=>{const parsed=catalogRef.safeParse({source:`${match[1]}/${match[2]}`,skillId:match[3]});return parsed.success?[parsed.data]:[];});
       if (!entries.length) {
@@ -33,7 +39,7 @@ export const skillsShRegistryAdapterV1: RegistrySkillFormatAdapterV1 = {
       }
     }
     const unique=new Map(entries.map(entry=>[`${entry.source}/${entry.skillId}`,entry]));
-    return {sourceId:req.source.id,status:{state:'ok',fetchedAt},nextCursor:null,items:[...unique].map(([itemId,entry])=>({
+    return {sourceId:req.source.id,status:{state:'ok',fetchedAt},nextCursor:null,...(total === undefined ? {} : {total}),items:[...unique].map(([itemId,entry])=>({
       sourceId:req.source.id,kind:'skill' as const,itemId,title:entry.name ?? entry.skillId,
       ...(entry.installs !== undefined ? {installs:entry.installs}:{}),links:{repository:`https://github.com/${entry.source}`,website:`${base}/${itemId}`},
     }))};
