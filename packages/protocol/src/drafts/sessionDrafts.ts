@@ -21,6 +21,7 @@ export const SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES = 512 * 1024;
 export const SESSION_DRAFT_MAX_CIPHERTEXT_LENGTH = getAccountScopedBlobCiphertextBase64LengthV1(
   SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES,
 );
+export const SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1 = 'new-session/' as const;
 export const SESSION_DRAFT_SOCKET_EVENT = 'session-draft-updated' as const;
 export const SESSION_DRAFT_ROUTE_READ = '/v1/account/session-drafts/read' as const;
 export const SESSION_DRAFT_ROUTE_LIST = '/v1/account/session-drafts/list' as const;
@@ -37,15 +38,15 @@ export type SessionDraftAddressV1 = z.infer<typeof SessionDraftAddressV1Schema>;
 
 export function canonicalSessionDraftAddressV1(address: SessionDraftAddressV1): string {
   return address.kind === 'newSession'
-    ? `new-session/${address.draftId}`
+    ? `${SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1}${address.draftId}`
     : `session/${encodeURIComponent(address.sessionId)}`;
 }
 
 function isCanonicalSessionDraftAddressV1(value: string): boolean {
-  if (value.startsWith('new-session/')) {
+  if (value.startsWith(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1)) {
     const parsed = SessionDraftAddressV1Schema.safeParse({
       kind: 'newSession',
-      draftId: value.slice('new-session/'.length),
+      draftId: value.slice(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1.length),
     });
     return parsed.success && canonicalSessionDraftAddressV1(parsed.data) === value;
   }

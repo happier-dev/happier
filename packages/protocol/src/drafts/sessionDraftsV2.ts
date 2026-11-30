@@ -27,6 +27,7 @@ import {
   SESSION_DRAFT_MAX_PRIVATE_PAYLOAD_BYTES,
   SESSION_DRAFT_MAX_FIELDS,
   DraftFieldV1Schema,
+  SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1,
   SessionDraftAddressV1Schema,
   SessionDraftDocumentV1Schema,
   SessionDraftExpectedRevisionV1Schema,
@@ -130,8 +131,8 @@ function decodeSegment(value: string): string | null {
  */
 export function parseCanonicalSessionDraftAddressV2(value: string): SessionDraftAddressV2 | null {
   const candidate = ((): unknown => {
-    if (value.startsWith('new-session/')) {
-      return { kind: 'newSession', draftId: value.slice('new-session/'.length) };
+    if (value.startsWith(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1)) {
+      return { kind: 'newSession', draftId: value.slice(SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1.length) };
     }
     if (value.startsWith('project-open/')) {
       return { kind: 'projectOpen', draftId: value.slice('project-open/'.length) };

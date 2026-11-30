@@ -1,4 +1,4 @@
-import { SESSION_DRAFT_SOCKET_EVENT, canonicalSessionDraftAddressV1, type SessionDraftExpectedRevisionV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
+import { SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1, SESSION_DRAFT_SOCKET_EVENT, canonicalSessionDraftAddressV1, type SessionDraftExpectedRevisionV1 } from '@happier-dev/protocol/drafts/sessionDrafts';
 import { SESSION_DRAFT_V2_SOCKET_EVENT, SessionDraftStoredContentEnvelopeV2StoredSchema, buildSessionDraftAccountChangeEntityIdV2, canonicalSessionDraftAddressV2, isSessionDraftAddressV1, isSessionDraftContentV1, isAccountOwnedDraftAddressV2, type SessionDraftAddressKindV2, type SessionDraftAddressV2, type SessionDraftListResponseV2, type SessionDraftMutateResponseV2, type SessionDraftReadResponseV2, type SessionDraftRecordV2, type SessionDraftStoredContentEnvelopeV2, type AccountOwnedDraftAddressV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { type AccountEncryptionMigrateSessionDraftsDirective } from '@happier-dev/protocol/account/encryptionMigrate';
@@ -513,6 +513,9 @@ export async function listSessionDrafts(params: Readonly<{
         const selectedKinds = epoch === "v2" && params.addressKinds
             ? new Set<SessionDraftAddressKindV2>(params.addressKinds)
             : null;
+        const physicalPrefix = selectedKinds?.size === 1 && selectedKinds.has("newSession")
+            ? `${ACCOUNT_SESSION_DRAFT_KV_PREFIX}${SESSION_DRAFT_NEW_SESSION_ADDRESS_PREFIX_V1}`
+            : ACCOUNT_SESSION_DRAFT_KV_PREFIX;
         const limit = params.limit ?? 50;
         const collected: SessionDraftRecordV2[] = [];
         let afterPhysicalKey = params.after
@@ -523,7 +526,7 @@ export async function listSessionDrafts(params: Readonly<{
                 where: {
                     accountId: params.accountId,
                     key: {
-                        startsWith: ACCOUNT_SESSION_DRAFT_KV_PREFIX,
+                        startsWith: physicalPrefix,
                         ...(afterPhysicalKey ? { gt: afterPhysicalKey } : {}),
                     },
                     value: { not: null },

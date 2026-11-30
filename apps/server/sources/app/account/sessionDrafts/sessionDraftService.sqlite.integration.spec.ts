@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import Fastify from 'fastify';
+import type { Prisma } from '@prisma/client';
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from 'fastify-type-provider-zod';
 
 import {
@@ -28,13 +29,26 @@ import { registerSessionDraftRoutes } from './registerSessionDraftRoutes';
 import {
     listSessionDrafts as listSessionDraftsWithAuthentication,
     decodeSessionDraftContentFromKv,
+    encodeSessionDraftContentForKv,
     matchNewSessionDraftsAccountMigrationPostStateInTx,
     migrateNewSessionDraftsForAccountModeInTx,
     mutateSessionDraft as mutateSessionDraftWithAuthentication,
     readSessionDraft as readSessionDraftWithAuthentication,
     tombstoneSessionDraftForLifecycleInTx,
 } from './sessionDraftService';
-import { ACCOUNT_SESSION_DRAFT_KV_PREFIX } from './sessionDraftPhysicalKey';
+import { ACCOUNT_SESSION_DRAFT_KV_PREFIX, sessionDraftPhysicalKey } from './sessionDraftPhysicalKey';
+
+const draftSql = vi.hoisted(() => ({ queries: [] as string[] }));
+// Count genuine reads on SQLite's separate snapshot connection.
+vi.mock('../../../../generated/sqlite-client/index.js', async importOriginal => {
+    const original = await importOriginal<typeof import('@prisma/client')>();
+    return { ...original, PrismaClient: class extends original.PrismaClient<Prisma.PrismaClientOptions, 'query'> {
+        constructor(options: Prisma.PrismaClientOptions) {
+            super({ ...options, log: [{ emit: 'event', level: 'query' }] });
+            this.$on('query', ({ query }) => { draftSql.queries.push(query); });
+        }
+    } };
+});
 
 const mutationId = '00000000-0000-4000-8000-000000000001';
 const defaultAuthentication = {
@@ -156,6 +170,37 @@ describe('sessionDraftService (SQLite integration)', () => {
     });
 
     afterAll(async () => { emitEphemeral.mockRestore(); await harness.close(); });
+
+    it('pages only New Session draft rows when Home asks for that collection', async () => {
+        const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}`, encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const addresses = [
+            { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000001' },
+            { kind: 'newSession' as const, draftId: '00000000-0000-4000-8000-000000000002' },
+            { kind: 'session' as const, sessionId: session.id },
+        ];
+        for (const address of addresses) {
+            expect(await mutateSessionDraft({ accountId: account.id, address, expectedRevision: 'absent',
+                content: plainContent(address), epoch: 'v2' })).toMatchObject({ status: 'updated' });
+        }
+        const seededSessions = Array.from({ length: 100 }, () => ({ id: randomUUID(), accountId: account.id,
+            tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' }));
+        await db.session.createMany({ data: seededSessions });
+        await db.userKVStore.createMany({ data: seededSessions.map(({ id }) => {
+            const address = { kind: 'session' as const, sessionId: id };
+            return { accountId: account.id, key: sessionDraftPhysicalKey(address)!, version: 0,
+                value: encodeSessionDraftContentForKv(plainContent(address)) };
+        }) });
+        const filter = { accountId: account.id, epoch: 'v2' as const, addressKinds: ['newSession'] as const, limit: 1 };
+        draftSql.queries.length = 0;
+        const first = await listSessionDrafts(filter);
+        expect(first).toMatchObject({ items: [{ address: addresses[0] }], nextAfter: expect.any(String) });
+        const second = await listSessionDrafts({ ...filter, after: first.nextAfter });
+        expect(second).toMatchObject({ items: [{ address: addresses[1] }] });
+        expect(second.nextAfter).toBeUndefined();
+        const draftReads = draftSql.queries.filter(query => /^SELECT\s/i.test(query) && /\bUserKVStore\b/i.test(query));
+        expect(draftReads, JSON.stringify(draftSql.queries)).toHaveLength(2);
+    });
 
     it('converts both Discussion draft families with complete coverage and exact replay in both directions', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
