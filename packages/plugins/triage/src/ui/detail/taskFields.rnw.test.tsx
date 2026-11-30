@@ -21,7 +21,7 @@ import { readTriageSelectedObservationV1 } from '../window/selectedObservation.j
 import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 import type { TriageTaskFieldChoicesV1 } from '@happier-dev/triage-protocol/v1';
-import { TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TriageCreateTaskFields, TriageEditTaskScope, TriageTaskControlsPlacementContext, TriageTaskRowStatusControl, useTriageTaskCommit } from './taskFields.js';
+import { TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1, TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1, TRIAGE_TASK_PROPERTIES_TEST_ID_V1, TriageCreateTaskFields, TriageEditTaskScope, TriageTaskControlsPlacementContext, TriageTaskRowStatusControl, useTriageTaskCommit } from './taskFields.js';
 import { TriageDetailStory } from '@happier-dev/triage-sources/ui';
 import { TriageEntryActionControls } from '../header/entryActionControls.js';
 import { TriageTaskStory } from './taskStory.js';
@@ -520,6 +520,48 @@ it('creates with the typed properties the chosen place accepts, in one write', a
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Write the replay runbook', dueDate: '2026-11-03' }]);
 });
 
+// polish-1130 §4 (owner 2026-11-30): title first, the notes, the properties as pills with Parent and Blocked by behind
+// ⋯, and a footer with Cancel and Create only. Owner decision 10: attach only where the destination declares it.
+it('holds Create until there is a title and lets a rarer property join the pills from ⋯', async () => {
+  const source = createTriageSourceV1Fixture();
+  const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
+  let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
+  await act(async () => {
+    fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-create-pills', mountNonce: 'pills' },
+      authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+      surface: defineUiSurface(() => <TriageCreateTaskFields sources={[{ sourceInstanceId: source.configuredInstance.instance.sourceInstanceId,
+        configured: source.configuredInstance, displayLabel: 'Engineering' }]} sourcesLoaded sourcesUnavailableReason={null}
+        onApplied={async () => undefined} onClose={() => undefined} />),
+      surfaceContext: createSurfaceContextFixture({ targetedContributions: targetedTaskSource(source.configuredInstance.instance.source, 'issue', 'create',
+        false, ['title', 'body', 'labelIds', 'parent']) }),
+      adapter: controls => createPluginUiRnwSemanticSurfaceAdapter({ actionBindings: { commit: controls.commit }, overlays: true, ephemeralSharedScope: createTriageEphemeralSharedScopeFixture() }),
+      handlers: { executeAction: ({ input }) => { saved.push(TriageCreateTaskActionInputV1Schema.parse(input)); return { kind: 'refused', reason: 'unavailable' }; } },
+    });
+  });
+  mounted.push(fixture);
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Issue' })); });
+  // Where it goes is the crumb; the foot says nothing more and offers no attach control for this destination.
+  expect(document.querySelector(`[data-testid="${TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1}"]`)?.getAttribute('aria-label')).toMatch(/^Where: .*Change$/u);
+  expect(document.body.textContent).not.toContain('Nothing is sent');
+  expect(document.querySelector('[aria-label*="ttach"]')).toBeNull();
+  // Create waits for a title.
+  expect((await fixture.getByRole('button', { name: 'Create task' })).state?.disabled).toBe(true);
+  const title = document.querySelector<HTMLTextAreaElement>(`[data-testid="${TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1}"] textarea, textarea[data-testid="${TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1}"]`)!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(title, 'Bucket usage by the Account time zone');
+    title.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect((await fixture.getByRole('button', { name: 'Create task' })).state?.disabled).not.toBe(true);
+  // Labels is a pill; Parent waits behind ⋯ and joins the pills once chosen there.
+  await expect(fixture.getByRole('button', { name: 'Labels, None' })).resolves.toBeDefined();
+  await expect(fixture.queryByRole('button', { name: 'Parent, None' })).resolves.toBeUndefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More properties' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Parent' })); });
+  await expect(fixture.getByRole('button', { name: 'Parent, None' })).resolves.toBeDefined();
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
+  expect(saved.map(write => write.fields)).toEqual([{ title: 'Bucket usage by the Account time zone' }]);
+});
+
 async function mountAssigneeDraft(options: Readonly<{ internal: boolean;
   directory?: (request: HostPeopleDirectoryRequest) => HostPeopleDirectory | null }>) {
   const configured = options.internal ? INTERNAL_TASK_SOURCE_RECORD_V1.value.configured : createTriageSourceV1Fixture().configuredInstance;
@@ -553,7 +595,7 @@ it('picks a Happier task’s assignees from the host people directory, read only
     ] : [] };
   } });
   expect(requests.every(request => !request.enabled), 'nothing is read before the picker opens').toBe(true);
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, None' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
   expect(requests.at(-1)).toEqual({ scope: { serverId: 'fixture-home', accountId: 'viewer-account' }, enabled: true });
   expect(document.querySelector('[placeholder="Separate names with commas"]'), 'a person is picked, never typed').toBeNull();
   await act(async () => { await fixture.press(await fixture.getByRole('menuitemcheckbox', { name: 'Grace Hopper \u00b7 @grace' })); });
@@ -563,7 +605,7 @@ it('picks a Happier task’s assignees from the host people directory, read only
 
 it('never offers a typed assignee field where the source has no people directory for a draft', async () => {
   const { fixture } = await mountAssigneeDraft({ internal: false });
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, None' })); });
+  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Assignees, Nobody' })); });
   expect(document.querySelector('[placeholder="Separate names with commas"]')).toBeNull();
   await expect(fixture.getByRole('menuitem', { name: 'Assign people once the task is created' })).resolves.toBeDefined();
 });
@@ -749,7 +791,7 @@ async function mountEditor(options: Readonly<{ readOnly?: boolean; uncertain?: b
               sourceInstanceId: observation.sourceInstanceId }} actions={[]} workflowSubject="issue" viewerIsAuthor={false}
               reviewPreparation="unsupported" leading={task.status} onAction={() => undefined} />
             {options.reading ? null : <TriageDetailStory kind="report"><Text value="The checkout stays disabled." /></TriageDetailStory>}
-          </> : <>{task.status}{task.controls}<TriageTaskStory task={task} notes={null} renderAgentStep={() => null} /></>}
+          </> : <>{task.status}{task.properties}{task.controls}<TriageTaskStory task={task} notes={null} renderAgentStep={() => null} /></>}
         </TriageEditTaskScope>;
         return options.storyPlacement
           ? <TriageTaskControlsPlacementContext.Provider value="story">{scoped}</TriageTaskControlsPlacementContext.Provider>
@@ -834,7 +876,7 @@ it('names the viewing Account in Assignees through the Account display owner and
   const { fixture, saved, reads } = await mountEditor({ accountData: true, viewerAccountId: accountId,
     fields: ['assigneeIds'], values: { assigneeIds: [accountId, 'octocat'] } });
   const assignees = await fixture.getByRole('button', { name: 'Assignees, You, octocat' });
-  expect(document.querySelector('[data-testid="triage-task-properties.assigneeIds"]')?.textContent).not.toContain(accountId);
+  expect(document.querySelector('[data-testid="triage-task-properties.assigneeIds.value"]')?.textContent).not.toContain(accountId);
   expect(reads()).toBe(1);
   await act(async () => { await fixture.press(assignees); });
   expect(document.querySelector('[placeholder="Separate names with commas"]')).toBeNull();
@@ -846,7 +888,7 @@ it.each(['Mara', null])('uses the shared task assignee display without exposing 
   const ownerId = '5e3a0581-0000-4000-8000-000000000001';
   const { reads } = await mountEditor({ accountData: true, viewerAccountId: 'recipient', assigneeLabel,
     fields: ['assigneeIds'], values: { assigneeIds: [ownerId] } });
-  const property = document.querySelector('[data-testid="triage-task-properties.assigneeIds"]');
+  const property = document.querySelector('[data-testid="triage-task-properties.assigneeIds.value"]');
   expect(property).not.toBeNull();
   expect(property?.textContent).not.toContain(ownerId);
   if (assigneeLabel !== null) expect(property?.textContent).toContain(assigneeLabel);
@@ -856,7 +898,7 @@ it.each(['Mara', null])('uses the shared task assignee display without exposing 
 it('shows the projected owner to a view-only recipient without an editor or an additional read', async () => {
   const { reads, saved } = await mountEditor({ accountData: true, viewerAccountId: 'recipient', assigneeLabel: 'Mara',
     fields: ['assigneeIds'], snapshotCapabilities: { editFields: [], transitions: [] } });
-  const property = document.querySelector('[data-testid="triage-task-properties.assigneeIds"]');
+  const property = document.querySelector('[data-testid="triage-task-properties.assigneeIds.value"]');
   expect(property).not.toBeNull();
   expect(property?.textContent).toContain('Mara');
   expect(property?.getAttribute('role')).not.toBe('button');

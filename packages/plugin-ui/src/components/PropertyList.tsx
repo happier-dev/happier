@@ -14,7 +14,9 @@ import { Menu, Popover, type MenuItem } from './Overlay.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
 import { Text } from './Text.js';
 import { Badge } from './Foundation.js';
-import type { HappierMarkColor } from '../presentation/semantics.js';
+import { Icon, type IconName } from './Icon.js';
+import { resolveHappierMarkColor, type HappierMarkColor } from '../presentation/semantics.js';
+import { HappierStatusDot } from '../presentation/status/StatusDot.js';
 import { usePropertyCommit } from './propertyCommit.js';
 import { mapActionBindingValue } from './actionBindingValue.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
@@ -138,12 +140,23 @@ export type PropertyListItem = Readonly<{
   clearLabel?: string;
   /** This property's change is being written; its control is held. */
   busy?: boolean;
+  /**
+   * The property's glyph (a person for Assignee, a tag for Labels). A pill (`presentation="pills"`) leads with it
+   * while the value has no mark of its own; rows never draw it, since their label names the property.
+   */
+  icon?: IconName;
 }>;
 
 export type PropertyListProps = Readonly<{
   items: readonly PropertyListItem[];
   /** Holds every control (an entry being written, a read-only snapshot). Values stay readable. */
   disabled?: boolean;
+  /**
+   * `rows` (the default): a quiet label beside each value. `pills`: each property is one compact control on a row
+   * that wraps (a detail's action row, a New task form), its mark and value, or its glyph and name while unset
+   * ("Nobody", "Labels"). Either way a press opens the same picker and a change commits that one property.
+   */
+  presentation?: 'rows' | 'pills';
   accessibilityLabel?: string;
   testID?: string;
 }>;
@@ -183,6 +196,22 @@ export function PropertyList(props: PropertyListProps): ReactElement {
     if (host?.renderActionPropertyList) return host.renderActionPropertyList(props);
     return <Stack gap="small"><PropertyList {...props} items={props.items.map(item => item.editor?.action
       ? { ...item, editor: undefined } : item)} /><Text value={translate('happier.plugin-ui.actions.inlineUnavailable', 'Inline actions are unavailable on this host.')} /></Stack>;
+  }
+  if (props.presentation === 'pills') {
+    return (
+      <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
+        style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.small, minWidth: 0 }}>
+        {props.items.map((item) => (
+          <PropertyValue
+            key={item.id}
+            item={item}
+            pill
+            disabled={props.disabled === true || item.busy === true}
+            {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
+          />
+        ))}
+      </View>
+    );
   }
   return (
     <View
@@ -243,21 +272,28 @@ function PropertyValue(
   props: Readonly<{
     item: PropertyListItem;
     disabled: boolean;
+    /** The property as one compact control (`presentation="pills"`). */
+    pill?: boolean;
     testID?: string;
   }>,
 ): ReactElement {
   const translate = usePluginTranslation();
   const { item } = props;
   const none = translate('happier.plugin-ui.propertyList.none', 'None');
-  const shown = item.value ?? none;
+  // Unset, a row says the unset choice's name ("Unassigned") or "None"; a pill shows that name or the property's own
+  // ("Labels"), and its accessible name still says the state ("Labels, None").
+  const spoken = item.value ?? item.clearLabel ?? none;
+  const shown = props.pill === true && item.value === null && item.clearLabel === undefined ? item.label : spoken;
   const toneOfValue =
     item.value === null ? ('secondary' as const) : ('neutral' as const);
   const editor = item.editor;
+  const pill = props.pill === true ? readPropertyPill(item, shown, toneOfValue, editor) : null;
   if (editor === undefined)
-    return (
-      <Text variant="body" tone={toneOfValue} value={shown} numberOfLines={1} />
-    );
-  const triggerAccessibilityLabel = item.accessibilityLabel ?? `${item.label}, ${shown}`;
+    return pill === null
+      ? <Text variant="body" tone={toneOfValue} value={shown} numberOfLines={1} />
+      : <Badge value={shown} {...(item.icon === undefined || item.value !== null ? {} : { icon: item.icon })}
+        {...(props.testID === undefined ? {} : { testID: props.testID })} />;
+  const triggerAccessibilityLabel = item.accessibilityLabel ?? `${item.label}, ${spoken}`;
   if (editor.kind === 'choice' || editor.kind === 'choices') {
     return (
       <PropertyChoiceMenu
@@ -265,6 +301,7 @@ function PropertyValue(
         editor={editor}
         shown={shown}
         toneOfValue={toneOfValue}
+        pill={pill}
         triggerAccessibilityLabel={triggerAccessibilityLabel}
         disabled={props.disabled}
         {...(props.testID === undefined ? {} : { testID: props.testID })}
@@ -277,11 +314,50 @@ function PropertyValue(
       editor={editor}
       shown={shown}
       toneOfValue={toneOfValue}
+      pill={pill}
       triggerAccessibilityLabel={triggerAccessibilityLabel}
       disabled={props.disabled}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
   );
+}
+
+/** A pill's trigger: the compact control face of `Menu`/`Popover`, its mark, then its value or chips. */
+type PropertyPillTrigger = Readonly<{
+  triggerAppearance: 'control';
+  triggerMark?: ReactNode;
+  triggerContent?: ReactNode;
+}>;
+
+/**
+ * How one property reads as a pill: the person's face (`valueLeading`) or the property's glyph while unset leads;
+ * set names with colours read as their dots and words; an unset value says itself in secondary ink. The same
+ * `Menu`/`Popover` trigger the row uses, drawn as the compact control.
+ */
+function readPropertyPill(
+  item: PropertyListItem,
+  shown: string,
+  toneOfValue: 'secondary' | 'neutral',
+  editor: PropertyEditor | undefined,
+): PropertyPillTrigger {
+  const names = editor === undefined ? null
+    : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
+      ? { names: editor.value.map((id) => editor.choices.find((choice) => choice.id === id)?.label ?? id) }
+      : editor.kind === 'list' && (editor.tones !== undefined || editor.chips === true) && editor.value.length > 0
+        ? { names: editor.value, ...(editor.tones === undefined ? {} : { tones: editor.tones }) }
+        : null;
+  const mark = item.value !== null && item.valueLeading !== undefined
+    ? <View aria-hidden importantForAccessibility="no-hide-descendants">{item.valueLeading}</View>
+    : item.icon !== undefined && names === null && (item.value === null || item.valueLeading === undefined)
+      ? <Icon name={item.icon} size="small" tone="secondary" />
+      : undefined;
+  return {
+    triggerAppearance: 'control',
+    ...(mark === undefined ? {} : { triggerMark: mark }),
+    ...(names !== null ? { triggerContent: <PropertyNameChips {...names} presentation="inline" /> }
+      : toneOfValue === 'secondary' ? { triggerContent: <Text variant="label" tone="secondary" value={shown} numberOfLines={1} /> }
+      : {}),
+  };
 }
 
 type ChoiceEditor = Extract<PropertyEditor, { kind: 'choice' | 'choices' }>;
@@ -293,6 +369,7 @@ function PropertyChoiceMenu(
     editor: ChoiceEditor;
     shown: string;
     toneOfValue: 'secondary' | 'neutral';
+    pill: PropertyPillTrigger | null;
     triggerAccessibilityLabel: string;
     disabled: boolean;
     testID?: string;
@@ -351,7 +428,8 @@ function PropertyChoiceMenu(
       trigger={props.shown}
       triggerTextTone={props.toneOfValue}
       triggerTextVariant="body"
-      {...(editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
+      {...(props.pill !== null ? props.pill
+        : editor.kind === 'choices' && editor.chips === true && editor.value.length > 0
         ? { triggerContent: <PropertyNameChips names={editor.value.map((id) => editor.choices.find((choice) => choice.id === id)?.label ?? id)} /> }
         : { triggerAppearance: 'status' as const })}
       triggerAccessibilityLabel={props.triggerAccessibilityLabel}
@@ -403,6 +481,7 @@ function PropertyFieldPopover(
     editor: FieldEditor;
     shown: string;
     toneOfValue: 'secondary' | 'neutral';
+    pill: PropertyPillTrigger | null;
     triggerAccessibilityLabel: string;
     disabled: boolean;
     testID?: string;
@@ -492,7 +571,8 @@ function PropertyFieldPopover(
       trigger={props.shown}
       triggerTextTone={props.toneOfValue}
       triggerTextVariant="body"
-      {...(editor.kind === 'list' && (editor.tones !== undefined || editor.chips === true) && editor.value.length > 0
+      {...(props.pill !== null ? props.pill
+        : editor.kind === 'list' && (editor.tones !== undefined || editor.chips === true) && editor.value.length > 0
         ? { triggerContent: <PropertyNameChips names={editor.value} {...(editor.tones === undefined ? {} : { tones: editor.tones })} /> }
         : { triggerAppearance: 'status' as const })}
       triggerAccessibilityLabel={props.triggerAccessibilityLabel}
@@ -559,14 +639,25 @@ const NO_TONE_ID = '__none__';
  * Coloured names (labels) as chips: each name in neutral words, with its chosen colour as a dot. A name without a
  * colour is a plain chip, the quiet default.
  */
-function PropertyNameChips(props: Readonly<{ names: readonly string[]; tones?: PropertyNameTones }>): ReactElement {
+function PropertyNameChips(props: Readonly<{
+  names: readonly string[];
+  tones?: PropertyNameTones;
+  /** `chips` (default): each name its own chip. `inline`: inside a pill, each name its dot and words, no chip of its own. */
+  presentation?: 'chips' | 'inline';
+}>): ReactElement {
   const theme = usePluginTheme();
+  const inline = props.presentation === 'inline';
   return (
-    <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: theme.spacing.xsmall }}>
+    <View style={{ flexDirection: 'row', flexWrap: inline ? 'nowrap' : 'wrap', alignItems: 'center', gap: inline ? theme.spacing.small : theme.spacing.xsmall, minWidth: 0 }}>
       {props.names.map((name) => {
         const tones = props.tones;
         const tone = tones?.choices.find((choice) => choice.id === tones.valueOf(name))?.tone;
-        return <Badge key={name} value={name} {...(tone === undefined ? {} : { dot: tone })} />;
+        return inline
+          ? <Row key={name} gap="xsmall" align="center">
+            {tone === undefined ? null : <HappierStatusDot color={resolveHappierMarkColor(theme, tone)} />}
+            <Text variant="label" value={name} numberOfLines={1} />
+          </Row>
+          : <Badge key={name} value={name} {...(tone === undefined ? {} : { dot: tone })} />;
       })}
     </View>
   );

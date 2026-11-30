@@ -221,7 +221,7 @@ export function projectTriageTaskPropertiesV1(
   for (const field of TRIAGE_TASK_PROPERTY_FIELDS_V1) {
     if (!input.fields.includes(field) || !Object.hasOwn(values, field)) {
       if (field === 'assigneeIds' && input.assigneeLabel !== undefined) {
-        items.push({ id: field, label: label(field), value: input.assigneeLabel ?? nobody(),
+        items.push({ id: field, label: label(field), value: input.assigneeLabel, clearLabel: nobody(), icon: 'assigned',
           ...(input.assigneeLabel !== null && input.assigneeFace !== undefined
             ? { valueLeading: input.assigneeFace(input.assigneeLabel) } : {}) });
       }
@@ -239,7 +239,10 @@ export function projectTriageTaskPropertiesV1(
       items.push({
         id: field,
         label: label(field),
-        value: current.length === 0 && input.assigneeLabel === null ? nobody() : shown.length === 0 ? null : shown.join(', '),
+        // Nobody is the unset value's name; people the directory cannot name yet are still someone, never nobody.
+        value: current.length === 0 ? null : shown.length === 0 ? text('plugins.triage.tasks.assignees.unnamed', 'Someone') : shown.join(', '),
+        clearLabel: nobody(),
+        icon: 'assigned',
         ...(shown.length === 1 && input.assigneeFace !== undefined ? { valueLeading: input.assigneeFace(shown[0]!) } : {}),
         ...busy,
         editor: {
@@ -262,6 +265,7 @@ export function projectTriageTaskPropertiesV1(
         id: field,
         label: label(field),
         value: current.length === 0 ? null : current.join(', '),
+        icon: 'tag',
         ...busy,
         // A label's colour is kept on the name, so personal task labels stay typed names with their colours.
         editor: directory !== undefined && input.labelTones === undefined ? {

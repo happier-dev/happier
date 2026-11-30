@@ -9,6 +9,8 @@ import { HAPPIER_PAGE_METRICS } from '../presentation/layout/pageMetrics.js';
 import {
   useOptionalPluginUiPresentationHost,
   type PluginUiDetailsPaneHost,
+  type PluginUiDetailAttentionFact,
+  type PluginUiDetailTitlePresentation,
 } from '../presentationHost/context.js';
 import { HappierPageHeader, HappierPageHeadingBindingContext } from '../presentation/layout/PageHeader.js';
 import type { HappierStyleProp } from '../presentation/portableTypes.js';
@@ -40,6 +42,10 @@ export type DetailsPaneProps = Readonly<{
   leading?: ReactNode;
   /** A mark leading the subtitle line (the source's brand mark). */
   subtitleLeading?: ReactNode;
+  /** Why the item asks for the reader, leading the subtitle line before its mark as one word with its dot. */
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  /** `crumb`: the band's title is the last crumb after `leading` ("[mark] Happier tasks ▾ › New task"). */
+  titlePresentation?: PluginUiDetailTitlePresentation;
   /** The detail's actions, beside the pane's close button (icon buttons). */
   actions?: ReactNode;
   /** The pane asks to close: its close or back control, Escape, or a tap outside an overlay pane. */
@@ -138,6 +144,8 @@ export function DetailsPane(props: DetailsPaneProps): ReactElement | null {
           ...(props.breadcrumb === undefined ? {} : { breadcrumb: props.breadcrumb }),
           ...(props.leading === undefined ? {} : { leading: bridge(props.leading) }),
           ...(props.subtitleLeading === undefined ? {} : { subtitleLeading: bridge(props.subtitleLeading) }),
+          ...(props.subtitleAttention === undefined ? {} : { subtitleAttention: props.subtitleAttention }),
+          ...(props.titlePresentation === undefined ? {} : { titlePresentation: props.titlePresentation }),
           ...(props.actions === undefined ? {} : { actions: bridge(props.actions) }),
           onClose: props.onClose,
           // One element whatever the title, so the detail never remounts when its band comes or goes.
@@ -259,7 +267,7 @@ export function usePushedDetailPageInternal(
   };
 }
 
-export type DetailPageProps = Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'actions' | 'testID'> & {
+export type DetailPageProps = Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'actions' | 'testID'> & {
   /** The way back from this page: the list or page the item belongs to. */
   onBack: () => void;
   /** The name of the page `onBack` returns to ("PRs & Issues"): the way back reads as it. */
@@ -294,6 +302,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
       {...(props.subtitle === undefined ? {} : { subtitle: props.subtitle })}
       {...(props.leading === undefined ? {} : { leading: props.leading })}
       {...(props.subtitleLeading === undefined ? {} : { subtitleLeading: props.subtitleLeading })}
+      {...(props.subtitleAttention === undefined ? {} : { subtitleAttention: props.subtitleAttention })}
       {...(props.actions === undefined ? {} : { actions: props.actions })}
       onClose={props.onBack}
       {...(props.backLabel === undefined ? {} : { backLabel: props.backLabel })}
@@ -322,7 +331,7 @@ export function DetailPage(props: DetailPageProps): ReactElement {
  */
 export type PushedDetailHeaderPlacementInternal = 'band' | 'story' | 'backOnly';
 
-export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'actions' | 'onClose' | 'testID'>
+export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title' | 'subtitle' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'actions' | 'onClose' | 'testID'>
   & {
     placement?: PushedDetailHeaderPlacementInternal;
     /** The page the way back returns to, by name ("‹ PRs & Issues"); without it the way back is the Back glyph. */
@@ -389,12 +398,15 @@ export function PushedDetailHeader(props: Readonly<Pick<DetailsPaneProps, 'title
       <HappierPageHeader
         title={props.title}
         // A line led by a mark is the item's facts line (the header's meta), its mark before the words.
-        {...(props.subtitle === undefined ? {} : props.subtitleLeading === undefined
+        {...(props.subtitle === undefined ? {} : props.subtitleLeading === undefined && props.subtitleAttention === undefined
           ? { description: typeof props.subtitle === 'string' ? props.subtitle : props.subtitle.join(' · ') }
-          // Each fact its own meta item, so the line wraps between facts; the mark leads the first.
-          : { meta: (typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((text, index) => (
-            index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })) })}
-        {...(props.leading === undefined ? {} : { leading: props.leading })}
+          // Each fact its own meta item, so the line wraps between facts; the reason leads, then the mark leads the first.
+          : { meta: [
+            ...(props.subtitleAttention === undefined ? [] : [{ key: 'attention', text: props.subtitleAttention.text, tone: props.subtitleAttention.tone }]),
+            ...(typeof props.subtitle === 'string' ? [props.subtitle] : props.subtitle).map((text, index) => (
+              index === 0 ? { key: 'subtitle', text, icon: props.subtitleLeading } : { key: `subtitle:${index}`, text })),
+          ] })}
+        {...(props.leading === undefined ? {} : { leading: props.leading, markSpan: 'title' as const })}
         actions={props.actions}
         // A detail's actions are its item's own quiet controls (pin, open at the source): they hang from the title's
         // first line, as in the details pane's band, instead of wrapping onto a row of their own on a phone.

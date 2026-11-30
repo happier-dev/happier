@@ -18,12 +18,21 @@ export type CorpusDisplayedAttentionV1 = Readonly<{
     reasonLabel: string;
 }>;
 
+/**
+ * Which fact of an entry's detail header already says a reason: its author (the meta line's "You opened"), its
+ * assignee (the Assignee pill), `list` for quiet involvement only the list's column carries, or `none` when the
+ * reason adds information nothing else on the header says ("Review requested", "Needs your decision").
+ */
+export type TriageAttentionReasonSlotV1 = 'author' | 'assignee' | 'list' | 'none';
+
 type InvolvementReason = Readonly<{
     level: 'required' | 'suggested';
     reasonId: string;
     reasonLabel: string;
     /** The reason chip's mark, a shared icon token (`PLUGIN_UI_ICON_TOKENS_V1`); words alone when absent. */
     reasonIcon?: string;
+    /** Where the detail header already says it; a reason absent from this table adds information (`none`). */
+    slot?: Exclude<TriageAttentionReasonSlotV1, 'none'>;
 }>;
 
 /**
@@ -36,11 +45,11 @@ const INVOLVEMENT_REASONS: readonly (readonly [
     InvolvementReason,
 ])[] = Object.freeze([
     ['reviewRequested', { level: 'required', reasonId: 'involvement/review-requested', reasonLabel: 'Review requested', reasonIcon: 'review' }],
-    ['assignee', { level: 'required', reasonId: 'involvement/assignee', reasonLabel: 'Assigned to you', reasonIcon: 'assigned' }],
+    ['assignee', { level: 'required', reasonId: 'involvement/assignee', reasonLabel: 'Assigned to you', reasonIcon: 'assigned', slot: 'assignee' }],
     ['mentioned', { level: 'suggested', reasonId: 'involvement/mentioned', reasonLabel: 'Mentioned', reasonIcon: 'mention' }],
-    ['author', { level: 'suggested', reasonId: 'involvement/author', reasonLabel: 'Opened by you' }],
-    ['participating', { level: 'suggested', reasonId: 'involvement/participating', reasonLabel: 'Participating' }],
-    ['subscribed', { level: 'suggested', reasonId: 'involvement/subscribed', reasonLabel: 'Subscribed' }],
+    ['author', { level: 'suggested', reasonId: 'involvement/author', reasonLabel: 'Opened by you', slot: 'author' }],
+    ['participating', { level: 'suggested', reasonId: 'involvement/participating', reasonLabel: 'Participating', slot: 'list' }],
+    ['subscribed', { level: 'suggested', reasonId: 'involvement/subscribed', reasonLabel: 'Subscribed', slot: 'list' }],
 ] as const);
 
 const LEVEL_RANK: Readonly<Record<'required' | 'suggested', number>> = Object.freeze({
@@ -130,4 +139,15 @@ export function readTriageAttentionReasonIconV1(reasonId: string): string | null
         if (reason.reasonId === reasonId) return reason.reasonIcon ?? null;
     }
     return null;
+}
+
+/**
+ * Where a reason is already said on an entry's detail header (owner decision 4, polish-1130): the header draws a
+ * reason only when this is `none`, and decides nothing else about it. A source-declared reason is always `none`.
+ */
+export function readTriageAttentionReasonSlotV1(reasonId: string): TriageAttentionReasonSlotV1 {
+    for (const [, reason] of INVOLVEMENT_REASONS) {
+        if (reason.reasonId === reasonId) return reason.slot ?? 'none';
+    }
+    return 'none';
 }

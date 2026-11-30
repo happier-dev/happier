@@ -3,7 +3,7 @@ import { useContainingGlassSurfaceGroup } from '@/components/ui/glass/GlassSurfa
 import * as React from 'react';
 import { Platform, View, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { HappierPressable, HAPPIER_PAGE_METRICS, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
+import { HappierPressable, HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_PAGE_METRICS, HAPPIER_PAGE_TEXT, HAPPIER_PRESS_FEEDBACK_V1, happierPageTextMetrics, useHappierMaterialColorResolver, useHappierTextPresentation } from '@happier-dev/plugin-ui/presentation';
 import type { PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -112,6 +112,15 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     const hasLink = line?.segments.some(isLinkSegment) === true;
     const subtitleStyle = [styles.subtitle, large ? styles.largeSubtitle : null];
     const factsLine = useFactsLine(large === true, subtitleStyle);
+    // Why the thing asks for the person leads the line: the tone's dot, then its words in that ink.
+    const attention = line?.attention;
+    const attentionFact = attention === undefined ? null : (
+        <View key="attention" testID={`${testID}.attention`} style={styles.attentionFact}>
+            <View style={[styles.attentionDot, { backgroundColor: attention.tone === 'danger'
+                ? theme.colors.state.danger.foreground : theme.colors.state.attention.foreground }]} />
+            <Text numberOfLines={1} style={[subtitleStyle, attention.tone === 'danger' ? styles.failure : styles.attention]}>{attention.text}</Text>
+        </View>
+    );
     // One fact, after the `separator` that joins it to the one before (the band's " · ", or none).
     const renderFact = (segment: PaneHeaderLineSegment, index: number, separator: string): React.ReactNode => {
         if (isPendingSegment(segment)) {
@@ -184,12 +193,13 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     // The band's facts: each fact is its own flex item, where web collapses a leading space; a no-break space keeps the gap.
     const bandSeparator = (index: number): string => index === 0 || !line ? ''
         : isToneSegment(line.segments[index]!) && isToneSegment(line.segments[index - 1]!) ? NO_BREAK_SPACE : `${NO_BREAK_SPACE}·${NO_BREAK_SPACE}`;
-    if (large && line && (line.segments.length > 0 || line.leading)) {
+    if (large && line && (line.segments.length > 0 || line.leading || attentionFact)) {
         // Every wrapped row starts at the title's text edge. Separators sit in the gap before their
         // facts, so the clip hides the one that would open each row.
         const items: React.ReactNode[][] = [];
         // Items that hold a pending fact's room: their separator stays unseen with them.
         const pendingItems = new Set<number>();
+        if (attentionFact) items.push([attentionFact]);
         if (line.leading) items.push([<View key="leading" style={[styles.lineLeading, leadingSeparated ? null : styles.largeLeading]}>{line.leading}</View>]);
         line.segments.forEach((segment, index) => {
             const previous = index === 0 ? null : line.segments[index - 1]!;
@@ -209,8 +219,8 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
             <View style={[styles.line, styles.largeLine]}>
                 <View
                     testID={`${testID}.subtitle`}
-                    accessible={!hasLink && !line.leading}
-                    accessibilityLabel={hasLink || line.leading ? undefined : readSpokenLine(line.segments)}
+                    accessible={!hasLink && !line.leading && !attentionFact}
+                    accessibilityLabel={hasLink || line.leading || attentionFact ? undefined : readSpokenLine(line.segments)}
                     style={[styles.facts, styles.largeFacts, { maxHeight: factsLine.lineHeight * LARGE_FACTS_LINES }]}
                 >
                     <View style={styles.largeFlow}>
@@ -232,6 +242,7 @@ export const PaneHeaderLineView = React.memo(function PaneHeaderLineView(props: 
     }
     return (
         <View style={styles.line}>
+            {attentionFact === null ? null : <View style={styles.leadingSeparated}>{attentionFact}<Text style={subtitleStyle}>·</Text></View>}
             {line?.leading ? (
                 <View style={[styles.lineLeading, line.segments.length === 0 ? styles.leadingOnly : null, leadingSeparated ? styles.leadingSeparated : null]}>
                     {line.leading}
@@ -373,7 +384,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
     // A band over a centred content column keeps the pane-wide paint and shade; its contents stand on the column's edges.
     const columnMaxWidthPx = !large && props.columnMaxWidthPx !== undefined && Number.isFinite(props.columnMaxWidthPx)
         ? resolvePaneHeaderColumnMaxWidthPx(props.columnMaxWidthPx) : null;
-    const hasLineView = Boolean((line && (line.segments.length > 0 || line.leading)) || props.lineTrailing);
+    const hasLineView = Boolean((line && (line.segments.length > 0 || line.leading || line.attention)) || props.lineTrailing);
     // The band is the platform's height, which holds its words at the default text size. A larger text size
     // grows it to hold them whole (QA-LAYOUT V3: at 200% a pane's live line ran over the content beneath).
     const bandGrowth = (() => {
@@ -392,14 +403,7 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
             lineTrailing={props.lineTrailing}
         />
     ) : null;
-    const identity = (
-        <View style={large ? styles.largeIdentityRow : styles.identity}>
-        {chipVisible ? <PaneMainRestoreChip /> : null}
-        {props.leading ? <View style={large ? styles.identityMark : styles.identityMarkCentered}>{props.leading}</View> : null}
-        <View style={styles.titleBlock}>
-            {props.overline ?? null}
-            {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
-            {hasTitle ? <View style={styles.titleRow}>
+    const titleRow = hasTitle ? <View style={styles.titleRow}>
             {typeof props.titleControl === 'function' ? props.titleControl(titleText) : props.titleControl ?? titleText}
             {props.onTitleNaturalWidth && !props.titleControl ? (
                 <View testID={`${testID}.titleMeasure`} aria-hidden pointerEvents="none" style={[styles.titleRow, styles.titleMeasure]}
@@ -408,8 +412,30 @@ export const PaneHeader = React.memo(function PaneHeader(props: PaneHeaderProps)
                     <Text numberOfLines={1} style={[large ? styles.largeTitle : styles.title, props.titleTextStyle]}>{props.title}</Text>
                 </View>
             ) : null}
-            </View> : null}
-            {/* The live line starts on the title's own text edge, beneath it, in the band and the large header. */}
+            </View> : null;
+    // A large header is a page header with its mark on the title's row (`PageHeader` `markSpan="title"`): the mark's
+    // slot is one title line tall, so the mark centres on the title's first line however the name wraps, and the
+    // facts line runs under both from the mark's left edge, the page header's line gap below the title (polish-1130).
+    const identity = large ? (
+        <View style={styles.largeIdentityColumn}>
+            {props.overline ?? null}
+            <View style={styles.largeIdentityRow}>
+                {chipVisible ? <PaneMainRestoreChip /> : null}
+                {props.leading ? <View testID={`${testID}.mark`} style={[styles.largeMarkSlot, { height: Math.ceil(HAPPIER_PAGE_TEXT.pageTitle.lineHeight * textGrowth) }]}>{props.leading}</View> : null}
+                {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
+                <View style={styles.titleBlock}>{titleRow}</View>
+            </View>
+            {lineView}
+        </View>
+    ) : (
+        <View style={styles.identity}>
+        {chipVisible ? <PaneMainRestoreChip /> : null}
+        {props.leading ? <View style={styles.identityMarkCentered}>{props.leading}</View> : null}
+        <View style={styles.titleBlock}>
+            {props.overline ?? null}
+            {/* A host that already names the thing (a breadcrumb ending on it) passes no title: the live line stands alone. */}
+            {titleRow}
+            {/* The live line starts on the title's own text edge, beneath it, in the band. */}
             {lineView}
         </View>
         </View>
@@ -568,7 +594,10 @@ const stylesheet = StyleSheet.create((theme) => ({
     identity: { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
     // A large header's identity: the mark and title on one row, the facts beneath at its full width.
     largeIdentity: { flexGrow: 1, flexShrink: 1, minWidth: 0 },
-    largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+    largeIdentityColumn: { minWidth: 0 },
+    largeIdentityRow: { minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: theme.space.s8 },
+    // The mark's slot is one title line tall (height set from the title's line), the mark centred in it.
+    largeMarkSlot: { flexShrink: 0, justifyContent: 'center', alignItems: 'center' },
     titleBlock: {
         flex: 1,
         minWidth: 0,
@@ -702,6 +731,12 @@ const stylesheet = StyleSheet.create((theme) => ({
     emphasis: {
         ...Typography.default('semiBold'),
         color: theme.colors.text.primary,
+    },
+    attentionFact: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s6, flexShrink: 0 },
+    attentionDot: {
+        width: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize,
+        height: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize,
+        borderRadius: HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize / 2,
     },
     attention: {
         ...Typography.default('semiBold'),

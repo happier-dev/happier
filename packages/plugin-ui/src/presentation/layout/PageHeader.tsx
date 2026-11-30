@@ -15,6 +15,9 @@ import { useHappierColumnEdgeRemainder } from './columnEdge.js';
 import { formatHappierPageCount, HappierPageCountLine, type HappierPageCountPart } from './PageCountLine.js';
 import { HappierPressable } from '../interaction/Pressable.js';
 import { happierFocusRingStyle } from '../interaction/focusVisible.js';
+import { HappierStatusDot } from '../status/StatusDot.js';
+import { HAPPIER_TONE_COLOR_TOKEN, resolveHappierToneTextColor } from '../semantics.js';
+import { HAPPIER_COLLECTION_LIST_METRICS } from '../collection/CollectionList.js';
 
 /** One fact on a page header's meta line: "@handle", "Personal Home", "End-to-end encrypted". */
 export type HappierPageHeaderMetaFact = Readonly<{
@@ -22,6 +25,11 @@ export type HappierPageHeaderMetaFact = Readonly<{
   text: string;
   /** A small glyph before the text, already themed by the caller (a lock for encryption). */
   icon?: ReactNode;
+  /**
+   * The fact needs the reader (`attention`) or says something failed (`danger`): its words in that ink after the
+   * tone's dot ("● Review requested"). Every other fact stays quiet.
+   */
+  tone?: 'attention' | 'danger';
   /** The fact is an address, path or id: drawn in the mono face. */
   mono?: boolean;
   /**
@@ -163,6 +171,8 @@ export type HappierPageHeaderTextRender = (input: Readonly<{
   header: boolean;
   /** A meta fact that is an address, path or id: the host's mono face. */
   mono?: boolean;
+  /** A meta fact that needs the reader or failed: its words in that tone's ink. */
+  tone?: 'attention' | 'danger';
 }>) => ReactNode;
 
 /** The app text host renders the accessory in the same text flow as the heading. */
@@ -184,6 +194,7 @@ function useDefaultPageTextRender(metaIdCopy: HappierPageHeaderMetaIdCopy | unde
   return useCallback((input) => {
     const color = theme === null
       ? undefined
+      : input.tone !== undefined ? resolveHappierToneTextColor(theme, input.tone)
       : input.header ? theme.colors.text : theme.colors.secondaryText;
     if (input.mono && metaIdCopy) {
       const words = [resolveHappierPageTextStyle('meta', typography), color === undefined ? null : { color }];
@@ -740,8 +751,11 @@ function PageHeaderMetaLine(props: Readonly<{
               </View>
             </View>
           ) : fact.onPress === undefined ? <>
+            {fact.tone === undefined || theme === null ? null
+              : <HappierStatusDot color={theme.colors[HAPPIER_TONE_COLOR_TOKEN[fact.tone]]} size={HAPPIER_COLLECTION_LIST_METRICS.troubleDotSize} />}
             {fact.icon ?? null}
-            {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}) })}
+            {props.renderText({ role: 'meta', text: fact.text, header: false, ...(fact.mono ? { mono: true } : {}),
+              ...(fact.tone === undefined ? {} : { tone: fact.tone }) })}
           </> : (
             <HappierPressable
               accessibilityRole="link"

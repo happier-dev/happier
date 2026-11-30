@@ -60,14 +60,11 @@ export function TriageDetailHeaderFacts(
   const review = reviewStatus.kind === 'unknown' && reviewStatus.reading !== true
     ? { ...unavailable, person: null } : reviewFact(text, reviewStatus);
   const people = reviewStatus.kind === 'unknown' || reviewStatus.kind === 'none' ? [] : reviewStatus.people;
-  // The reader's own requested review is the one fact on this cell that needs them, said as "you" once. It leads
-  // while no decision stands; a decision (changes requested, approved) keeps the lead and "you" goes beneath.
+  // The reader's own requested review leads the header's meta line in amber (owner decision 4, polish-1130), so the
+  // cell keeps the review's state and names "you" quietly beneath: one speaker for the fact that needs them.
   const mine = props.header.attention?.reviewRequested === true;
   const you = text('plugins.triage.surface.detail.reviewers.you', 'Waiting on you');
-  const decided = reviewStatus.kind === 'changesRequested' || reviewStatus.kind === 'approved';
-  const reviewers = mine && !decided
-    ? { value: you, tone: 'attention' as const, detail: null }
-    : { value: review.value, ...cellTone(review.tone), detail: mine ? you
+  const reviewers = { value: review.value, ...cellTone(review.tone), detail: mine ? you
       : people.length > NAMES_SHOWN
         ? text('plugins.triage.surface.detail.reviewers.more', '{names} +{count}', {
           names: people.slice(0, NAMES_SHOWN).join(', '), count: String(people.length - NAMES_SHOWN),
@@ -80,7 +77,7 @@ export function TriageDetailHeaderFacts(
     { key: 'checks', testID: 'triage-detail-facts.checks', label: text('plugins.triage.surface.detail.facts.checks', 'Checks'),
       value: checks.value, ...cellTone(checks.tone), detail: checks.sub },
     { key: 'reviewers', testID: 'triage-detail-facts.reviewers', label: text('plugins.triage.surface.detail.facts.reviewers', 'Reviewers'),
-      ...reviewers, lead: review.person === null || (mine && !decided) ? null : <Avatar name={review.person} size="small" /> },
+      ...reviewers, lead: review.person === null ? null : <Avatar name={review.person} size="small" /> },
   ];
   return (
     <HappierPageSheet colors={palette} rowDividers={false} testID="triage-detail-facts">

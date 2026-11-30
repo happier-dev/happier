@@ -154,6 +154,15 @@ export type PluginUiWidgetAreaPresentation = Readonly<{
 }>;
 
 /**
+ * Why an item is asking for its reader, said once as the first fact of its header's line: one word in the attention
+ * ink (needs you) or the danger ink (failed), with its dot. Absent when the reason is already said by another fact.
+ */
+export type PluginUiDetailAttentionFact = Readonly<{ text: string; tone: 'attention' | 'danger' }>;
+
+/** How a details band draws its title: the page's title (default), or the last crumb after its `leading` control. */
+export type PluginUiDetailTitlePresentation = 'title' | 'crumb';
+
+/**
  * What a plugin's `DetailsPane` asks the host to show in the page's app details pane: the pane's header
  * band (title, subtitle, actions, close) and the detail itself. The host owns the pane's geometry,
  * persisted width, docked/overlay decision, Escape and focus return.
@@ -175,6 +184,10 @@ export type PluginUiDetailsPanePresentation = Readonly<{
   leading?: ReactNode;
   /** A mark leading the subtitle line (the source's brand mark). */
   subtitleLeading?: ReactNode;
+  /** The one fact that needs the reader, leading the line before its mark (a detail's "Review requested"). */
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  /** `crumb`: the title is the last crumb after `leading`, at the line's size in secondary ink. */
+  titlePresentation?: PluginUiDetailTitlePresentation;
   actions?: ReactNode;
   onClose(): void;
   children?: ReactNode;

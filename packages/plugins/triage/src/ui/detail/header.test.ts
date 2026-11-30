@@ -15,7 +15,7 @@ import {
 import { REVIEW_TRIAGE_SOURCE_V1, reviewTriageLocalRefV1, type TriagePullRequestStatusV1 } from '@happier-dev/triage-protocol/v1';
 
 import type { TriageListLaneV1, TriageListRowV1 } from '../../projection/listWindow.js';
-import { projectTriageDetailHeaderV1, readTriageDetailAttentionBadgeV1, readTriageDetailContextLineV1 } from './header.js';
+import { projectTriageDetailHeaderV1, readTriageDetailAttentionReasonV1, readTriageDetailContextLineV1 } from './header.js';
 
 /**
  * The common header's own boundary.
@@ -106,7 +106,7 @@ describe('projectTriageDetailHeaderV1', () => {
             linkedSessions: [],
             linkedSessionsHasMore: false,
         });
-        expect(projected.attention).toEqual({ level: 'required', reasonLabel: 'Review requested', icon: 'review', danger: false, reviewRequested: true });
+        expect(projected.attention).toEqual({ level: 'required', reasonLabel: 'Review requested', icon: 'review', danger: false, reviewRequested: true, slot: 'none' });
     });
 
     it('names the source and this entry\'s kind in the source\'s own words', () => {
@@ -305,19 +305,22 @@ describe('the change request cells', () => {
         expect(project({ presentation: 'resolved', pullRequestStatus: status() }).pullRequestFacts?.merge).toEqual({ kind: 'merged' });
     });
 
-    it('lets the Reviewers cell say the reader\'s own requested review, so the badge does not say it again', () => {
-        expect(readTriageDetailAttentionBadgeV1(project({ attention: REVIEW_REQUESTED }))).toBeNull();
-        // An issue has no Reviewers cell: its badge stays.
-        expect(readTriageDetailAttentionBadgeV1(project({ kindId: 'issue', attention: REVIEW_REQUESTED }))?.reasonLabel).toBe('Review requested');
-    });
-
-    it('lets a Review\'s own summary say its findings wait for a decision, so the badge does not say it again', () => {
+    // Owner decision 4 (polish-1130, 2026-11-30): the header reads the attention owner's slot and has no classifier
+    // of its own; a reason leads the meta line exactly when no other header fact says it.
+    it('leads the meta line with a reason that adds information, on every kind', () => {
+        expect(readTriageDetailAttentionReasonV1(project({ attention: REVIEW_REQUESTED }))?.reasonLabel).toBe('Review requested');
+        expect(readTriageDetailAttentionReasonV1(project({ kindId: 'issue', attention: REVIEW_REQUESTED }))?.reasonLabel).toBe('Review requested');
         const review = { source: REVIEW_TRIAGE_SOURCE_V1, ...reviewTriageLocalRefV1('review-1') };
         const decision = { level: 'required', fromSourceInstanceId: INSTANCE, reasonId: 'review_needs_you', reasonLabel: 'Needs your decision' } as const;
-        expect(readTriageDetailAttentionBadgeV1(project({ entryRef: review, attention: decision }))).toBeNull();
-        // The request is not in the summary: who asked stays the header's reason.
-        expect(readTriageDetailAttentionBadgeV1(project({ entryRef: review, attention: REVIEW_REQUESTED }))?.reasonLabel).toBe('Review requested');
-        // Any other source's decision reason stays.
-        expect(readTriageDetailAttentionBadgeV1(project({ kindId: 'issue', attention: decision }))?.reasonLabel).toBe('Needs your decision');
+        expect(readTriageDetailAttentionReasonV1(project({ entryRef: review, attention: decision }))?.reasonLabel).toBe('Needs your decision');
+    });
+
+    it('stays silent for a reason the header already says or the list alone carries', () => {
+        const reason = (reasonId: string, reasonLabel: string) => ({ level: 'suggested', fromSourceInstanceId: INSTANCE, reasonId, reasonLabel } as const);
+        // The meta line's author, the Assignee pill, and quiet involvement.
+        expect(readTriageDetailAttentionReasonV1(project({ kindId: 'issue', attention: reason('involvement/author', 'Opened by you') }))).toBeNull();
+        expect(readTriageDetailAttentionReasonV1(project({ kindId: 'issue', attention: reason('involvement/assignee', 'Assigned to you') }))).toBeNull();
+        expect(readTriageDetailAttentionReasonV1(project({ kindId: 'issue', attention: reason('involvement/subscribed', 'Subscribed') }))).toBeNull();
+        expect(readTriageDetailAttentionReasonV1(project({ kindId: 'issue' }))).toBeNull();
     });
 });

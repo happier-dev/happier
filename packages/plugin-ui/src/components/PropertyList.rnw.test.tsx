@@ -124,6 +124,37 @@ describe('public PropertyList', () => {
     } finally { mount.unmount(); }
   });
 
+  // polish-1130 §2/§4 (owner 2026-11-30): one pill presentation of the same pickers, for a detail's action row and
+  // a New task form. A pill opens the very picker its row opens and commits the same one property.
+  it('draws each property as a pill that opens the same picker and commits the same property', async () => {
+    const commits: unknown[] = [];
+    const mount = mountWithPopoverHost(<PluginUi.PropertyList testID="props" presentation="pills" items={[
+      { id: 'assignee', label: 'Assignee', value: null, clearLabel: 'Nobody', icon: 'assigned', editor: {
+        kind: 'choices', value: [], searchable: true, onCommit: (next) => { commits.push(next); },
+        choices: [{ id: 'ada', label: 'Ada Lovelace', person: 'Ada Lovelace' }],
+      } },
+      { id: 'labels', label: 'Labels', value: null, icon: 'tag', editor: {
+        kind: 'list', value: [], chips: true, onCommit: (next) => { commits.push(next); },
+      } },
+    ]} />);
+    try {
+      const pill = (id: string) => mount.container.querySelector<HTMLElement>(`[data-testid="props.${id}.value"]`)!;
+      // Unset, a pill says the unset choice's name, or the property's own name, and names its picker.
+      expect(pill('assignee').textContent).toBe('Nobody');
+      expect(pill('assignee').getAttribute('aria-label')).toBe('Assignee, Nobody');
+      expect(pill('labels').textContent).toBe('Labels');
+      // No label column: the pills share one wrapping row.
+      expect(mount.container.querySelector('[data-testid="props.assignee"]')).toBeNull();
+      expect(mount.container.querySelector<HTMLElement>('[data-testid="props"]')!.style.flexWrap).toBe('wrap');
+      await act(async () => { pill('assignee').click(); });
+      const rows = Array.from(mount.container.querySelectorAll<HTMLElement>('[role="menuitemcheckbox"]'));
+      expect(rows).toHaveLength(1);
+      expect(rows[0]!.textContent).toContain('Ada Lovelace');
+      await act(async () => { rows[0]!.click(); });
+      expect(commits).toEqual([['ada']]);
+    } finally { mount.unmount(); }
+  });
+
   it('draws a person choice with their face, kept out of the name that is read and searched', async () => {
     const mount = mountWithPopoverHost(<PluginUi.PropertyList testID="props" items={[{
       id: 'assignee', label: 'Assignees', value: null, editor: { kind: 'choices', value: [], searchable: true, onCommit: () => {},

@@ -43,6 +43,11 @@ export type PaneHeaderLineSegment =
  * it (a branch glyph, a machine glyph, a running dot).
  */
 export type PaneHeaderLine = Readonly<{
+    /**
+     * Why the thing asks for the person, said once before everything else on the line (a detail's "Review
+     * requested"): its dot, then its words in the attention ink, or the danger ink when it failed.
+     */
+    attention?: Readonly<{ text: string; tone: 'attention' | 'danger' }>;
     leading?: React.ReactNode;
     /**
      * The leading leaf is words (a folder crumb, an author) that the line joins to its facts with its own
@@ -92,6 +97,7 @@ function sameLine(left: PaneHeaderLine | null | undefined, right: PaneHeaderLine
     if (left === right) return true;
     if (!left || !right) return false;
     if (left.leading !== right.leading || left.leadingSeparated !== right.leadingSeparated || left.segments.length !== right.segments.length) return false;
+    if (left.attention?.text !== right.attention?.text || left.attention?.tone !== right.attention?.tone) return false;
     return left.segments.every((segment, index) => sameSegment(segment, right.segments[index]!));
 }
 

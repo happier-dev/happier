@@ -10,7 +10,7 @@ import {
   type TriageSourceWorkflowSubjectV1,
 } from '@happier-dev/triage-protocol/v1';
 import type { TriageDetailSourceStatusV1 } from '@happier-dev/triage-sources/ui';
-import { isTriageReviewRequestedReasonV1, readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1 } from '../../corpus/attention/deriveAttention.js';
+import { isTriageReviewRequestedReasonV1, readTriageAttentionReasonDangerV1, readTriageAttentionReasonIconV1, readTriageAttentionReasonSlotV1, type TriageAttentionReasonSlotV1 } from '../../corpus/attention/deriveAttention.js';
 import { projectPullRequestStatusFactsV1, type PullRequestStatusFactsV1 } from '../../sessions/pullRequestGlance/glanceModel.js';
 
 import type { ProjectedObservationV1 } from '../../corpus/fold/projectedObservation.js';
@@ -103,8 +103,10 @@ export type TriageDetailHeaderV1 = Readonly<{
   /** Why this entry is asking for the reader, in the source's own words. */
   attention: Readonly<{
     level: 'required' | 'suggested'; reasonLabel: string; icon: string | null; danger: boolean;
-    /** The reader's own review is requested: the facts' Reviewers cell says so ("Waiting on you"). */
+    /** The reader's own review is requested: the facts' Reviewers cell names "you" among its people. */
     reviewRequested: boolean;
+    /** Which header fact already says it, from the attention owner; the meta line leads with it only when `none`. */
+    slot: TriageAttentionReasonSlotV1;
   }> | null;
   /** When the selected connection last answered for this entry; what a failed read says it still holds. */
   lastReadAtMs: number | null;
@@ -266,6 +268,7 @@ export function projectTriageDetailHeaderV1(
       icon: readTriageAttentionReasonIconV1(row.attention.reasonId),
       danger: readTriageAttentionReasonDangerV1(row.attention.reasonId),
       reviewRequested: isTriageReviewRequestedReasonV1(row.attention.reasonId),
+      slot: readTriageAttentionReasonSlotV1(row.attention.reasonId),
     }),
     presence: row.presence.kind,
     webUrl: present?.locator.webUrl ?? null,
@@ -311,13 +314,11 @@ export function readTriageDetailContextSegmentsV1(
 }
 
 /**
- * The attention badge the detail draws, if any: the reader's own requested review is said by the facts' Reviewers
- * cell ("Waiting on you"), so a pull request's header does not say it a second time as a badge. A Review's summary
- * says its findings wait for a decision ("1 finding to decide"), so only a request (who asked) stays a badge there.
+ * The reason that leads the detail's meta line as one attention word with its dot, if any: exactly the reason no other
+ * header fact says (its slot is `none`, decided by the attention owner). The header adds no rule of its own.
  */
-export function readTriageDetailAttentionBadgeV1(header: TriageDetailHeaderV1): TriageDetailHeaderV1['attention'] {
-  if (header.review && header.attention?.reviewRequested !== true) return null;
-  return header.attention?.reviewRequested === true && header.pullRequestFacts !== null ? null : header.attention;
+export function readTriageDetailAttentionReasonV1(header: TriageDetailHeaderV1): TriageDetailHeaderV1['attention'] {
+  return header.attention?.slot === 'none' ? header.attention : null;
 }
 
 /**

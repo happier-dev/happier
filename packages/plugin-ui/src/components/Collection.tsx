@@ -47,7 +47,7 @@ import { PluginUiIconGlyph, type IconName } from './Icon.js';
 import { resolveHappierIconSize } from '../presentation/content/Icon.js';
 import { HAPPIER_TONE_COLOR_TOKEN, type HappierTone } from '../presentation/semantics.js';
 import type { HappierTypeRole, HappierUiTheme, HappierUiTypography } from '../environment/types.js';
-import { useOptionalPluginUiPresentationHost, type PluginUiMenuSelection } from '../presentationHost/context.js';
+import { useOptionalPluginUiPresentationHost, type PluginUiDetailAttentionFact, type PluginUiDetailTitlePresentation, type PluginUiMenuSelection } from '../presentationHost/context.js';
 import { PluginUiScrollActivityProvider } from '../presentationHost/scrollActivity.js';
 import { HappierCollectionDetailWidthContext, HappierCollectionLayoutContext, resolveHappierCollectionLayoutState } from '../presentation/collection/collectionLayout.js';
 import { HAPPIER_COLLECTION_LIST_METRICS, HAPPIER_COLLECTION_LIST_TEXT, HappierCollectionRestingRowsContext, HappierCollectionRowActionsAtRestContext, HappierCollectionTableRowContext, resolveHappierCollectionRowRole, type HappierCollectionRowRole, type HappierCollectionRestingRows, HappierCollectionTreeRowContext, type HappierCollectionTableRowFacts, type HappierCollectionTreeRowFacts, HappierListRowFollowedContext, HappierListRowOpenContext, HappierListRowPrecedesSelectedContext, HappierListRowRule, resolveHappierCatalogDirectoryRowEdges, resolveHappierListRowRuleShown } from '../presentation/collection/CollectionList.js';
@@ -468,6 +468,13 @@ export type CollectionDetailHeader = Readonly<{
   breadcrumb?: readonly string[];
   leading?: ReactNode;
   subtitleLeading?: ReactNode;
+  /** Why the item asks for the reader: one word with its dot, leading the line before `subtitleLeading`. */
+  subtitleAttention?: PluginUiDetailAttentionFact;
+  /**
+   * `crumb`: the title is the last crumb after `leading` (a draft's "[mark] Happier tasks ▾ › New task"), drawn in the
+   * band at the line's size in secondary ink, so the item's own first field can be the page's title. Default `title`.
+   */
+  titlePresentation?: PluginUiDetailTitlePresentation;
   actions?: ReactNode;
 }>;
 

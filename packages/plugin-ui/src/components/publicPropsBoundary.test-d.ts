@@ -85,7 +85,7 @@ type _CollectionNamedOrdersStayPortable = Assert<IsEqual<CollectionSort['orders'
 type _CollectionVirtualizerIsPublic = Assert<IsEqual<CollectionProps<unknown>['virtualizer'], CollectionVirtualizer | undefined>>;
 type _VirtualizedListConsumesSameAdapter = Assert<IsEqual<Extract<ListProps<unknown>, { items: readonly unknown[] }>['virtualizer'], CollectionVirtualizer | undefined>>;
 type _AuthorDetailsPaneKeysAreCurated = Assert<IsEqual<keyof DetailsPaneProps,
-  'open' | 'title' | 'subtitle' | 'breadcrumb' | 'leading' | 'subtitleLeading' | 'actions' | 'onClose' | 'children' | 'footer' | 'testID'
+  'open' | 'title' | 'subtitle' | 'breadcrumb' | 'leading' | 'subtitleLeading' | 'subtitleAttention' | 'titlePresentation' | 'actions' | 'onClose' | 'children' | 'footer' | 'testID'
 >>;
 type _AuthorStepKeysAreCurated = Assert<IsEqual<keyof StepProps,
   'marker' | 'title' | 'titleKey' | 'trailing' | 'onPress' | 'children' | 'testID'

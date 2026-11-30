@@ -149,6 +149,7 @@ import {
 } from '../navigation/location.js';
 import { TriageActionsEditor } from '../actions/ActionsEditor.js';
 import { TriageCreateTaskFields, TriageTaskControlsPlacementContext } from '../detail/taskFields.js';
+import { createTriageTaskDraftCrumbSlotV1, TriageTaskDraftCrumb, TriageTaskDraftCrumbSlotContext } from '../detail/taskDraftCrumb.js';
 import { useTriageTaskWriteState } from '../detail/taskWrite.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import {
@@ -494,6 +495,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // outage's: the list's own failure line, Refreshing and source-failure places step aside instead of repeating it.
   const hostSpeaksForOutage = readTriageHostOutageV1(surfaceContext).speaks;
   const listPublication = React.useMemo(createTriageListPublicationV1, []);
+  // A New task's destination crumb, published by the open draft into the pane band it leads (polish-1130 §4).
+  const draftCrumbSlot = React.useMemo(createTriageTaskDraftCrumbSlotV1, []);
   const window = useTriageListWindow(listPublication);
   const marks = useTriagePinnedEntries();
   const savedViews = useTriageSavedViews();
@@ -2701,7 +2704,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
    */
   const renderDetail = (key: string, context: CollectionDetailRenderContext): React.ReactNode => (
     <TriageTaskControlsPlacementContext.Provider value={taskAudience === undefined ? 'story' : 'header'}>
-      {renderDetailContent(key, context)}
+      <TriageTaskDraftCrumbSlotContext.Provider value={draftCrumbSlot}>
+        {renderDetailContent(key, context)}
+      </TriageTaskDraftCrumbSlotContext.Provider>
     </TriageTaskControlsPlacementContext.Provider>
   );
   const renderDetailContent = (key: string, { headerHosted, pushed }: CollectionDetailRenderContext): React.ReactNode => key === TRIAGE_TASK_DRAFT_KEY_V1
@@ -2734,14 +2739,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     text,
   });
   const detailHeader = React.useCallback((key: string) => {
-    if (key === TRIAGE_TASK_DRAFT_KEY_V1) return { title: text('plugins.triage.tasks.new', 'New task') };
+    if (key === TRIAGE_TASK_DRAFT_KEY_V1) return { title: text('plugins.triage.tasks.new', 'New task'),
+      leading: <TriageTaskDraftCrumb slot={draftCrumbSlot} />, titlePresentation: 'crumb' as const };
     if (selectedHeader === null) return openEntry === null
       ? { title: text('plugins.triage.surface.entryNotLoaded.heading', 'These details are not loaded') }
       : routeDetailHeader(openEntry);
     const pinRow = selectedRow === null ? lastKnownPinRow : projectTriageWindowRow(selectedRow, pinsByEntry, { text });
     return renderTriageDetailHeaderV1({ header: selectedHeader, text, locale: surfaceContext.locale, nowMs: Date.now(),
       ...(pinRow === null ? {} : { pin: { row: pinRow, handlers: pinHandlers } }) });
-  }, [lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
+  }, [draftCrumbSlot, lastKnownPinRow, openEntry, pinHandlers, pinsByEntry, routeDetailHeader, selectedHeader, selectedRow, surfaceContext.locale, text]);
   const entryPublication = React.useMemo(() => ({
     store: window.readOwner,
     readItem: listPublication.getItem,

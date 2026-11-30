@@ -75,7 +75,6 @@ import { projectTriageDispatchContext } from '../../composer/resolveForDispatch.
 import { useTriageTierBEvidenceInsertion } from '../../composer/tierBEvidenceInsertion.js';
 import type { TriageMountedActionsV1 } from '../actions/useTriageActions.js';
 import {
-  TriageAttentionReasonChip,
   readTriagePinActionLabelV1,
   readTriageRowMarkV1,
   type TriageRowPinHandlersV1,
@@ -99,7 +98,7 @@ import { TriagePullRequestReviewChooser } from '../header/PullRequestReviewChoos
 import type { TriageActionTargetV1 } from '../state/actionTarget.js';
 import { readTriageSelectedObservationV1 } from '../window/selectedObservation.js';
 import { presentInternalTaskReadFailure } from '../../internalTasks/readFailure.js';
-import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailAttentionBadgeV1, readTriageDetailContextSegmentsV1, type TriageDetailHeaderV1 } from './header.js';
+import { projectTriageDetailHeaderV1, readTriageDetailReadingLineV1, readTriageDetailAttentionReasonV1, readTriageDetailContextSegmentsV1, type TriageDetailHeaderV1 } from './header.js';
 import { TriageDetailHeaderFacts } from './headerFacts.js';
 import {
   readTriageSourceDetailContributionV1,
@@ -248,8 +247,8 @@ export const TRIAGE_DETAIL_FOOTER_TEST_ID_V1 = 'triage-detail-footer';
 export const TRIAGE_DETAIL_TASK_EDITOR_TEST_ID_V1 = 'triage-detail-task-editor';
 /** The story while a task holds its place: still mounted, so its tab, scroll and source state come back on Cancel. */
 const DETAIL_PARKED_STYLE_V1 = Object.freeze({ display: 'none' as const });
-/** The entry's attention reason chip, wherever the detail places it. */
-export const TRIAGE_DETAIL_ATTENTION_TEST_ID_V1 = 'triage-detail-attention';
+/** The entry's reason leading the inline identity's facts line, when it adds information. */
+export const TRIAGE_DETAIL_REASON_TEST_ID_V1 = 'triage-detail-reason';
 const DETAIL_FILL_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0, minHeight: 0 });
 const DETAIL_TITLE_STYLE_V1 = Object.freeze({ flex: 1, minWidth: 0 });
 
@@ -276,8 +275,6 @@ export type TriageDetailHeaderViewProps = Readonly<{
    * admitted contribution would have named are simply absent.
    */
   lastKnown?: boolean;
-  /** The entry action row carries the attention reason at its far end, so the header does not repeat it. */
-  attentionInActions?: boolean;
   /** The detail is the page on a phone: the facts cells go two to a row. */
   narrow?: boolean;
   /** Visible direct Pin/Unpin for the selected entry. */
@@ -363,8 +360,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
   reviewKey?: string;
   /** What the source calls itself ("GitHub"), naming that control. */
   sourceLabel?: string | null;
-  /** The entry's attention reason, at the far end of the action row. */
-  attention?: React.ReactNode;
   /** The entry's own state control leading the action row (a task's Status button). */
   /** The pinned phone band: one row, the rest in ⋯ (`TriageEntryActionControls.compact`). */
   compact?: boolean;
@@ -604,7 +599,6 @@ function TriageEntryScopedActionRegion(props: Readonly<{
         starting={starting}
         sendControl={{ prepare: prepareSend, onSettled: controller.settleAction }}
         {...(props.onEditAction === undefined ? {} : { onEditAction: props.onEditAction })}
-        trailing={props.attention}
         {...(props.repository === undefined ? {} : { repository: props.repository })}
         {...(props.leading === undefined || props.leading === null ? {} : { leading: props.leading })}
         {...(props.compact === true ? { compact: true } : {})}
@@ -769,10 +763,13 @@ export function renderTriageDetailHeaderV1(input: Readonly<{
 }>): CollectionDetailHeader {
   // Separate facts, so the host header wraps between them and never inside an address or a branch name.
   const subtitle = readTriageDetailContextSegmentsV1(input.header, input.text, input);
+  // A reason that adds information leads the line as one word with its dot (owner decision 4, polish-1130).
+  const reason = readTriageDetailAttentionReasonV1(input.header);
   return {
     title: input.header.title,
     ...(input.header.breadcrumb === null ? {} : { breadcrumb: input.header.breadcrumb }),
     leading: <TriageDetailKindMark header={input.header} />,
+    ...(reason === null ? {} : { subtitleAttention: { text: reason.reasonLabel, tone: reason.danger ? 'danger' as const : 'attention' as const } }),
     ...(subtitle.length === 0 ? {} : {
       subtitle,
       subtitleLeading: <TriageSourceMark source={{ pluginId: input.header.sourcePluginId }} />,
@@ -791,10 +788,14 @@ export function TriageInlineDetailIdentity({ identity, controls }: Readonly<{
       <Stack grow><Heading level={2} value={identity.title} /></Stack>
       {identity.breadcrumb === undefined ? controls : null}
     </Row>
-    {identity.subtitle === undefined ? null : (
+    {identity.subtitle === undefined && identity.subtitleAttention === undefined ? null : (
       <Row gap="xsmall" align="center">
+        {identity.subtitleAttention === undefined ? null : (
+          <Status tone={identity.subtitleAttention.tone} label={identity.subtitleAttention.text} presentation="inline"
+            testID={TRIAGE_DETAIL_REASON_TEST_ID_V1} />
+        )}
         {identity.subtitleLeading}
-        <Stack grow><Text variant="micro" tone="secondary" value={typeof identity.subtitle === 'string' ? identity.subtitle : identity.subtitle.join(' · ')} numberOfLines={1} /></Stack>
+        {identity.subtitle === undefined ? null : <Stack grow><Text variant="micro" tone="secondary" value={typeof identity.subtitle === 'string' ? identity.subtitle : identity.subtitle.join(' · ')} numberOfLines={1} /></Stack>}
       </Row>
     )}
   </>;
@@ -853,7 +854,6 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
   const text = usePluginTranslation();
   const surfaceContext = useSurfaceContext();
   const header = props.header;
-  const attentionBadge = readTriageDetailAttentionBadgeV1(header);
   const identity = renderTriageDetailHeaderV1({ header, text, locale: surfaceContext.locale, nowMs: Date.now(), pin: props.pin });
   const presenceCopy = header.presence === 'absent'
     ? text('plugins.triage.surface.detail.entryAbsent', 'This entry is no longer at the source.')
@@ -882,7 +882,6 @@ export function TriageDetailHeaderView(props: TriageDetailHeaderViewProps): Reac
       {props.headerHosted ? null : <TriageInlineDetailIdentity identity={identity} controls={controls} />}
       <TriageDetailHeaderFacts header={header} narrow={props.narrow === true} />
       {props.lastKnown === true ? <Status tone="muted" labelKey="plugins.triage.surface.detail.lastKnown" label="These are the last facts this page held for this entry, and they may be out of date." /> : null}
-      {attentionBadge === null || props.attentionInActions === true ? null : <TriageAttentionBadge attention={attentionBadge} />}
       {presenceCopy === null ? null : <Status tone="warning" label={presenceCopy} />}
       {props.showLinkedSessions === false ? null : <TriageLinkedSessions key={props.instanceKey} sessions={header.linkedSessions} hasMore={header.linkedSessionsHasMore} attention={props.linkedSessionsAttention} pageState={props.linkedSessionsPageState} states={props.linkedSessionStates} onLoadMore={props.onLoadMoreLinkedSessions} onSelect={props.onSelectLinkedSession} />}
     </>
@@ -1256,10 +1255,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   // A pushed phone detail on its Session tab gives the chat the page: the entry's facts step aside (the host band's
   // identity and the pinned actions stay), and return with any other tab.
   const sessionFocus = props.pushed === true && tabSelection.value === 'session';
-  const attentionBadge = readTriageDetailAttentionBadgeV1(header);
-  const attention = attentionBadge === null || pinned ? undefined : (
-    <TriageAttentionBadge attention={attentionBadge} />
-  );
   // A task's Overview is one calm story around the source's own detail (work-loop R3 detail:A): Notes, Blocked by,
   // Sub-tasks, then the agent's work, which the header's Session list therefore leaves to it.
   const isTask = declaredKind?.task === true;
@@ -1508,7 +1503,6 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
         onClose={props.onClose}
         showLinkedSessions={openTask === null && composition.kind === 'whole' && !isTask}
         linkedSessionStates={linkedSessionStates}
-        attentionInActions={actionRegionShown && !pinned}
         narrow={props.pushed === true}
         onSelectLinkedSession={selectInlineSession}
         {...(detail?.kind === 'ready' ? {
@@ -1521,7 +1515,8 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
       {pinned ? null : actionRegion}
       {/* Without an action row (no workflow subject yet) the task's Status still leads its facts. */}
       {/* The task's Status keeps its own width at the start of the facts (lab t1 phone), never a bar. */}
-      {sessionFocus || (actionRegionShown && !pinned) ? null : task.status == null ? null : <Row>{task.status}</Row>}
+      {sessionFocus || (actionRegionShown && !pinned) || (task.status == null && task.properties == null) ? null
+        : <Row gap="small" align="center" wrap><TriageDetailRowLead task={task} /></Row>}
       {sessionFocus ? null : task.controls}
       {/* Without an action row there is no ⋯ to open the source's changes from: they stay under the facts. */}
       {sessionFocus || actionRegionShown ? null : sourceActions}
@@ -1603,8 +1598,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
           {...(sourcePrimaryWrite === null ? {} : { sourcePrimaryWrite })}
           viewerIsAuthor={viewerIsAuthor}
           {...(sourceActions === undefined ? {} : { sourceActions, sourceLabel: header.sourceLabel })}
-          {...(attention === undefined ? {} : { attention })}
-          leading={pinned ? null : task.status}
+          leading={pinned ? null : <TriageDetailRowLead task={task} />}
           compact={pinned}
           withoutRepository={isTask && repository === undefined}
           editTask={isTask && composition.kind === 'whole' ? null : task.edit}
@@ -1617,16 +1611,7 @@ export function TriageDetailRegion(props: TriageDetailRegionProps): React.ReactE
   );
 }
 
-/** The entry's attention reason as the detail's chip: the row's own reason chip (one owner for both). */
-function TriageAttentionBadge(props: Readonly<{ attention: NonNullable<TriageDetailHeaderV1['attention']> }>): React.ReactElement {
-  const { attention } = props;
-  return (
-    <TriageAttentionReasonChip
-      level={attention.level}
-      danger={attention.danger}
-      label={attention.reasonLabel}
-      icon={attention.icon}
-      testID={TRIAGE_DETAIL_ATTENTION_TEST_ID_V1}
-    />
-  );
+/** What the entry is, leading its one action row: its state control, then its properties as pills (polish-1130 §2). */
+function TriageDetailRowLead(props: Readonly<{ task: TriageEditTaskPlacementV1 }>): React.ReactElement {
+  return <>{props.task.status}{props.task.properties}</>;
 }

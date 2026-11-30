@@ -70,7 +70,7 @@ describe('the detail header cells', () => {
   it('says the reader\'s own requested review as "you"', async () => {
     const view = await mount({
       pullRequestFacts: { ...UNKNOWN, review: { kind: 'reviewRequired', people: ['leeroybrun'] } },
-      attention: { level: 'required', reasonLabel: 'Review requested', icon: 'review', danger: false, reviewRequested: true },
+      attention: { level: 'required', reasonLabel: 'Review requested', icon: 'review', danger: false, reviewRequested: true, slot: 'none' },
     });
     await expect(view.getByText('Waiting on you')).resolves.toBeDefined();
   });

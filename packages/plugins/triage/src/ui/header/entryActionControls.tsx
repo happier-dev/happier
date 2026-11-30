@@ -133,15 +133,17 @@ export type TriageEntryActionControlsPropsV1 = Readonly<{
    * (a pull request whose automated Review was skipped) starts the same manual Review through this one controller.
    */
   onReviewEntry?: (entry: Readonly<{ start(): void }> | null) => void;
-  /** Quiet context at the end of the action row (the entry's attention reason). */
-  trailing?: React.ReactNode;
   /**
    * A phone's pinned action band (lab c7/t1 phone): one row of the primary, Ask and ⋯. The primary keeps its whole
    * word: where the band cannot hold all three, Ask is a row of ⋯ too, and the primary ends in "…" only when it
    * alone cannot fit. Everything else the row would hold (the source's write, Make task, the rest) is a row of that ⋯.
    */
   compact?: boolean;
-  /** The entry's own state control leading the one action row (a task's Status button, lab t1 `dpa`). */
+  /**
+   * What the entry is, leading the one action row: its state control (a task's Status button, lab t1 `dpa`), then its
+   * properties as pills (polish-1130 §2). The verbs stand at the row's far end; where the row is too narrow for
+   * both, the verbs take the next line.
+   */
   leading?: React.ReactNode;
   /**
    * The entry has no code repository (a personal or Linear task): working on it starts a Session rather than
@@ -691,16 +693,13 @@ export function TriageEntryActionControls(
               {controls}
             </Row>
           </Row>
-        ) : controls}
-        {/* Toward the far end of the one action row (lab b4/c7): why the entry is here, never a control. */}
-        {props.trailing === undefined || props.trailing === null ? null : (
-          <Row gap="small" align="center" wrap style={TRAILING_STYLE_V1}>
-            {props.trailing}
+        ) : (
+          // Facts first, the verbs at the far end of the eye's path (polish-1130 §2): Ask, the primary, then "…" on
+          // the trailing edge at the same x on every page.
+          <Row gap="small" align="center" style={VERBS_STYLE_V1} testID={TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1}>
+            {controls}
+            {hasOverflow ? moreControl : null}
           </Row>
-        )}
-        {/* "…" on the trailing edge of the wide row, after the reason, wherever the row's actions end. */}
-        {compact || !hasOverflow ? null : (
-          <Row style={props.trailing === undefined || props.trailing === null ? TRAILING_STYLE_V1 : undefined}>{moreControl}</Row>
         )}
       </Row>
       {refusal === null ? null : refusal.kind === 'missing' ? (
@@ -757,8 +756,10 @@ const COMPACT_BAND_SHRINK_STYLE_V1 = Object.freeze({ flexShrink: 1, minWidth: 0 
 export const TRIAGE_ACTION_BAND_ROOM_TEST_ID_V1 = 'triage-action-band-room';
 export const TRIAGE_ACTION_BAND_CONTROLS_TEST_ID_V1 = 'triage-action-band-controls';
 
-/** The attention reason sits at the far end of the action row, as the lab places it. */
-const TRAILING_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const });
+/** The verbs stand at the far end of the action row, after the entry's state and properties. */
+const VERBS_STYLE_V1 = Object.freeze({ marginLeft: 'auto' as const, justifyContent: 'flex-end' as const });
+/** The action row's verbs (Ask, the primary, "…"), apart from the entry's state and properties that lead the row. */
+export const TRIAGE_ACTION_ROW_VERBS_TEST_ID_V1 = 'triage-action-row-verbs';
 
 /** The action that leads the row. With nothing pressable, the first offered action still leads, disabled, beside the reason it cannot start. */
 function readTriageEntryPrimaryActionV1(

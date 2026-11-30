@@ -6,7 +6,7 @@ import {
     testkitPresentOutcome,
     testkitViewer,
 } from '../testkit/observations.test-support.js';
-import { deriveDisplayedAttention, readTriageAttentionReasonIconV1 } from './deriveAttention.js';
+import { deriveDisplayedAttention, readTriageAttentionReasonIconV1, readTriageAttentionReasonSlotV1 } from './deriveAttention.js';
 
 const INSTANCE_A = '11111111-1111-4111-8111-111111111111';
 const INSTANCE_B = '22222222-2222-4222-8222-222222222222';
@@ -104,5 +104,20 @@ describe('deriveDisplayedAttention', () => {
             reasonId: 'example/stale',
             reasonLabel: 'Waiting on you',
         });
+    });
+});
+
+describe('readTriageAttentionReasonSlotV1', () => {
+    // Owner decision 4 (polish-1130, 2026-11-30): a detail header says a reason only when nothing else on it does.
+    it('names the header fact that already says a reason, and lets a reason that adds information speak', () => {
+        expect(readTriageAttentionReasonSlotV1('involvement/author')).toBe('author');
+        expect(readTriageAttentionReasonSlotV1('involvement/assignee')).toBe('assignee');
+        // Quiet involvement is the list's column only.
+        expect(readTriageAttentionReasonSlotV1('involvement/subscribed')).toBe('list');
+        expect(readTriageAttentionReasonSlotV1('involvement/participating')).toBe('list');
+        expect(readTriageAttentionReasonSlotV1('involvement/review-requested')).toBe('none');
+        expect(readTriageAttentionReasonSlotV1('involvement/mentioned')).toBe('none');
+        // A source's own reason ("Needs your decision") is information no header fact carries.
+        expect(readTriageAttentionReasonSlotV1('review_needs_you')).toBe('none');
     });
 });

@@ -2,6 +2,8 @@ import * as React from 'react';
 import { PaneHeaderScrollScope } from '@/components/appShell/panes/paneHeaderScroll';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { happierPageTextMetrics } from '@happier-dev/plugin-ui/presentation';
+import { Typography } from '@/constants/Typography';
 import type { PluginUiDetailsPaneHost, PluginUiDetailsPanePresentation } from '@happier-dev/plugin-ui/advanced';
 
 import { useClaimedStackHeaderActions } from '@/components/navigation/stackHeaderActions';
@@ -22,6 +24,10 @@ type DetailsPaneSlotFrame = Readonly<{
     title?: string;
     /** The facts line: one string, or separate facts the header wraps between (never inside one). */
     subtitle?: string | readonly string[];
+    /** Why the item asks for the person, leading the facts line (`PaneHeaderLine.attention`). */
+    subtitleAttention?: PluginUiDetailsPanePresentation['subtitleAttention'];
+    /** `crumb`: the title is the last crumb after the leading control, at the line's size in secondary ink. */
+    titlePresentation?: PluginUiDetailsPanePresentation['titlePresentation'];
     testID?: string;
     /** A host page's companion beside its own content (Logs, Session), not an item opened from a list. */
     companion?: true;
@@ -57,7 +63,8 @@ function sameFrame(left: DetailsPaneSlotFrame | null, right: DetailsPaneSlotFram
     if (left === right) return true;
     if (left === null || right === null) return false;
     return left.title === right.title && sameSubtitle(left.subtitle, right.subtitle) && left.testID === right.testID
-        && left.companion === right.companion;
+        && left.companion === right.companion && left.subtitleAttention?.text === right.subtitleAttention?.text
+        && left.subtitleAttention?.tone === right.subtitleAttention?.tone && left.titlePresentation === right.titlePresentation;
 }
 
 /** A detail re-creates its facts array per render; equal facts must not republish the frame. */
@@ -105,6 +112,8 @@ function createDetailsPaneSlotStore(): DetailsPaneSlotStore {
             setFrame({
                 ...(input.title === undefined ? {} : { title: input.title }),
                 ...(input.subtitle === undefined ? {} : { subtitle: input.subtitle }),
+                ...(input.subtitleAttention === undefined ? {} : { subtitleAttention: input.subtitleAttention }),
+                ...(input.titlePresentation === undefined ? {} : { titlePresentation: input.titlePresentation }),
                 ...(input.testID === undefined ? {} : { testID: input.testID }),
                 ...(input.companion ? { companion: true as const } : {}),
             });
@@ -179,10 +188,12 @@ const DetailsPaneSlotBodyView = React.memo(function DetailsPaneSlotBodyView(prop
                     // The name wraps rather than cuts off the words that tell two entries apart (lab c7).
                     titleNumberOfLines={2}
                     title={props.frame.title}
-                    {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object'
+                    {...(props.frame.titlePresentation === 'crumb' ? { titleTextStyle: styles.crumbTitle } : {})}
+                    {...(body?.subtitleLeading === undefined && typeof props.frame.subtitle !== 'object' && props.frame.subtitleAttention === undefined
                         ? { subtitle: props.frame.subtitle }
                         // Each fact is its own segment, so the line wraps between facts rather than inside an id.
                         : { line: { ...(body?.subtitleLeading === undefined ? {} : { leading: body.subtitleLeading }),
+                            ...(props.frame.subtitleAttention === undefined ? {} : { attention: props.frame.subtitleAttention }),
                             segments: subtitleSegments(props.frame.subtitle) } })}
                     leading={body?.leading}
                     mainRestoreChip
@@ -292,4 +303,6 @@ export function DetailCompanionPane(props: Readonly<{
 const styles = StyleSheet.create((theme) => ({
     // Pushed over the page's content, on the page's ground.
     pushed: { ...StyleSheet.absoluteFillObject, zIndex: 1, backgroundColor: theme.colors.surface.base },
+    // A crumb title ("› New task") reads at the facts line's size in secondary ink after its leading control.
+    crumbTitle: { ...happierPageTextMetrics('pageDescription'), ...Typography.default(), color: theme.colors.text.secondary },
 }));
