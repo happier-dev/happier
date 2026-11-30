@@ -2089,6 +2089,15 @@ private delivered-original progress. It does not publish a Follow-configuration
 invalidation: the relation and policy are unchanged. Actual source changes and
 configuration edits retain their existing change-feed publications, so a later
 original remains discoverable without re-demanding unrelated unavailable Runs.
+Account receivers observe originals with `POST /v2/sessions/:sourceSessionId/follows/occurrence-routes`.
+The request contains `v: 1`, `receiver: { kind: 'account' }`, `production: 'source'`,
+and an ordered `originals` array for that source, bounded by one transcript page
+of originals. The Home checks current source access and verifies original
+identities in one read snapshot. A successful response includes the current
+source owner and the admitted prefix of `originals`, in request order, with
+`originalCreatedAt` for each. A short prefix stops evaluation at the first
+unverified original. This read leaves progress settlement to the existing
+personal-progress route.
 The existing `POST /v2/sessions/:sessionId/pending` also admits an Account evaluator's
 exact `followSources`, `followRelations` and public `followDeliveryV1` under its
 own Account receipt. Private witnesses require the receiver Account's credential;

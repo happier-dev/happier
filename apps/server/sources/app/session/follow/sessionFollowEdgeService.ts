@@ -6,6 +6,7 @@ import { deriveSessionFollowWakeEventLocalIdV1, normalizeSessionFollowWakeObserv
     type SessionFollowObservePendingRequestV1, type SessionFollowObservePendingResponseV1,
     type SessionFollowPendingObservationV1, type SessionFollowSessionPendingObservationV1,
     type SessionFollowObserveSourceRoutesRequestV1, type SessionFollowObserveSourceRoutesResponseV1,
+    type SessionFollowObserveAccountSourceRoutesResponseV1,
     SessionFollowRunOccurrenceRoutesResponseV1Schema, type SessionFollowRunOccurrenceRoutesRequestV1,
     type SessionFollowRunOccurrenceRoutesResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { FollowPolicyV1Schema, isFollowPolicyEqualV1, serializeFollowPolicyV1, resolveFollowDeliveryV1, FOLLOW_EVENT_KINDS_V1, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -467,37 +468,57 @@ export async function resolveSessionFollowSourceChangeRecipientsInTx(
     });
 }
 
-/** One source original's currently authorized ordinary routes; membership grants no input authority. */
-export async function observeSessionFollowSourceRoutes(input: Readonly<{
+type ObserveSourceRoutesInput<Request extends SessionFollowObserveSourceRoutesRequestV1 = SessionFollowObserveSourceRoutesRequestV1> = Readonly<{
     accountId: string;
     sourceSessionId: string;
     authentication: SessionAccessAuthentication;
-    request: SessionFollowObserveSourceRoutesRequestV1;
-}>): Promise<SessionFollowObserveSourceRoutesResponseV1> {
-    return inReadSnapshot<SessionFollowObserveSourceRoutesResponseV1>(async tx => {
+    request: Request;
+}>;
+type AccountSourceRoutesRequest = Extract<SessionFollowObserveSourceRoutesRequestV1, { receiver: { kind: 'account' } }>;
+
+/** Current source occurrence admission. Membership grants no input authority. */
+export function observeSessionFollowSourceRoutes(
+    input: ObserveSourceRoutesInput<Exclude<SessionFollowObserveSourceRoutesRequestV1, AccountSourceRoutesRequest>>,
+): Promise<SessionFollowObserveSourceRoutesResponseV1>;
+export function observeSessionFollowSourceRoutes(
+    input: ObserveSourceRoutesInput,
+): Promise<SessionFollowObserveSourceRoutesResponseV1 | SessionFollowObserveAccountSourceRoutesResponseV1>;
+export async function observeSessionFollowSourceRoutes(
+    input: ObserveSourceRoutesInput,
+): Promise<SessionFollowObserveSourceRoutesResponseV1 | SessionFollowObserveAccountSourceRoutesResponseV1> {
+    return inReadSnapshot<SessionFollowObserveSourceRoutesResponseV1 | SessionFollowObserveAccountSourceRoutesResponseV1>(async tx => {
         const denied = { ok: false, v: 1, error: 'forbidden' } as const;
         if (input.authentication.sessionRuntimePrincipal || !await isActingAccountActive(tx, input.accountId)) return denied;
         const source = await tx.session.findUnique({ where: { id: input.sourceSessionId },
             select: withSessionContentSelect({ ...SESSION_SELECT, encryptionMode: true, responsibleAccountId: true }) }).then(decodeSessionStoredContent);
-        const publisher = input.request.sourcePublisher;
-        let recoveryDestinationId: string | undefined;
+        const request = input.request;
         if (!source || source.archivedAt !== null) return denied;
-        if (publisher) {
-            if (!await isSessionFollowSourcePublisherCurrentInTx(tx, { accountId: input.accountId, source, publisher })) return denied;
-        } else if ('receiver' in input.request) {
+        if ('receiver' in request) {
             if (input.authentication.apiTokenGrant && isApiTokenGrantRestrictedV1(input.authentication.apiTokenGrant)
                 || !await canReadSession(tx, input.accountId, source.id, input.authentication)) return denied;
-            const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-                source, occurrence: input.request, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
-            });
-            if (!original) return denied;
-            if (input.request.production === 'recovery') return { ok: false, v: 1, error: 'recovery_unverified' };
-            if (source.accountId === input.accountId) return { ok: false, v: 1, error: 'other_evaluator' };
-            return { ok: true, v: 1, sourceSessionId: source.id, routes: [], originalCreatedAt: original.originalCreatedAt,
-                receiverEvaluation: { ownerAccountId: source.accountId, production: 'source' } };
+            // One snapshot fences the source's access and metadata for every original.
+            // Stop at the first invalid original so a caller can only consume this prefix.
+            const originals: Array<{ originalCreatedAt: number }> = [];
+            for (const occurrence of request.originals) {
+                const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
+                    source, occurrence, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+                });
+                if (!original) break;
+                originals.push({ originalCreatedAt: original.originalCreatedAt });
+            }
+            if (originals.length === 0) return denied;
+            if (request.production === 'recovery') return { ok: false, v: 1, error: 'recovery_unverified' } as const;
+            if (source.accountId === input.accountId) return { ok: false, v: 1, error: 'other_evaluator' } as const;
+            return { ok: true, v: 1, sourceSessionId: source.id, originals,
+                receiverEvaluation: { ownerAccountId: source.accountId, production: 'source' } } as const;
+        }
+        const publisher = request.sourcePublisher;
+        let recoveryDestinationId: string | undefined;
+        if (publisher) {
+            if (!await isSessionFollowSourcePublisherCurrentInTx(tx, { accountId: input.accountId, source, publisher })) return denied;
         } else {
             // Receiver recovery uses its current Account authority, not a fabricated foreign publisher proof.
-            const destinationSessionId = input.request.destinationSessionId;
+            const destinationSessionId = request.destinationSessionId;
             if (!destinationSessionId) return denied;
             const destination = await loadSession(tx, destinationSessionId);
             if (!destination || destination.accountId !== input.accountId || destination.archivedAt !== null
@@ -507,17 +528,17 @@ export async function observeSessionFollowSourceRoutes(input: Readonly<{
             recoveryDestinationId = destination.id;
         }
         const original = await readSessionFollowOriginalOccurrenceFrontiersInTx(tx, {
-            source, occurrence: input.request, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
+            source, occurrence: request, delivered: SESSION_FOLLOW_ZERO_FRONTIER_V1,
         });
         if (!original) return denied;
         const edges = await readAdmittedSessionFollowSourceEdgesInTx(tx, { accountId: input.accountId,
             authentication: input.authentication, sourceSessionId: source.id,
-            destinationSessionId: input.request.destinationSessionId, recoveryDestinationId });
+            destinationSessionId: request.destinationSessionId, recoveryDestinationId });
         let managerCanReceiveFinished = true;
-        if (input.request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')) {
+        if (request.sourceTurn?.status === 'completed' && edges.some(edge => edge.relation === 'manager')) {
             const manager = await readSessionManagerFinishedReceiverInTx(tx, source.id);
             managerCanReceiveFinished = manager === 'assigned';
-            if (managerCanReceiveFinished && !await isSettledManagedSessionTurnInTx(tx, source.id, input.request.sourceTurn.id)) {
+            if (managerCanReceiveFinished && !await isSettledManagedSessionTurnInTx(tx, source.id, request.sourceTurn.id)) {
                 // A raw successful Turn must stay pending until Home publishes its settled marker.
                 return denied;
             }
@@ -529,7 +550,7 @@ export async function observeSessionFollowSourceRoutes(input: Readonly<{
             // original must reach that owner to settle as suppressed, not replay
             // when the receiver later removes its mute.
             const delivered = readStoredSessionFollowFrontier(edge);
-            const observed = { ...delivered, ...(input.request.sourceTurn ? { turn: input.request.sourceTurn } : input.request.sourceMessage
+            const observed = { ...delivered, ...(request.sourceTurn ? { turn: request.sourceTurn } : request.sourceMessage
                 ? { transcriptSeq: original.observed.transcriptSeq }
                 : { agentStateVersion: original.observed.agentStateVersion }) };
             if (compareSessionFollowFrontierProgressV1(delivered, observed) !== 'ahead') continue;
@@ -540,12 +561,12 @@ export async function observeSessionFollowSourceRoutes(input: Readonly<{
         const currentAccountFacts = await readSessionFollowCurrentAccountFactsInTx(tx, { accountId: input.accountId,
             authentication: input.authentication, source });
         if (!currentAccountFacts) return denied;
-        const request = input.request.sourceRequests?.requests[0];
-        const handler = request?.currentHandler;
+        const pendingRequest = request.sourceRequests?.requests[0];
+        const handler = pendingRequest?.currentHandler;
         let representedQuestionHandlerSessionId: string | undefined;
-        if (input.request.sourceRequests?.requests.length === 1 && handler?.kind === 'session'
-            && (!input.request.destinationSessionId || input.request.destinationSessionId === handler.sessionId)) {
-            const original = { sourceSessionId: source.id, sourceRequests: input.request.sourceRequests };
+        if (request.sourceRequests?.requests.length === 1 && handler?.kind === 'session'
+            && (!request.destinationSessionId || request.destinationSessionId === handler.sessionId)) {
+            const original = { sourceSessionId: source.id, sourceRequests: request.sourceRequests };
             // Current source/route admission above stays exact. Existing input
             // custody, unlike its old carrier version, survives bookkeeping.
             const custody = await readAdmittedSessionFollowInputInTx(tx, {

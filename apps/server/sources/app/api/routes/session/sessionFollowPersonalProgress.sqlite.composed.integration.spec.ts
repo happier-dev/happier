@@ -186,18 +186,23 @@ describe('Account personal Follow accepted progress (SQLite + HTTP)', () => {
             const send = (payload: unknown = occurrence, app = receiver.app, headers = receiver.headers) =>
                 app.inject({ method: 'POST', url, headers, payload });
             expect((await send()).json()).toEqual({ accepted: false, alreadyRepresented: false });
+            const observationUrl = `/v2/sessions/${source.source.id}/follows/occurrence-routes`;
+            const observation = { v: 1, receiver: { kind: 'account' }, production: 'source',
+                originals: [{ sourceMessage }, { sourceMessage: { ...sourceMessage, seq: sourceMessage.seq + 1 } }, { sourceMessage }] };
+            const observe = (payload: unknown = observation, app = receiver.app, headers = receiver.headers) =>
+                app.inject({ method: 'POST', url: observationUrl, headers, payload });
+            const denied = await observe();
+            expect([denied.statusCode, denied.json()]).toEqual([403, { ok: false, v: 1, error: 'forbidden' }]);
             await db.sessionGrant.create({ data: { principalKind: 'account', sessionId: source.source.id, createdByAccountId: source.account.id,
                 accountId: receiver.account.id, accessLevel: 'view' } });
-            const observationUrl = `/v2/sessions/${source.source.id}/follows/occurrence-routes`;
-            const observation = { v: 1, receiver: { kind: 'account' }, production: 'source', sourceMessage };
-            const observed = await receiver.app.inject({ method: 'POST', url: observationUrl, headers: receiver.headers, payload: observation });
-            expect([observed.statusCode, observed.json()]).toEqual([200, { ok: true, v: 1, sourceSessionId: source.source.id,
-                routes: [], originalCreatedAt: expect.any(Number), receiverEvaluation: { ownerAccountId: source.account.id, production: 'source' } }]);
-            expect((await receiver.app.inject({ method: 'POST', url: observationUrl, headers: receiver.headers,
-                payload: { ...observation, production: 'recovery' } })).json())
-                .toEqual({ ok: false, v: 1, error: 'recovery_unverified' });
-            expect((await source.app.inject({ method: 'POST', url: observationUrl, headers: source.headers, payload: observation })).json())
-                .toEqual({ ok: false, v: 1, error: 'other_evaluator' });
+            const admitted = await observe();
+            expect([admitted.statusCode, admitted.json()]).toEqual([200, { ok: true, v: 1, sourceSessionId: source.source.id,
+                originals: [{ originalCreatedAt: expect.any(Number) }],
+                receiverEvaluation: { ownerAccountId: source.account.id, production: 'source' } }]);
+            expect((await observe(observation, source.app, source.headers)).json()).toEqual({ ok: false, v: 1, error: 'other_evaluator' });
+            expect((await observe({ ...observation, production: 'recovery' })).json()).toEqual({ ok: false, v: 1, error: 'recovery_unverified' });
+            const retired = await observe({ v: 1, receiver: observation.receiver, production: 'source', sourceMessage });
+            expect([retired.statusCode, retired.json()]).toEqual([400, { ok: false, v: 1, error: 'invalid_request' }]);
             expect((await send({ ...occurrence, rules: [foreignRule] })).json()).toEqual({ accepted: false, alreadyRepresented: false });
             expect((await send({ ...occurrence, rules: [{ ...rule, ruleVersion: 1 }] })).json()).toEqual({ accepted: false, alreadyRepresented: false });
             expect((await send({ ...occurrence, sourceMessage: { ...sourceMessage, seq: sourceMessage.seq + 1 } })).json())

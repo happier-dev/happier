@@ -20,8 +20,11 @@ describe('private Follow rule content', () => {
     const occurrence = { evaluation: 'receiver', production: 'source', sourceSessionId: 'source',
       rules: [{ ruleId: 'rule', ruleVersion: 0 }], sourceMessage: { localId: 'message', seq: 1 } };
     expect(SessionFollowPersonalProgressRequestV1Schema.safeParse(occurrence).success).toBe(true);
-    const observation = { v: 1, receiver: { kind: 'account' }, production: 'source', sourceMessage: occurrence.sourceMessage };
+    const observation = { v: 1, receiver: { kind: 'account' }, production: 'source', originals: [{ sourceMessage: occurrence.sourceMessage }] };
     expect(SessionFollowObserveSourceRoutesRequestV1Schema.safeParse(observation).success).toBe(true);
+    expect(SessionFollowObserveSourceRoutesRequestV1Schema.safeParse({
+      v: observation.v, receiver: observation.receiver, production: observation.production, sourceMessage: occurrence.sourceMessage,
+    }).success).toBe(false);
     expect(SessionFollowObserveSourceRoutesRequestV1Schema.safeParse({ ...observation, destinationSessionId: 'destination' }).success).toBe(false);
     for (const extra of [{ accountId: 'foreign' }, { machineId: 'machine' }, { expectedSourcePublisherGeneration: '1' },
       { rules: [] }, { production: 'unknown' }, { sourceMessage: { ...occurrence.sourceMessage, event: 'finished' } }]) {

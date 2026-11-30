@@ -3,6 +3,7 @@ import { parseOtherFollowSourceRefV1 } from '@happier-dev/protocol/sessions/foll
 import { SessionFollowSourceProjectionRequestV1Schema, SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowObserveInactiveRequestV1Schema, SessionFollowObserveInactiveResponseV1Schema, SessionFollowPendingReceiversResponseV1Schema,
     SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema,
+    SessionFollowObserveAccountSourceRoutesResponseV1Schema,
     SessionFollowSourceOccurrenceRoutesRequestV1Schema, SessionFollowSourceOccurrenceRoutesResponseV1Schema,
     SessionFollowRunOccurrenceRoutesQueryV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { z } from "zod/mini";
@@ -236,7 +237,7 @@ export function registerSessionFollowSourceRoutes(app: Fastify) {
         preHandler: [app.authenticate, requireFeature],
         schema: {
             params: occurrenceParamsSchema,
-            response: { 200: SessionFollowObserveSourceRoutesResponseV1Schema,
+            response: { 200: z.union([SessionFollowObserveSourceRoutesResponseV1Schema, SessionFollowObserveAccountSourceRoutesResponseV1Schema]),
                 400: SessionFollowObserveSourceRoutesResponseV1Schema,
                 403: z.union([SessionFollowObserveSourceRoutesResponseV1Schema, AccountRouteAuthenticationForbiddenResponseSchema]),
                 404: z.strictObject({ error: z.literal('feature_unavailable') }) },

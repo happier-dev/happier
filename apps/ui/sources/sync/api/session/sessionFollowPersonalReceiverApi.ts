@@ -3,7 +3,8 @@ import { readOpenedSessionFollowOriginalV1, captureSemanticSessionFollowRuleSour
     type SessionFollowOriginalOccurrenceV1, type SessionFollowRuleSourceEvidenceV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleOccurrenceV1';
 import { SESSION_FOLLOW_PERSONAL_PROGRESS_ROUTE_V1, SessionFollowPersonalProgressRequestV1Schema, SessionFollowPersonalProgressResponseV1Schema,
     type SessionFollowPersonalProgressRequestV1, type SessionFollowPersonalProgressResponseV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
-import { SessionFollowObserveSourceRoutesRequestV1Schema, SessionFollowObserveSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1, SessionFollowObserveAccountSourceRoutesRequestV1Schema,
+    SessionFollowObserveAccountSourceRoutesResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourcesApi';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { SessionFollowSourceRequestsV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceOccurrenceV1';
@@ -45,6 +46,11 @@ export type SessionFollowPersonalReceiverOccurrence = Readonly<{
     personalFollowSuppressed: boolean;
     originalCreatedAt?: number;
     isRepresentedInInbox(policies: readonly FollowPolicyV1[], rules?: readonly SessionFollowRuleWitnessV1[]): boolean;
+}>;
+type OriginalVisit = Readonly<{
+    original: SessionFollowOriginalOccurrenceV1;
+    evidence: SessionFollowRuleSourceEvidenceV1;
+    terminalSourceMessage?: Readonly<{ localId: string; seq: number }>;
 }>;
 type ReceiverCapture = Readonly<{
     lifetime: ActiveServerAccountScopeLifetime;
@@ -133,25 +139,12 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                     && rule.definition.filter.agents.include.length + rule.definition.filter.agents.exclude.length)),
                 includeSource: rules.some(rule => rule.definition.filter.source !== 'all'),
             });
-            const visit = async (original: SessionFollowOriginalOccurrenceV1, evidence: SessionFollowRuleSourceEvidenceV1,
-                terminalSourceMessage?: Readonly<{ localId: string; seq: number }>) => {
+            const queued: OriginalVisit[] = [];
+            const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.occurrenceRoutes.replace(':sourceSessionId', encodeURIComponent(sourceSessionId));
+            const visit = ({ original, evidence, terminalSourceMessage }: OriginalVisit, originalCreatedAt: number) => {
                 check();
-                const request = SessionFollowObserveSourceRoutesRequestV1Schema.parse({ v: 1, receiver: { kind: 'account' }, production: 'source',
-                    ...('sourceMessage' in original ? { sourceMessage: original.sourceMessage }
-                        : 'sourceTurn' in original ? { sourceTurn: original.sourceTurn } : { sourceRequests: original.sourceRequests }) });
-                const path = SESSION_FOLLOW_SOURCES_HTTP_PATHS_V1.occurrenceRoutes.replace(':sourceSessionId', encodeURIComponent(sourceSessionId));
-                const response = await authority.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(request), signal });
-                check();
-                if (!response.ok) return false;
-                const parsed = SessionFollowObserveSourceRoutesResponseV1Schema.safeParse(await response.json());
-                check();
-                if (!parsed.success || !parsed.data.ok || parsed.data.sourceSessionId !== sourceSessionId
-                    || parsed.data.receiverEvaluation?.ownerAccountId !== ownerAccountId
-                    || parsed.data.receiverEvaluation.production !== 'source') return false;
-                return input.onOccurrence({ sourceSessionId, production: parsed.data.receiverEvaluation.production, original, evidence,
-                    currentFacts, personalFollowSuppressed: parsed.data.currentAccountFacts?.personalFollowSuppressed
-                        ?? (session.viewer?.follow?.follows === false && session.viewer.follow.notificationLevel === 'none'),
+                return input.onOccurrence({ sourceSessionId, production: 'source', original, evidence,
+                    currentFacts, personalFollowSuppressed: session.viewer?.follow?.follows === false && session.viewer.follow.notificationLevel === 'none',
                     isRepresentedInInbox: (policies, selectedRules = []) => {
                         check();
                         const selected = new Map(selectedRules.map(rule => [rule.ruleId, rule.ruleVersion]));
@@ -162,8 +155,35 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                             presentation: 'summary' })).section !== null;
                     },
                     ...(terminalSourceMessage ? { terminalSourceMessage } : {}),
-                    ...(parsed.data.originalCreatedAt === undefined ? {} : { originalCreatedAt: parsed.data.originalCreatedAt }),
+                    originalCreatedAt,
                 });
+            };
+            const flush = async () => {
+                if (!queued.length) return true;
+                check();
+                const pending = queued.splice(0);
+                const request = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse({
+                    v: 1, receiver: { kind: 'account' }, production: 'source',
+                    originals: pending.map(({ original }) => 'sourceMessage' in original ? { sourceMessage: original.sourceMessage }
+                        : 'sourceTurn' in original ? { sourceTurn: original.sourceTurn } : { sourceRequests: original.sourceRequests }),
+                });
+                const response = await authority.request(path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(request), signal });
+                check();
+                if (!response.ok) return false;
+                const parsed = SessionFollowObserveAccountSourceRoutesResponseV1Schema.safeParse(await response.json());
+                check();
+                if (!parsed.success || !parsed.data.ok || parsed.data.sourceSessionId !== sourceSessionId
+                    || parsed.data.receiverEvaluation.ownerAccountId !== ownerAccountId
+                    || parsed.data.originals.length > pending.length) return false;
+                for (const [index, original] of parsed.data.originals.entries()) {
+                    if (!await visit(pending[index]!, original.originalCreatedAt)) return false;
+                }
+                return parsed.data.originals.length === pending.length;
+            };
+            const queue = (original: OriginalVisit) => {
+                queued.push(original);
+                return queued.length === SESSION_FOLLOW_ACCOUNT_ORIGINALS_MAX_BATCH_V1 ? flush() : true;
             };
             const afterStateVersion = Math.min(...rules.map(rule => rule.sources?.find(source => source.sourceSessionId === sourceSessionId)?.delivered.agentStateVersion ?? 0));
             let sourceAvailable = true;
@@ -196,8 +216,10 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                 }
                 if (sourceAvailable && originals.length) {
                     const sourceRequests = SessionFollowSourceRequestsV1Schema.safeParse({ agentStateVersion: session.agentStateVersion, requests: originals });
-                    sourceAvailable = sourceRequests.success && await visit({ sourceSessionId, sourceRequests: sourceRequests.data,
-                        requestEvidence }, requestEvidence[0]!.evidence);
+                    sourceAvailable = sourceRequests.success && await queue({
+                        original: { sourceSessionId, sourceRequests: sourceRequests.data, requestEvidence },
+                        evidence: requestEvidence[0]!.evidence,
+                    });
                 }
             }
             let afterSeq = Math.min(...rules.map(rule => {
@@ -205,8 +227,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                 // Terminal originals settle only after this source's preceding original prefix.
                 return Math.max(delivered?.transcriptSeq ?? 0, delivered?.readyEventSeq ?? 0);
             }));
-            const terminal = new Map<string, Readonly<{ original: SessionFollowOriginalOccurrenceV1; evidence: SessionFollowRuleSourceEvidenceV1;
-                terminalSourceMessage: Readonly<{ localId: string; seq: number }> }>>();
+            const terminal = new Map<string, OriginalVisit>();
             while (sourceAvailable && afterSeq < session.seq) {
                 check();
                 const page = await fetchSessionMessagesPage({ sessionId: sourceSessionId, scope: 'all', afterSeq,
@@ -216,7 +237,11 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                         check();
                         if (!response.ok) unavailable(response.status === 401 || response.status === 403 ? 'forbidden' : 'source_unavailable');
                         return response.json();
-                    } });
+                    } }).catch(async (error: unknown) => {
+                    // A failed later page must not discard the readable prefix.
+                    await flush();
+                    throw error;
+                });
                 check();
                 let scannedThroughSeq = afterSeq;
                 for (const row of page.messages) {
@@ -235,7 +260,7 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                             if (!row.localId) { sourceAvailable = false; break; }
                             terminal.set(read.occurrence.sourceTurn.id, { original: read.occurrence,
                                 evidence: read.occurrence.evidence, terminalSourceMessage: { localId: row.localId, seq: row.seq } });
-                        } else if (row.createdAt >= earliestInception && !await visit(read.occurrence, read.occurrence.evidence)) {
+                        } else if (row.createdAt >= earliestInception && !await queue({ original: read.occurrence, evidence: read.occurrence.evidence })) {
                             sourceAvailable = false;
                             break;
                         }
@@ -248,8 +273,9 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
                 afterSeq = page.nextAfterSeq;
             }
             if (sourceAvailable && afterSeq >= session.seq) for (const value of terminal.values()) {
-                if (!await visit(value.original, value.evidence, value.terminalSourceMessage)) break;
+                if (!await queue(value)) break;
             }
+            await flush();
         };
         // Every source settles before the traversal does; the first failure is still the caller's.
         const failure = (await Promise.allSettled(sessionIds.map(evaluateSource)))

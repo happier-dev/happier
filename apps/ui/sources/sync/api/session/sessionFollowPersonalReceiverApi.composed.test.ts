@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import { SessionMessageV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import { SESSION_FOLLOW_SOURCE_PROJECTION_MAX_PAGE_ROWS_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
-import { SessionFollowObserveSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
+import { SessionFollowObserveAccountSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
 import { createPlainSessionByIdResponseFixture, createLockedEncryptedSessionByIdResponseFixture,
     createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -25,7 +25,7 @@ let restored: Awaited<ReturnType<typeof restoreServerAccountForTest>> | undefine
 beforeEach(async () => { await homes.reset(); installHomeGovernanceBoundaries(boundary); });
 afterEach(async () => { await standardCleanup(); await restored?.dispose(); restored = undefined; getStorage().setState(initial, true); });
 
-async function prepare({ locked = false, followOnlyLastMessage = false } = {}) {
+async function prepare({ locked = false, followOnlyLastMessage = false, failNextPage = false } = {}) {
     const serverUrl = 'https://follow-personal-reader.test';
     const serverId = await homes.addHome({ name: 'Receiver', serverUrl, accountId: 'alice', currentAccount: true });
     const source = createSessionFixture({ id: 'foreign-source', serverId, ownerAccountId: 'bob',
@@ -52,14 +52,17 @@ async function prepare({ locked = false, followOnlyLastMessage = false } = {}) {
     homes.answer(serverId, `/v1/sessions/${source.id}/messages`, { select: (_input, request) => {
         const url = new URL(request.url); pageRequests.push(url);
         const afterSeq = Number(url.searchParams.get('afterSeq'));
+        if (failNextPage && afterSeq > 0) return { status: 503, body: {} };
         const messages = rows.filter(row => row.seq > afterSeq).slice(0, Number(url.searchParams.get('limit')));
         const throughSeq = messages.at(-1)?.seq ?? afterSeq;
         return { body: { messages, hasMore: throughSeq < source.seq, nextAfterSeq: throughSeq < source.seq ? throughSeq : null } };
     } });
     homes.answer(serverId, `POST /v2/sessions/${source.id}/follows/occurrence-routes`, { select: input => {
-        const occurrence = SessionFollowObserveSourceRoutesRequestV1Schema.parse(input);
-        const originalCreatedAt = occurrence.sourceMessage ? rows[occurrence.sourceMessage.seq - 1]?.createdAt : 10;
-        return { body: { ok: true, v: 1, sourceSessionId: source.id, routes: [], originalCreatedAt,
+        const occurrence = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse(input);
+        return { body: { ok: true, v: 1, sourceSessionId: source.id,
+            originals: occurrence.originals.map(original => ({
+                originalCreatedAt: 'sourceMessage' in original ? rows[original.sourceMessage.seq - 1]?.createdAt : 10,
+            })),
             receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
     } });
     restored = await restoreServerAccountForTest({ serverUrl, accountId: 'alice',
@@ -90,6 +93,43 @@ it('traverses real ascending original pages and never reloads private definition
     expect(privateReads()).toBe(before);
 });
 
+it('reads three originals across consecutive transcript pages in one same-source request and only visits the admitted prefix', async () => {
+    const fixture = await prepare({ followOnlyLastMessage: true });
+    const rules = fixture.snapshot.rules.map(rule => ({ ...rule, inception: { createdAt: fixture.source.seq + 7 } }));
+    const requests: number[][] = [];
+    homes.answer(fixture.serverId, `POST /v2/sessions/${fixture.source.id}/follows/occurrence-routes`, { select: input => {
+        const { originals } = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse(input);
+        const sequences = originals.flatMap(original => 'sourceMessage' in original ? [original.sourceMessage.seq] : []);
+        requests.push(sequences);
+        expect(originals).toHaveLength(3);
+        return { body: { ok: true, v: 1, sourceSessionId: fixture.source.id,
+            receiverEvaluation: { ownerAccountId: 'bob', production: 'source' },
+            originals: sequences.slice(0, 2).map(seq => ({ originalCreatedAt: seq + 9 })),
+        } };
+    } });
+    const visited: number[] = [];
+    const first = fixture.source.seq - 2;
+    await visitSessionFollowPersonalReceiverOriginals({ ...fixture, snapshot: { ...fixture.snapshot, rules },
+        sourceSessionIds: [fixture.source.id], onOccurrence: async value => {
+            if ('sourceMessage' in value.original) visited.push(value.original.sourceMessage.seq);
+            return true;
+        } });
+    expect(requests).toEqual([[first, first + 1, first + 2]]);
+    expect(visited).toEqual([first, first + 1]);
+});
+
+it('settles the already-read prefix when the following transcript page is unavailable', async () => {
+    const fixture = await prepare({ followOnlyLastMessage: true, failNextPage: true });
+    const rules = fixture.snapshot.rules.map(rule => ({ ...rule, inception: { createdAt: fixture.source.seq + 7 } }));
+    const visited: number[] = [];
+    await expect(visitSessionFollowPersonalReceiverOriginals({ ...fixture, snapshot: { ...fixture.snapshot, rules },
+        sourceSessionIds: [fixture.source.id], onOccurrence: async value => {
+            if ('sourceMessage' in value.original) visited.push(value.original.sourceMessage.seq);
+            return true;
+        } })).rejects.toMatchObject({ code: 'source_unavailable' });
+    expect(visited).toEqual([fixture.source.seq - 2, fixture.source.seq - 1]);
+});
+
 it('admits only the new message when a shared transcript predates the active Follow rule', async () => {
     const fixture = await prepare({ followOnlyLastMessage: true });
     const visited: number[] = [];
@@ -99,7 +139,7 @@ it('admits only the new message when a shared transcript predates the active Fol
     } });
     const routes = homes.requests.filter(request => request.path.endsWith('/follows/occurrence-routes'));
     expect(routes).toHaveLength(1);
-    expect(routes[0]?.input).toMatchObject({ sourceMessage: { localId: `original-local-${fixture.source.seq}`, seq: fixture.source.seq } });
+    expect(routes[0]?.input).toMatchObject({ originals: [{ sourceMessage: { localId: `original-local-${fixture.source.seq}`, seq: fixture.source.seq } }] });
     expect(visited).toEqual([fixture.source.seq]);
 });
 
@@ -149,13 +189,15 @@ it('observes independent followed sources concurrently while each source keeps i
     // The first observe to arrive is held until the other source's observe arrives (or 300 ms pass).
     const answer = (sourceId: string) => homes.answer(fixture.serverId,
         `POST /v2/sessions/${sourceId}/follows/occurrence-routes`, { select: async input => {
-            const occurrence = SessionFollowObserveSourceRoutesRequestV1Schema.parse(input);
+            const occurrence = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse(input);
             events.push('request');
             if (events.length === 1) await Promise.race([secondObserved, new Promise(resolve => setTimeout(resolve, 300))]);
             else releaseFirst();
             events.push('response');
-            return { body: { ok: true, v: 1, sourceSessionId: sourceId, routes: [],
-                originalCreatedAt: occurrence.sourceMessage ? occurrence.sourceMessage.seq + 9 : 10,
+            return { body: { ok: true, v: 1, sourceSessionId: sourceId,
+                originals: occurrence.originals.map(original => ({
+                    originalCreatedAt: 'sourceMessage' in original ? original.sourceMessage.seq + 9 : 10,
+                })),
                 receiverEvaluation: { ownerAccountId: 'bob', production: 'source' } } };
         } });
     answer(fixture.source.id);

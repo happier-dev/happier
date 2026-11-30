@@ -11,6 +11,7 @@ import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixt
 import { createPlainSessionByIdResponseFixture, createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { ABSENT_SESSION_FOLLOW_FACTS_V1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import { SESSION_FOLLOW_ZERO_FRONTIER_V1 } from '@happier-dev/protocol/sessions/follow/sessionFollowFrontierV1';
+import { SessionFollowObserveAccountSourceRoutesRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowTransportV1';
 import { SessionFollowPersonalProgressRequestV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowRuleV1';
 import { createSessionListSourceFixture, createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -270,9 +271,11 @@ it.each(['follow', 'rule', 'pending'] as const)('settles a foreign original only
             });
             return { body: { messages: messages.filter(message => message.seq > afterSeq), hasMore: false, nextAfterSeq: null } };
         } });
-        homes.answer(serverId, `POST /v2/sessions/${session.id}/follows/occurrence-routes`, { body: {
-            ok: true, v: 1, sourceSessionId: session.id, routes: [], originalCreatedAt: 10,
-            receiverEvaluation: { ownerAccountId: session.ownerAccountId, production: 'source' },
+        homes.answer(serverId, `POST /v2/sessions/${session.id}/follows/occurrence-routes`, { select: input => {
+            const { originals } = SessionFollowObserveAccountSourceRoutesRequestV1Schema.parse(input);
+            return { body: { ok: true, v: 1, sourceSessionId: session.id,
+                originals: originals.map(() => ({ originalCreatedAt: 10 })),
+                receiverEvaluation: { ownerAccountId: session.ownerAccountId, production: 'source' } } };
         } });
     }
     let acceptedEffects = 0;
