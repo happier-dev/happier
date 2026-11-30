@@ -65,6 +65,11 @@ export async function confirmSessionIdleForStop(params: Readonly<{
     });
     // An unreadable payload decrypts to null or a non-object; its control state is unknown.
     if (!decrypted || typeof decrypted !== 'object' || Array.isArray(decrypted)) return false;
+    // A malformed `requests` or `controlledByUser` would silently summarize as idle, so the
+    // control state is treated as unread rather than empty.
+    const state = decrypted as { requests?: unknown; controlledByUser?: unknown };
+    if (state.requests != null && (typeof state.requests !== 'object' || Array.isArray(state.requests))) return false;
+    if (state.controlledByUser != null && typeof state.controlledByUser !== 'boolean') return false;
     return isIdle(summarizeAgentState(decrypted));
   } catch {
     return false;

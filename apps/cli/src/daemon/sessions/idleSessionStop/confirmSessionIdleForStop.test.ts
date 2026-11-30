@@ -83,6 +83,11 @@ describe('confirmSessionIdleForStop', () => {
   it('refuses agent state it cannot read', async () => {
     expect(await confirm(idleRow({ agentState: '{' }))).toBe(false);
     expect(await confirm(idleRow({ agentState: '"text"' }))).toBe(false);
+    // A well-formed object with a malformed `requests` field must not collapse to zero pending.
+    expect(await confirm(idleRow({ agentState: JSON.stringify({ requests: 'pending' }) }))).toBe(false);
+    expect(await confirm(idleRow({ agentState: JSON.stringify({ requests: [{}] }) }))).toBe(false);
+    expect(await confirm(idleRow({ agentState: JSON.stringify({ controlledByUser: 'yes' }) }))).toBe(false);
+    expect(await confirm(idleRow({ agentState: JSON.stringify({}) }))).toBe(true);
   });
 
   it('refuses archived, inactive, missing or unreadable sessions', async () => {

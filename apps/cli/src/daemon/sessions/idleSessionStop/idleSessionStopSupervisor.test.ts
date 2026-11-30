@@ -150,6 +150,79 @@ describe('idle session stop supervisor', () => {
     }
   });
 
+  it('does not stop a session that is no longer due when the setting grows during the idle check', async () => {
+    const session: IdleStopTrackedSession = { sessionId: 's1' };
+    const input = { minutes: 30 as number | null, sessions: [session] };
+    const h = harness({
+      ...input,
+      get minutes() {
+        return input.minutes;
+      },
+      confirmIdle: async () => {
+        input.minutes = 24 * 60;
+        return true;
+      },
+    });
+    await h.supervisor.tick();
+    h.advance(30 * MINUTE);
+    await h.supervisor.tick();
+    expect(h.confirmed).toEqual(['s1']);
+    expect(h.stopped).toEqual([]);
+  });
+
+  it('still completes a retry of an incomplete stop even when the setting grows', async () => {
+    const session: IdleStopTrackedSession = { sessionId: 's1' };
+    const input = { minutes: 30 as number | null, sessions: [session] };
+    let attempts = 0;
+    const h = harness({
+      ...input,
+      get minutes() {
+        return input.minutes;
+      },
+      stopSession: async () => {
+        attempts += 1;
+        session.stopRequested = true;
+        return attempts === 1
+          ? { status: 'incomplete', reason: 'runner_signal_incomplete' }
+          : { status: 'stopped' };
+      },
+    });
+    await h.supervisor.tick();
+    h.advance(30 * MINUTE);
+    await h.supervisor.tick();
+    expect(attempts).toBe(1);
+    input.minutes = 24 * 60;
+    await h.supervisor.tick();
+    expect(attempts).toBe(2);
+  });
+
+  it('does not process a session already reserved by an overlapping tick', async () => {
+    const sessionA: IdleStopTrackedSession = { sessionId: 'a' };
+    const sessionB: IdleStopTrackedSession = { sessionId: 'b' };
+    let releaseConfirm!: () => void;
+    const confirmBarrier = new Promise<void>((resolve) => {
+      releaseConfirm = resolve;
+    });
+    const h = harness({
+      minutes: 30,
+      sessions: [sessionA, sessionB],
+      confirmIdle: async (sessionId) => {
+        if (sessionId === 'a') await confirmBarrier;
+        return true;
+      },
+    });
+    await h.supervisor.tick();
+    h.advance(30 * MINUTE);
+    const firstTick = h.supervisor.tick();
+    // Yield so the first tick selects both sessions and parks inside confirmIdle('a').
+    await Promise.resolve();
+    await h.supervisor.tick();
+    releaseConfirm();
+    await firstTick;
+    expect(h.confirmed).toEqual(['a', 'b']);
+    expect(h.stopped).toEqual(['a', 'b']);
+  });
+
   it('skips sessions without an id or with a stop already requested', async () => {
     const h = harness({
       minutes: 30,

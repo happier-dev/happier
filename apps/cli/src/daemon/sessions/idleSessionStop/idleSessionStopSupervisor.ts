@@ -47,12 +47,17 @@ export function createIdleSessionStopSupervisor(deps: IdleSessionStopSupervisorD
     return minutes && minutes > 0 ? minutes : null;
   };
 
-  /** Re-read just before Stop: still tracked, still idle locally, setting still on, no new activity. */
+  /** Re-read just before Stop: still tracked, still idle locally, still due under the current setting, no new activity. */
   const stillEligible = (sessionId: string, version: number): boolean => {
-    if (!enabledMinutes() || activityVersion.get(sessionId) !== version) return false;
+    const minutes = enabledMinutes();
+    if (!minutes || activityVersion.get(sessionId) !== version) return false;
     for (const tracked of deps.listTrackedSessions()) {
       if (tracked.sessionId?.trim() !== sessionId) continue;
-      return !tracked.activeTurnId && (!tracked.stopRequested || retryingStop.has(sessionId));
+      if (tracked.activeTurnId || (tracked.stopRequested && !retryingStop.has(sessionId))) return false;
+      // A retry completes a Stop this supervisor already started; the due check only gates new stops.
+      if (retryingStop.has(sessionId)) return true;
+      const last = lastActivityAtMs.get(sessionId);
+      return last !== undefined && deps.nowMs() - last >= minutes * 60_000;
     }
     return false;
   };
@@ -72,7 +77,8 @@ export function createIdleSessionStopSupervisor(deps: IdleSessionStopSupervisorD
         continue;
       }
       if (!minutes || (tracked.stopRequested && !retryingStop.has(sessionId)) || inFlight.has(sessionId)) continue;
-      if (now - last >= minutes * 60_000) due.push({ sessionId, version: activityVersion.get(sessionId) ?? 0 });
+      if (retryingStop.has(sessionId) || now - last >= minutes * 60_000)
+        due.push({ sessionId, version: activityVersion.get(sessionId) ?? 0 });
     }
     for (const sessionId of lastActivityAtMs.keys()) {
       if (!seen.has(sessionId)) {
@@ -81,8 +87,9 @@ export function createIdleSessionStopSupervisor(deps: IdleSessionStopSupervisorD
         retryingStop.delete(sessionId);
       }
     }
+    // Reserve every due session before the first await, so an overlapping tick skips it.
+    for (const { sessionId } of due) inFlight.add(sessionId);
     for (const { sessionId, version } of due) {
-      inFlight.add(sessionId);
       try {
         if (!stillEligible(sessionId, version)) continue;
         if (await deps.confirmIdle(sessionId) && stillEligible(sessionId, version)) {
