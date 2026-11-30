@@ -8,7 +8,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountQuota';
-import { presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { useConnectedAccountTargetLabel } from '@/components/settings/connectedServices/account/useConnectedAccountTargetLabel';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
 import { t } from '@/text';
@@ -88,13 +88,8 @@ function DeployWhereAccountLine(
   const planLabel = quota.snapshot?.planLabel ?? null;
   const plan =
     matchAccountPlan(target.plans ?? [], planLabel)?.title ?? planLabel;
-  const name = presentConnectedAccountName({
-    serviceTitle: target.title,
-    providerDisplayName: account.displayName,
-    email: account.providerIdentity?.email,
-    accountId: account.ref.accountId,
-    providerAccountId: account.providerIdentity?.accountId,
-  }).primaryLabel;
+  // Named as its Account picker names it, so the place card and Setup say one name (D4).
+  const name = useConnectedAccountTargetLabel(account) ?? '';
   return (
     <View testID={`${props.testID}:account`} style={styles.line}>
       <Icon

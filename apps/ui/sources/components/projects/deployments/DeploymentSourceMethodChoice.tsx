@@ -10,7 +10,10 @@ export function DeploymentSourceMethodChoice(props: Readonly<{
   onChange: (value: DeploymentSourceMethodV1) => void;
   disabled?: boolean;
   testID: string;
+  /** `false` where the host's outcome line already says what the choice does (Deploy an app's Setup card, lab dt12). */
+  describe?: boolean;
 }>) {
+  const describe = props.describe !== false;
   if (props.methods.length < 2) return null;
   return <SegmentedChoiceItem
     testID={props.testID}
@@ -19,7 +22,7 @@ export function DeploymentSourceMethodChoice(props: Readonly<{
     onChange={props.onChange}
     disabled={props.disabled}
     options={props.methods.map(id => id === 'upload'
-      ? { id, label: t('projects.deployments.platformLink.upload'), description: t('projects.deployments.platformLink.uploadBody') }
-      : { id, label: t('projects.deployments.platformLink.gitIntegration'), description: t('projects.deployments.platformLink.gitIntegrationBody') })}
+      ? { id, label: t('projects.deployments.platformLink.upload'), ...(describe ? { description: t('projects.deployments.platformLink.uploadBody') } : {}) }
+      : { id, label: t('projects.deployments.platformLink.gitIntegration'), ...(describe ? { description: t('projects.deployments.platformLink.gitIntegrationBody') } : {}) })}
   />;
 }

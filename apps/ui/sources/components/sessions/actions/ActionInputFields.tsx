@@ -182,7 +182,8 @@ export function ActionInputFields(props: Readonly<{
                         }),
                     }))
                     : [];
-                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE });
+                // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
+                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: 'add' });
                 const onChange = (next: unknown) => {
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));
