@@ -2425,6 +2425,8 @@ async function runHostedSessionRuntime(
     readActivePermissionMode: () => permissionHandler.getPermissionMode(),
     readActiveModelSelection: () =>
       modelTransitionCoordinator?.readEffectiveModelSelection() ?? null,
+    isActivePromptModelSelection: selection =>
+      modelTransitionCoordinator?.isActivePromptModelSelection(selection) === true,
     readArmedModelSelection: () => modelTransitionCoordinator?.readArmedSelection() ?? null,
     supportsInFlightSteer: () => runtimeForInFlightSteer?.supportsInFlightSteer?.() === true,
     isProviderNativeCommand: (prompt) => runtimeForInFlightSteer?.isProviderNativeCommand?.(prompt) === true,

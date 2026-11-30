@@ -78,6 +78,7 @@ export type InFlightSteerController = Readonly<{
   readActivePermissionMode?: () => PermissionMode;
   /** Exact running-session selection; null means the owner is not yet provable. */
   readActiveModelSelection?: () => SessionModelRef | null;
+  isActivePromptModelSelection?: (selection: SessionModelRef) => boolean;
   /** The Session transition owner's model for the next ordinary prompt. */
   readArmedModelSelection?: () => SessionModelRef | null;
   /**
@@ -603,7 +604,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       (steer.canSteerPrompt?.() ?? steer.isTurnInFlight()) &&
       (steer.isProviderInputAdmitted?.() ?? true) &&
       !isNonSteerablePromptPayload(text) &&
-      !modelOverride &&
+      (!modelOverride || (modelSelection !== null && steer.isActivePromptModelSelection?.(modelSelection) === true)) &&
       (isExactClaimedSteer || !steer.readArmedModelSelection?.()) &&
       (!didChangePermissionMode() || typeof steer.applyConfigDeltaInFlight === 'function')
     );
@@ -650,7 +651,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
             return;
           }
           const constraints = message.callerInputConstraints;
-          if (constraints && !isModelRefGrantedV1(constraints, steer.readActiveModelSelection?.() ?? 'automatic')) {
+          if (constraints && !isModelRefGrantedV1(constraints, modelSelection ?? steer.readActiveModelSelection?.() ?? 'automatic')) {
             rejectCallerInput('model_not_granted');
             return;
           }

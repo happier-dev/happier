@@ -332,6 +332,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
       if (message.method === 'turn/steer') {
         await options.beforeTurnSteerResponse?.({ socket, params });
         error = options.turnSteerFailure;
+        result = { turnId: params.expectedTurnId };
       }
       if (message.method !== 'turn/start' || error || !options.dropSuccessfulTurnStartResponse) {
         socket.send(JSON.stringify({ id: message.id, ...(error ? { error } : { result }) }));

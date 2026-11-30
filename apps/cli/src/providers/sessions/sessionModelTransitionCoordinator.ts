@@ -363,6 +363,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   ) => Promise<void>;
   readActiveTarget: () => AuthorizedSessionModelTransitionTarget;
   readEffectiveModelSelection: () => SessionModelRef;
+  isActivePromptModelSelection: (selection: SessionModelRef) => boolean;
   readReplacementTarget: () => AuthorizedSessionModelTransitionTarget;
   /** Pending command or Team model intent that needs the next prompt's transition custody. */
   readArmedSelection: () => SessionModelRef | null;
@@ -2133,6 +2134,18 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     admitReplacementTarget,
     readActiveTarget: () => activeTarget,
     readEffectiveModelSelection: () => activeTarget.connectedAccountSelection ?? activeTarget.selection,
+    isActivePromptModelSelection: selection => {
+      if (!sameSelection(activeTarget.selection, projectSessionModelTransitionRequestedSelectionV1(selection))) return false;
+      if ('source' in selection && selection.source === 'connected_account') {
+        return areConnectedAccountSessionModelRefsEqual(selection, activeTarget.connectedAccountSelection);
+      }
+      const activeTeam = readTeamRoute(activeTarget);
+      if ('source' in selection && selection.source === 'team_resource') {
+        return activeTeam?.modelId === selection.modelId && sameTeamResourceBinding(selection, activeTeam);
+      }
+      // An unqualified model operand cannot stand in for an opened Team or Connected Account source.
+      return activeTeam == null && activeTarget.connectedAccountSelection === undefined;
+    },
     readReplacementTarget: () => runtimeReplacementTarget ?? activeTarget,
     readArmedSelection: () => {
       if (armedSelection) return armedSelection;

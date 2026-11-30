@@ -30,8 +30,10 @@ import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePr
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 import { SessionInputAuthorityV1Schema, SESSION_INPUT_AUTHORITY_META_KEY, buildTrustedHostSessionInputAdmissionV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { withSessionMessageModelSelectionV1 } from '@happier-dev/protocol/providers/model-selection';
 import type { UserMessage } from '@/api/types';
 import { createPermissionModeQueueState } from '@/agent/runtime/createPermissionModeQueueState';
+import { createSessionModelTransitionCoordinator } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { createProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/createHandler';
 import { createRunnerDaemonPluginServicesPreparationError } from '@/daemon/agentRuntime/runnerDaemonPluginServicesHost';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_MAX_LENGTH, SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
@@ -1049,8 +1051,32 @@ describe('native Codex attachment preparation', () => {
   );
 
   it.each(['completed', 'failed', 'interrupted'] as const)(
-    'publishes and dispatches foreground steer only while a Codex turn is held (%s)',
+    'steers a held Codex turn with its admitted Team model unchanged (%s)',
     async status => {
+      const activeModel = { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'fixture-model' };
+      const appliedTeamModel = { kind: 'team_credential_provider_model' as const, agentTargetKey: activeModel.agentTargetKey,
+        teamId: 'team-1', resourceId: 'model-resource', expectedResourceRevision: 4,
+        deliveryMode: 'brokered' as const, modelId: activeModel.modelId };
+      const { kind: _kind, ...teamBinding } = appliedTeamModel;
+      const teamModel = { source: 'team_resource' as const, ...teamBinding };
+      const unexpectedModelChange = async (): Promise<never> => { throw new Error('Unexpected model transition'); };
+      const modelCoordinator = createSessionModelTransitionCoordinator({
+        runId: 'codex-team-steer', agentTargetKey: activeModel.agentTargetKey,
+        initialActiveTarget: {
+          selection: activeModel, policy: 'restart_session', providerBinding: null,
+          sessionBindingMetadata: null, runtimeBindingBasis: null,
+          readAppliedTeamCredentialModel: () => appliedTeamModel,
+          revalidateBeforeEffect: async () => true,
+        },
+        initialActiveTargetConfirmed: true,
+        readModelSelectionIntent: () => ({ v: 2, updatedAt: 42, ref: teamModel }),
+        isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
+        authorize: unexpectedModelChange, applyRuntime: unexpectedModelChange,
+        publishIntent: unexpectedModelChange, publishActive: unexpectedModelChange,
+        revokeActiveSelectionProof: async () => undefined,
+        fencePromptAdmission: unexpectedModelChange, clearPromptAdmission: unexpectedModelChange,
+        transferPromptAdmission: unexpectedModelChange,
+      });
       let emitUserMessage: (message: UserMessage) => void = () => { throw new Error('Queue binding missing'); };
       const session = createMutableApiSessionClientFixture({ sessionId: 'actual-happier-session', overrides: {
         onUserMessage(handler) { emitUserMessage = handler; },
@@ -1074,14 +1100,18 @@ describe('native Codex attachment preparation', () => {
               permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
             publications,
           });
-          createPermissionModeQueueState({
-            session, agentTargetKey: 'codex', initialPermissionMode: 'read-only',
+          const rejectPromptBeforeProvider = vi.fn();
+          const state = createPermissionModeQueueState({
+            session, agentTargetKey: activeModel.agentTargetKey, initialPermissionMode: 'read-only',
             inFlightSteer: {
+              readActiveModelSelection: modelCoordinator.readEffectiveModelSelection,
+              isActivePromptModelSelection: modelCoordinator.isActivePromptModelSelection,
               readActivePermissionMode: () => 'read-only',
               isTurnInFlight: () => host.isTurnInFlight?.() === true,
               supportsInFlightSteer: () => host.supportsInFlightSteer?.() === true,
               canSteerPrompt: () => host.canSteerPrompt?.() === true,
               steerText: (text, meta) => host.steerInFlightTurn(text, meta),
+              rejectPromptBeforeProvider,
               readStructuredInputDispatchServices: () => ({
                 reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input),
               }),
@@ -1097,19 +1127,56 @@ describe('native Codex attachment preparation', () => {
             inFlightSteerSupported: true, inFlightSteerAvailable: true, inFlightSteerUnavailableReason: null,
           });
           expect(host.canSteerPrompt?.()).toBe(true);
-          emitUserMessage({ role: 'user', content: { type: 'text', text: 'same turn supplement' }, localId: 'steer', meta: {} });
+          const nativeTurn = { threadId: 'fresh-thread', turnId: 'provider-turn-1' };
+          const command = { type: 'commandExecution', id: 'command-in-progress', command: 'sleep 18',
+            cwd: directory, commandActions: [], source: 'agent', processId: 'process-1',
+            aggregatedOutput: null, exitCode: null, durationMs: null };
+          emitNotification('item/started', { ...nativeTurn, item: { ...command, status: 'inProgress' } });
+          const admitted = buildTrustedHostSessionInputAdmissionV1('ui');
+          const authority = SessionInputAuthorityV1Schema.parse({ ...admitted.request,
+            permission: { admittedPermissionCeiling: 'read-only' } });
+          const meta = { [SESSION_INPUT_AUTHORITY_META_KEY]: authority };
+          emitUserMessage({ role: 'user', content: { type: 'text', text: 'same turn supplement' }, localId: 'steer',
+            pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
+            meta: withSessionMessageModelSelectionV1(meta, { v: 2, updatedAt: 42, ref: teamModel }),
+          });
+          expect(state.messageQueue.size()).toBe(0);
           await vi.waitFor(() => expect(requests.filter(request => request.method === 'turn/steer')).toEqual([
             expect.objectContaining({ params: expect.objectContaining({
               threadId: 'fresh-thread', expectedTurnId: 'provider-turn-1', clientUserMessageId: 'steer',
               input: [expect.objectContaining({ type: 'text', text: expect.stringMatching(/same turn supplement$/) })],
             }) }),
           ]));
+          const steerRequest = requests.find(request => request.method === 'turn/steer');
+          emitNotification('item/completed', { ...nativeTurn, item: { id: 'accepted-steer', type: 'userMessage',
+            clientId: 'steer', content: steerRequest?.params.input },
+          });
           await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
             kind: 'input-accepted', inputIds: ['steer'], delivery: { kind: 'steer', turnId: 'host-turn' },
           })));
           expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
 
+          if (status === 'completed') {
+            emitUserMessage({ role: 'user', content: { type: 'text', text: 'grant excludes the Team model' },
+              localId: 'no-team-model-grant', pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
+              callerInputConstraints: { models: [activeModel], permissionModes: null },
+              meta: withSessionMessageModelSelectionV1(meta, { v: 2, updatedAt: 42, ref: teamModel }),
+            });
+            await vi.waitFor(() => expect(rejectPromptBeforeProvider).toHaveBeenCalledWith(
+              expect.objectContaining({ localIds: ['no-team-model-grant'], reason: 'model_not_granted' }),
+            ));
+            const changedRoute = { ...teamModel, resourceId: 'other-model-resource' };
+            emitUserMessage({ role: 'user', content: { type: 'text', text: 'same model on a different route' },
+              localId: 'different-model-route', pendingProviderAction: 'steer', pendingRequestedAction: { v: 1, kind: 'steer_now' },
+              meta: withSessionMessageModelSelectionV1(meta, { v: 2, updatedAt: 43, ref: changedRoute }),
+            });
+            expect(state.messageQueue.size()).toBe(1);
+            expect(requests.filter(request => request.method === 'turn/steer')).toHaveLength(1);
+          }
+
           const finished = host.waitForTurnCompletion();
+          emitNotification('item/completed', { ...nativeTurn,
+            item: { ...command, status: 'completed', exitCode: 0, durationMs: 18000 } });
           emitNotification('turn/completed', { threadId: 'fresh-thread',
             turn: { id: 'provider-turn-1', status, ...(status === 'failed' ? { error: { message: 'Native turn failed' } } : {}) },
           });
@@ -1117,17 +1184,10 @@ describe('native Codex attachment preparation', () => {
           else await finished;
           expect(readCapabilities()?.inFlightSteerAvailable).toBe(false);
           expect(host.canSteerPrompt?.()).toBe(false);
-        }, {
-          activeInput: publications.services.activeInput,
-          beforeTurnSteerResponse: ({ socket, params }) => {
-            socket.send(JSON.stringify({ method: 'item/completed', params: {
-              threadId: params.threadId, turnId: params.expectedTurnId,
-              item: { id: 'accepted-steer', type: 'userMessage', clientId: params.clientUserMessageId, content: params.input },
-            } }));
-          },
-        });
+        }, { activeInput: publications.services.activeInput });
       } finally {
         publications.dispose();
+        await modelCoordinator.dispose();
       }
     },
   );
