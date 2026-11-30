@@ -89,7 +89,7 @@ it('opens selection customization from overflow and persists one list edit witho
         } finally { unsubscribe(); }
     } finally { standardCleanup(); await account.dispose(); locks.restore(); }
 });
-it('previews a width-folded selection verb at the live width while keeping its chosen segment', async () => {
+it('previews pinned selection verbs at the live width without changing their chosen placement', async () => {
     const locks = installWebLockManagerMock();
     const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
     try {
@@ -105,11 +105,12 @@ it('previews a width-folded selection verb at the live width while keeping its c
         const menu = screen.root.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'customize-bar'))!;
         await act(async () => { menu.props.onSelect('customize-bar'); });
         const props = vi.mocked(Modal.show).mock.calls.at(-1)![0].props as React.ComponentProps<typeof NavigationPlacementCustomizer>;
-        const folded = props.items.find(item => item.placementNote === 'navigationPlacement.selectionBarNarrow');
-        expect(folded).toBeDefined();
+        expect(props.items.every(item => item.placementNote === undefined)).toBe(true);
         const editor = await renderScreen(<NavigationPlacementCustomizer {...props} onClose={() => {}} />);
-        const segment = editor.findHostByTestId(`navigation-placement-customizer.placement:${folded!.id}:pinned`)!;
-        expect(segment.props.accessibilityState?.checked).toBe(true);
+        for (const id of ['copy', 'archive', 'delete']) {
+            const segment = editor.findHostByTestId(`navigation-placement-customizer.placement:${id}:pinned`)!;
+            expect(segment.props.accessibilityState?.checked).toBe(true);
+        }
         const preview = editor.root.findByType(HappierSelectionActionBar);
         expect(preview.parent!.props.style).toMatchObject({ width: 180, maxWidth: '100%' });
     } finally { standardCleanup(); await account.dispose(); locks.restore(); }
