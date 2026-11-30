@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { TriageGetResultV1Schema } from '@happier-dev/triage-protocol/v1';
 import { exceptionLocalRefV1, getTelemetryException, TELEMETRY_EXCEPTION_SOURCE_DRAFT_V1, TELEMETRY_EXCEPTION_SOURCE_V1 } from './source.js';
+import { createExceptionIssuePublisher } from './publication.js';
 import { exceptionDetailDataSchema } from './contracts.js';
 import { createInMemoryAccountCollection } from '@happier-dev/plugin-sdk/collections';
 import { createPostgresqlObservationNormalizer } from '@happier-dev/databases/postgresql';
@@ -75,7 +76,10 @@ function failure(spanId: string, version: string, atMs: number) {
   };
 }
 
-async function fixture(share?: (row: { rowId: string; revision: number }) => Promise<void>) {
+async function fixture(
+  share?: (row: { rowId: string; revision: number }) => Promise<void>,
+  triage?: PluginInvocationContext,
+) {
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
   const runtime = await createCaptureRuntime({
@@ -89,9 +93,16 @@ async function fixture(share?: (row: { rowId: string; revision: number }) => Pro
     pluginId: 'happier.telemetry',
   });
   let refuse: string | null = null;
+  let issueReads = 0;
   const issues = new Proxy(account.collection, {
     get(target, key, receiver) {
       const value = Reflect.get(target, key, receiver);
+      if (key === 'get' && typeof value === 'function') {
+        return (...args: unknown[]) => {
+          issueReads++;
+          return (value as (...a: unknown[]) => unknown).apply(target, args);
+        };
+      }
       if (key !== 'put' || typeof value !== 'function') return value;
       return (...args: unknown[]) =>
         refuse
@@ -105,15 +116,21 @@ async function fixture(share?: (row: { rowId: string; revision: number }) => Pro
     },
   }) as unknown as ExceptionIssueCollection;
   const published: ExceptionIssueTransition[] = [];
+  const publishToTriage = triage && createExceptionIssuePublisher(triage);
   const writer = createExceptionIssueWriter({
     issues,
     store: runtime.store,
     now: () => clock,
-    publish: async (transition) => {
-      published.push(transition);
+    publicationBatch: () => {
+      const publish = publishToTriage?.();
+      return async (transition) => {
+        published.push(transition);
+        await publish?.(transition);
+      };
     },
     ...(share ? { share } : {}),
   });
+  writer.reconcileEnvironments([environment.environmentId]);
   const assignments = createTelemetryAssignments();
   assignments.replace([
     {
@@ -159,6 +176,7 @@ async function fixture(share?: (row: { rowId: string; revision: number }) => Pro
     post,
     rows,
     account,
+    issueReads: () => issueReads,
     setRefusal(code: string | null) {
       refuse = code;
     },
@@ -171,6 +189,48 @@ async function fixture(share?: (row: { rowId: string; revision: number }) => Pro
 }
 
 describe('native exception issue writer on the collector', () => {
+  it('drops the row projection when the collector loses the Environment assignment', async () => {
+    const f = await fixture();
+    try {
+      await f.post(failure('00000000000000c1', 'build-1', clock));
+      await f.post(failure('00000000000000c2', 'build-1', clock));
+      expect(f.issueReads()).toBe(1);
+      f.writer.reconcileEnvironments([]);
+      f.writer.reconcileEnvironments([environment.environmentId]);
+      await f.post(failure('00000000000000c3', 'build-1', clock));
+      expect(f.issueReads()).toBe(2);
+      const [row] = await f.rows();
+      expect(row?.value.count).toBe(3);
+      expect(f.published.map(({ phase }) => phase)).toEqual(['open']);
+    } finally {
+      await f.close();
+    }
+  });
+
+  it('reads configured Triage sources once for multiple transitions from one OTLP batch', async () => {
+    let sourceReads = 0;
+    // Triage Actions are a cross-plugin transport boundary.
+    const triage = {
+      signal: new AbortController().signal,
+      services: { actions: { async execute() {
+        sourceReads++;
+        return { kind: 'read', instances: [], status: 'complete' };
+      } } },
+    } as unknown as PluginInvocationContext;
+    const f = await fixture(undefined, triage);
+    try {
+      const first = failure('00000000000000d1', 'build-1', clock);
+      const second = failure('00000000000000d2', 'build-1', clock);
+      second.resourceSpans[0]!.scopeSpans[0]!.spans[0]!.events[0]!.attributes[2]!.value =
+        text('TypeError: checkout failed\n    at submit (/srv/app/checkout.js:9:4)');
+      first.resourceSpans.push(...second.resourceSpans);
+      await f.post(first);
+      expect(f.published.map(({ phase }) => phase)).toEqual(['open', 'open']);
+      expect(sourceReads).toBe(1);
+    } finally {
+      await f.close();
+    }
+  });
   it('keeps the issue count in sync when retained occurrences do not advance last seen', async () => {
     const f = await fixture();
     try {

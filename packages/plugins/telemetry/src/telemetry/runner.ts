@@ -6,7 +6,7 @@ import { localCaptureBackground, type createCaptureBackgroundOwner } from '../ba
 import { startTelemetryCollector, type TelemetryCollector } from './collector.js';
 import type { PluginAccountStorageScope } from '@happier-dev/plugin-sdk/storage';
 import { startCollectorIssueProjection } from '../exceptions/collectorIssues.js';
-import type { ExceptionIssueTransition } from '../exceptions/issueWriter.js';
+import type { ExceptionIssuePublicationBatch } from '../exceptions/issueWriter.js';
 import { createExceptionIssuePublisher } from '../exceptions/publication.js';
 import { startProductionFindingObserver } from './productionFindingObserver.js';
 import { startDatabaseFindingProjection } from './databaseFindings.js';
@@ -16,7 +16,7 @@ export interface TelemetryCollectorRunnerContext {
     services: { storage: { daemon: DaemonDatabaseService }; deploymentTelemetry: DeploymentTelemetryServiceV1 };
     /** The full background context; native exception issues use its Account storage and publication services. */
     findings?: Readonly<{ context: BackgroundServiceContext; serverId: string; machineId: string }>;
-    issues?: Readonly<{ account: PluginAccountStorageScope | undefined; publish: (transition: ExceptionIssueTransition) => Promise<void> }>;
+    issues?: Readonly<{ account: PluginAccountStorageScope | undefined; publicationBatch: ExceptionIssuePublicationBatch }>;
 }
 export async function runTelemetryCollector(context: TelemetryCollectorRunnerContext,
     owner: ReturnType<typeof createCaptureBackgroundOwner> = localCaptureBackground): Promise<void> {
@@ -30,7 +30,7 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
     let findingsRunning: Promise<void> | undefined;
     let databaseFindings: ReturnType<typeof startDatabaseFindingProjection> | undefined;
     const issues = startCollectorIssueProjection({ account: context.issues?.account, runtime: acquisition.runtime,
-        publish: context.issues?.publish ?? (async () => {}), teamOf: environmentId => teams.get(environmentId) });
+        publicationBatch: context.issues?.publicationBatch ?? (() => async () => {}), teamOf: environmentId => teams.get(environmentId) });
     try {
         const databaseBindings = context.services.deploymentTelemetry.databaseBindings;
         if (context.findings && databaseBindings) {
@@ -43,7 +43,9 @@ export async function runTelemetryCollector(context: TelemetryCollectorRunnerCon
             subscribeAssignmentsChanged: refresh => context.services.deploymentTelemetry.subscribeAssignmentsChanged(refresh),
             onAssignmentsReconciled(assignments) {
                 teams = new Map(assignments.flatMap(assignment => assignment.teamId ? [[assignment.environmentId, assignment.teamId] as const] : []));
-                databaseFindings?.assignmentsChanged(assignments.map(assignment => assignment.environmentId));
+                const environmentIds = assignments.map(assignment => assignment.environmentId);
+                databaseFindings?.assignmentsChanged(environmentIds);
+                issues.reconcileEnvironments(environmentIds);
             },
             onExceptionsCommitted: (environment, fingerprints) => issues.observe(environment, fingerprints),
             onTraceBatchCommitted: (partition, traceIds) => {
@@ -90,6 +92,6 @@ export const telemetryCollectorRunner: BackgroundServiceRunner = context => {
     const machineId = context.materialization?.machineId;
     return runTelemetryCollector({ ...context,
         ...(serverId && machineId ? { findings: { context, serverId, machineId } } : {}),
-        issues: { account: context.services.storage.account, publish: createExceptionIssuePublisher(context) },
+        issues: { account: context.services.storage.account, publicationBatch: createExceptionIssuePublisher(context) },
     });
 };

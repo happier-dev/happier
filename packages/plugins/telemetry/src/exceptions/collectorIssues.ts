@@ -5,7 +5,7 @@ import {
   createExceptionIssueWriter,
   type ExceptionIssueEnvironment,
   type ExceptionIssueRow,
-  type ExceptionIssueTransition,
+  type ExceptionIssuePublicationBatch,
   type ExceptionIssueWriter,
 } from './issueWriter.js';
 
@@ -25,7 +25,7 @@ export function startCollectorIssueProjection(
   input: Readonly<{
     account: PluginAccountStorageScope | undefined;
     runtime: CaptureRuntime;
-    publish: (transition: ExceptionIssueTransition) => Promise<void>;
+    publicationBatch: ExceptionIssuePublicationBatch;
     /** D34: the Team owning this Environment's Project, from the collector's current assignment. */
     teamOf: (environmentId: string) => string | undefined;
   }>,
@@ -34,9 +34,10 @@ export function startCollectorIssueProjection(
     environment: ExceptionIssueEnvironment,
     fingerprints: readonly string[],
   ): void;
+  reconcileEnvironments(environmentIds: readonly string[]): void;
   stop(): void;
 }> {
-  if (!input.account) return { observe() {}, stop() {} };
+  if (!input.account) return { observe() {}, reconcileEnvironments() {}, stop() {} };
   const issues = input.account.collection(TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1);
   // The existing Collection sharing owner keys the row and seals recipient envelopes; grantees only read.
   const share = async (row: ExceptionIssueRow) => {
@@ -44,13 +45,14 @@ export function startCollectorIssueProjection(
     if (teamId === undefined) return;
     await issues.sharing.setGrant(row.rowId, { principal: { kind: 'team', teamId }, accessLevel: 'view', expectedRevision: row.revision });
   };
-  const writer = createExceptionIssueWriter({ issues, store: input.runtime.store, publish: input.publish, share });
+  const writer = createExceptionIssueWriter({ issues, store: input.runtime.store, publicationBatch: input.publicationBatch, share });
   current = writer;
   return {
     // The OTLP response never waits for Account publication; a failure is the writer's typed status.
     observe(environment, fingerprints) {
       void writer.observe(environment, fingerprints).catch(() => {});
     },
+    reconcileEnvironments: writer.reconcileEnvironments,
     stop() {
       if (current === writer) current = null;
     },

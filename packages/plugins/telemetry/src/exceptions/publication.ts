@@ -11,7 +11,7 @@ import {
   publishTriageIssueTransitionV1,
   TRIAGE_ISSUE_EVENT_LOCAL_ID_V1,
 } from '@happier-dev/triage-sources/runtime';
-import type { ExceptionIssueTransition } from './issueWriter.js';
+import type { ExceptionIssuePublicationBatch } from './issueWriter.js';
 import {
   exceptionLocalRefV1,
   isTelemetryExceptionInstanceV1,
@@ -34,8 +34,8 @@ const DISPLAY_NAME = 'Happier exceptions';
  */
 export function createExceptionIssuePublisher(
   context: PluginInvocationContext,
-): (transition: ExceptionIssueTransition) => Promise<void> {
-  return async ({ phase, row }) => {
+): ExceptionIssuePublicationBatch {
+  async function readActiveInstances() {
     const listing = TriageReadConfiguredSourceInstancesResultV1Schema.parse(
       await context.services.actions.execute(
         TRIAGE_SOURCES_READ_CONFIGURED_ACTION_REF_V1,
@@ -43,59 +43,67 @@ export function createExceptionIssuePublisher(
         { signal: context.signal },
       ),
     );
-    if (listing.kind !== 'read') return;
-    const instances = listing.instances.filter(
+    if (listing.kind !== 'read') return [];
+    return listing.instances.filter(
       (record) =>
         record.lifecycle === 'active' &&
         isTelemetryExceptionInstanceV1(record.configured),
     );
-    for (const record of instances) {
-      const sourceInstanceId = record.configured.instance.sourceInstanceId;
-      const entryRef = {
-        source: TELEMETRY_EXCEPTION_SOURCE_V1,
-        ...exceptionLocalRefV1(row.rowId),
-      };
-      const transition = TriageIssueTransitionV1Schema.parse({
-        phase,
-        sourceInstanceId,
-        issueFingerprint: row.rowId,
-        issueRef: buildTriageEntryRouteSegmentV1(entryRef),
-        providerUpdatedAt: row.value.updatedAtMs,
-        // App-derived (redacted) text travels only as alert evidence, which the handoff frames as data.
-        evidence: {
-          v: 1,
-          items: [
-            {
-              source: { kind: 'alert', label: DISPLAY_NAME },
-              author: { kind: 'unknown' },
-              text: row.value.title,
-            },
-          ],
-        },
-      });
-      // The committed revision identifies this transition; a replay rejoins the same AE occurrence.
-      const occurrenceId = `${sourceInstanceId}:${row.rowId}:${row.revision}`;
-      await admitCheckpointedPluginEventObservationV1(
-        {
-          eventRef: TELEMETRY_EXCEPTION_EVENT_REF_V1,
+  }
+  return () => {
+    // A committed ingest batch or replay page shares one demand read, and
+    // count-only batches never look up configured sources.
+    let activeInstances: ReturnType<typeof readActiveInstances> | undefined;
+    return async ({ phase, row }) => {
+      activeInstances ??= readActiveInstances();
+      for (const record of await activeInstances) {
+        const sourceInstanceId = record.configured.instance.sourceInstanceId;
+        const entryRef = {
+          source: TELEMETRY_EXCEPTION_SOURCE_V1,
+          ...exceptionLocalRefV1(row.rowId),
+        };
+        const transition = TriageIssueTransitionV1Schema.parse({
+          phase,
           sourceInstanceId,
-          sourceContractVersion: 1,
+          issueFingerprint: row.rowId,
+          issueRef: buildTriageEntryRouteSegmentV1(entryRef),
+          providerUpdatedAt: row.value.updatedAtMs,
+          // App-derived (redacted) text travels only as alert evidence, which the handoff frames as data.
+          evidence: {
+            v: 1,
+            items: [
+              {
+                source: { kind: 'alert', label: DISPLAY_NAME },
+                author: { kind: 'unknown' },
+                text: row.value.title,
+              },
+            ],
+          },
+        });
+        // The committed revision identifies this transition; a replay rejoins the same AE occurrence.
+        const occurrenceId = `${sourceInstanceId}:${row.rowId}:${row.revision}`;
+        await admitCheckpointedPluginEventObservationV1(
+          {
+            eventRef: TELEMETRY_EXCEPTION_EVENT_REF_V1,
+            sourceInstanceId,
+            sourceContractVersion: 1,
+            occurrenceId,
+            occurredAt: row.value.updatedAtMs,
+            observationReceivedAt: Date.now(),
+            observedDelta: 1,
+            payload: projectNativeJsonValueForTransport(transition),
+          },
+          context,
+        );
+        await publishTriageIssueTransitionV1(context, {
+          providerDisplayName: DISPLAY_NAME,
+          sourceInstanceId,
+          transition,
           occurrenceId,
-          occurredAt: row.value.updatedAtMs,
-          observationReceivedAt: Date.now(),
-          observedDelta: 1,
-          payload: projectNativeJsonValueForTransport(transition),
-        },
-        context,
-      );
-      await publishTriageIssueTransitionV1(context, {
-        providerDisplayName: DISPLAY_NAME,
-        sourceInstanceId,
-        transition,
-        occurrenceId,
-        entryRef,
-        title: row.value.title,
-      });
-    }
+          entryRef,
+          title: row.value.title,
+        });
+      }
+    };
   };
 }

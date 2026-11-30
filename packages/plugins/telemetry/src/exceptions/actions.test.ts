@@ -223,7 +223,7 @@ describe('native exception Actions on the collector', () => {
       projection = startCollectorIssueProjection({
         account: { collection: () => account.collection } as never,
         runtime: lease.runtime,
-        publish: async (transition) => {
+        publicationBatch: () => async (transition) => {
           published.push(transition);
         },
         teamOf: () => undefined,
