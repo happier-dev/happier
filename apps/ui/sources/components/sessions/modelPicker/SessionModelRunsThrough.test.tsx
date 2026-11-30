@@ -124,10 +124,10 @@ describe('SessionModelRunsThrough', () => {
       />,
     );
     try {
-      const items = screen.root.findByType(DropdownMenu).props.items as {
+      const items = screen.root.findByType(DropdownMenu).props.items as ReadonlyArray<{
         title: string;
         subtitle?: string;
-      }[];
+      }>;
       for (const row of routeRows) {
         expect(items).toContainEqual(
           expect.objectContaining({
