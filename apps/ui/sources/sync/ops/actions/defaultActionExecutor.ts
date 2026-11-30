@@ -1509,15 +1509,21 @@ type VoiceActionExecutorBinding = Readonly<{
   const executeReviewCommentAction = (opened?: NonNullable<typeof opts>['openedReviewCommentListContent']) => createReviewCommentsHttpActionExecutor(accountContext ? {
     request: accountContext.request,
     resolveReviewResourceContext: async (reviewId, signal) => {
-      const artifact = opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)
-        ? await opened.read(signal)
-        : await accountContext.readArtifactContent(reviewId, { includeAssociatedContentOpener: true, signal });
-      if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
-        throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+      if (opened?.artifactId === reviewId && areServerAccountScopesEqual(opened.scope, accountContext.accountLifetime.scope)) {
+        const artifact = await opened.read(signal);
+        if (!artifact?.openAssociatedContent || !artifact.sealAssociatedContent || !artifact.associatedContentCommitment) {
+          throw Object.assign(new Error('review_comment_encryption_material_unavailable'), { code: 'review_comment_encryption_material_unavailable' });
+        }
+        return { accountId: accountContext.accountId, resource: {
+          reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
+          commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+            REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
+        } };
       }
+      const resource = await accountContext.resolveReviewResourceContext(reviewId, signal);
       return { accountId: accountContext.accountId, resource: {
-        reviewId, mode: artifact.storageMode, open: artifact.openAssociatedContent, seal: artifact.sealAssociatedContent,
-        commitment: (purpose, canonicalInput) => artifact.associatedContentCommitment!(
+        reviewId, mode: resource.mode, open: resource.open, seal: resource.seal,
+        commitment: (purpose, canonicalInput) => resource.associatedContentCommitment(
           REVIEW_COMMENT_RESOURCE_COMMITMENT_DOMAIN_V1, [purpose, canonicalInput]),
       } };
     },

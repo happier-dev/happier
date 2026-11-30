@@ -63,12 +63,22 @@ export function ArtifactView(props: Readonly<{
     focusThreadId?: string;
     pluginPageSelection?: PluginReviewPageSelection | null;
 }>): React.ReactElement {
+    const directReview = Boolean(props.artifact?.isDecrypted && isReviewArtifact(props.artifact));
+    // Once an unknown Artifact enters through ArtifactKindView, keep it mounted for this id so
+    // publishing its opened row to the store does not unmount it and drop openedReviewContent.
+    const entryRef = React.useRef<Readonly<{ artifactId: string; kindView: boolean }>>({
+        artifactId: props.artifactId,
+        kindView: !directReview,
+    });
+    if (entryRef.current.artifactId !== props.artifactId) {
+        entryRef.current = { artifactId: props.artifactId, kindView: !directReview };
+    }
     // Retained browser selections can bypass the click-time destination check.
     // Delegate before mounting any Document reader, including for a cached body.
     if (props.artifact && !opensInArtifactView(props.artifact)) {
         return <Redirect href={resolveArtifactOpenRoute(props.artifact) as Href} />;
     }
-    if (props.artifact?.isDecrypted && isReviewArtifact(props.artifact)) {
+    if (!entryRef.current.kindView && directReview && props.artifact) {
         return <ReviewDetailHost artifact={props.artifact} focusThreadId={props.focusThreadId}
             pluginPageSelection={props.pluginPageSelection} onDeleted={props.onDeleted} />;
     }

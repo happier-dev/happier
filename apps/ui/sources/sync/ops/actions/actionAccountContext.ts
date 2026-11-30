@@ -174,7 +174,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             prepareArtifactView: async (_artifact: DecryptedArtifact, _signal?: AbortSignal): Promise<ArtifactViewRead> => artifactUnavailable(),
             readArtifactHeader: async (_artifactId: string, _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<DecryptedArtifact | null> => artifactUnavailable(),
             readArtifactHeaders: async (_artifactIds: readonly string[], _options?: Pick<ArtifactReadOptions, 'signal' | 'fresh'>): Promise<PromiseSettledResult<DecryptedArtifact | null>[]> => artifactUnavailable(),
-            resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1> => artifactUnavailable(),
+            resolveReviewResourceContext: async (_reviewId: string, _signal?: AbortSignal): Promise<ReviewHumanResourceV1 & Readonly<{
+                associatedContentCommitment: (domain: string, components: readonly string[]) => string;
+            }>> => artifactUnavailable(),
             readArtifactContent: async (_artifactId: string, _options?: ArtifactContentReadOptions): Promise<ArtifactContentRead | null> => artifactUnavailable(),
             readArtifactExposure: async (_artifactId: string, _signal?: AbortSignal): Promise<{
                 grants: ArtifactAccessGrantsListResponseV1;
@@ -769,7 +771,9 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 return computeCanonicalDomainSeparatedKeyedDigest(associatedDataKey, domain, [artifactId, ...components]);
             }
         });
-        const resolveReviewResourceContext = async (reviewId: string, operationSignal?: AbortSignal): Promise<ReviewHumanResourceV1> => {
+        const resolveReviewResourceContext = async (reviewId: string, operationSignal?: AbortSignal): Promise<ReviewHumanResourceV1 & Readonly<{
+            associatedContentCommitment: (domain: string, components: readonly string[]) => string;
+        }>> => {
             // The Review owner's persisted mode can differ from the answering Account's.
             const artifact = await readArtifactHeader(reviewId, { signal: operationSignal });
             if (!artifact?.isDecrypted) throw artifactContentUnavailable();

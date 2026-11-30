@@ -180,6 +180,51 @@ describe('scoped Account workflow Artifact operations', () => {
             }
         } finally { account.dispose(); }
     });
+    it.each(['plain', 'e2ee'] as const)('resolves Review comment list context from admitted %s headers without a full body read', async mode => {
+        const home = await upsertAndActivateServer({ serverUrl: `https://review-comment-header-${mode}.test`, scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue(mode === 'plain' ? { token }
+            : { token, secret: encodeBase64(new Uint8Array(32).fill(25), 'base64url') });
+        storage.setState({ settingsScope: { serverId: home.id, accountId: 'artifact-account' }, artifacts: {} });
+        let stored: Artifact | undefined;
+        const batches: unknown[] = [];
+        runtimeFetch.mockImplementation(async (input: unknown, init?: RequestInit) => {
+            const path = new URL(String(input)).pathname;
+            if (path === '/health' || path === '/v1/auth/ping') return json({});
+            if (path === '/v1/features') return json({ features: {}, capabilities: {} });
+            if (path === '/v1/account/encryption') return json({ mode, updatedAt: 0 });
+            if (path === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                stored = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner',
+                    encryptionMode: mode, publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+                return json(stored);
+            }
+            if (path === '/v1/artifacts/read') {
+                const request: unknown = JSON.parse(String(init?.body));
+                batches.push(request);
+                return createArtifactReadBatchHttpResponse(request, id => ({ artifactId: id, ok: true, artifact: stored,
+                    recipientCensus: stored ? { artifactId: id, ownerAccountId: stored.ownerAccountId, access: stored.access,
+                        encryptionMode: stored.encryptionMode, dataEncryptionKey: stored.dataEncryptionKey,
+                        callerDataEncryptionKey: stored.dataEncryptionKey,
+                        provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey, recipients: [] } : null }));
+            }
+            if (path === '/v1/reviews/comments') return json({ items: [], cursor: null });
+            throw new Error(`Unexpected route ${path}`);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const created = await account.createArtifact({ kind: 'review.v1', title: 'Review' }, 'unneeded body');
+            const bodyOpens = vi.spyOn(ArtifactEncryption.prototype, 'decryptBody');
+            const execute = createFrontDoorActionExecute();
+            const result = await execute('reviews.comments.list', { reviewId: created, includeHistory: true, limit: 20 }, {
+                surface: 'ui', serverId: home.id, expectedAccountId: 'artifact-account',
+            });
+            expect(result.ok).toBe(true);
+            expect(bodyOpens).not.toHaveBeenCalled();
+            expect(batches).toEqual([expect.objectContaining({ artifactIds: [created], projection: 'headers' })]);
+        } finally { account.dispose(); }
+    });
     it.each([false, true])('admits only an owner-private template draft at release (shared=%s)', async shared => {
         const home = await upsertAndActivateServer({ serverUrl: `https://template-private-${shared}.test`, scope: 'tab' });
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
