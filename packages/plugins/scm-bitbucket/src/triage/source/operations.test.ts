@@ -166,6 +166,53 @@ describe('Bitbucket listInstances', () => {
     expect(JSON.stringify(result.candidates)).not.toContain('Basic ');
   });
 
+  it('overlaps workspace discovery across multiple connected accounts while preserving deterministic order', async () => {
+    const { connectedAccounts } = createConnectedAccountsStub({
+      accounts: [{ accountId: 'account-1' }, { accountId: 'account-2' }],
+    });
+    let resolveFirst!: () => void;
+    const firstGate = new Promise<void>((res) => { resolveFirst = res; });
+    const startedAuthHeaders: string[] = [];
+    const http = {
+      async request(input: { url: string; headers: Record<string, string> }) {
+        const auth = input.headers['Authorization'] ?? '';
+        startedAuthHeaders.push(auth);
+        if (auth.includes('account-1')) {
+          await firstGate;
+        }
+        return {
+          status: 200,
+          finalUrl: input.url,
+          headers: {},
+          body: new TextEncoder().encode(JSON.stringify(workspacesPage)),
+        };
+      },
+    } as unknown as HttpService;
+
+    const pending = listBitbucketSourceInstances(createRuntime(connectedAccounts, http));
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    // account-2 must start before account-1 resolves.
+    expect(startedAuthHeaders).toEqual([
+      'Basic test-account-1',
+      'Basic test-account-2',
+    ]);
+
+    resolveFirst();
+    const result = TriageListInstancesResultV1Schema.parse(await pending);
+    expect(result.kind).toBe('complete');
+    if (result.kind === 'failed') return;
+    expect(result.candidates.map((candidate) => [
+      candidate.binding.account.accountId,
+      candidate.localInstanceKey,
+    ])).toEqual([
+      ['account-1', WORKSPACE_UUID],
+      ['account-1', '{6d4a1f8b-2c93-4e05-b71a-8f2c5d09e364}'],
+      ['account-2', WORKSPACE_UUID],
+      ['account-2', '{6d4a1f8b-2c93-4e05-b71a-8f2c5d09e364}'],
+    ]);
+  });
+
   it('carries every discovered workspace candidate instead of imposing a local thirty-two-instance ceiling', async () => {
     const { connectedAccounts } = createConnectedAccountsStub({
       accounts: Array.from({ length: 17 }, (_unused, index) => ({ accountId: `account-${index + 1}` })),

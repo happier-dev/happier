@@ -294,17 +294,17 @@ export async function readBitbucketDiff(
   const position = resolvePosition(request.continuation, continuationContext);
   if (!position.ok) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
 
-  const misrouted = await proveBitbucketDetailEntity(admitted);
+  const [misrouted, diffstat, raw] = await Promise.all([
+    proveBitbucketDetailEntity(admitted),
+    readBitbucketDiffstatPage(
+      { route: admitted.route, position: position.position },
+      admitted.dependencies,
+    ),
+    request.continuation === undefined
+      ? readBitbucketRawDiff(admitted.route, admitted.dependencies)
+      : null,
+  ]);
   if (misrouted !== null) return unavailable(misrouted);
-
-  const diffstatPromise = readBitbucketDiffstatPage(
-    { route: admitted.route, position: position.position },
-    admitted.dependencies,
-  );
-  const rawPromise = request.continuation === undefined
-    ? readBitbucketRawDiff(admitted.route, admitted.dependencies)
-    : null;
-  const [diffstat, raw] = await Promise.all([diffstatPromise, rawPromise]);
   if (!diffstat.ok) return unavailable(toTriageSourceFailure(diffstat.failure));
   if (raw !== null && !raw.ok) return unavailable(toTriageSourceFailure(raw.failure));
 
@@ -372,13 +372,14 @@ export async function listBitbucketActivity(
   const position = resolvePosition(request.continuation, continuationContext);
   if (!position.ok) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
 
-  const misrouted = await proveBitbucketDetailEntity(admitted);
+  const [misrouted, page] = await Promise.all([
+    proveBitbucketDetailEntity(admitted),
+    readBitbucketActivityPage(
+      { route: admitted.route, position: position.position },
+      admitted.dependencies,
+    ),
+  ]);
   if (misrouted !== null) return unavailable(misrouted);
-
-  const page = await readBitbucketActivityPage(
-    { route: admitted.route, position: position.position },
-    admitted.dependencies,
-  );
   if (!page.ok) return unavailable(toTriageSourceFailure(page.failure));
 
   const continuation = mintWalkContinuation(page.value, continuationContext);
@@ -432,13 +433,14 @@ export async function listBitbucketBuilds(
   const position = resolvePosition(request.continuation, continuationContext);
   if (!position.ok) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
 
-  const misrouted = await proveBitbucketDetailEntity(admitted);
+  const [misrouted, page] = await Promise.all([
+    proveBitbucketDetailEntity(admitted),
+    readBitbucketBuildsPage(
+      { route: admitted.route, position: position.position },
+      admitted.dependencies,
+    ),
+  ]);
   if (misrouted !== null) return unavailable(misrouted);
-
-  const page = await readBitbucketBuildsPage(
-    { route: admitted.route, position: position.position },
-    admitted.dependencies,
-  );
   if (!page.ok) return unavailable(toTriageSourceFailure(page.failure));
 
   const { rollup } = page.value;
@@ -493,13 +495,14 @@ export async function listBitbucketComments(
   const position = resolvePosition(request.continuation, continuationContext);
   if (!position.ok) return unavailable(toTriageSourceFailure(CONTINUATION_UNREADABLE));
 
-  const misrouted = await proveBitbucketDetailEntity(admitted);
+  const [misrouted, page] = await Promise.all([
+    proveBitbucketDetailEntity(admitted),
+    readBitbucketCommentsPage(
+      { route: admitted.route, position: position.position },
+      admitted.dependencies,
+    ),
+  ]);
   if (misrouted !== null) return unavailable(misrouted);
-
-  const page = await readBitbucketCommentsPage(
-    { route: admitted.route, position: position.position },
-    admitted.dependencies,
-  );
   if (!page.ok) return unavailable(toTriageSourceFailure(page.failure));
 
   const continuation = mintWalkContinuation(page.value, continuationContext);

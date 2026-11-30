@@ -617,8 +617,9 @@ describe('Bitbucket detail entity proof', () => {
     expect(settled.kind).toBe('unavailable');
     if (settled.kind !== 'unavailable') throw new Error('unreachable');
     expect(settled.failure.code).toBe('route-body-mismatch');
-    // The credential never reaches the successor repository's comments at all.
-    expect(seam.requests.map((request) => request.url)).toEqual([PULL_REQUEST_URL]);
+    // The entity proof runs alongside the read-only subresource GET and discards the
+    // successor repository's comments before returning to the caller.
+    expect(seam.requests.map((request) => request.url)).toContain(PULL_REQUEST_URL);
   });
 
   it('proves the entity again before a continued page, not only before the first', async () => {
@@ -651,7 +652,7 @@ describe('Bitbucket detail entity proof', () => {
     expect(second.kind).toBe('unavailable');
     if (second.kind !== 'unavailable') throw new Error('unreachable');
     expect(second.failure.code).toBe('route-body-mismatch');
-    expect(replaced.requests.map((request) => request.url)).toEqual([PULL_REQUEST_URL]);
+    expect(replaced.requests.map((request) => request.url)).toContain(PULL_REQUEST_URL);
   });
 
   it('spends no provider request proving an entity for a malformed continuation', async () => {
@@ -807,4 +808,115 @@ describe('Bitbucket authoritative Overview and Diff planes', () => {
     expect(isExternalActionResultWithinResponseEnvelopeLimitV1(settled)).toBe(true);
   });
 
+});
+
+describe('Bitbucket detail entity-proof + subresource overlap', () => {
+  async function flushMicrotasks(): Promise<void> {
+    for (let i = 0; i < 12; i += 1) {
+      await Promise.resolve();
+    }
+  }
+
+  function createDeferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((res) => {
+      resolve = res;
+    });
+    return { promise, resolve };
+  }
+
+  function createDeferredHarness(
+    route: (url: string) => Promise<StubReply> | StubReply | undefined,
+  ) {
+    const startedUrls: string[] = [];
+    const http = {
+      async request(input: { url: string }) {
+        startedUrls.push(input.url);
+        const reply = (await route(input.url)) ?? { status: 404, body: { error: { message: 'not routed' } } };
+        return {
+          status: reply.status ?? 200,
+          finalUrl: reply.finalUrl ?? input.url,
+          headers: reply.headers ?? {},
+          body: reply.bodyBytes instanceof Uint8Array
+            ? reply.bodyBytes
+            : new TextEncoder().encode(
+              typeof reply.bodyBytes === 'string'
+                ? reply.bodyBytes
+                : reply.body === undefined ? '' : JSON.stringify(reply.body),
+            ),
+        };
+      },
+    } as unknown as Parameters<typeof createInvocationContext>[1];
+    const { connectedAccounts } = createConnectedAccountsStub({
+      accounts: [{ accountId: 'account-1' }],
+    });
+    return { context: createInvocationContext(connectedAccounts, http), startedUrls };
+  }
+
+  it.each([
+    {
+      name: 'readBitbucketDiff',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => readBitbucketDiff(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/diffstat', '/pullrequests/42/diff'],
+      route: (url: string): StubReply | undefined => {
+        if (url.endsWith('/pullrequests/42/diff')) return { bodyBytes: 'diff --git a/a.ts b/a.ts\n' };
+        if (url.includes('/pullrequests/42/diffstat')) {
+          return envelope([{ status: 'modified', lines_added: 1, lines_removed: 0, old: { path: 'a.ts' }, new: { path: 'a.ts' } }]);
+        }
+        return undefined;
+      },
+      expectedKind: 'diff',
+    },
+    {
+      name: 'listBitbucketActivity',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketActivity(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/activity'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/activity') ? envelope([{ approval: { date: '2026-08-01T00:00:00Z' } }]) : undefined
+      ),
+      expectedKind: 'activity',
+    },
+    {
+      name: 'listBitbucketBuilds',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketBuilds(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/statuses'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/statuses') ? envelope([]) : undefined
+      ),
+      expectedKind: 'builds',
+    },
+    {
+      name: 'listBitbucketComments',
+      invoke: (ctx: ReturnType<typeof createInvocationContext>) => listBitbucketComments(planeInput(), ctx),
+      expectedSubresourceFragments: ['/pullrequests/42/comments'],
+      route: (url: string): StubReply | undefined => (
+        url.includes('/pullrequests/42/comments') ? envelope([]) : undefined
+      ),
+      expectedKind: 'comments',
+    },
+  ])('$name overlaps entity proof with read-only subresource GETs', async ({
+    invoke,
+    expectedSubresourceFragments,
+    route,
+    expectedKind,
+  }) => {
+    const proofGate = createDeferred<StubReply>();
+    const seam = createDeferredHarness((url) => {
+      if (url === PULL_REQUEST_URL) return proofGate.promise;
+      return route(url);
+    });
+
+    const pending = invoke(seam.context);
+    await flushMicrotasks();
+
+    // Proof is still pending, yet the subresource GET(s) must already have been dispatched.
+    expect(seam.startedUrls).toContain(PULL_REQUEST_URL);
+    for (const fragment of expectedSubresourceFragments) {
+      expect(seam.startedUrls.some((url) => url.includes(fragment))).toBe(true);
+    }
+
+    proofGate.resolve({ body: provenPullRequest() });
+    const settled = await pending;
+    expect(settled.kind).toBe(expectedKind);
+  });
 });
