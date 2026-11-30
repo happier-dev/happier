@@ -14,6 +14,7 @@ import {
   type ClaudeJsonlSessionScanPosition,
   type DiscoveredClaudeJsonlSession,
   resolveClaudeJsonlSessionFile,
+  resolveClaudeLogCompanionPath,
   isSafeClaudeJsonlPathSegment,
 } from './files.js';
 import {
@@ -37,6 +38,7 @@ export type ClaudeExternalSessionCandidate = Readonly<{
   activity?: ReturnType<typeof deriveExternalSessionActivity>;
   archived?: boolean;
   details: Readonly<{ projectId: string }>;
+  logFacts?: Readonly<{ sizeBytes: number | null; primaryPath: string; relatedPaths: readonly string[] }>;
   candidateIndexState?: ClaudeTitleIndexState;
   match?: { snippet: string; sourceItemId: string; messageIndex: number };
 }>;
@@ -399,6 +401,7 @@ export async function listClaudeExternalSessionCandidates(
     searchTarget?: 'metadata' | 'content';
     updatedAfterMs?: number;
     includeTitles?: boolean;
+    logFacts?: true;
     ripgrep?: AgentExternalSessionsInvocation['ripgrep'];
     logger?: AgentExternalSessionsInvocation['logger'];
     signal?: AbortSignal;
@@ -583,7 +586,7 @@ export async function listClaudeExternalSessionCandidates(
     ...(search.searchTarget === 'content' ? { order: 'recent' as const,
       recentWindow: { startedAtMs, changedBeforeMs: contentCursor?.changedBeforeMs },
       unfinished: contentCursor?.unfinished,
-    } : !searchTerm ? {
+    } : !searchTerm && !params.logFacts ? {
       // Unsearched Browse: one stat pass orders every transcript by mtime and
       // the page reads titles only for the rows it shows.
       order: 'recent' as const,
@@ -829,7 +832,15 @@ export async function listClaudeExternalSessionCandidates(
       }
     } else if (!searchTerm) {
       candidate = buildMetadataCandidate({ session, env: params.env });
-      needsSelectedRowTitle = params.includeTitles !== false;
+      if (params.logFacts) {
+        candidate = { ...candidate, logFacts: {
+          sizeBytes: session.sizeBytes,
+          primaryPath: session.filePath,
+          relatedPaths: [resolveClaudeLogCompanionPath(session.filePath, session.remoteSessionId)],
+        } };
+      } else {
+        needsSelectedRowTitle = params.includeTitles !== false;
+      }
     } else if (search.searchMode === 'fast') {
       const haystack =
         `${session.remoteSessionId} ${session.projectId}`.toLowerCase();

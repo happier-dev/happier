@@ -312,6 +312,8 @@ import { MachineAccessActionIdSchema, machineAccessGrantSetRequiresUiConfirmatio
 import { MachineAccessGrantSetInputV1Schema } from '../machines/machineAccessV1.js';
 import { MachineWorkSummaryGetInputV1Schema } from '../machines/machineWorkSummaryV1.js';
 import { MachineVitalsActionIdSchema, MACHINE_VITALS_ACTION_INPUT_SCHEMAS } from './specs/machineVitals.js';
+import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
+import { prepareLocalHistoryChangeInput } from './executor/machine/localHistoryApproval.js';
 import { MachineStorageActionIdSchema, MACHINE_STORAGE_ACTION_INPUT_SCHEMAS } from './specs/storage.js';
 import { MachineProcessesActionIdSchema, MACHINE_PROCESSES_ACTION_INPUT_SCHEMAS } from './specs/machineProcesses.js';
 import { MachineResourcesActionIdSchema, MACHINE_RESOURCES_ACTION_INPUT_SCHEMAS } from './specs/machineResources.js';
@@ -3307,6 +3309,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const workspaceFailure = workspaceWriteFailure(spec, admittedInput, ctx);
     if (workspaceFailure) return workspaceFailure;
+    if (!existingAdmission && !options?.approvalReplay
+      && (actionId === LOCAL_HISTORY_ACTION.setCleanup || actionId === LOCAL_HISTORY_ACTION.setRetention)) {
+      const serverId = readRecord(admittedInput).serverId;
+      if (ctx.serverId && typeof serverId === 'string' && !isSameHome(serverId, ctx.serverId, ctx)) {
+        return { ok: false, errorCode: 'server_target_mismatch', error: 'server_target_mismatch' };
+      }
+      const change = await prepareLocalHistoryChangeInput(actionId, admittedInput, ctx, deps.machineStorageAction);
+      if (change && !change.ok) return change;
+      if (change) admittedInput = change.input;
+    }
     // A child retains the parent's carrier, not ownership of its review.
     // Template/source facts keep their incumbent domain matcher; demanded roles
     // join the common reviewed-children plan below.

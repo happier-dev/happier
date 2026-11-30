@@ -70,7 +70,7 @@ export function createStorageCategoryDiscovery(deps: StorageCategoryCatalogDeps,
         const scannedWorktrees = missingPaths.length ? await timeWebLatencyPhase('storage.catalog.scanned-worktrees', () => readStorageWorktrees({ cwds: [], candidatePaths: missingPaths,
             knownRoots: worktrees.map(worktree => worktree.path),
             happyHomeDir: deps.happyHomeDir, registry: deps.scmRegistry, trashRoots: deps.trashRoots?.() })) : [];
-        return { ...base, allocations, modelPacks, temporaryFacts, isolationFacts,
+        return { ...base, requestedPaths: paths, allocations, modelPacks, temporaryFacts, isolationFacts,
             worktrees: [...new Map([...worktrees, ...scannedWorktrees].map(worktree => [worktree.path, worktree])).values()], discoveryIssues: [] };
     };
     return { context, selectedCategories };

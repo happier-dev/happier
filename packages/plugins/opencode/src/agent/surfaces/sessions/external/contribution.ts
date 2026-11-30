@@ -28,10 +28,12 @@ import type { OpenCodeServerDialect } from '../../../runtime/server/dialect.js';
 import {
   createOpenCodeExternalSessionClient,
   OpenCodeExternalSessionDeleteRefusal,
+  OpenCodeExternalSessionHttpError,
   type OpenCodeExternalSessionSource,
   projectOpenCodeExternalSessionSource,
   validateOpenCodeExternalSessionsSource,
 } from './client.js';
+import { asRecord } from '../../../runtime/server/openCodeParsing.js';
 import {
   resolveOpenCodeExternalSessionIdentity,
   resolveOpenCodeLinkedExternalSessionIdentity,
@@ -371,6 +373,28 @@ export function createOpenCodeExternalSessionsContribution(params: Readonly<{
   return Object.freeze({
     localHistory: {
       storage: 'database',
+      async describeLogs(request) {
+        const stopped = invocationFailure(request);
+        if (stopped) return stopped;
+        const validation = validateSource({ source: request.source, env: readEnv() });
+        if (!validation.ok) return validation;
+        try {
+          const client = await historyClient(validation.value.source, request);
+          const logs = await Promise.all(request.candidates.map(async ({ remoteSessionId }) => {
+            const exists = await client.sessionGet({ sessionId: remoteSessionId, signal: request.signal }).then((row) => {
+              if (asRecord(row)?.id !== remoteSessionId) throw new Error('OpenCode returned different session metadata.');
+              return true;
+            }, (error: unknown) => {
+              if (error instanceof OpenCodeExternalSessionHttpError && error.status === 404) return false;
+              throw error;
+            });
+            return { remoteSessionId, exists, paths: null, sizeBytes: null, subagentTranscripts: null, mtimeMs: null };
+          }));
+          return invocationFailure(request) ?? ok({ logs });
+        } catch (error) {
+          return operationFailure(request, error, 'OpenCode database session metadata is unavailable.');
+        }
+      },
       async remove(request) {
         const stopped = invocationFailure(request);
         if (stopped) return stopped;

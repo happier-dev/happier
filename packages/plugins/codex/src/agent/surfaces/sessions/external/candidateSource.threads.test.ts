@@ -1,6 +1,7 @@
 import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
@@ -145,6 +146,27 @@ afterEach(() => {
 });
 
 describe('Codex internal-thread classification', () => {
+  it('browses a compressed-only rollout and reads its native title', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'happier-codex-external-compressed-'));
+    try {
+      const codexHome = join(root, 'codex-home');
+      const dir = join(codexHome, 'sessions', '2026', '09', '26');
+      await mkdir(dir, { recursive: true });
+      const id = TOP_LEVEL_IDS[0]!;
+      const timestamp = '2026-09-26T10:00:00.000Z';
+      await writeFile(join(dir, `rollout-2026-09-26T10-00-00-${id}.jsonl.zst`), zstdCompressSync(Buffer.from(
+        jsonl({ type: 'session_meta', timestamp, payload: { id, timestamp, cwd: '/repo', source: 'cli' } })
+        + jsonl({ type: 'response_item', payload: { type: 'message', role: 'user',
+          content: [{ type: 'input_text', text: 'Compressed history title' }] } }),
+      )));
+      expect(await drain({ root, codexHome })).toEqual([
+        expect.objectContaining({ remoteSessionId: id, details: expect.objectContaining({ cwd: '/repo' }), title: 'Compressed history title' }),
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('classifies approval reviewers and spawned sub-agents from session_meta, top-level otherwise', () => {
     expect(classifyCodexSessionThread(META_BY_ID[REVIEWER_ID])).toEqual({
       kind: 'reviewer',

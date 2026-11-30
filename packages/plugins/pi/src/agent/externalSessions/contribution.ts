@@ -2,7 +2,7 @@ import { isPluginError } from '@happier-dev/plugin-sdk';
 import { createHash } from 'node:crypto';
 import type { Dir, Dirent } from 'node:fs';
 import { lstat, opendir, readdir, stat } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 
 import type {
   AgentExternalSessionsListCandidatesRequest,
@@ -77,13 +77,15 @@ type PiCandidateScanPosition = Readonly<{
   fileEntryOffset: number;
 }>;
 
+type PiCandidateScanTarget = 'metadata' | 'content' | 'logFacts';
+
 type PiCandidateCursor = Readonly<{
   v: 3;
   kind: 'piCandidateIndexScan';
   sourceKey: string;
   sourceGeneration: string;
   searchTerm: string;
-  searchTarget: 'metadata' | 'content';
+  searchTarget: PiCandidateScanTarget;
   position: PiCandidateScanPosition;
   scanned: number;
   contentProgress?: PiContentSearchProgress;
@@ -269,7 +271,7 @@ function decodeCandidateCursor(raw: string | undefined): PiCandidateCursor | nul
     || !readOptionalString(record.sourceKey)
     || !readOptionalString(record.sourceGeneration)
     || typeof record.searchTerm !== 'string'
-    || (record.searchTarget !== 'metadata' && record.searchTarget !== 'content')
+    || (record.searchTarget !== 'metadata' && record.searchTarget !== 'content' && record.searchTarget !== 'logFacts')
     || !isNonNegativeInteger(record.scanned)
     || !isRecord(record.position)
   ) {
@@ -422,6 +424,10 @@ function sourceKey(source: Pick<ResolvedPiSource, 'agentDir' | 'sessionsRoot'>):
   return JSON.stringify([source.agentDir, source.sessionsRoot]);
 }
 
+function usesCustomPiSessionRoot(source: ResolvedPiSource): boolean {
+  return source.sessionsRoot !== join(source.agentDir, 'sessions');
+}
+
 function resolvePiSource(params: Readonly<{
   source: AgentExternalSessionSource;
   env: NodeJS.ProcessEnv;
@@ -496,8 +502,9 @@ type PiCandidateScanState = {
   readonly sourceKey: string;
   readonly sourceGeneration: string;
   readonly sessionsRoot: string;
+  readonly includesRootFiles: boolean;
   readonly searchTerm: string;
-  searchTarget?: 'metadata' | 'content';
+  searchTarget?: PiCandidateScanTarget;
   readonly rootDirectory: Dir | null;
   rootEntriesRead: number;
   readonly rootGenerations: Map<string, string>;
@@ -568,6 +575,7 @@ async function createCandidateScan(
     sourceKey: sourceKey(source),
     sourceGeneration,
     sessionsRoot: source.sessionsRoot,
+    includesRootFiles: usesCustomPiSessionRoot(source),
     searchTerm,
     rootDirectory: await opendir(source.sessionsRoot).catch(() => null),
     rootEntriesRead: 0,
@@ -655,6 +663,10 @@ type PiCandidateChunkBudget = {
   readonly limit: number;
 };
 
+function isPiSessionFileEntry(entry: Dirent): boolean {
+  return entry.isFile() && entry.name.endsWith('.jsonl');
+}
+
 async function nextCandidateFile(
   state: PiCandidateScanState,
   budget: PiCandidateChunkBudget,
@@ -682,7 +694,7 @@ async function nextCandidateFile(
       budget.fileEntries += 1;
       state.currentDirectory = { ...state.currentDirectory, hasEntries: true, entriesRead: state.currentDirectory.entriesRead + 1 };
       state.scanned += 1;
-      if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.jsonl')) continue;
+      if (!isPiSessionFileEntry(entry)) continue;
       state.lastFilePosition = position;
       return join(state.currentDirectory.path, entry.name);
     }
@@ -692,6 +704,7 @@ async function nextCandidateFile(
       break;
     }
     if (budget.rootEntries >= budget.limit) break;
+    const position = candidateScanPosition(state);
     const entry = await state.rootDirectory.read();
     signal.throwIfAborted();
     if (!entry) {
@@ -701,6 +714,12 @@ async function nextCandidateFile(
     }
     budget.rootEntries += 1;
     state.rootEntriesRead += 1;
+    if (state.includesRootFiles && isPiSessionFileEntry(entry)) {
+      budget.fileEntries += 1;
+      state.scanned += 1;
+      state.lastFilePosition = position;
+      return join(state.sessionsRoot, entry.name);
+    }
     if (!entry.isDirectory() || entry.isSymbolicLink()) {
       state.scanned += 1;
       continue;
@@ -744,7 +763,7 @@ async function readLastRecordTimestampMs(params: Readonly<{
 
 async function inspectPiCandidateFile(params: Readonly<{
   filePath: string;
-  fullScanLineLimit: number;
+  fullScanLineLimit?: number;
   searchTerm: string;
   /** Activity already read by the Browse ordering pass; skips a second tail read. */
   updatedAtMs?: number;
@@ -796,6 +815,32 @@ function isMissingFile(error: unknown): boolean {
   return Boolean(error && typeof error === 'object' && 'code' in error && (error.code === 'ENOENT' || error.code === 'ENOTDIR'));
 }
 
+/** Pi 0.84.3 SessionManager embeds the creation timestamp and ID in native filenames. */
+async function readPiLogFacts(filePath: string) {
+  const match = /^(\d{4}-\d{2}-\d{2}T\d{2})-(\d{2})-(\d{2})-(\d{3})Z_([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)\.jsonl$/.exec(basename(filePath));
+  if (!match) return null;
+  const [, hour, minute, second, millisecond, remoteSessionId] = match;
+  if (!remoteSessionId) return null;
+  const createdAtMs = parseTimestampMs(`${hour}:${minute}:${second}.${millisecond}Z`);
+  if (createdAtMs === null) return null;
+  const metadata = await lstat(filePath).catch((error: unknown) => {
+    if (isMissingFile(error)) return null;
+    throw error;
+  });
+  if (!metadata?.isFile()) return null;
+  return { remoteSessionId, createdAtMs, mtimeMs: metadata.mtimeMs, sizeBytes: metadata.size };
+}
+
+function projectPiLogCandidate(filePath: string, facts: NonNullable<Awaited<ReturnType<typeof readPiLogFacts>>>): AgentExternalSessionCandidate {
+  return {
+    remoteSessionId: facts.remoteSessionId,
+    createdAtMs: facts.createdAtMs,
+    updatedAtMs: facts.mtimeMs,
+    linkData: { sessionFile: filePath },
+    logFacts: { sizeBytes: facts.sizeBytes, primaryPath: filePath },
+  };
+}
+
 /**
  * Pi's activity truth is its records' timestamps, not file mtime: a session's
  * place in Browse is its last record's time (its header's when the tail has
@@ -804,35 +849,40 @@ function isMissingFile(error: unknown): boolean {
  * under the sessions root, which is unique without opening the header.
  */
 async function listPiSessionActivity(params: Readonly<{
-  sessionsRoot: string;
+  source: ResolvedPiSource;
   signal: AbortSignal;
 }>): Promise<readonly Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string }>[]> {
-  const workspaces = await readdir(params.sessionsRoot, { withFileTypes: true }).catch((error: unknown) => {
+  const sessionsRoot = params.source.sessionsRoot;
+  const workspaces = await readdir(sessionsRoot, { withFileTypes: true }).catch((error: unknown) => {
     if (isMissingFile(error)) return [];
     throw error;
   });
   const rows: { remoteSessionId: string; updatedAtMs: number; filePath: string }[] = [];
-  for (const workspace of workspaces) {
-    params.signal.throwIfAborted();
-    if (!workspace.isDirectory() || workspace.isSymbolicLink()) continue;
-    const workspacePath = join(params.sessionsRoot, workspace.name);
-    const files = await readdir(workspacePath, { withFileTypes: true }).catch((error: unknown) => {
-      if (isMissingFile(error)) return [];
-      throw error;
-    });
+  const appendDirectoryFiles = async (files: Dirent[], parent: string, keyPrefix: string) => {
     const found = await Promise.all(files.map(async (file) => {
-      if (!file.isFile() || file.isSymbolicLink() || !file.name.endsWith('.jsonl')) return null;
-      const filePath = join(workspacePath, file.name);
+      if (!isPiSessionFileEntry(file)) return null;
+      const filePath = join(parent, file.name);
       try {
         const updatedAtMs = await readLastRecordTimestampMs({ filePath, maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES })
           ?? (await readPiV3Header({ filePath, maxBytes: PI_CANDIDATE_INSPECTION_MAX_BYTES }))?.createdAtMs;
-        return updatedAtMs == null ? null : { remoteSessionId: `${workspace.name}/${file.name}`, updatedAtMs, filePath };
+        return updatedAtMs == null ? null : { remoteSessionId: `${keyPrefix}${file.name}`, updatedAtMs, filePath };
       } catch (error) {
         if (isMissingFile(error)) return null;
         throw error;
       }
     }));
     for (const row of found) if (row) rows.push(row);
+  };
+  if (usesCustomPiSessionRoot(params.source)) await appendDirectoryFiles(workspaces, sessionsRoot, '');
+  for (const workspace of workspaces) {
+    params.signal.throwIfAborted();
+    if (!workspace.isDirectory() || workspace.isSymbolicLink()) continue;
+    const workspacePath = join(sessionsRoot, workspace.name);
+    const files = await readdir(workspacePath, { withFileTypes: true }).catch((error: unknown) => {
+      if (isMissingFile(error)) return [];
+      throw error;
+    });
+    await appendDirectoryFiles(files, workspacePath, `${workspace.name}/`);
   }
   params.signal.throwIfAborted();
   return rows;
@@ -859,7 +909,7 @@ async function listPiCandidatesByActivity(params: Readonly<{
     return failed('invalid_request', 'Pi candidate cursor does not match the resolved source.');
   }
   const updatedAfterMs = request.updatedAfterMs;
-  const entries = (await listPiSessionActivity({ sessionsRoot: params.source.sessionsRoot, signal: request.signal }))
+  const entries = (await listPiSessionActivity({ source: params.source, signal: request.signal }))
     .filter((entry) => updatedAfterMs === undefined || entry.updatedAtMs >= updatedAfterMs);
   let page;
   try {
@@ -1387,6 +1437,18 @@ function readSessionFileFromIdentity(
   return linkFile ?? sourceFile;
 }
 
+async function resolvePiInventoryFile(
+  source: ResolvedPiSource,
+  linkData?: AgentExternalSessionLinkData,
+): Promise<string | null> {
+  const filePath = readSessionFileFromIdentity(source.source, linkData);
+  if (!filePath || !isAbsolute(filePath) || !isPiSessionFileInside(source.sessionsRoot, filePath)) return null;
+  const directory = dirname(filePath);
+  const directCustomRootFile = directory === source.sessionsRoot && usesCustomPiSessionRoot(source);
+  if (!directCustomRootFile && dirname(directory) !== source.sessionsRoot) return null;
+  return await canonicalizePath(filePath) === filePath ? filePath : null;
+}
+
 /**
  * A public ref carries no private `sessionFile`, so the leaf must replay its
  * own candidate discovery and select the exact winner by the shared candidate
@@ -1444,6 +1506,59 @@ export function createPiExternalSessionsContribution(params: Readonly<{
   const readEnv = () => params.env ?? process.env;
 
   const contribution = Object.freeze({
+    localHistory: {
+      storage: 'files',
+      resolveRoots(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        return resolved.ok ? ok({ roots: [resolved.value.sessionsRoot] }) : resolved;
+      },
+      async findCandidates(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        if (!resolved.ok) return resolved;
+        try {
+          const candidates = await Promise.all(request.paths.map(async (path) => {
+            const filePath = await resolvePiInventoryFile(resolved.value, { sessionFile: path });
+            if (!filePath) return null;
+            const facts = await readPiLogFacts(filePath);
+            return facts ? projectPiLogCandidate(filePath, facts) : null;
+          }));
+          return getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates: candidates.filter(candidate => candidate !== null) });
+        } catch {
+          return getAgentExternalSessionsInvocationFailure(request)
+            ?? failed('agent_error', 'Pi local history metadata could not be read.', true);
+        }
+      },
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+        if (!resolved.ok) return resolved;
+        try {
+          const logs = await Promise.all(request.candidates.map(async (candidate) => {
+            const { remoteSessionId } = candidate;
+            const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
+            const facts = filePath ? await readPiLogFacts(filePath) : null;
+            const exists = facts?.remoteSessionId === remoteSessionId;
+            return {
+              remoteSessionId,
+              exists,
+              sizeBytes: exists ? facts.sizeBytes : null,
+              subagentTranscripts: null,
+              paths: exists && filePath ? [filePath] : null,
+              mtimeMs: exists ? facts.mtimeMs : null,
+            };
+          }));
+          return getAgentExternalSessionsInvocationFailure(request) ?? ok({ logs });
+        } catch {
+          return getAgentExternalSessionsInvocationFailure(request)
+            ?? failed('agent_error', 'Pi local history metadata could not be read.', true);
+        }
+      },
+    },
     readAccounting(request) {
       return readPiNativeAccounting(request, readEnv());
     },
@@ -1472,14 +1587,14 @@ export function createPiExternalSessionsContribution(params: Readonly<{
       }
       const resolved = resolvePiSource({ source: request.source, env: readEnv() });
       if (!resolved.ok) return resolved;
-      const searchTarget = request.searchTarget ?? 'metadata';
+      const searchTarget = request.logFacts ? 'logFacts' : request.searchTarget ?? 'metadata';
       const contentSearch = searchTarget === 'content';
       const searchTerm = contentSearch ? request.searchTerm ?? '' : readOptionalString(request.searchTerm)?.toLowerCase() ?? '';
       const control = contentSearch ? createExternalSessionContentSearchControl({
         signal: request.signal,
         deadlineAtMs: request.scanDeadlineAtMs ?? request.deadlineAtMs,
       }) : null;
-      if (!searchTerm && !contentSearch) {
+      if (!searchTerm && searchTarget === 'metadata') {
         try {
           return await listPiCandidatesByActivity({ request, source: resolved.value });
         } catch (error) {
@@ -1525,11 +1640,20 @@ export function createPiExternalSessionsContribution(params: Readonly<{
             if (scan.contentProgress && scan.contentProgress.sourceIdentity !== await readContentSourceIdentity(filePath)) {
               throw new PiCandidateSourceChangedError('Pi transcript changed during content search.');
             }
-            candidate = await inspectPiCandidateFile({
-              filePath,
-              fullScanLineLimit: request.maxItems,
-              searchTerm: contentSearch ? '' : searchTerm,
-            });
+            if (searchTarget === 'logFacts') {
+              const facts = await readPiLogFacts(filePath);
+              candidate = facts
+                && (request.updatedAfterMs === undefined || facts.mtimeMs >= request.updatedAfterMs)
+                && (!searchTerm || facts.remoteSessionId.toLowerCase().includes(searchTerm))
+                ? projectPiLogCandidate(filePath, facts)
+                : null;
+            } else {
+              candidate = await inspectPiCandidateFile({
+                filePath,
+                fullScanLineLimit: request.maxItems,
+                searchTerm: contentSearch ? '' : searchTerm,
+              });
+            }
             if (candidate && control) {
               const remoteSessionId = candidate.remoteSessionId;
               const resumingContent = scan.contentProgress !== null;
@@ -1656,6 +1780,45 @@ export function createPiExternalSessionsContribution(params: Readonly<{
         );
       } finally {
         await closeCandidateScan(scan);
+      }
+    },
+
+    async hydrateCandidates(request) {
+      const stopped = getAgentExternalSessionsInvocationFailure(request);
+      if (stopped) return stopped;
+      const resolved = resolvePiSource({ source: request.source, env: readEnv() });
+      if (!resolved.ok) return resolved;
+      try {
+        const candidates = await Promise.all(request.candidates.map(async (candidate) => {
+          const filePath = await resolvePiInventoryFile(resolved.value, candidate.linkData);
+          if (!filePath) return candidate;
+          const metadata = await lstat(filePath).catch((error: unknown) => {
+            if (isMissingFile(error)) return null;
+            throw error;
+          });
+          if (!metadata?.isFile()) return candidate;
+          const inspected = await inspectPiCandidateFile({
+            filePath,
+            searchTerm: '',
+            updatedAtMs: candidate.updatedAtMs,
+          }).catch((error: unknown) => {
+            if (isMissingFile(error)) return null;
+            throw error;
+          });
+          if (inspected?.remoteSessionId !== candidate.remoteSessionId) return candidate;
+          return {
+            ...candidate,
+            ...(inspected.title ? { title: inspected.title } : {}),
+            ...(inspected.cwd ? { cwd: inspected.cwd } : {}),
+          };
+        }));
+        const result = getAgentExternalSessionsInvocationFailure(request) ?? ok({ candidates });
+        return isAgentExternalSessionsResultWithinByteBudget(result, request.maxSerializedBytes)
+          ? result
+          : createAgentExternalSessionsProducerOverflowFailure('Pi candidate hydration exceeds the host byte bound.');
+      } catch {
+        return getAgentExternalSessionsInvocationFailure(request)
+          ?? failed('agent_error', 'Pi candidate display details could not be read.', true);
       }
     },
 

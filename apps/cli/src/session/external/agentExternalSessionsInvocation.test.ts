@@ -286,6 +286,26 @@ describe('bounded Agent External Sessions invocation', () => {
         await expect(malformed.readAccounting!({ source, signal: new AbortController().signal })).resolves.toMatchObject({ ok: false, code: 'agent_error' });
     });
 
+    it('serves native log metadata without asking the provider to hydrate titles', async () => {
+        const wrapped = createWrapper({ contribution: contributionWith((method, request) => {
+            if (method !== 'listCandidates') return successFor(method);
+            if (!('logFacts' in request) || request.logFacts !== true || request.includeTitles !== false) {
+                return { ok: false, code: 'unsupported' };
+            }
+            return { ok: true, value: { nextCursor: null, candidates: [{
+                remoteSessionId: 'native-id',
+                updatedAtMs: 100,
+                logFacts: { sizeBytes: 1024, primaryPath: '/native/session.jsonl' },
+            }] } };
+        }) });
+        await expect(wrapped.listCandidates({ ...requestFor('listCandidates'), includeTitles: false, logFacts: true }))
+            .resolves.toEqual({ ok: true, value: { nextCursor: null, candidates: [{
+                remoteSessionId: 'native-id',
+                updatedAtMs: 100,
+                logFacts: { sizeBytes: 1024, primaryPath: '/native/session.jsonl' },
+            }] } });
+    });
+
     it('retains an operation exception class without its private message', async () => {
         const wrapped = createWrapper({ contribution: contributionWith(() => {
             throw new TypeError('/private/native-file: transcript-secret');

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { lstat, opendir, readdir, realpath, stat } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 
@@ -23,6 +24,7 @@ export type DiscoveredClaudeJsonlSession = Readonly<{
 }>;
 
 export type ClaudeJsonlSessionTraversalEntry = DiscoveredClaudeJsonlSession & Readonly<{
+    sizeBytes: number;
     traversalKey: string;
     scanPosition: ClaudeJsonlSessionScanPosition;
     /** Source generation scoped to this entry's own resume point. */
@@ -89,8 +91,13 @@ export async function readClaudeJsonlFileSize(
 
 export function isSafeClaudeJsonlPathSegment(value: string): boolean {
     if (!value) return false;
-    if (value.includes('/') || value.includes('\\')) return false;
+    if (value.includes('/') || value.includes('\\') || value.includes('\0')) return false;
     return value !== '.' && value !== '..';
+}
+
+/** A session's auxiliary data belongs beside its primary JSONL file. */
+export function resolveClaudeLogCompanionPath(filePath: string, remoteSessionId: string): string {
+    return join(dirname(filePath), remoteSessionId);
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {
@@ -213,7 +220,7 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
         return generation;
     };
     const sourceGeneration = params.order === 'recent' ? '' : await captureSourceGeneration(params.scanPosition?.projectId ?? null);
-    const selected: ClaudeJsonlSessionTraversalEntry[] = [];
+    const entries: ClaudeJsonlSessionTraversalEntry[] = [];
     let skipped = 0;
     let hasMore = false;
     let nextScanPoint: ClaudeJsonlSessionScanPoint | null = null;
@@ -252,64 +259,47 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
                 skipped += 1;
                 continue;
             }
-            const filePath = await authorizeClaudeFilePath({
+            // Without a date cutoff the next directory entry is enough to
+            // continue. Its metadata belongs to the next page.
+            if (params.order !== 'recent' && params.updatedAfterMs === undefined && entries.length >= limit) {
+                hasMore = true;
+                break;
+            }
+            const file = await inspectClaudeFilePath({
                 projectsRoot: authorizedProjectsRoot.projectsRoot,
                 filePath: join(projectPath, `${remoteSessionId}.jsonl`),
                 ...(params.signal ? { signal: params.signal } : {}),
             });
-            if (!filePath) continue;
-            // A native inventory's history window is known before optional
-            // title/body reads and before filling its candidate page.
-            let updatedAtMs = 0;
-            if (params.updatedAfterMs !== undefined) {
-                const file = await stat(filePath).catch(() => null);
-                throwIfAborted(params.signal);
-                if (!file?.isFile() || file.mtimeMs < params.updatedAfterMs) continue;
-                updatedAtMs = Math.trunc(file.mtimeMs);
-            }
-            if (params.order !== 'recent' && selected.length >= limit) {
+            if ('code' in file) continue;
+            if (params.updatedAfterMs !== undefined && file.stats.mtimeMs < params.updatedAfterMs) continue;
+            const updatedAtMs = Math.trunc(file.stats.mtimeMs);
+            if (params.order !== 'recent' && entries.length >= limit) {
                 hasMore = true;
                 break;
             }
-            selected.push({
+            const scanPosition = {
+                projectId,
+                sessionEntryOffset,
+                ...(params.order === 'recent' ? { recent: { updatedAtMs, remoteSessionId } } : {}),
+            };
+            entries.push({
                 remoteSessionId,
                 projectId,
-                filePath,
+                filePath: file.filePath,
                 updatedAtMs,
+                sizeBytes: file.stats.size,
                 traversalKey,
-                scanPosition: { projectId, sessionEntryOffset },
+                scanPosition,
                 sourceGeneration: projectSourceGeneration,
             });
             nextScanPoint = {
-                scanPosition: { projectId, sessionEntryOffset },
+                scanPosition,
                 sourceGeneration: projectSourceGeneration,
             };
         }
         if (hasMore) break;
     }
 
-    const entries: ClaudeJsonlSessionTraversalEntry[] = [];
-    for (const entry of selected) {
-        throwIfAborted(params.signal);
-        if (params.updatedAfterMs !== undefined) {
-            entries.push({ ...entry, ...(params.order === 'recent' ? { scanPosition: { ...entry.scanPosition,
-                recent: { updatedAtMs: entry.updatedAtMs, remoteSessionId: entry.remoteSessionId } } } : {}) });
-            continue;
-        }
-        try {
-            const file = await stat(entry.filePath);
-            if (!file.isFile()) continue;
-            const updatedAtMs = Math.trunc(file.mtimeMs);
-            entries.push({
-                ...entry,
-                updatedAtMs,
-                ...(params.order === 'recent' ? { scanPosition: { ...entry.scanPosition,
-                    recent: { updatedAtMs, remoteSessionId: entry.remoteSessionId } } } : {}),
-            });
-        } catch {
-            throwIfAborted(params.signal);
-        }
-    }
     throwIfAborted(params.signal);
     for (const [resumeKey, captured] of params.order === 'recent' ? [] : capturedGenerations) {
         const current = await resolveResumeProjectGeneration(
@@ -363,7 +353,7 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
         hasMore,
         sourceGeneration,
         nextScanPoint: hasMore ? nextScanPoint : null,
-        scanned: selected.length,
+        scanned: entries.length,
     };
 }
 
@@ -410,7 +400,7 @@ async function resolveAuthorizedClaudeProjectsRoot(params: Readonly<{
     return 'projectsRoot' in result ? result : null;
 }
 
-async function inspectClaudeProjectsRoot(params: Readonly<{
+export async function inspectClaudeProjectsRoot(params: Readonly<{
     configDir: string;
     signal?: AbortSignal;
 }>): Promise<AuthorizedClaudeProjectsRoot | ClaudeTranscriptLookupFailure> {
@@ -444,7 +434,9 @@ type ClaudeFilePathAuthorization = Readonly<{
     signal?: AbortSignal;
 }>;
 
-async function inspectClaudeFilePath(params: ClaudeFilePathAuthorization): Promise<string | ClaudeTranscriptLookupFailure> {
+type ClaudeAuthorizedFile = Readonly<{ filePath: string; stats: Stats }>;
+
+async function inspectClaudeFilePath(params: ClaudeFilePathAuthorization): Promise<ClaudeAuthorizedFile | ClaudeTranscriptLookupFailure> {
     // Exact lookup and directory enumeration must agree: a project alias is
     // never a second native identity, even when its target stays in this root.
     let pathKind: ClaudeTranscriptPathKind = 'session_dir';
@@ -462,7 +454,7 @@ async function inspectClaudeFilePath(params: ClaudeFilePathAuthorization): Promi
         const physicalPath = await realpath(params.filePath);
         throwIfAborted(params.signal);
         return isCanonicalAbsolutePathInsideRoot(params.projectsRoot, physicalPath)
-            ? physicalPath
+            ? { filePath: physicalPath, stats: file }
             : { code: 'root_mismatch', pathKind };
     } catch (error) {
         throwIfAborted(params.signal);
@@ -472,7 +464,7 @@ async function inspectClaudeFilePath(params: ClaudeFilePathAuthorization): Promi
 
 export async function authorizeClaudeFilePath(params: ClaudeFilePathAuthorization): Promise<string | null> {
     const result = await inspectClaudeFilePath(params);
-    return typeof result === 'string' ? result : null;
+    return 'filePath' in result ? result.filePath : null;
 }
 
 type ClaudeSessionFileLookup = Readonly<{
@@ -488,6 +480,17 @@ export async function resolveClaudeJsonlSessionFile(params: ClaudeSessionFileLoo
 }
 
 export async function lookupClaudeJsonlSessionFile(params: ClaudeSessionFileLookup): Promise<ResolvedClaudeJsonlSessionFile | ClaudeTranscriptLookupFailure> {
+    const result = await lookupClaudeJsonlSessionFileWithStats(params);
+    if ('code' in result) return result;
+    const { stats: _stats, ...identity } = result;
+    return identity;
+}
+
+type ClaudeSessionFileWithStats = ResolvedClaudeJsonlSessionFile & ClaudeAuthorizedFile;
+
+export async function lookupClaudeJsonlSessionFileWithStats(
+    params: ClaudeSessionFileLookup,
+): Promise<ClaudeSessionFileWithStats | ClaudeTranscriptLookupFailure> {
     throwIfAborted(params.signal);
     const remoteSessionId = readClaudeProviderIdentityValue(params.remoteSessionId) ?? '';
     if (!isSafeClaudeJsonlPathSegment(remoteSessionId)) return { code: 'invalid_session_id', pathKind: 'transcript_file' };
@@ -501,15 +504,15 @@ export async function lookupClaudeJsonlSessionFile(params: ClaudeSessionFileLook
     const projectsDir = authorizedProjectsRoot.projectsRoot;
     const preferredProjectId = resolvePreferredProjectId(params.source);
 
-    const resolveInProject = async (projectId: string): Promise<ResolvedClaudeJsonlSessionFile | ClaudeTranscriptLookupFailure> => {
+    const resolveInProject = async (projectId: string): Promise<ClaudeSessionFileWithStats | ClaudeTranscriptLookupFailure> => {
         const authorizedPath = await inspectClaudeFilePath({
             projectsRoot: projectsDir,
             filePath: join(projectsDir, projectId, `${remoteSessionId}.jsonl`),
             ...(params.signal ? { signal: params.signal } : {}),
         });
-        if (typeof authorizedPath !== 'string') return authorizedPath;
+        if ('code' in authorizedPath) return authorizedPath;
         return {
-            filePath: authorizedPath,
+            ...authorizedPath,
             fileRelPath: join('projects', projectId, `${remoteSessionId}.jsonl`).replace(/\\/g, '/'),
             projectId,
         };
@@ -528,7 +531,7 @@ export async function lookupClaudeJsonlSessionFile(params: ClaudeSessionFileLook
     }
     let failure: ClaudeTranscriptLookupFailure | undefined;
     let newest: Readonly<{
-        resolved: ResolvedClaudeJsonlSessionFile;
+        resolved: ClaudeSessionFileWithStats;
         candidate: DiscoveredClaudeJsonlSession;
     }> | null = null;
     for (const entry of projectEntries) {
@@ -541,22 +544,14 @@ export async function lookupClaudeJsonlSessionFile(params: ClaudeSessionFileLook
             if (resolved.code !== 'transcript_missing') failure ??= resolved;
             continue;
         }
-        try {
-            const file = await stat(resolved.filePath);
-            throwIfAborted(params.signal);
-            const candidate = {
-                remoteSessionId,
-                projectId,
-                filePath: resolved.filePath,
-                updatedAtMs: Math.trunc(file.mtimeMs),
-            } satisfies DiscoveredClaudeJsonlSession;
-            if (!newest || compareClaudeJsonlSessionPrecedence(candidate, newest.candidate) < 0) {
-                newest = { resolved, candidate };
-            }
-        } catch (error) {
-            throwIfAborted(params.signal);
-            const candidateFailure = classifyClaudeTranscriptLookupError(error, 'transcript_file');
-            if (candidateFailure.code !== 'transcript_missing') failure ??= candidateFailure;
+        const candidate = {
+            remoteSessionId,
+            projectId,
+            filePath: resolved.filePath,
+            updatedAtMs: Math.trunc(resolved.stats.mtimeMs),
+        } satisfies DiscoveredClaudeJsonlSession;
+        if (!newest || compareClaudeJsonlSessionPrecedence(candidate, newest.candidate) < 0) {
+            newest = { resolved, candidate };
         }
     }
     return newest?.resolved ?? failure ?? { code: 'transcript_missing', pathKind: 'transcript_file' };

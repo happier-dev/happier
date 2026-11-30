@@ -5,6 +5,7 @@ import {
   parseCodexRolloutFilename,
   isMatchingCodexRolloutIdentity,
   readCodexSessionMetaFromRollout,
+  selectCodexRolloutDirectoryFiles,
   type CodexSessionMetaCache,
   type CodexSessionMetaPayload,
 } from './indexData.js';
@@ -187,11 +188,11 @@ async function collectRolloutMatchesFromFlatDir(params: Readonly<{
   throwIfCodexExternalSessionInvocationStopped(params);
 
   const matchesBySessionId = new Map<string, CodexRolloutFile[]>();
+  const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
   for (const entry of entries) {
     throwIfCodexExternalSessionInvocationStopped(params);
-    if (!entry.isFile()) continue;
     const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
-    if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+    if (!rolloutNames.has(name)) continue;
 
     const filePath = join(params.dir, name);
     const sessionMeta = await readCodexSessionMetaFromRollout(filePath, params);
@@ -368,6 +369,7 @@ async function collectCodexRolloutFilesByMembership(params: Readonly<{
       return;
     }
     throwIfCodexExternalSessionInvocationStopped(params);
+    const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
     for (const entry of entries) {
       throwIfCodexExternalSessionInvocationStopped(params);
       if (entry.isSymbolicLink()) continue;
@@ -377,8 +379,7 @@ async function collectCodexRolloutFilesByMembership(params: Readonly<{
         await walk(full, depth + 1);
         continue;
       }
-      if (!entry.isFile()) continue;
-      if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+      if (!rolloutNames.has(name)) continue;
       const match = await resolveMatchingRolloutFile({
         codexHome: params.codexHome,
         filePath: full,
@@ -418,11 +419,12 @@ type RolloutInventoryEntry = Readonly<{
 async function readRolloutInventoryDirectory(codexHome: string, dir: string): Promise<RolloutInventoryEntry[]> {
   const entries = await readdir(dir, { withFileTypes: true });
   entries.sort((left, right) => String(left.name) < String(right.name) ? -1 : String(left.name) > String(right.name) ? 1 : 0);
+  const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
   return entries.filter(entry => !entry.isSymbolicLink()).map(entry => {
     const name = String(entry.name);
     const filePath = join(dir, name);
     const nativeRelPath = relative(codexHome, filePath);
-    return { kind: entry.isDirectory() ? 'directory' : entry.isFile() && name.startsWith('rollout-') && name.endsWith('.jsonl') ? 'file' : 'other',
+    return { kind: entry.isDirectory() ? 'directory' : rolloutNames.has(name) ? 'file' : 'other',
       filePath, nativeRelPath, fileRelPath: nativeRelPath.split(sep).join('/') };
   });
 }

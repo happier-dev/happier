@@ -255,6 +255,15 @@ export type AgentExternalSessionCandidate = Readonly<{
     archived?: boolean;
     thread?: AgentExternalSessionCandidateThread;
     linkData?: AgentExternalSessionLinkData;
+    /** Private machine-local facts requested only by the Local History inventory. */
+    logFacts?: Readonly<{
+        sizeBytes: number | null;
+        primaryPath?: string;
+        /** Lexical lookup hints; describeLogs remains the authority on owned paths. */
+        relatedPaths?: readonly string[];
+        /** A paged metadata walk may discover segments for one session on several pages. */
+        segments?: readonly Readonly<{ path: string; sizeBytes: number }>[];
+    }>;
     /** Decoded visible-text hit; ordinal is presentation, never a Happier seq. */
     match?: Readonly<{ snippet: string; sourceItemId: string; messageIndex: number }>;
     /** Private resumable enrichment state; the host strips it before publication. */
@@ -394,6 +403,8 @@ export type AgentExternalSessionsListCandidatesRequest = AgentExternalSessionsIn
     /** Omit optional title enrichment for unsearched inventories. Identity and
      * thread classification remain unchanged; omitted defaults to enrichment. */
     includeTitles?: boolean;
+    /** Enumerate native history from metadata only, without opening transcripts. */
+    logFacts?: true;
     /** Cooperative content-scan deadline; a partial page may finalize afterward.
      * Cancellation and the inherited deadlineAtMs still own invocation lifetime. */
     scanDeadlineAtMs?: number;
@@ -536,11 +547,60 @@ export type AgentExternalSessionsMaterializeTranscriptMediaRequest = AgentExtern
 
 type AgentLocalHistoryResult<T> = AgentExternalSessionsResult<T> | Promise<AgentExternalSessionsResult<T>>;
 type AgentLocalHistoryIdentity = Readonly<{ remoteSessionId: string; linkData?: AgentExternalSessionLinkData }>;
+type AgentLocalHistoryDescriptionIdentity = AgentLocalHistoryIdentity & Readonly<{
+    /** Known segments from listCandidates; the provider verifies each path for this identity. */
+    paths?: readonly string[];
+}>;
 type AgentLocalHistorySourceRequest = AgentExternalSessionsInvocation & Readonly<{ source: AgentExternalSessionSource }>;
+type AgentLocalHistoryRetentionRequest = AgentLocalHistorySourceRequest & Readonly<{
+    /** Read this Agent's Account settings from the current invocation generation. Null means unavailable. */
+    readAccountSettings?: () => Promise<Readonly<Record<string, unknown>> | null>;
+}>;
 
-/** Native history removal exposed by a database-backed source. */
+/** Native history facts for the host's Machine Storage owner. Paths stay on the Machine. */
 export type AgentLocalHistoryContribution = Readonly<{
     storage: 'files' | 'database';
+    /** Physical roots owned by this configured source; metadata only. */
+    resolveRoots?(request: AgentLocalHistorySourceRequest): AgentLocalHistoryResult<Readonly<{ roots: readonly string[] }>>;
+    /** Resolve authoritative native identities for scoped Storage paths. */
+    findCandidates?(request: AgentLocalHistorySourceRequest & Readonly<{
+        paths: readonly string[];
+    }>): AgentLocalHistoryResult<Readonly<{ candidates: readonly AgentExternalSessionCandidate[] }>>;
+    describeLogs(request: AgentLocalHistorySourceRequest & Readonly<{
+        candidates: readonly AgentLocalHistoryDescriptionIdentity[];
+        /** Snooze due reads need only the primary log's metadata. */
+        includeCompanions?: false;
+    }>): AgentLocalHistoryResult<Readonly<{ logs: readonly Readonly<{
+        remoteSessionId: string;
+        exists: boolean;
+        sizeBytes: number | null;
+        subagentTranscripts: number | null;
+        paths: readonly string[] | null;
+        mtimeMs: number | null;
+    }>[] }>>;
+    retention?: Readonly<{
+        read(request: AgentLocalHistoryRetentionRequest): AgentLocalHistoryResult<Readonly<{
+            currentDays: number | null;
+            never: boolean;
+            defaultDays: number;
+            minDays: number;
+            presets: readonly number[];
+            neverDays: number | null;
+            writable: boolean;
+            blockedReason?: 'managed' | 'unreadable';
+        }>>;
+        write(request: AgentLocalHistoryRetentionRequest & Readonly<{ days: number | 'never'; expectedCurrentDays?: number | null }>): AgentLocalHistoryResult<Readonly<{
+            currentDays: number | null;
+            never: boolean;
+        }>>;
+    }>;
+    /** Available only when touching native activity delays the Agent's own sweep. */
+    keep?(request: AgentLocalHistorySourceRequest & AgentLocalHistoryIdentity): AgentLocalHistoryResult<Readonly<{
+        activityMs: number;
+        touchedMtimeMs: number;
+        /** The source-owned locator an exact later description can validate. */
+        linkData?: AgentExternalSessionLinkData;
+    }>>;
     /** Only database stores remove sessions directly. File stores use the Storage pile. */
     remove?(request: AgentLocalHistorySourceRequest & AgentLocalHistoryIdentity & Readonly<{
         managedEndpointDelete?: AgentLocalHistoryManagedEndpointDelete;

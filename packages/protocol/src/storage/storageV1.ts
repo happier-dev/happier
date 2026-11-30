@@ -78,7 +78,7 @@ export const MachineStorageDockerPruneResultV1Schema = lazyZodSchema(() => {
 export type MachineStorageDockerPruneResultV1 = z.infer<typeof MachineStorageDockerPruneResultV1Schema>;
 
 export const HappierStorageCategoryIdV1Schema = lazyZodSchema(() => z.enum([
-  'worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'temporary', 'recordings', 'trash', 'ownData',
+  'worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'agentSessions', 'temporary', 'recordings', 'trash', 'ownData',
 ]));
 export type HappierStorageCategoryIdV1 = z.infer<typeof HappierStorageCategoryIdV1Schema>;
 
@@ -252,6 +252,7 @@ export const HappierStorageSummaryV1Schema = lazyZodSchema(() => z.object({
     z.object({ status: z.literal('failed'), hasMeasured: z.boolean(), error: z.string() }),
   ])),
   docker: z.optional(MachineStorageDockerSummaryV1Schema),
+  agentSessionsAvailable: z.optional(z.literal(true)),
   incomplete: z.optional(z.array(StorageReadIssueV1Schema)),
   // The watch cursor includes scan progress; detail readers use their producer's content revision.
   pileRevision: z.optional(revision()), itemsRevision: z.optional(revision()),
@@ -308,7 +309,7 @@ export const MachineStorageSizeRefreshInputV1Schema = lazyZodSchema(() => z.stri
 }));
 export type MachineStorageSizeRefreshInputV1 = z.infer<typeof MachineStorageSizeRefreshInputV1Schema>;
 export const MachineStorageWatchInputV1Schema = lazyZodSchema(() => z.strictObject({
-  ...target(), sinceRevision: z.optional(revision()),
+  ...target(), sinceRevision: z.optional(revision()), agentSessions: z.optional(z.literal(true)),
 }));
 export type MachineStorageWatchInputV1 = z.infer<typeof MachineStorageWatchInputV1Schema>;
 export const MachineStorageWatchResultV1Schema = lazyZodSchema(() => z.discriminatedUnion('changed', [
@@ -437,6 +438,9 @@ export const MachineStoragePolicyV1Schema = lazyZodSchema(() => z.strictObject({
   wholeDiskEnabled: z._default(z.boolean(), false),
   protectedFolders: z._default(z.array(z.strictObject({ path: z.string().check(z.minLength(1)), addedAt: time() })), () => []),
   logRetentionDays: z._default(z.nullable(z.number().check(z.int(), z.minimum(1))), 30),
+  agentSessionCleanup: z._default(z.record(z.string().check(z.minLength(1)), z.strictObject({
+    olderThanDays: z.number().check(z.int(), z.minimum(1)),
+  })), () => ({})),
   trashEmptyAfterDays: z._default(z.nullable(z.number().check(z.int(), z.minimum(1))), 7),
   scheduledScan: z._default(z.nullable(z.strictObject({
     // Machine-local calendar day (Sunday = 0) and the lab's 24-hour HH:mm time.

@@ -16,6 +16,7 @@ type CandidateAnnotation = Readonly<{
     linkedSessionId: string;
     imported?: true;
     materializedThrough?: number;
+    hasHostedTranscript: boolean;
 }>;
 
 type CandidateAnnotationResult = Readonly<{
@@ -26,6 +27,10 @@ type CandidateAnnotationResult = Readonly<{
      */
     annotationsIncomplete: boolean;
 }>;
+
+function hasHostedTranscript(row: RawSessionListRow): boolean {
+    return row.currentStorageState === 'hosted' || row.currentStorageState === 'snapshot_complete';
+}
 
 type CandidateAnnotationSourceKeyOwner = Readonly<{
     sourceKey: string;
@@ -96,6 +101,7 @@ function annotateFromRow(params: Readonly<{
         params.annotations.set(resolveExternalSessionCandidateIdentityKey(imported), {
             linkedSessionId: params.row.id,
             imported: true,
+            hasHostedTranscript: hasHostedTranscript(params.row),
             ...(materializedThrough === undefined ? {} : { materializedThrough }),
         });
         return;
@@ -121,57 +127,43 @@ function annotateFromRow(params: Readonly<{
     if (params.annotations.get(candidateKey)?.imported) return;
     params.annotations.set(candidateKey, {
         linkedSessionId: params.row.id,
+        hasHostedTranscript: hasHostedTranscript(params.row),
         ...(materializedThrough === undefined ? {} : { materializedThrough }),
     });
 }
 
-/**
- * The single place a retrieved owner row becomes (or fails to become) a
- * candidate annotation. Both row sources below feed it, so the indexed lookup
- * and the compatibility scan can never disagree about what a row means.
- */
-type CandidateAnnotationAbsorber = Readonly<{
-    credentials: StoredCredentials;
-    accountEncryptionMode: Parameters<
-        typeof tryDecryptSessionOwnerMetadataView
-    >[0]['accountEncryptionMode'];
-    decryptMetadata: typeof tryDecryptSessionOwnerMetadataView;
+export type CandidateAnnotationGroup = Readonly<{
+    agentId: ExternalSessionsAgentId;
+    source: ExternalSessionsSource;
+    candidates: readonly ExternalSessionCandidateV1[];
+    sourceKeyOwner: CandidateAnnotationSourceKeyOwner;
+}>;
+
+type AnnotationGroupState = Readonly<{
+    group: CandidateAnnotationGroup;
     candidateKeys: ReadonlySet<string>;
-    expectedAgentId: ExternalSessionsAgentId;
-    expectedMachineId: string;
-    expectedSourceKey: string;
-    resolveSourceKey(source: ExternalSessionsSource): string | null;
     annotations: Map<string, CandidateAnnotation>;
 }>;
 
-function absorbAnnotationRows(
-    absorber: CandidateAnnotationAbsorber,
-    rows: readonly RawSessionListRow[],
-): void {
-    for (const row of rows) {
-        const metadata = absorber.decryptMetadata({
-            credentials: absorber.credentials,
-            rawSession: row,
-            accountEncryptionMode: absorber.accountEncryptionMode,
-        });
-        if (!metadata) continue;
-        annotateFromRow({
-            row,
-            metadata,
-            candidateKeys: absorber.candidateKeys,
-            expectedAgentId: absorber.expectedAgentId,
-            expectedMachineId: absorber.expectedMachineId,
-            expectedSourceKey: absorber.expectedSourceKey,
-            resolveSourceKey: absorber.resolveSourceKey,
-            annotations: absorber.annotations,
-        });
-    }
-}
+type AnnotationDependencies = Readonly<{
+    decryptMetadata: typeof tryDecryptSessionOwnerMetadataView;
+    getAccountEncryptionCurrentness?: typeof fetchAccountEncryptionCurrentness;
+    lookupByTags?: typeof lookupSessionsByTags;
+}>;
+
+const annotationDependencies: AnnotationDependencies = {
+    decryptMetadata: tryDecryptSessionOwnerMetadataView,
+    getAccountEncryptionCurrentness: fetchAccountEncryptionCurrentness,
+};
+
+const candidateIdentityKey = (candidate: ExternalSessionCandidateV1) =>
+    candidate.candidateKey ?? resolveExternalSessionCandidateIdentityKey(candidate);
 
 /**
- * The account-unique lookup tags every served candidate would own if it were
- * already linked or imported, derived through the same owner the link path uses
- * so a browse annotation and a `link.ensure` can never disagree about identity.
+ * The account-unique identity tags every served candidate would own if a
+ * Happier Session already is that conversation (linked, imported or hosted),
+ * derived through the same owner the link path uses so a browse annotation and
+ * a `link.ensure` can never disagree about identity. Maps tag → candidate key.
  */
 function resolveCandidateAnnotationLookupTags(params: Readonly<{
     machineId: string;
@@ -179,11 +171,12 @@ function resolveCandidateAnnotationLookupTags(params: Readonly<{
     source: ExternalSessionsSource;
     sourceKeyOwner: CandidateAnnotationSourceKeyOwner;
     candidates: readonly ExternalSessionCandidateV1[];
-}>): readonly string[] {
+}>): ReadonlyMap<string, string> {
     const releasedSourceKeys = params.sourceKeyOwner.resolvePersistedSourceKeys?.(params.source)
         ?? [params.sourceKeyOwner.sourceKey] as const;
-    const tags = new Set<string>();
+    const tags = new Map<string, string>();
     for (const candidate of params.candidates) {
+        const candidateKey = candidate.candidateKey ?? resolveExternalSessionCandidateIdentityKey(candidate);
         for (const lookupCandidate of resolveExternalSessionTagLookupCandidates({
             machineId: params.machineId,
             agentId: params.agentId,
@@ -193,118 +186,126 @@ function resolveCandidateAnnotationLookupTags(params: Readonly<{
             sourceKey: params.sourceKeyOwner.sourceKey,
             releasedSourceKeys,
         })) {
-            tags.add(lookupCandidate.tag);
+            if (!tags.has(lookupCandidate.tag)) tags.set(lookupCandidate.tag, candidateKey);
         }
     }
-    return [...tags];
+    return tags;
 }
 
-/**
- * Retrieve the owner rows for exactly the served page through the account's
- * indexed tag column. Returns `null` when the server does not serve the indexed
- * route at all, which is the only case the bounded page scan below still owns.
- */
-async function absorbAnnotationRowsThroughIndexedTagLookup(params: Readonly<{
-    absorber: CandidateAnnotationAbsorber;
-    token: string;
-    tags: readonly string[];
-    lookupByTags: typeof lookupSessionsByTags;
-    signal?: AbortSignal;
-}>): Promise<boolean> {
-    for (
-        let offset = 0;
-        offset < params.tags.length;
-        offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2
-    ) {
-        throwIfAnnotationCancelled(params.signal);
-        const lookup = await params.lookupByTags({
-            token: params.token,
-            tags: params.tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2),
-            ...(params.signal === undefined ? {} : { signal: params.signal }),
-        });
-        if (lookup.state === 'unavailable') return false;
-        absorbAnnotationRows(params.absorber, lookup.sessions);
-    }
-    return true;
-}
-
-export async function annotateExternalSessionCandidates(
+/** Read one served page through the owner tag index, bounded by its wire budget. */
+export async function annotateExternalSessionCandidateGroups(
     params: Readonly<{
         credentials: StoredCredentials;
         machineId: string;
-        agentId: ExternalSessionsAgentId;
-        source: ExternalSessionsSource;
-        candidates: readonly ExternalSessionCandidateV1[];
-        sourceKeyOwner: CandidateAnnotationSourceKeyOwner;
+        groups: readonly CandidateAnnotationGroup[];
         signal?: AbortSignal;
     }>,
-    dependencies: Readonly<{
-        decryptMetadata: typeof tryDecryptSessionOwnerMetadataView;
-        getAccountEncryptionCurrentness?: typeof fetchAccountEncryptionCurrentness;
-        lookupByTags?: typeof lookupSessionsByTags;
-    }> = {
-        decryptMetadata: tryDecryptSessionOwnerMetadataView,
-        getAccountEncryptionCurrentness: fetchAccountEncryptionCurrentness,
-    },
-): Promise<CandidateAnnotationResult> {
-    if (params.candidates.length === 0) {
-        return { candidates: params.candidates, annotationsIncomplete: false };
+    dependencies: AnnotationDependencies = annotationDependencies,
+): Promise<Readonly<{
+    annotations: readonly ReadonlyMap<string, CandidateAnnotation>[];
+    annotationsIncomplete: boolean;
+    unresolvedMatchedRows: boolean;
+}>> {
+    const groups: AnnotationGroupState[] = params.groups.map(group => ({
+        group, candidateKeys: new Set(group.candidates.map(candidateIdentityKey)), annotations: new Map(),
+    }));
+    const annotations = groups.map(group => group.annotations);
+    let unresolvedMatchedRows = false;
+    const result = (annotationsIncomplete: boolean) => ({ annotations, annotationsIncomplete, unresolvedMatchedRows });
+    if (!groups.some(group => group.candidateKeys.size > 0)) return result(false);
+
+    const matches = new Map<string, { candidateKey: string; group: AnnotationGroupState }>();
+    for (const group of groups) {
+        for (const [tag, candidateKey] of resolveCandidateAnnotationLookupTags({ ...group.group, machineId: params.machineId })) {
+            if (!matches.has(tag)) matches.set(tag, { candidateKey, group });
+        }
     }
-    const candidateKeys = new Set(params.candidates.map((candidate) => (
-        candidate.candidateKey ?? resolveExternalSessionCandidateIdentityKey(candidate)
-    )));
-    const annotations = new Map<string, CandidateAnnotation>();
-    let annotationsIncomplete = true;
     try {
         throwIfAnnotationCancelled(params.signal);
-        const accountEncryptionCurrentness = await (
-            dependencies.getAccountEncryptionCurrentness
-            ?? fetchAccountEncryptionCurrentness
-        )({
+        const tags = [...matches.keys()];
+        if (tags.length === 0) return result(false);
+        const lookupByTags = dependencies.lookupByTags ?? lookupSessionsByTags;
+        const lookupPage = (offset: number) => lookupByTags({
             token: params.credentials.token,
+            tags: tags.slice(offset, offset + SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2),
+            matchExternalIdentity: true,
             ...(params.signal === undefined ? {} : { signal: params.signal }),
         });
-        const absorber: CandidateAnnotationAbsorber = {
-            credentials: params.credentials,
-            accountEncryptionMode: accountEncryptionCurrentness.mode,
-            decryptMetadata: dependencies.decryptMetadata,
-            candidateKeys,
-            expectedAgentId: params.agentId,
-            expectedMachineId: params.machineId,
-            expectedSourceKey: params.sourceKeyOwner.sourceKey,
-            resolveSourceKey: params.sourceKeyOwner.resolveSourceKey,
-            annotations,
-        };
-        const indexedLookupServed = await absorbAnnotationRowsThroughIndexedTagLookup({
-            absorber,
-            token: params.credentials.token,
-            tags: resolveCandidateAnnotationLookupTags({
-                machineId: params.machineId,
-                agentId: params.agentId,
-                source: params.source,
-                sourceKeyOwner: params.sourceKeyOwner,
-                candidates: params.candidates,
+        // The authenticated lookup is independent of how this Account opens
+        // returned metadata. Decode only after both reads have settled.
+        const [{ mode }, firstPage] = await Promise.all([
+            (dependencies.getAccountEncryptionCurrentness ?? fetchAccountEncryptionCurrentness)({
+                token: params.credentials.token,
+                ...(params.signal === undefined ? {} : { signal: params.signal }),
             }),
-            lookupByTags: dependencies.lookupByTags ?? lookupSessionsByTags,
-            ...(params.signal === undefined ? {} : { signal: params.signal }),
-        });
-        annotationsIncomplete = !indexedLookupServed;
+            lookupPage(0),
+        ]);
+        for (let offset = 0; offset < tags.length; offset += SESSION_LOOKUP_BY_TAGS_MAX_TAGS_V2) {
+            if (offset !== 0) throwIfAnnotationCancelled(params.signal);
+            const lookup = offset === 0 ? firstPage : await lookupPage(offset);
+            if (lookup.state === 'unavailable') return result(true);
+            for (const [index, row] of lookup.sessions.entries()) {
+                const metadata = dependencies.decryptMetadata({
+                    credentials: params.credentials, rawSession: row, accountEncryptionMode: mode,
+                });
+                if (!metadata) {
+                    const tag = lookup.externalIdentities?.[index]?.externalIdentityTag;
+                    if (!tag || !matches.has(tag)) unresolvedMatchedRows = true;
+                    continue;
+                }
+                for (const { group, candidateKeys, annotations } of groups) {
+                    annotateFromRow({
+                        row, metadata, candidateKeys, annotations,
+                        expectedAgentId: group.agentId,
+                        expectedMachineId: params.machineId,
+                        expectedSourceKey: group.sourceKeyOwner.sourceKey,
+                        resolveSourceKey: group.sourceKeyOwner.resolveSourceKey,
+                    });
+                }
+            }
+            // The indexed identity also covers native resume Sessions that have
+            // no link or import annotation in owner metadata.
+            for (const [index, identity] of (lookup.externalIdentities ?? []).entries()) {
+                const match = identity.externalIdentityTag === null ? undefined : matches.get(identity.externalIdentityTag);
+                if (!match || match.group.annotations.has(match.candidateKey)) continue;
+                const row = lookup.sessions[index]!;
+                const materializedThrough = readMaterializedThrough(row);
+                match.group.annotations.set(match.candidateKey, {
+                    linkedSessionId: identity.sessionId,
+                    hasHostedTranscript: hasHostedTranscript(row),
+                    ...(materializedThrough === undefined ? {} : { materializedThrough }),
+                });
+            }
+        }
         throwIfAnnotationCancelled(params.signal);
+        return result(false);
     } catch (error) {
         if (!params.signal?.aborted) throw error;
-        // Annotation enriches an already-found native page. Cancellation stops
-        // further Account reads without discarding its hits or positive facts.
-        annotationsIncomplete = true;
+        // Keep positive annotations if cancellation stops a later lookup.
+        return result(true);
     }
-    if (annotations.size === 0) {
+}
+
+export async function annotateExternalSessionCandidates(
+    params: CandidateAnnotationGroup & Readonly<{
+        credentials: StoredCredentials;
+        machineId: string;
+        signal?: AbortSignal;
+    }>,
+    dependencies: AnnotationDependencies = annotationDependencies,
+): Promise<CandidateAnnotationResult> {
+    const { annotations: [annotations], annotationsIncomplete } = await annotateExternalSessionCandidateGroups({
+        credentials: params.credentials, machineId: params.machineId, groups: [params], signal: params.signal,
+    }, dependencies);
+    if (!annotations?.size) {
         return { candidates: params.candidates, annotationsIncomplete };
     }
     return {
         candidates: params.candidates.map((candidate) => {
-            const annotation = annotations.get(
-                candidate.candidateKey ?? resolveExternalSessionCandidateIdentityKey(candidate),
-            );
-            return annotation ? { ...candidate, ...annotation } : candidate;
+            const annotation = annotations.get(candidateIdentityKey(candidate));
+            if (!annotation) return candidate;
+            const { hasHostedTranscript: _hasHostedTranscript, ...display } = annotation;
+            return { ...candidate, ...display };
         }),
         annotationsIncomplete,
     };

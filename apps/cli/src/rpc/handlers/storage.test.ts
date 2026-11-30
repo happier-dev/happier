@@ -28,6 +28,8 @@ import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/socketRpc';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 const filesystemBoundary = vi.hoisted<{ beforeMkdir?: (path: string) => Promise<void>;
     beforeLstat?: (path: string) => void; beforeAccess?: (path: string) => void }>(() => ({}));
@@ -82,6 +84,18 @@ function setup(input: Readonly<{
     return { handlers, routes, constructions: () => constructions };
 }
 describe('lazy storage Machine RPC', () => {
+    it('refuses native Agent history to a Machine Use recipient before opening Storage', async () => {
+        const { handlers, routes, constructions } = setup();
+        try {
+            const list = handlers.get(LOCAL_HISTORY_ACTION.list);
+            expect(list).toBeDefined();
+            await expect(list!({ machineId: identity.machineId }, context('viewer', 'use')))
+                .rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+            expect(constructions()).toBe(0);
+        } finally {
+            routes.dispose();
+        }
+    });
     it.skipIf(process.platform !== 'linux')('labels only exactly bound former Session folders with one Home read per list', async () => {
         const home = join(lazyFixtureDirectory, 'former-access');
         await mkdir(home);
@@ -347,7 +361,7 @@ describe('lazy storage Machine RPC', () => {
     it('mounts every storage operation without constructing the storage owner', () => {
         const { handlers, constructions } = setup();
         expect([...handlers.keys()]).toEqual([RPC_METHODS.DAEMON_STORAGE_PATH_CAPACITY_GET, RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST,
-            RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, RPC_METHODS.DAEMON_STORAGE_WATCH,
+            RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, RPC_METHODS.DAEMON_STORAGE_WATCH, ...Object.values(LOCAL_HISTORY_ACTION),
             RPC_METHODS.DAEMON_STORAGE_PILE_GET, RPC_METHODS.DAEMON_STORAGE_PILE_SET, RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK,
             RPC_METHODS.DAEMON_STORAGE_TRASH_MOVE, RPC_METHODS.DAEMON_STORAGE_DELETE_NOW, RPC_METHODS.DAEMON_STORAGE_DOCKER_PRUNE,
             RPC_METHODS.DAEMON_STORAGE_TRASH_EMPTY,

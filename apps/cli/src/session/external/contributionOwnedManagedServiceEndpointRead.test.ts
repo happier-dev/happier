@@ -127,6 +127,7 @@ describe('contribution-owned managed endpoint read host', () => {
             },
             localHistory: {
                 storage: 'database',
+                async describeLogs() { return { ok: true, value: { logs: [] } }; },
                 async remove({ managedEndpointDelete }) {
                     if (!managedEndpointDelete) throw new Error('Missing DELETE authority');
                     const remove = () => managedEndpointDelete({ pathAndQuery: '/session/test' });

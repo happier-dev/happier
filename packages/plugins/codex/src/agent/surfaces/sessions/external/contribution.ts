@@ -43,6 +43,12 @@ import {
   validateCodexExternalSessionsSourcePolicy,
 } from './sourceValidation.js';
 import {
+  describeCodexLocalHistoryLogs,
+  findCodexLocalHistoryCandidates,
+  listCodexLocalHistoryCandidates,
+  resolveCodexLocalHistoryRoots,
+} from './localHistory.js';
+import {
   pageCodexExternalSessionTranscript,
   readAfterCodexExternalSessionTranscript,
   CodexExternalTranscriptSourceUnavailableError,
@@ -346,6 +352,55 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
   };
 
   return Object.freeze({
+    localHistory: {
+      storage: 'files' as const,
+      async resolveRoots(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const roots = await resolveCodexLocalHistoryRoots({ ...request, env, source: validation.value.codexSource });
+          return bounded({ roots }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+      async findCandidates(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const candidates = await findCodexLocalHistoryCandidates({ ...request, env, source: validation.value.codexSource });
+          return bounded({ candidates }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+      async describeLogs(request) {
+        const stopped = getAgentExternalSessionsInvocationFailure(request);
+        if (stopped) return stopped;
+        const env = readEnv();
+        const validation = validateSource({ source: request.source, env });
+        if (!validation.ok) return validation;
+        try {
+          const logs = await describeCodexLocalHistoryLogs({ ...request, env, source: validation.value.codexSource });
+          if (!logs) return failed('invalid_request', 'Codex local history paths do not match the requested session.');
+          return bounded({ logs }, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        } catch (error) {
+          const after = getAgentExternalSessionsInvocationFailure(request);
+          if (after) return after;
+          throw error;
+        }
+      },
+    },
     readAccounting(request) {
       const stopped = getAgentExternalSessionsInvocationFailure(request);
       if (stopped) return stopped;
@@ -421,6 +476,12 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
       const validation = validateSource({ source: request.source, env });
       if (!validation.ok) return validation;
       try {
+        if (request.logFacts) {
+          const page = await listCodexLocalHistoryCandidates({
+            ...request, source: validation.value.codexSource, env, limit: request.maxItems,
+          });
+          return bounded(page, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
+        }
         const listed = await listCodexSessionCandidates({
           logger: request.logger,
           source: validation.value.codexSource,

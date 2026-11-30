@@ -15,11 +15,13 @@ import { getLegacyProviderSessionIdMetadataKeys } from '@happier-dev/agents';
 
 import {
     type BoundedAgentExternalSessionsContribution,
+    type BoundedAgentLocalHistoryContribution,
     EXTERNAL_SESSIONS_INVOCATION_POLICY,
 } from '@/session/external/agentExternalSessionsInvocation';
 import {
     ExternalSessionProviderFailureError,
     type ExternalSessionExecutionSurface,
+    type ExternalSessionLocalHistoryOperations,
 } from '@/session/external/providerOps';
 
 function invocation<ByteBudget extends number | undefined>(
@@ -136,6 +138,62 @@ function projectAgentOwnedLinkDataFacts(
     return projected;
 }
 
+function createLocalHistoryExecutionSurface(
+    history: BoundedAgentLocalHistoryContribution,
+): ExternalSessionLocalHistoryOperations {
+    const source = (request: Readonly<{ source: ExternalSessionsSource; maxSerializedBytes?: number; signal?: AbortSignal; deadlineAtMs?: number }>) =>
+        ({ source: toAgentSource(request.source, 'localHistory'),
+            ...invocation(request.maxSerializedBytes ?? EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxSerializedBytes, request.signal, request.deadlineAtMs) });
+    return {
+        storage: history.storage,
+        async describeLogs(request) {
+            return unwrap('localHistory', await history.describeLogs({
+                ...source(request), candidates: request.candidates,
+                ...(request.includeCompanions === false ? { includeCompanions: false as const } : {}),
+            }));
+        },
+        ...(history.resolveRoots && {
+            async resolveRoots(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['resolveRoots']>>[0]) {
+                return unwrap('localHistory', await history.resolveRoots!(source(request)));
+            },
+        }),
+        ...(history.findCandidates && {
+            async findCandidates(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['findCandidates']>>[0]) {
+                return unwrap('localHistory', await history.findCandidates!({
+                    ...source(request), paths: request.paths,
+                }));
+            },
+        }),
+        ...(history.retention && {
+            retention: {
+                async read(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['read']>[0]) {
+                    return unwrap('localHistory', await history.retention!.read(source(request)));
+                },
+                async write(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['write']>[0]) {
+                    return unwrap('localHistory', await history.retention!.write({
+                        ...source(request), days: request.days,
+                        ...(request.expectedCurrentDays === undefined ? {} : { expectedCurrentDays: request.expectedCurrentDays }),
+                    }));
+                },
+            },
+        }),
+        ...(history.keep && {
+            async keep(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['keep']>>[0]) {
+                return unwrap('localHistory', await history.keep!({
+                    ...request, ...source(request),
+                }));
+            },
+        }),
+        ...(history.remove && {
+            async remove(request: Parameters<NonNullable<ExternalSessionLocalHistoryOperations['remove']>>[0]) {
+                return unwrap('localHistory', await history.remove!({
+                    ...request, ...source(request),
+                }));
+            },
+        }),
+    };
+}
+
 export function createAgentExternalSessionsExecutionSurface(
     contribution: BoundedAgentExternalSessionsContribution,
     externalLinkedTakeoverWriterSafety: PluginAgentExternalLinkedTakeoverWriterSafetyV1 = 'unsupported',
@@ -143,6 +201,9 @@ export function createAgentExternalSessionsExecutionSurface(
 ): ExternalSessionExecutionSurface {
     const surface: ExternalSessionExecutionSurface = {
         externalLinkedTakeoverWriterSafety,
+        ...(contribution.localHistory && {
+            localHistory: createLocalHistoryExecutionSurface(contribution.localHistory),
+        }),
         ...(externalSessionTakeoverAdmitted
             ? { externalSessionTakeoverAdmitted: true as const }
             : {}),
@@ -188,6 +249,8 @@ export function createAgentExternalSessionsExecutionSurface(
                 ...(request.searchMode === undefined ? {} : { searchMode: request.searchMode }),
                 ...(request.searchTarget === undefined ? {} : { searchTarget: request.searchTarget }),
                 ...(request.includeThreads === undefined ? {} : { includeThreads: request.includeThreads }),
+                ...(request.includeTitles === undefined ? {} : { includeTitles: request.includeTitles }),
+                ...(request.logFacts === undefined ? {} : { logFacts: request.logFacts }),
                 ...(request.readCandidateIndexState === undefined
                     ? {}
                     : { readCandidateIndexState: request.readCandidateIndexState }),

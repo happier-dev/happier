@@ -560,7 +560,7 @@ describe('Happier storage category catalog', () => {
         expect(byPath.get(current)).toMatchObject({ verdict: 'keep', reason: { code: 'in_use' } });
         expect(byPath.get(recording)).toMatchObject({ categoryId: 'recordings', verdict: 'caution' });
         expect(byPath.get(trashPath)).toMatchObject({ categoryId: 'trash', collectable: false });
-        expect(catalog.categoryIds).toEqual(['worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'temporary', 'recordings', 'trash', 'ownData']);
+        expect(catalog.categoryIds).toEqual(['worktrees', 'caches', 'modelPacks', 'sessionFolders', 'logs', 'agentHomes', 'agentSessions', 'temporary', 'recordings', 'trash', 'ownData']);
     });
 
     it('never calls an unmarked old parent unused when a descendant changed after boot', async () => {

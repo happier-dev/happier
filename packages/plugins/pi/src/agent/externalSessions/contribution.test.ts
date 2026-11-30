@@ -127,6 +127,87 @@ afterEach(async () => {
 });
 
 describe('Pi pure External Sessions contribution leaf', () => {
+  it('lists native history from filenames and stats even when a transcript cannot be parsed', async () => {
+    const { agentDir, sessionRoot } = await createAgentDir();
+    const transcript = 'incomplete transcript\n';
+    const filePath = join(sessionRoot, '2026-07-23T10-00-00-000Z_native_session.jsonl');
+    await writeFile(filePath, transcript);
+    await writeFile(join(sessionRoot, 'notes.jsonl'), transcript);
+    const touched = new Date('2026-07-24T10:00:00.000Z');
+    await utimes(filePath, touched, touched);
+    const canonicalFilePath = await realpath(filePath);
+    const canonicalSessionsRoot = await realpath(join(agentDir, 'sessions'));
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir } };
+    const localHistory = contribution.localHistory;
+    if (!localHistory) throw new Error('Pi local history is unavailable');
+    expect(localHistory.storage).toBe('files');
+    expect(await localHistory.resolveRoots?.(request)).toEqual({
+      ok: true, value: { roots: [canonicalSessionsRoot] },
+    });
+    const listed = await contribution.listCandidates({ ...request, maxItems: 10, logFacts: true, includeTitles: false });
+    expect(listed).toEqual({ ok: true, value: { nextCursor: null, candidates: [{
+      remoteSessionId: 'native_session',
+      updatedAtMs: touched.getTime(),
+      createdAtMs: Date.parse('2026-07-23T10:00:00.000Z'),
+      linkData: { sessionFile: canonicalFilePath },
+      logFacts: { primaryPath: canonicalFilePath, sizeBytes: Buffer.byteLength(transcript) },
+    }] } });
+    if (!listed.ok) throw new Error(JSON.stringify(listed));
+    const nested = join(sessionRoot, 'unrelated');
+    await mkdir(nested);
+    const nestedPath = join(nested, '2026-07-23T10-00-00-000Z_copied_session.jsonl');
+    await writeFile(nestedPath, transcript);
+    expect(await localHistory.findCandidates?.({ ...request, paths: [
+      canonicalFilePath,
+      join(canonicalSessionsRoot, 'not-a-session.jsonl'),
+      await realpath(nestedPath),
+    ] })).toEqual({
+      ok: true, value: { candidates: listed.value.candidates },
+    });
+    expect(await localHistory.describeLogs({ ...request, candidates: listed.value.candidates })).toEqual({
+      ok: true, value: { logs: [{
+        remoteSessionId: 'native_session', exists: true, sizeBytes: Buffer.byteLength(transcript),
+        paths: [canonicalFilePath], subagentTranscripts: null, mtimeMs: touched.getTime(),
+      }] },
+    });
+    expect(await localHistory.describeLogs({ ...request, candidates: [{
+      remoteSessionId: 'another-session', linkData: { sessionFile: canonicalFilePath },
+    }] })).toMatchObject({
+      ok: true, value: { logs: [{ remoteSessionId: 'another-session', exists: false, paths: null }] },
+    });
+    await rm(filePath);
+    expect(await localHistory.describeLogs({ ...request, candidates: listed.value.candidates })).toMatchObject({
+      ok: true, value: { logs: [{ remoteSessionId: 'native_session', exists: false, paths: null }] },
+    });
+  });
+
+  it('includes sessions stored directly in an explicit Pi session directory', async () => {
+    const { agentDir } = await createAgentDir();
+    const sessionsRoot = join(agentDir, 'flat-history');
+    await mkdir(sessionsRoot);
+    const filePath = join(sessionsRoot, '2026-07-23T10-00-00-000Z_custom-session.jsonl');
+    const timestamp = '2026-07-23T10:00:00.000Z';
+    await writeFile(filePath, [
+      line({ type: 'session', version: 3, id: 'custom-session', timestamp, cwd: '/workspace' }),
+      line({ type: 'message', id: 'first-message', parentId: null, timestamp, message: { role: 'user', content: 'Custom directory prompt' } }),
+    ].join(''));
+    const contribution = createPiExternalSessionsContribution({ env: {} });
+    const request = { ...invocation(), source: { kind: 'piAgentDir', agentDir, sessionsRoot }, maxItems: 5 };
+    const canonicalFilePath = await realpath(filePath);
+    const history = await contribution.listCandidates({ ...request, logFacts: true });
+    expect(history).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'custom-session', logFacts: { primaryPath: canonicalFilePath } }] },
+    });
+    if (!history.ok) throw new Error(JSON.stringify(history));
+    expect(await contribution.hydrateCandidates?.({ ...request, candidates: history.value.candidates })).toEqual({
+      ok: true,
+      value: { candidates: [{ ...history.value.candidates[0], title: 'Custom directory prompt', cwd: '/workspace' }] },
+    });
+    expect(await contribution.listCandidates(request)).toMatchObject({
+      ok: true, value: { candidates: [{ remoteSessionId: 'custom-session', linkData: { sessionFile: canonicalFilePath } }] },
+    });
+  });
 
   it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
     const { agentDir, sessionRoot } = await createAgentDir();

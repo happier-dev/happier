@@ -25,6 +25,13 @@ import { MachineStorageDockerPruneInputV1Schema } from '@happier-dev/protocol/st
 import { runHostActionOperation, type HostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import type { ActionId } from '@happier-dev/protocol/actions';
 import { requireProjectCheckoutRemovalOperation } from '@/workspaces/projectSetup/projectCheckoutRemoval';
+import { isExternalSessionProviderFailureError } from '@/session/external/providerOps';
+import { LOCAL_HISTORY_ACTION } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
+import {
+    LocalHistoryCleanupPreviewInputV1Schema, LocalHistoryCleanupSetInputV1Schema, LocalHistoryDueListInputV1Schema,
+    LocalHistoryItemsInputV1Schema, LocalHistoryRetentionSetInputV1Schema, LocalHistorySessionsListInputV1Schema,
+    LocalHistoryStatusInputV1Schema, type LocalHistorySessionRowV1,
+} from '@happier-dev/protocol/storage/localHistoryV1';
 
 export type DaemonStorageTarget = Readonly<{ serverId: string; machineId: string; installationId: string; custodianAccountId: string }>;
 export type DaemonStorageRoutes = Readonly<{
@@ -106,16 +113,30 @@ export function createDaemonStorageRoutes(input: Readonly<{
 /** Recipients receive machine capacity and Happier totals, never another Account's paths or work. */
 function projectSummary(summary: HappierStorageSummaryV1, canManage: boolean): HappierStorageSummaryV1 {
     if (canManage) return summary;
-    const { scanShortcuts, docker, ...shared } = summary;
+    const { scanShortcuts, docker, agentSessionsAvailable, ...shared } = summary;
     return { ...shared, categories: [], suggestionsTop: [],
         volumes: summary.volumes.map(volume => ({ ...volume, trashBytes: 0 })),
         pile: summary.pile, trash: { count: 0, allocatedBytes: 0 },
         wholeDisk: { enabled: false, scans: [] } };
 }
 
+function projectLocalHistoryRows<T extends Readonly<{ rows: LocalHistorySessionRowV1[] }>>(
+    result: T, actor: StorageOperationActor,
+): T {
+    if (actor.accountId === actor.custodianAccountId) return result;
+    // Link lookup uses the daemon's custodian Account credentials. Manage
+    // admits the native Machine records, but does not grant that Account's Sessions.
+    return { ...result, rows: result.rows.map(({ externalSource: _externalSource, ...row }) => ({ ...row, linkedSessionId: null })) };
+}
+
 async function callStorageOwner<T>(invoke: () => Promise<T>, beforeDisclosure: () => Promise<void>): Promise<T> {
     try { return await invoke(); }
     catch (error) {
+        if (isExternalSessionProviderFailureError(error)) throw new RpcError(error.code, error.code);
+        if (typeof error === 'object' && error !== null && 'code' in error
+            && typeof error.code === 'string' && error.code.startsWith('local_history_')) {
+            throw new RpcError(error.code, error.code);
+        }
         if (typeof error === 'object' && error !== null && 'code' in error && error.code === 'unauthorized') {
             throw new RpcError('Machine access denied', RPC_ERROR_CODES.FORBIDDEN);
         }
@@ -259,18 +280,21 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             const actor = await readActor(access, context);
             const service = await options.getService(access.target!);
             await access.assertCurrent();
-            // Warm only the owner snapshot. The actor projection is disclosed
-            // below and follows the Storage owner's protection lifetime, never
-            // gathering discarded protection while parking.
-            const first = await service.summary({ signal: context?.signal });
-            await access.assertCurrent();
-            const cursor = request.sinceRevision ?? first.revision;
-            const parked = await parkWatch({ isNewer: () => service.revision() !== cursor,
-                read: () => service.summary({ actor, signal: context?.signal }), subscribe: service.subscribe,
-                signal: context?.signal });
-            const summary = parked.changed ? await parked.snapshot : undefined;
-            return (summary
-                ? { changed: true, summary: projectSummary(summary, access.canManage) } : { changed: false }) satisfies MachineStorageWatchResultV1;
+            const releaseHistory = access.canManage && request.agentSessions ? await service.retainAgentSessionsView(context?.signal) : undefined;
+            try {
+                // Warm only the owner snapshot. The actor projection is disclosed
+                // below and follows the Storage owner's protection lifetime, never
+                // gathering discarded protection while parking.
+                const first = await service.summary({ signal: context?.signal });
+                await access.assertCurrent();
+                const cursor = request.sinceRevision ?? first.revision;
+                const parked = await parkWatch({ isNewer: () => service.revision() !== cursor,
+                    read: () => service.summary({ actor, signal: context?.signal }), subscribe: service.subscribe,
+                    signal: context?.signal });
+                const summary = parked.changed ? await parked.snapshot : undefined;
+                return (summary
+                    ? { changed: true, summary: projectSummary(summary, access.canManage) } : { changed: false }) satisfies MachineStorageWatchResultV1;
+            } finally { releaseHistory?.(); }
         }, access.assertCurrent);
     });
     function registerOperation<I extends Readonly<{ serverId?: string; machineId: string; skipCleanup?: boolean }>, O>(
@@ -307,6 +331,30 @@ export function registerDaemonStorageRpcHandlers(rpc: RpcHandlerRegistrar, optio
             return result;
         });
     }
+    async function requireLocalHistory(service: StorageService) {
+        const history = await service.localHistory?.();
+        if (!history) throw new RpcError('Local history is unavailable', 'local_history_unavailable');
+        return history;
+    }
+    registerOperation(LOCAL_HISTORY_ACTION.status, LocalHistoryStatusInputV1Schema,
+        async (service, request, { signal }) => (await requireLocalHistory(service)).status(request, signal), true);
+    registerOperation(LOCAL_HISTORY_ACTION.due, LocalHistoryDueListInputV1Schema,
+        async (service, request, { actor, signal }) =>
+            projectLocalHistoryRows(await (await requireLocalHistory(service)).due(request, signal), actor), true);
+    registerOperation(LOCAL_HISTORY_ACTION.list, LocalHistorySessionsListInputV1Schema,
+        async (service, request, { actor, signal }) =>
+            projectLocalHistoryRows(await (await requireLocalHistory(service)).list(request, signal), actor), true);
+    registerOperation(LOCAL_HISTORY_ACTION.preview, LocalHistoryCleanupPreviewInputV1Schema,
+        (service, request, operation) => service.previewAgentSessionCleanup(request.agentId, request.olderThanDays, operation), true);
+    registerOperation(LOCAL_HISTORY_ACTION.setCleanup, LocalHistoryCleanupSetInputV1Schema,
+        (service, request, operation) => service.setAgentSessionCleanup(request, operation), true, true);
+    registerOperation(LOCAL_HISTORY_ACTION.keep, LocalHistoryItemsInputV1Schema,
+        async (service, request, { signal }) => (await requireLocalHistory(service)).keep(request, signal), true, true);
+    registerOperation(LOCAL_HISTORY_ACTION.letGo, LocalHistoryItemsInputV1Schema,
+        async (service, request, { signal }) => (await requireLocalHistory(service)).letGo(request, signal), true, true);
+    registerOperation(LOCAL_HISTORY_ACTION.setRetention, LocalHistoryRetentionSetInputV1Schema,
+        async (service, request, { signal }) => (await requireLocalHistory(service)).writeRetention(request, signal), true, true);
+
     registerOperation(RPC_METHODS.DAEMON_STORAGE_PILE_GET, MachineStoragePileGetInputV1Schema,
         (service, _request, operation) => service.pileGet(operation));
     registerOperation(RPC_METHODS.DAEMON_STORAGE_PILE_SET, MachineStoragePileSetInputV1Schema,

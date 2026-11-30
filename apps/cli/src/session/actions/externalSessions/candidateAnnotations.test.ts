@@ -11,7 +11,7 @@ import {
 } from '@/api/session/external/linking/externalSessionTagLookupCandidates';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
-import { annotateExternalSessionCandidates } from './candidateAnnotations';
+import { annotateExternalSessionCandidateGroups, annotateExternalSessionCandidates } from './candidateAnnotations';
 import { resolveExternalSessionCandidateIdentityKey } from './candidateQuery';
 
 const fetchSessionsPageMock = vi.hoisted(() => vi.fn());
@@ -56,6 +56,65 @@ const plainAccountEncryptionCurrentness = createAccountEncryptionCurrentnessFixt
 const getPlainAccountEncryptionCurrentness = async () => plainAccountEncryptionCurrentness;
 
 describe('annotateExternalSessionCandidates', () => {
+    it('marks unreadable matched rows as unresolved for Local History protection', async () => {
+        const source = { kind: 'codexHome', home: 'user' } as const;
+        const request = {
+            credentials: { token: 'token', encryption: { type: 'legacy' as const, secret: new Uint8Array([1]) } },
+            machineId: 'machine-1', agentId: 'codex' as const, source,
+            candidates: [{ remoteSessionId: 'possible-sole-transcript', updatedAtMs: 1 }],
+            sourceKeyOwner: { sourceKey: resolveExternalSessionsSourceKey(source)!, resolveSourceKey: resolveExternalSessionsSourceKey },
+        };
+        const dependencies = {
+            decryptMetadata: () => null,
+            getAccountEncryptionCurrentness: getPlainAccountEncryptionCurrentness,
+            lookupByTags: async ({ tags }: { tags: readonly string[] }) => ({
+                state: 'available' as const, tags, sessions: [createSessionRecordFixture({ id: 'unreadable' })],
+            }),
+        };
+        expect(await annotateExternalSessionCandidateGroups({ ...request, groups: [request] }, dependencies)).toMatchObject({
+            annotations: [new Map()], annotationsIncomplete: false, unresolvedMatchedRows: true,
+        });
+        expect(await annotateExternalSessionCandidates(request, dependencies)).toEqual({
+            candidates: request.candidates, annotationsIncomplete: false,
+        });
+    });
+
+    it('batches a mixed-source page and keeps identical native ids isolated by source', async () => {
+        const sources = [{ kind: 'codexHome', home: 'user' }, { kind: 'claudeConfig', configDir: '/tmp/claude' }] as const;
+        const groups = sources.map((source, index) => ({
+            agentId: index === 0 ? 'codex' as const : 'claude' as const,
+            source,
+            candidates: [{ remoteSessionId: 'same-native-id', updatedAtMs: 1 }],
+            sourceKeyOwner: { sourceKey: resolveExternalSessionsSourceKey(source)!, resolveSourceKey: resolveExternalSessionsSourceKey },
+        }));
+        const tags = groups.map(group => canonicalCandidateLookupTag({
+            ...group, machineId: 'machine-1', remoteSessionId: 'same-native-id', sourceKey: group.sourceKeyOwner.sourceKey,
+        }));
+        const lookupByTags = vi.fn(async (request: { tags: readonly string[] }) => ({
+            state: 'available' as const,
+            tags: request.tags,
+            sessions: tags.map((_, index) => ({ ...createSessionRecordFixture({ id: `linked-${index}` }), currentStorageState: 'hosted' as const })),
+            externalIdentities: tags.map((externalIdentityTag, index) => ({ externalIdentityTag, sessionId: `linked-${index}`, tagMatched: false })),
+        }));
+        let releaseCurrentness!: () => void;
+        const currentnessPending = new Promise<void>(resolve => { releaseCurrentness = resolve; });
+        const pending = annotateExternalSessionCandidateGroups({
+            credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array([1]) } },
+            machineId: 'machine-1', groups,
+        }, { decryptMetadata: () => null, getAccountEncryptionCurrentness: async () => {
+            await currentnessPending;
+            return plainAccountEncryptionCurrentness;
+        }, lookupByTags });
+        const dispatchedBeforeCurrentness = lookupByTags.mock.calls.map(([request]) => request.tags);
+        releaseCurrentness();
+        const result = await pending;
+        expect(dispatchedBeforeCurrentness).toEqual([tags]);
+        expect(lookupByTags.mock.calls.map(([request]) => request.tags)).toEqual([tags]);
+        expect(result.annotations.map(group => [...group.values()])).toEqual([
+            [{ linkedSessionId: 'linked-0', hasHostedTranscript: true }],
+            [{ linkedSessionId: 'linked-1', hasHostedTranscript: true }],
+        ]);
+    });
     it('reads layout-v1 owner metadata when annotating linked and imported candidates', async () => {
         const secret = new Uint8Array(32).fill(7);
         const createOwnerMetadataEnvelope = (

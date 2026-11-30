@@ -1,0 +1,356 @@
+import type { ExternalSessionsSource } from '@happier-dev/protocol';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
+import type {
+    LocalHistorySessionsListInputV1, LocalHistorySourceV1,
+} from '@happier-dev/protocol/storage/localHistoryV1';
+
+import { ExternalSessionProviderFailureError, type ExternalSessionLocalHistoryOperations, type IndexedExternalSessionCandidate } from '@/session/external/providerOps';
+import { EXTERNAL_SESSIONS_INVOCATION_POLICY } from '@/session/external/agentExternalSessionsInvocation';
+import type { StoredCredentials } from '@/persistence';
+import { annotateExternalSessionCandidateGroups, type CandidateAnnotationGroup } from '@/session/actions/externalSessions/candidateAnnotations';
+import { resolveExternalSessionCandidateIdentityKey } from '@/session/actions/externalSessions/candidateQuery';
+import { createStoragePathIndex, storagePathContains } from '../storagePath';
+import { readStoragePathIdentity } from '../trash/removeStoragePath';
+import { keptSessionKey, readKeptSessionActivity, type KeptSession } from './keptSessions';
+
+export type LogDescription = Awaited<ReturnType<ExternalSessionLocalHistoryOperations['describeLogs']>>['logs'][number];
+export type CandidateLocator = Parameters<ExternalSessionLocalHistoryOperations['describeLogs']>[0]['candidates'][number];
+export type LocalHistorySource = Readonly<{
+    key: LocalHistorySourceV1;
+    label: string;
+    storage: ExternalSessionLocalHistoryOperations['storage'];
+    externalSource?: ExternalSessionsSource;
+    resolveRoots?(signal?: AbortSignal): Promise<readonly string[]>;
+    findCandidates?(paths: readonly string[], signal?: AbortSignal): Promise<readonly IndexedExternalSessionCandidate[]>;
+    listMetadata(signal?: AbortSignal): Promise<readonly IndexedExternalSessionCandidate[]>;
+    describe(candidates: readonly CandidateLocator[], signal?: AbortSignal, includeCompanions?: false): Promise<readonly LogDescription[]>;
+    hydrate?(candidates: readonly IndexedExternalSessionCandidate[], signal?: AbortSignal): Promise<readonly IndexedExternalSessionCandidate[]>;
+    annotation?: Omit<CandidateAnnotationGroup, 'candidates'> & Readonly<{
+        credentials: StoredCredentials;
+        machineId: string;
+    }>;
+    retention?: Readonly<{
+        read(signal?: AbortSignal): ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['read']>;
+        write(request: Pick<Parameters<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['write']>[0], 'days' | 'expectedCurrentDays'>, signal?: AbortSignal): ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['retention']>['write']>;
+    }>;
+    keep?(locator: CandidateLocator, signal?: AbortSignal): ReturnType<NonNullable<ExternalSessionLocalHistoryOperations['keep']>>;
+}>;
+
+export type InventoryEntry = Readonly<{ source: LocalHistorySource; candidate: IndexedExternalSessionCandidate }>;
+type ReadLeavesAt = (source: LocalHistorySource, activityMs: number, record: KeptSession | undefined) => number | null;
+
+export type AgentSessionInventoryItem = Readonly<{
+    paths: readonly string[] | null;
+    agentId: string;
+    sourceKey: string;
+    remoteSessionId: string;
+    title: string | null;
+    project: string | null;
+    updatedAtMs: number;
+    sizeBytes: number | null;
+    subagentTranscripts: number | null;
+    keptAtMs: number | null;
+    linkedSessionId: string | null;
+    annotation: 'unknown' | 'linked_without_transcript' | 'clear';
+    leavesAtMs: number | null;
+    externalSource?: ExternalSessionsSource;
+}>;
+
+const pageLimit = EXTERNAL_SESSIONS_INVOCATION_POLICY.listCandidates.maxItems;
+type Annotation = Pick<AgentSessionInventoryItem, 'annotation' | 'linkedSessionId'>;
+const unknownAnnotation: Annotation = { annotation: 'unknown', linkedSessionId: null };
+const bySource = <T extends { source: LocalHistorySource }>(rows: readonly T[]) => {
+    const groups = new Map<LocalHistorySource, T[]>();
+    for (const row of rows) {
+        const prior = groups.get(row.source);
+        if (prior) prior.push(row);
+        else groups.set(row.source, [row]);
+    }
+    return groups;
+};
+
+export function localHistorySourceKey(key: LocalHistorySourceV1): string {
+    return JSON.stringify([normalizeBundledAgentRoutingId(key.agentId), key.sourceKey]);
+}
+
+export function localHistoryEntryKey({ source, candidate }: InventoryEntry): string {
+    return keptSessionKey({ ...source.key, remoteSessionId: candidate.remoteSessionId });
+}
+
+export function candidateLocator(candidate: IndexedExternalSessionCandidate): CandidateLocator {
+    return {
+        remoteSessionId: candidate.remoteSessionId,
+        ...(candidate.linkData && { linkData: candidate.linkData }),
+        ...(candidate.logFacts?.segments && { paths: candidate.logFacts.segments.map(segment => segment.path) }),
+    };
+}
+
+async function annotateInventoryRows(groups: ReadonlyMap<LocalHistorySource, readonly InventoryEntry[]>, signal?: AbortSignal) {
+    const inputs = [...groups].flatMap(([source, entries]) => source.annotation
+        ? [{ ...source.annotation, entries, candidates: entries.map(entry => entry.candidate) }]
+        : []);
+    const first = inputs[0];
+    const facts = new Map<string, Annotation>();
+    if (!first) return facts;
+    try {
+        const { annotations, annotationsIncomplete, unresolvedMatchedRows } = await annotateExternalSessionCandidateGroups({
+            credentials: first.credentials, machineId: first.machineId, groups: inputs, signal,
+        });
+        for (const [index, input] of inputs.entries()) {
+            for (const entry of input.entries) {
+                const annotation = annotations[index]?.get(entry.candidate.candidateKey
+                    ?? resolveExternalSessionCandidateIdentityKey(entry.candidate));
+                facts.set(localHistoryEntryKey(entry), {
+                    linkedSessionId: annotation?.linkedSessionId ?? null,
+                    annotation: annotationsIncomplete || unresolvedMatchedRows ? 'unknown'
+                        : annotation && !annotation.hasHostedTranscript ? 'linked_without_transcript' : 'clear',
+                });
+            }
+        }
+        return facts;
+    } catch {
+        signal?.throwIfAborted();
+        return facts;
+    }
+}
+
+export function createAgentSessionsInventory(deps: Readonly<{
+    discover(agentIds?: readonly string[], signal?: AbortSignal): Promise<readonly LocalHistorySource[]>;
+    readKept(): Promise<readonly KeptSession[]>;
+    releaseStaleKeeps?(kept: readonly KeptSession[], signal?: AbortSignal): Promise<void>;
+    prepareDates?(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<ReadLeavesAt>;
+    now?: () => number;
+    noticeMs?: number;
+}>) {
+    let viewCount = 0;
+    let snapshot: { task: Promise<readonly InventoryEntry[]>; abort: AbortController; pendingReads: number } | undefined;
+
+    function invalidate() {
+        snapshot?.abort.abort();
+        snapshot = undefined;
+    }
+
+    function retainView(): () => void {
+        viewCount++;
+        let active = true;
+        return () => {
+            if (!active) return;
+            active = false;
+            if (--viewCount === 0) invalidate();
+        };
+    }
+
+    async function walk(sources: readonly LocalHistorySource[], signal?: AbortSignal): Promise<readonly InventoryEntry[]> {
+        return (await Promise.all(sources.map(async source => (await source.listMetadata(signal))
+            .map(candidate => ({ source, candidate }))))).flat();
+    }
+
+    async function readSnapshot(signal?: AbortSignal, sources?: readonly LocalHistorySource[]): Promise<readonly InventoryEntry[]> {
+        signal?.throwIfAborted();
+        if (!snapshot) {
+            const abort = new AbortController();
+            const snapshotSignal = abort.signal;
+            const task = (async () => walk(sources ?? await deps.discover(undefined, snapshotSignal), snapshotSignal))();
+            snapshot = { task, abort, pendingReads: 0 };
+            void task.catch(() => {
+                if (snapshot?.task === task) invalidate();
+            });
+        }
+        // Status/list can reach the daemon just before the watch RPC. A watch
+        // can retain the outstanding census, while a cold read leaves no cache.
+        const observed = snapshot;
+        observed.pendingReads++;
+        try {
+            return await raceWithAbort(observed.task, signal);
+        } finally {
+            if (--observed.pendingReads === 0 && viewCount === 0 && snapshot === observed) invalidate();
+        }
+    }
+
+    async function roots(): Promise<readonly string[]> {
+        const sources = await deps.discover();
+        return (await Promise.all(sources.map(source => source.resolveRoots?.() ?? []))).flat();
+    }
+
+    function candidatePaths(entry: InventoryEntry): readonly string[] {
+        const facts = entry.candidate.logFacts;
+        return [
+            ...(facts?.segments?.map(segment => segment.path) ?? (facts?.primaryPath ? [facts.primaryPath] : [])),
+            ...(facts?.relatedPaths ?? []),
+        ];
+    }
+
+    function keptIndex(records: readonly KeptSession[]) {
+        return new Map(records.map(record => [keptSessionKey(record), record]));
+    }
+
+    async function enrich(
+        selected: readonly InventoryEntry[],
+        options: Readonly<{
+            hydrate: boolean; signal?: AbortSignal; records?: readonly KeptSession[];
+            leavesAt?: ReadLeavesAt;
+            annotations?: ReadonlyMap<string, Annotation>;
+        }>,
+    ): Promise<readonly AgentSessionInventoryItem[]> {
+        if (!selected.length) return [];
+        const records = keptIndex(options.records ?? await deps.readKept());
+        const groups = bySource(selected);
+        const annotations = options.annotations ?? await annotateInventoryRows(groups, options.signal);
+        const items = new Map<string, AgentSessionInventoryItem>();
+        const stale: KeptSession[] = [];
+        for (const [source, sourceRows] of groups) {
+            for (let offset = 0; offset < sourceRows.length; offset += pageLimit) {
+                options.signal?.throwIfAborted();
+                const rows = sourceRows.slice(offset, offset + pageLimit);
+                const original = rows.map(row => row.candidate);
+                const [logs, hydrated] = await Promise.all([
+                    source.describe(original.map(candidateLocator), options.signal),
+                    options.hydrate ? source.hydrate?.(original, options.signal) ?? original : original,
+                ]);
+                const descriptions = new Map(logs.map(log => [log.remoteSessionId, log]));
+                for (const [index, entry] of rows.entries()) {
+                    const key = localHistoryEntryKey(entry);
+                    const candidate = hydrated[index] ?? entry.candidate;
+                    const log = descriptions.get(candidate.remoteSessionId);
+                    const retained = records.get(key);
+                    if (!log?.exists) {
+                        if (retained) stale.push(retained);
+                        continue;
+                    }
+                    const observedActivity = log.mtimeMs ?? candidate.updatedAtMs;
+                    const currentActivity = Math.max(Math.floor(observedActivity), candidate.updatedAtMs);
+                    const keptActivity = retained ? readKeptSessionActivity(retained, observedActivity) : null;
+                    const activeRecord = keptActivity === null ? undefined : retained;
+                    if (retained && !activeRecord) stale.push(retained);
+                    items.set(key, {
+                        ...source.key,
+                        paths: log.paths, remoteSessionId: candidate.remoteSessionId,
+                        title: candidate.title ?? null, project: candidate.cwd ?? null,
+                        updatedAtMs: Math.floor(keptActivity ?? currentActivity),
+                        sizeBytes: log.sizeBytes ?? entry.candidate.logFacts?.sizeBytes ?? null,
+                        subagentTranscripts: log.subagentTranscripts,
+                        keptAtMs: activeRecord?.keptMs ?? null,
+                        ...(annotations.get(key) ?? unknownAnnotation),
+                        leavesAtMs: options.leavesAt?.(source, currentActivity, activeRecord) ?? null,
+                        ...(source.externalSource && { externalSource: source.externalSource }),
+                    });
+                }
+            }
+        }
+        if (options.hydrate && stale.length > 0) await deps.releaseStaleKeeps?.(stale, options.signal);
+        return selected.flatMap(entry => {
+            const item = items.get(localHistoryEntryKey(entry));
+            return item ? [item] : [];
+        });
+    }
+
+    async function findWithin(
+        paths: readonly string[], rows: readonly InventoryEntry[], annotations?: ReadonlyMap<string, Annotation>,
+    ): Promise<readonly AgentSessionInventoryItem[]> {
+        if (paths.length === 0) return [];
+        // The same primary-path projection is used for a table row and Storage's
+        // path identity. A containing path can match several owned sessions.
+        const pathIndex = createStoragePathIndex(paths, path => path);
+        const known = rows.filter(entry => candidatePaths(entry).some(path => pathIndex.overlaps(path)));
+        return (await enrich(known, { hydrate: false, annotations })).filter(row => row.paths?.some(path => pathIndex.overlaps(path)));
+    }
+
+    async function find(paths: readonly string[]): Promise<readonly AgentSessionInventoryItem[]> {
+        if (!paths.length) return [];
+        const watchedSnapshot = viewCount > 0 ? snapshot?.task : undefined;
+        const known = watchedSnapshot ? await findWithin(paths, await watchedSnapshot) : [];
+        const knownPaths = createStoragePathIndex(known.flatMap(row => row.paths ?? []), path => path);
+        const remaining = paths.filter(path => !knownPaths.hasAncestor(path));
+        if (!remaining.length) return known;
+
+        const sources = (await deps.discover()).filter(source => source.storage === 'files');
+        const scoped = await Promise.all(sources.map(async source => {
+            const roots = await source.resolveRoots?.() ?? [];
+            const related = remaining.filter(path => roots.some(root =>
+                storagePathContains(root, path) || storagePathContains(path, root)));
+            if (!related.length) return [];
+            const exactPaths = related.filter(path => !roots.some(root => storagePathContains(path, root)));
+            const exact = exactPaths.length
+                ? (await source.findCandidates?.(exactPaths) ?? []).map(candidate => ({ source, candidate }))
+                : [];
+            if (watchedSnapshot) return exact;
+            const owned = createStoragePathIndex(exact.flatMap(candidatePaths), path => path);
+            const directories = await Promise.all(related.filter(path => !owned.hasAncestor(path)).map(path =>
+                roots.some(root => storagePathContains(path, root))
+                || readStoragePathIdentity(path).then(identity => identity.kind === 'directory', error => {
+                    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+                    throw error;
+                })));
+            if (!directories.some(Boolean)) return exact;
+            return (await source.listMetadata()).map(candidate => ({ source, candidate }));
+        }));
+        const supplemental = await findWithin(remaining, scoped.flat());
+        return [...new Map([...known, ...supplemental].map(row => [keptSessionKey(row), row])).values()];
+    }
+
+    async function readCleanupCandidates(
+        agentIds: readonly string[],
+        cutoffByAgent?: ReadonlyMap<string, number>,
+    ): Promise<Readonly<{
+        items: readonly AgentSessionInventoryItem[];
+        find(paths: readonly string[]): Promise<readonly AgentSessionInventoryItem[]>;
+    }>> {
+        if (agentIds.length === 0) return { items: [], find: async () => [] };
+        const sources = (await deps.discover(agentIds)).filter(source => source.storage === 'files' && !source.retention);
+        const candidates = (await walk(sources)).filter(({ source, candidate }) => {
+            const cutoff = cutoffByAgent?.get(normalizeBundledAgentRoutingId(source.key.agentId));
+            return cutoff === undefined || candidate.updatedAtMs <= cutoff;
+        });
+        const annotations = await annotateInventoryRows(bySource(candidates));
+        return { items: await enrich(candidates, { hydrate: false, annotations }), find: paths => findWithin(paths, candidates, annotations) };
+    }
+
+    async function list(
+        input: Omit<LocalHistorySessionsListInputV1, 'machineId' | 'serverId'>,
+        signal?: AbortSignal,
+    ): Promise<Readonly<{ rows: readonly AgentSessionInventoryItem[]; nextCursor: string | null; totalCount: number }>> {
+        const snapshotRows = await readSnapshot(signal);
+        const kept = await deps.readKept();
+        const records = keptIndex(kept);
+        const selected = input.source ? localHistorySourceKey(input.source) : null;
+        const search = input.search?.trim().toLowerCase();
+        const leavesAt = await deps.prepareDates?.([...new Set(snapshotRows.map(row => row.source))], signal) ?? (() => null);
+        const now = (deps.now ?? Date.now)();
+        const rows = snapshotRows.flatMap(entry => {
+            if (selected && localHistorySourceKey(entry.source.key) !== selected) return [];
+            const { candidate } = entry;
+            if (input.project && candidate.cwd !== input.project) return [];
+            if (search && ![candidate.remoteSessionId, candidate.cwd, candidate.title, candidate.logFacts?.primaryPath]
+                .some(value => value?.toLowerCase().includes(search))) return [];
+            const record = records.get(localHistoryEntryKey(entry));
+            const activity = record && (record.touchedMtimeMs === null
+                ? candidate.updatedAtMs <= record.keptMs : Math.floor(record.touchedMtimeMs) === candidate.updatedAtMs)
+                ? record.activityMs : null;
+            const dueAt = leavesAt(entry.source, candidate.updatedAtMs, activity === null ? undefined : record);
+            if (input.leavingSoon && (dueAt === null || dueAt > now + (deps.noticeMs ?? 0))) return [];
+            return [{ entry, activity: activity ?? candidate.updatedAtMs, dueAt }];
+        });
+        rows.sort((a, b) => {
+            switch (input.sort) {
+                case 'oldest': return a.activity - b.activity;
+                case 'largest': return (b.entry.candidate.logFacts?.sizeBytes ?? -1) - (a.entry.candidate.logFacts?.sizeBytes ?? -1);
+                case 'leaving': return (a.dueAt ?? Infinity) - (b.dueAt ?? Infinity) || b.activity - a.activity;
+                default: return b.activity - a.activity;
+            }
+        });
+        const offset = input.cursor === undefined ? 0 : Number(input.cursor);
+        if (!Number.isSafeInteger(offset) || offset < 0) {
+            throw new ExternalSessionProviderFailureError({
+                code: 'invalid_request', operation: 'localHistory', message: 'Invalid Local History pagination cursor',
+            });
+        }
+        const end = offset + Math.min(input.pageSize ?? pageLimit, pageLimit);
+        const page = await enrich(rows.slice(offset, end).map(row => row.entry), { hydrate: true, records: kept, signal, leavesAt });
+        return { rows: page, nextCursor: end < rows.length ? String(end) : null, totalCount: rows.length };
+    }
+
+    return { retainView, invalidate, readSnapshot, enrich, roots, find, readCleanupCandidates, list };
+}
+
+export type AgentSessionsInventory = ReturnType<typeof createAgentSessionsInventory>;

@@ -133,7 +133,7 @@ function hasOnlyKeys(value: Record<string, unknown>, expected: readonly string[]
   return keys.length === expected.length && keys.every((key) => expected.includes(key));
 }
 
-function decodeRolloutCandidateScanBoundary(value: unknown): CodexRolloutCandidateScanBoundary | null {
+export function decodeRolloutCandidateScanBoundary(value: unknown): CodexRolloutCandidateScanBoundary | null {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const record = value as Record<string, unknown>;
   const sourceGeneration =

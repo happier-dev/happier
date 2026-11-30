@@ -380,6 +380,10 @@ export const MUTATING_PUBLIC_ACTION_IDS: ReadonlySet<PublicActionId> = new Set([
   "machines.local.service.start",
   "machines.local.service.stop",
   "machines.local.service.update",
+  "machines.localHistory.cleanup.set",
+  "machines.localHistory.keep",
+  "machines.localHistory.letGo",
+  "machines.localHistory.retention.set",
   "machines.managed.acquire",
   "machines.managed.bootstrap.respond",
   "machines.managed.bootstrap.retry",
@@ -2163,6 +2167,26 @@ export type GeneratedActions = Readonly<{
         readonly status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.status">>;
         readonly stop: (input: PublicActionInputById["machines.local.service.stop"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.stop">>;
         readonly update: (input: PublicActionInputById["machines.local.service.update"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.local.service.update">>;
+      }> ;
+    }> ;
+    readonly localHistory: Readonly<{
+      readonly cleanup: Readonly<{
+        readonly preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.preview">>;
+        readonly set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.cleanup.set">>;
+      }> ;
+      readonly due: Readonly<{
+        readonly list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.due.list">>;
+      }> ;
+      readonly keep: (input: PublicActionInputById["machines.localHistory.keep"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.keep">>;
+      readonly letGo: (input: PublicActionInputById["machines.localHistory.letGo"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.letGo">>;
+      readonly retention: Readonly<{
+        readonly set: (input: PublicActionInputById["machines.localHistory.retention.set"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.retention.set">>;
+      }> ;
+      readonly sessions: Readonly<{
+        readonly list: (input: PublicActionInputById["machines.localHistory.sessions.list"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.sessions.list">>;
+      }> ;
+      readonly status: Readonly<{
+        readonly get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => Promise<PublicActionExecutionResult<"machines.localHistory.status.get">>;
       }> ;
     }> ;
     readonly managed: Readonly<{
@@ -5238,6 +5262,26 @@ export function createGeneratedActions(execute: RawActionExecute): GeneratedActi
           status: (input: PublicActionInputById["machines.local.service.status"], options?: ActionExecutionOptions) => execute("machines.local.service.status", input, options),
           stop: (input: PublicActionInputById["machines.local.service.stop"], options?: ActionExecutionOptions) => execute("machines.local.service.stop", input, options),
           update: (input: PublicActionInputById["machines.local.service.update"], options?: ActionExecutionOptions) => execute("machines.local.service.update", input, options),
+        },
+      },
+      localHistory: {
+        cleanup: {
+          preview: (input: PublicActionInputById["machines.localHistory.cleanup.preview"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.preview", input, options),
+          set: (input: PublicActionInputById["machines.localHistory.cleanup.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.cleanup.set", input, options),
+        },
+        due: {
+          list: (input: PublicActionInputById["machines.localHistory.due.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.due.list", input, options),
+        },
+        keep: (input: PublicActionInputById["machines.localHistory.keep"], options?: ActionExecutionOptions) => execute("machines.localHistory.keep", input, options),
+        letGo: (input: PublicActionInputById["machines.localHistory.letGo"], options?: ActionExecutionOptions) => execute("machines.localHistory.letGo", input, options),
+        retention: {
+          set: (input: PublicActionInputById["machines.localHistory.retention.set"], options?: ActionExecutionOptions) => execute("machines.localHistory.retention.set", input, options),
+        },
+        sessions: {
+          list: (input: PublicActionInputById["machines.localHistory.sessions.list"], options?: ActionExecutionOptions) => execute("machines.localHistory.sessions.list", input, options),
+        },
+        status: {
+          get: (input: PublicActionInputById["machines.localHistory.status.get"], options?: ActionExecutionOptions) => execute("machines.localHistory.status.get", input, options),
         },
       },
       managed: {

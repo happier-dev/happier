@@ -2200,6 +2200,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             isOccurrenceCurrent: consumerAssembly.isOccurrenceCurrent,
             resolveOccurrenceLifecycle: resolveRuntimeConsumerLifecycle,
             createAgentInvocationServices,
+            readAgentAccountSettings: async input => (await resolveAgentPluginSettings(input))?.account ?? null,
             contributionOwnedManagedEndpointReads,
             ...(params?.managedEndpointRead
                 ? { managedEndpointRead: params.managedEndpointRead }

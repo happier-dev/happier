@@ -34,6 +34,9 @@ import type { createStorageDockerPruneForHost } from './dockerPrune';
 import type { createStorageDockerForHost } from './dockerStorage';
 import { storagePermissionReadIssue } from './categories/filesystem';
 import { readStoragePathCapacity, storageVolumeForPath, type StorageFilesystemCapacityReader } from './pathCapacity';
+import { localHistoryCleanupNeedsReview } from '@happier-dev/protocol/storage/localHistoryV1';
+import { normalizeBundledAgentRoutingId } from '@happier-dev/agents';
+import type { createLocalHistoryService } from './agentSessions/localHistoryService';
 
 export type StorageEnvironmentProtectionFacts = Pick<StorageProtectionFacts,
     'platform' | 'systemPaths' | 'personalFolders' | 'knownFolders' | 'env' | 'browserProfileRoots' | 'cloudSyncedFolders'>;
@@ -57,6 +60,7 @@ export type StorageServiceDeps = Readonly<{
     readDockerStorage?: ReturnType<typeof createStorageDockerForHost>['readDockerStorage'];
     /** The Storage owner supplies the catalog's policy reader; callers cannot inject a second one. */
     catalog: Omit<StorageCategoryCatalogDeps, 'readPolicy'>;
+    localHistory?: () => Promise<ReturnType<typeof createLocalHistoryService>>;
     readVolumes: () => readonly Readonly<{ id: string; label: string; mount: string; totalBytes: number; availableBytes: number;
         reservedBytes?: number; apfsContainerId?: string; availableIncludingPurgeableBytes?: number }>[];
     readVolumesReported?: () => boolean;
@@ -69,11 +73,12 @@ export type StorageServiceDeps = Readonly<{
     homeDir?: string;
     activityLog?: ActivityLog;
     /** The only Storage policy source. Not ready (loading, locked, offline) is unknown, never a default. */
-    resourcesPolicy: Pick<MachineResourcesPolicyRuntime, 'read' | 'set' | 'subscribeKey'>;
+    resourcesPolicy: Pick<MachineResourcesPolicyRuntime, 'read' | 'set' | 'subscribeKey'>
+        & Partial<Pick<MachineResourcesPolicyRuntime, 'setAgentSessionCleanup'>>;
     canRunStorageOwnerOperation?: () => boolean | Promise<boolean>;
     readLowPower?: () => boolean;
     readIndexedStorageItem?: (ref: StorageItemRefV1) => Promise<TrustedDiskNode | null>;
-    maintenance?: Omit<StorageMaintenanceDeps, 'readPolicy' | 'subscribePolicy' | 'getTrashStore' | 'runScheduledScan'>;
+    maintenance?: Omit<StorageMaintenanceDeps, 'readPolicy' | 'subscribePolicy' | 'getTrashStore' | 'runScheduledScan' | 'runAgentSessionCleanup'>;
     formerAccess?: FormerAccessSources;
     attributionFor?: (accountId: string) => MachineGuardActivityEntryV1['attribution'];
     /** Existing OS/browser owners supply facts; this service performs no environment discovery. */
@@ -449,7 +454,8 @@ export function createStorageService(deps: StorageServiceDeps) {
         // One-shot Action reads join the current capacity from Vitals without
         // publishing a Storage revision or measuring any Storage tree.
         const capacity = new Map(deps.readVolumes().map(volume => [volume.id, volume]));
-        const current = { ...measured, measurement, ...(docker ? { docker } : {}), revision, wholeDisk: {
+        const current = { ...measured, measurement, ...(docker ? { docker } : {}),
+            ...(deps.localHistory ? { agentSessionsAvailable: true as const } : {}), revision, wholeDisk: {
             enabled: readWholeDiskEnabled() === true,
             scans: scanStates,
         }, volumes: measured.volumes.map(volume => {
@@ -492,6 +498,15 @@ export function createStorageService(deps: StorageServiceDeps) {
     const maintenance = deps.maintenance ? createStorageMaintenance({ ...deps.maintenance,
         readPolicy, subscribePolicy,
         getTrashStore: operations.maintenanceTrash,
+        runAgentSessionCleanup: async (policy, beforeEffect) => {
+            const accountId = deps.maintenance!.actorAccountId;
+            const result = await operations.maintenanceAgentSessionCleanup(policy, {
+                accountId, custodianAccountId: accountId, kind: 'person',
+                assertCurrent: beforeEffect, assertCurrentAuthority: beforeEffect,
+            });
+            for (const outcome of result.outcomes) if (outcome.status === 'failed') deps.maintenance!.onError(outcome.reason);
+            return result.outcomes.filter(outcome => outcome.status === 'moved').length;
+        },
         runScheduledScan: async () => {
             const key = currentScheduledPolicyKey();
             if (key === undefined) return;
@@ -503,6 +518,43 @@ export function createStorageService(deps: StorageServiceDeps) {
     }) : undefined;
     return {
         ...operations,
+        localHistory: deps.localHistory,
+        async retainAgentSessionsView(signal?: AbortSignal) {
+            assertActive(signal);
+            const history = await deps.localHistory?.();
+            assertActive(signal);
+            return history?.inventory.retainView();
+        },
+        async setAgentSessionCleanup(request: Readonly<{ agentId: string; olderThanDays: number | null; expectedCurrentDays?: number | null }>,
+            { actor, signal }: Readonly<{ actor: StorageOperationActor; signal?: AbortSignal }>) {
+            if (actor.sessionIds !== undefined) throw Object.assign(new Error('Machine Manage is required'), { code: 'unauthorized' });
+            await actor.assertCurrent();
+            const agentId = normalizeBundledAgentRoutingId(request.agentId);
+            const olderThanDays = request.olderThanDays;
+            const history = olderThanDays === null ? undefined : await deps.localHistory?.();
+            if (olderThanDays !== null && !await history?.isCleanupSupported(agentId, signal)) {
+                throw Object.assign(new Error('Agent session cleanup is unsupported'), { code: 'local_history_cleanup_unsupported' });
+            }
+            const owner = deps.resourcesPolicy;
+            const snapshot = owner.read();
+            if (snapshot.status !== 'ready' || !owner.setAgentSessionCleanup) throw storagePolicyUnavailableError();
+            const current = snapshot.policy.storage.agentSessionCleanup?.[agentId]?.olderThanDays ?? null;
+            const changed = () => Object.assign(new Error('Agent session cleanup policy changed'), { code: 'local_history_cleanup_changed' });
+            if (request.expectedCurrentDays !== undefined && request.expectedCurrentDays !== current) throw changed();
+            await actor.assertCurrentAuthority();
+            const saved = await owner.setAgentSessionCleanup({ expectedRevision: snapshot.revision, agentId, olderThanDays }, { signal });
+            if (saved.status === 'conflict') throw changed();
+            if ('reason' in saved) throw Object.assign(new Error('Agent session cleanup policy could not be saved'), { code: saved.reason });
+            if (saved.status !== 'applied') return { olderThanDays, applied: null };
+            try {
+                await (history ?? await deps.localHistory?.())?.refreshKeptDueAt(signal);
+            } catch {
+                logger.debug('[localHistory] kept-session notice refresh unavailable after cleanup policy change');
+            }
+            const applied = olderThanDays !== null && localHistoryCleanupNeedsReview(olderThanDays, current)
+                ? await operations.applyAgentSessionCleanup(agentId, olderThanDays, { actor }) : null;
+            return { olderThanDays, applied };
+        },
         async suggestionsList(request: Parameters<typeof operations.suggestionsList>[0], options: Parameters<typeof operations.suggestionsList>[1]) {
             const result = await operations.suggestionsList(request, options);
             return { ...result, items: withFormerAccess(result.items, await formerAccess(result.items, items, options.actor, options.signal)) };

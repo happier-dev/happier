@@ -1,7 +1,8 @@
 import { expandHomePath, resolveHomeDirFromEnvironment } from '@happier-dev/plugin-sdk/fs';
 import { createCodexNativeAppServerClient } from '../../../runtime/appServer/client.js';
 import { resolveCodexRuntimeStore } from '../../../auth/services/state/sharing/files.js';
-import { isMatchingCodexRolloutIdentity, readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
+import { isMatchingCodexRolloutIdentity, readCodexSessionMetaFromRollout, resolveCodexLogicalRolloutPath } from '../../../rollout/discovery/indexData.js';
+import { withCodexCompressedRolloutReadView } from '../../../rollout/discovery/compressed.js';
 import { isCodexRolloutHistorySelfContained } from '../../../rollout/discovery/historyBase.js';
 import { readExactCodexProviderSessionId } from '../../../../protocol/runtimeDescriptorV1.js';
 import { decodeCodexNativeTranscriptCursor, pageCodexNativeTranscript } from './nativeTranscript.js';
@@ -477,13 +478,27 @@ export async function searchCodexExternalTranscript(params: Readonly<{
   const files = params.files ?? (await resolveBestHomeWithFiles(params))?.files ?? [];
   const streams = collectTranscriptStreams({ rootSessionId: params.remoteSessionId, rootFamilyFiles: files });
   if (streams.length === 0) return { partial: true, unsearchable: true };
+  // Decoding a compressed stream is one indivisible source read. Keep the
+  // hard deadline/cancellation, and resume only at the semantic scan's frontier.
+  const readBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs, logger: params.logger };
+  return await withCodexCompressedRolloutReadView(streams, readBounds, readable =>
+    searchCodexExternalTranscriptStreams(params, streams, readable));
+}
+
+async function searchCodexExternalTranscriptStreams(
+  params: Parameters<typeof searchCodexExternalTranscript>[0],
+  originals: readonly CodexExternalTranscriptRolloutStream[],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+) {
   const nativeBounds = { signal: params.signal, deadlineAtMs: params.deadlineAtMs };
   const readSources = (capturedSizes?: readonly number[]) => Promise.all(streams.map(async (stream, index) => {
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-    const file = await stat(stream.filePath, { bigint: true });
-    const contentFingerprint = await captureContentAnchor(stream.filePath, capturedSizes?.[index] ?? Number(file.size), nativeBounds);
+    const original = originals[index]!;
+    const file = await stat(original.filePath, { bigint: true });
+    const sizeBytes = original === stream ? Number(file.size) : (await statFileSize(stream.filePath, nativeBounds) ?? 0);
+    const contentFingerprint = await captureContentAnchor(stream.filePath, capturedSizes?.[index] ?? sizeBytes, nativeBounds);
     throwIfCodexExternalSessionInvocationStopped(nativeBounds);
-    return { fileRelPath: stream.fileRelPath, sourceIdentity: `${file.dev}:${file.ino}:${file.birthtimeNs}:${file.mtimeNs}:${file.ctimeNs}`, sizeBytes: Number(file.size), contentFingerprint };
+    return { fileRelPath: stream.fileRelPath, sourceIdentity: `${file.dev}:${file.ino}:${file.birthtimeNs}:${file.mtimeNs}:${file.ctimeNs}`, sizeBytes, contentFingerprint };
   }));
   const sources = await readSources(params.progress?.streams.map(stream => stream.sizeBytes));
   // Reuse older-page content anchors and keep the captured end across native
@@ -512,7 +527,9 @@ export async function searchCodexExternalTranscript(params: Readonly<{
   // once any stream matches so source ordinals and normalization stay correct.
   try {
     const result = await searchExternalSessionContent({
-      query: params.query, ...(params.progress ? {} : { paths: streams.map((stream) => stream.filePath) }), ripgrep: params.ripgrep,
+      // The host's ripgrep receives only Agent-owned native paths. A read view
+      // goes directly to the same semantic decoder instead.
+      query: params.query, ...(params.progress || originals !== streams ? {} : { paths: streams.map((stream) => stream.filePath) }), ripgrep: params.ripgrep,
       control, isScanComplete: () => progress.phase === 'done',
       decode: async (matchText) => {
         let projection!: Awaited<ReturnType<typeof readCodexExternalContentSearchProjection>>;
@@ -1126,6 +1143,7 @@ function collectTranscriptStreams(params: Readonly<{
 }>): readonly CodexExternalTranscriptRolloutStream[] {
   return params.rootFamilyFiles.map((file) => ({
       ...file,
+      fileRelPath: resolveCodexLogicalRolloutPath(file.fileRelPath),
       sidechainId: file.rootSessionId === params.rootSessionId
         && file.sessionId
         && file.sessionId !== params.rootSessionId
@@ -1326,7 +1344,15 @@ export async function pageCodexExternalSessionTranscript(params: Readonly<{
   const selection = await resolveTranscriptStreams(params);
   const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, false);
   if (nativePage) return nativePage;
-  const { streams, resourceIdentity } = selection;
+  return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
+    pageCodexRolloutTranscript(params, streams, selection.resourceIdentity));
+}
+
+async function pageCodexRolloutTranscript(
+  params: Parameters<typeof pageCodexExternalSessionTranscript>[0],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+  resourceIdentity: CodexSessionRolloutResourceIdentity | null,
+): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const tailCursor = resourceIdentity
     ? await buildTailCursorFromStreams(streams, resourceIdentity, params)
@@ -1521,7 +1547,15 @@ export async function readAfterCodexExternalSessionTranscript(params: Readonly<{
   const selection = await resolveTranscriptStreams(params);
   const nativePage = await readCodexNativeTranscriptIfNeeded({ ...params, direction: 'older' }, selection, true);
   if (nativePage) return nativePage;
-  const { streams, resourceIdentity } = selection;
+  return await withCodexCompressedRolloutReadView(selection.streams, params, streams =>
+    readAfterCodexRolloutTranscript(params, streams, selection.resourceIdentity));
+}
+
+async function readAfterCodexRolloutTranscript(
+  params: Parameters<typeof readAfterCodexExternalSessionTranscript>[0],
+  streams: readonly CodexExternalTranscriptRolloutStream[],
+  resourceIdentity: CodexSessionRolloutResourceIdentity | null,
+): Promise<CodexExternalSessionTranscriptSourcePage> {
   throwIfCodexExternalSessionInvocationStopped(params);
   const tailCursor = resourceIdentity
     ? await buildTailCursorFromStreams(streams, resourceIdentity, params)

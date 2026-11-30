@@ -1,7 +1,7 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { isProjectCheckoutRemovalActionIdV1 } from '../projectActionIdsV1.js';
 import { STORAGE_OPERATION_INPUT_FIELDS } from './storageInputHints.js';
-import { MACHINE_STORAGE_ACTION_IDS } from './storageActionIdsV1.js';
+import { MACHINE_STORAGE_ACTION_IDS, MACHINE_STORAGE_OPERATION_ACTION_IDS } from './storageActionIdsV1.js';
 export { MACHINE_STORAGE_ACTION_IDS } from './storageActionIdsV1.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -24,9 +24,11 @@ import { subsetNarrowing } from '../../approvals/approvalNarrowing.js';
 import { RPC_METHODS } from '../../rpc/methods.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
 import { actionInputServerId } from './definition.js';
+import { LOCAL_HISTORY_ACTION_SPECS, LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1, LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1 } from './localHistory.js';
 export type MachineStorageActionId = typeof MACHINE_STORAGE_ACTION_IDS[number];
 export const MachineStorageActionIdSchema = lazyZodSchema(() => z.enum(MACHINE_STORAGE_ACTION_IDS));
 export const MACHINE_STORAGE_ACTION_INPUT_SCHEMAS = {
+  ...LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1,
   'machines.storage.summary.get': MachineStorageSummaryGetInputV1Schema,
   'machines.storage.path.capacity.get': MachineStoragePathCapacityGetInputV1Schema,
   'machines.storage.category.list': MachineStorageCategoryListInputV1Schema,
@@ -51,6 +53,7 @@ export const MACHINE_STORAGE_ACTION_INPUT_SCHEMAS = {
 } as const;
 export type MachineStorageActionInput = z.infer<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[MachineStorageActionId]>;
 export const MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS = {
+  ...LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1,
   'machines.storage.summary.get': HappierStorageSummaryV1Schema,
   'machines.storage.path.capacity.get': StoragePathCapacityV1Schema,
   'machines.storage.category.list': MachineStorageCategoryListResultV1Schema,
@@ -98,7 +101,7 @@ type MachineStorageActionSpec<Id extends MachineStorageActionId> =
     outputSchema: (typeof MACHINE_STORAGE_ACTION_OUTPUT_SCHEMAS)[Id];
   };
 
-function cleanupSpec<const Id extends MachineStorageActionId>([id, title, description, rpcMethod, sideEffectClass, safety, voiceArgs]:
+function cleanupSpec<const Id extends typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number]>([id, title, description, rpcMethod, sideEffectClass, safety, voiceArgs]:
   readonly [Id, string, string, string, 'read' | 'write' | 'danger', 'safe' | 'danger', z.input<(typeof MACHINE_STORAGE_ACTION_INPUT_SCHEMAS)[Id]>?]): MachineStorageActionSpec<Id> {
   return {
     ...base, id, approval: { result: 'required' }, title, description, safety, sideEffectClass,
@@ -183,6 +186,7 @@ function createMachineStorageActionSpecs() {
     inputHints: { fields: [...fields, ...STORAGE_OPERATION_INPUT_FIELDS['machines.storage.path.capacity.get']] },
   },
   ...cleanupSpecs,
+  ...LOCAL_HISTORY_ACTION_SPECS,
   {
     ...base, id: 'machines.storage.category.list', approval: {result: 'required'}, title: 'Read a storage category',
     toolExposure: { agent: 'discoverable_only' },

@@ -11,10 +11,13 @@ import type { SkillCachePaths } from '@/prompts/skills/store/skillStore';
 import type { createProjectWorkspaceRetirement } from '@/workspaces/projectWorkspaceRetirement';
 import type { ScmBackendRegistry } from '@/scm/registry';
 import type { StoragePathComparator } from '../storagePath';
+import type { AgentSessionsInventory } from '../agentSessions/inventory';
 
 export type StorageCleanupItem = Omit<StorageItemV1, 'size'> & Readonly<{
     /** A disk-index item has no invented Happier category. */
     categoryId?: HappierStorageCategoryIdV1;
+    /** Additional physical members retired with this item's primary path. */
+    additionalPaths?: readonly string[];
     /** Exact indexed aliases retain the canonical catalog owner's identity. */
     canonicalItemId?: string;
     /** Private owner binding for recipient filtering; never projected into the public item. */
@@ -40,7 +43,8 @@ export type StorageCategoryItem = StorageCleanupItem & Readonly<{ categoryId: Ha
     categoryGroup?: Omit<StorageCategoryGroupV1, 'itemIds'>;
 }>;
 export type SizedStorageCategoryItem = StorageCategoryItem & Pick<StorageItemV1, 'size'>;
-export type StorageTrackedSession = Readonly<{ sessionId: string; cwd: string; running: boolean; stoppedAt?: number; archived?: boolean }>;
+export type StorageTrackedSession = Readonly<{ sessionId: string; cwd: string; running: boolean; stoppedAt?: number; archived?: boolean;
+    agentId?: string; nativeSessionId?: string }>;
 export type StoragePathUse = Readonly<{ reliable: boolean; paths: readonly string[];
     /** Cwd/workspace holds protect ordinary descendants; the worktree owner may exempt an exact child root. */
     cwdPaths?: readonly string[];
@@ -61,6 +65,7 @@ export type StorageCategoryDiscoverySnapshot = Readonly<{
 export type StorageWorktree = Readonly<{ path: string; repositoryRoot: string; title?: string;
     isMain?: boolean; facts?: ScmWorktreeEnrichmentEntry; pullRequestState?: 'open' | 'closed' | 'merged' | null;
     retentionSupported?: boolean; fingerprint?: string; retentionKind?: 'main' | 'common' | 'orphan' }>;
+export type AgentSessionLookup = AgentSessionsInventory['find'];
 export type StorageCategoryCatalogDeps = Readonly<{
     happyHomeDir: string;
     activeServerDir: string;
@@ -76,6 +81,7 @@ export type StorageCategoryCatalogDeps = Readonly<{
     readSessionDraftPresence?: (sessionId: string) => Promise<SessionDraftPresence>;
     trashRoots?: () => readonly string[];
     readTrackedSessions?: () => readonly StorageTrackedSession[];
+    agentSessions?: Pick<AgentSessionsInventory, 'roots' | 'find' | 'readCleanupCandidates'> & Partial<Pick<AgentSessionsInventory, 'invalidate'>>;
     readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
     acpAccountId?: string;
     isAcpDefinitionInUse?: (definitionId: string) => boolean | Promise<boolean>;
@@ -100,10 +106,13 @@ export type StorageCategoryAdapter = Readonly<{
     /** Canonical private session binding used by recipient admission. */
     sessionId?: string;
     restorable: boolean;
+    /** Existing source identity found beneath a grouped Trash payload. */
+    payloadIdentityLeaf?: string;
     /** Git-touching maintenance waits for the daemon's existing idle boundary. */
     requiresIdle?: boolean;
     retire(input: Readonly<{ payloadPath: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
-    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void> }>): Promise<void>;
+    reinstate(input: Readonly<{ payloadPath: string; restorePath: string; beforeEffect?: () => Promise<void>;
+        assertRestorePath?: (path: string) => Promise<void> }>): Promise<void>;
     discard(input: Readonly<{ payloadPath?: string; beforeEffect?: () => Promise<void>; removalContext?: StorageWorktreeRemovalContext }>): Promise<void>;
 }>;
 export class StorageCategoryAdapterError extends Error {
@@ -119,6 +128,9 @@ export type StorageCategoryVerdict = Readonly<{
 export type StorageCategoryContext = Readonly<{
     /** Physical page paths; absent for full category inventory. Never effect authority. */
     discoveryPaths?: readonly string[];
+    requestedPaths?: readonly string[];
+    agentSessionRoots?: readonly string[];
+    findAgentSessions?: AgentSessionLookup;
     pathComparator: StoragePathComparator;
     deps: StorageCategoryCatalogDeps;
     now: number;

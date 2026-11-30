@@ -150,6 +150,7 @@ export const MachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.strictO
   workspaceSync: z.optional(MachinePublishedWorkspaceSyncV1Schema),
   localServices: z.optional(LocalServiceMachineSummaryV1Schema),
   managedServices: z.optional(MachineManagedServicesSummaryV1Schema),
+  keptDueAtMs: z.optional(z.nullable(z.number().check(z.int(), z.nonnegative()))),
   resources: z.optional(MachinePublishedResourceSummaryV1Schema),
   machineRoles: z.optional(MachinePublishedMachineRolesV1Schema),
 }));
@@ -166,6 +167,7 @@ export const StoredMachinePublishedDaemonStateV1Schema = lazyZodSchema(() => z.e
   // Optional service presentation failures cannot erase unrelated daemon facts.
   localServices: z.catch(z.optional(createStoredReadSchema(LocalServiceMachineSummaryV1Schema)), undefined),
   managedServices: z.catch(z.optional(createStoredReadSchema(MachineManagedServicesSummaryV1Schema)), undefined),
+  keptDueAtMs: z.catch(MachinePublishedDaemonStateV1Schema.shape.keptDueAtMs, undefined),
   machineRoles: z.catch(z.optional(createStoredReadSchema(MachinePublishedMachineRolesV1Schema)), undefined),
 }));
 

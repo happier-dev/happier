@@ -1,5 +1,6 @@
-import { z } from 'zod/mini';
 import { createHash } from 'node:crypto';
+import { z } from 'zod/mini';
+import { AgentLocalHistoryRetentionV1Schema, LocalHistoryRetentionSetResultV1Schema } from '@happier-dev/protocol/storage/localHistoryV1';
 import { armDeadlineTimer } from '@happier-dev/protocol/common/deadlineTimer';
 
 import { AgentExternalSessionTranscriptRawRecordSchema, ExternalSessionUserProjectionSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
@@ -17,13 +18,13 @@ import type {
     AgentExternalSessionTerminalObservation,
     AgentExternalSessionsContribution,
     AgentExternalSessionsInvocation,
-    AgentLocalHistoryContribution,
-    AgentLocalHistoryManagedEndpointDelete,
     AgentExternalSessionsFailureCode,
     AgentExternalSessionsManagedEndpointRead,
     AgentExternalSessionsReadAfterDiagnostic,
     AgentExternalSessionsResult,
     AgentExternalSessionsRipgrep,
+    AgentLocalHistoryContribution,
+    AgentLocalHistoryManagedEndpointDelete,
 } from '@happier-dev/plugin-sdk/sessions/external';
 import { getAgentExternalSessionsInvocationFailure, isAgentExternalSessionsFailureCode, runWithSessionInputPromptUserTextReader } from '@happier-dev/plugin-sdk/sessions/external';
 import { createCodingSessionInputPromptUserTextReader } from '@/agent/prompting/coding/providerPromptBehaviorRegistry';
@@ -192,7 +193,7 @@ function boundManagedEndpointResponseBody(
 }
 
 type WithoutHostStampedInvocationServices<T> = T extends unknown
-    ? Omit<T, 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'media' | 'transcriptMediaAvailable'>
+    ? Omit<T, 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'media' | 'transcriptMediaAvailable' | 'readAccountSettings'>
     : never;
 
 /**
@@ -221,8 +222,16 @@ type BoundedLocalHistoryOperation<T> = NonNullable<T> extends (
     ? (request: WithoutHostStampedInvocationServices<Request>) => Promise<AgentExternalSessionsResult<Value>>
     : never;
 
-type BoundedAgentLocalHistoryContribution = Readonly<{
+export type BoundedAgentLocalHistoryContribution = Readonly<{
     storage: AgentLocalHistoryContribution['storage'];
+    describeLogs: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['describeLogs']>;
+    resolveRoots?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['resolveRoots']>;
+    findCandidates?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['findCandidates']>;
+    retention?: {
+        read: BoundedLocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['read']>;
+        write: BoundedLocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['write']>;
+    };
+    keep?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['keep']>;
     remove?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['remove']>;
 }>;
 
@@ -441,7 +450,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
     const record = readStrictRecord(
         value,
         ['remoteSessionId', 'updatedAtMs'],
-        ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'candidateIndexState', 'match'],
+        ['title', 'cwd', 'messageCount', 'createdAtMs', 'archived', 'thread', 'linkData', 'candidateIndexState', 'match', 'logFacts'],
     );
     if (!record) return null;
     const remoteSessionId = parseBoundedString(record.remoteSessionId, MAX_ID_CODE_UNITS);
@@ -464,6 +473,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         : parseLinkData(record.candidateIndexState);
     const parsedMatch = record.match === undefined ? undefined : ExternalSessionCandidateMatchV1Schema.safeParse(record.match);
     const match = parsedMatch === undefined ? undefined : parsedMatch.success ? parsedMatch.data : null;
+    const logFacts = record.logFacts === undefined ? undefined : parseLocalHistoryLogFacts(record.logFacts);
     if (
         remoteSessionId === null
         || updatedAtMs === null
@@ -477,6 +487,7 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         || linkData === null
         || candidateIndexState === null
         || match === null
+        || logFacts === null
     ) {
         return null;
     }
@@ -492,7 +503,38 @@ function parseCandidate(value: unknown): AgentExternalSessionCandidate | null {
         ...(linkData === undefined ? {} : { linkData }),
         ...(candidateIndexState === undefined ? {} : { candidateIndexState }),
         ...(match === undefined ? {} : { match }),
+        ...(logFacts === undefined ? {} : { logFacts }),
     });
+}
+
+function parseLocalHistoryLogFacts(value: unknown): AgentExternalSessionCandidate['logFacts'] | null {
+    const record = readStrictRecord(value, ['sizeBytes'], ['primaryPath', 'relatedPaths', 'segments']);
+    if (!record) return null;
+    const sizeBytes = record.sizeBytes === null ? null : parseTimestamp(record.sizeBytes);
+    const primaryPath = record.primaryPath;
+    if ((record.sizeBytes !== null && sizeBytes === null)
+        || (primaryPath !== undefined && (typeof primaryPath !== 'string' || !isFilesystemPathAbsolute(primaryPath)))) return null;
+    const relatedPaths: string[] = [];
+    if (record.relatedPaths !== undefined) {
+        if (!Array.isArray(record.relatedPaths)) return null;
+        for (const path of record.relatedPaths) {
+            if (typeof path !== 'string' || !isFilesystemPathAbsolute(path)) return null;
+            relatedPaths.push(path);
+        }
+    }
+    const segments: Array<{ path: string; sizeBytes: number }> = [];
+    if (record.segments !== undefined) {
+        if (!Array.isArray(record.segments)) return null;
+        for (const segment of record.segments) {
+            const parsed = readStrictRecord(segment, ['path', 'sizeBytes']);
+            const segmentSize = parsed ? parseTimestamp(parsed.sizeBytes) : null;
+            if (!parsed || typeof parsed.path !== 'string' || !isFilesystemPathAbsolute(parsed.path) || segmentSize === null) return null;
+            segments.push({ path: parsed.path, sizeBytes: segmentSize });
+        }
+    }
+    return Object.freeze({ sizeBytes, ...(primaryPath === undefined ? {} : { primaryPath }),
+        ...(record.relatedPaths === undefined ? {} : { relatedPaths: Object.freeze(relatedPaths) }),
+        ...(record.segments === undefined ? {} : { segments: Object.freeze(segments) }) });
 }
 
 /** Transcript item identity is owned by Protocol so it cannot differ by execution placement. */
@@ -684,6 +726,7 @@ function parseListCandidatesValue(
     maxItems: number,
     identity: ContributionIdentity,
     scope: CursorScope,
+    includeLogFacts: boolean,
 ): AgentExternalSessionsListCandidatesResult | null {
     const record = readStrictRecord(value, ['candidates', 'nextCursor'], ['searchIncomplete', 'contentCoverage']);
     if (!record || !Array.isArray(record.candidates) || record.candidates.length > maxItems) return null;
@@ -703,7 +746,12 @@ function parseListCandidatesValue(
         || contentCoverage === null
     ) return null;
     return Object.freeze({
-        candidates: Object.freeze(candidates as AgentExternalSessionCandidate[]),
+        candidates: Object.freeze(candidates.flatMap(candidate => {
+            if (!candidate) return [];
+            if (includeLogFacts || !candidate.logFacts) return [candidate];
+            const { logFacts: _logFacts, ...publicCandidate } = candidate;
+            return [Object.freeze(publicCandidate)];
+        })),
         nextCursor,
         ...(searchIncomplete === undefined ? {} : { searchIncomplete }),
         ...(contentCoverage === undefined ? {} : { contentCoverage }),
@@ -1153,6 +1201,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
      */
     createInvocationExec(signal: AbortSignal, retainCleanup: RetainExternalSessionsOperationCleanup): Promise<ExecService>;
     createTranscriptMediaService?(signal: AbortSignal): Pick<SessionMediaService, 'publishToolResultMedia'> | null;
+    readAccountSettings?(signal: AbortSignal): Promise<Readonly<Record<string, unknown>> | null>;
 
 }>): BoundedAgentExternalSessionsContribution {
     const invocationLogger: NonNullable<AgentExternalSessionsInvocation['logger']> = Object.freeze({
@@ -1206,9 +1255,12 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
     const hydrateCandidates = params.contribution.hydrateCandidates;
     const supportsCandidateHydration = typeof hydrateCandidates === 'function';
     const nativeHistory = params.contribution.localHistory;
-    type HistoryRequest = WithoutHostStampedInvocationServices<Parameters<NonNullable<AgentLocalHistoryContribution['remove']>>[0]>;
+    const validHistory = nativeHistory
+        && (nativeHistory.storage === 'files' || nativeHistory.storage === 'database')
+        && typeof nativeHistory.describeLogs === 'function';
+    type HistoryRequest = WithoutHostStampedInvocationServices<Parameters<AgentLocalHistoryContribution['describeLogs']>[0]>;
     const historyOperation = async <T>(
-        request: HistoryRequest,
+        request: Omit<HistoryRequest, 'candidates' | 'includeCompanions'>,
         operation: (context: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource }) => unknown,
         parseValue: (value: unknown) => T | null,
     ): Promise<AgentExternalSessionsResult<T>> => {
@@ -1230,7 +1282,11 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
             const result = schema.safeParse(value);
             return result.success ? result.data : null;
         };
-    const readIdentity = (value: HistoryRequest) => {
+    const withAccountSettings = (context: AgentExternalSessionsInvocation & { source: AgentExternalSessionSource }) => ({
+        ...context,
+        ...(params.readAccountSettings && { readAccountSettings: () => params.readAccountSettings!(context.signal) }),
+    });
+    const readIdentity = (value: HistoryRequest['candidates'][number]) => {
         const remoteSessionId = parseBoundedString(value.remoteSessionId, MAX_ID_CODE_UNITS);
         const linkData = value.linkData === undefined ? undefined : parseLinkData(value.linkData);
         if (!remoteSessionId || linkData === null) return null;
@@ -1253,8 +1309,86 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 return await nativeHistory.remove!({ ...context, ...identity, managedEndpointDelete: remove });
             }, parseSchema(z.strictObject({ removed: z.boolean() })));
         } : undefined;
+    const absolutePath = z.string().check(z.refine(isFilesystemPathAbsolute));
+    const byteCount = z.number().check(z.int(), z.nonnegative());
+    const timestamp = z.number().check(z.nonnegative());
+    const logs = z.strictObject({ logs: z.array(z.strictObject({
+        remoteSessionId: z.string(), exists: z.boolean(), sizeBytes: z.nullable(byteCount),
+        subagentTranscripts: z.nullable(byteCount), paths: z.nullable(z.array(absolutePath)),
+        mtimeMs: z.nullable(timestamp),
+    })) });
+    const keepResult = z.strictObject({
+        activityMs: timestamp, touchedMtimeMs: timestamp,
+        linkData: z.optional(PluginAgentExternalSessionLinkDataSchema),
+    });
+    const localHistory: BoundedAgentLocalHistoryContribution | undefined = validHistory ? {
+        storage: nativeHistory.storage,
+        async describeLogs(request) {
+            const candidates: HistoryRequest['candidates'][number][] = [];
+            for (const candidate of request.candidates) {
+                const identity = readIdentity(candidate);
+                if (!identity || candidate.paths?.some(path => !isFilesystemPathAbsolute(path))) return invalidRequest();
+                candidates.push({ ...identity, ...(candidate.paths === undefined ? {} : { paths: candidate.paths }) });
+            }
+            if (request.includeCompanions !== undefined && request.includeCompanions !== false) return invalidRequest();
+            return await historyOperation(request, context => nativeHistory.describeLogs({
+                ...context, candidates,
+                ...(request.includeCompanions === false ? { includeCompanions: false as const } : {}),
+            }), value => {
+                const parsed = logs.safeParse(value);
+                if (!parsed.success || parsed.data.logs.length !== candidates.length) return null;
+                const expected = new Set(candidates.map(candidate => candidate.remoteSessionId));
+                for (const log of parsed.data.logs) {
+                    if (!expected.delete(log.remoteSessionId)
+                        || (nativeHistory.storage === 'database' && log.paths !== null)
+                        || (nativeHistory.storage === 'files' && log.exists && !log.paths?.length)) return null;
+                }
+                return expected.size === 0 ? parsed.data : null;
+            });
+        },
+        ...(nativeHistory.resolveRoots && {
+            resolveRoots: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['resolveRoots']>>[0]) =>
+                historyOperation(request, context => nativeHistory.resolveRoots!(context), parseSchema(z.strictObject({ roots: z.array(absolutePath) }))),
+        }),
+        ...(nativeHistory.findCandidates && {
+            async findCandidates(request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['findCandidates']>>[0]) {
+                const paths = z.array(absolutePath).safeParse(request.paths);
+                if (!paths.success) return invalidRequest();
+                return await historyOperation(request, context => nativeHistory.findCandidates!({ ...context, paths: paths.data }), value => {
+                    const record = readStrictRecord(value, ['candidates']);
+                    if (!record || !Array.isArray(record.candidates)) return null;
+                    const candidates: AgentExternalSessionCandidate[] = [];
+                    for (const rawCandidate of record.candidates) {
+                        const candidate = parseCandidate(rawCandidate);
+                        if (!candidate) return null;
+                        candidates.push(candidate);
+                    }
+                    return { candidates };
+                });
+            },
+        }),
+        ...(nativeHistory.retention && {
+            retention: {
+                read: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['retention']>['read']>[0]) =>
+                    historyOperation(request, context => nativeHistory.retention!.read(withAccountSettings(context)), parseSchema(AgentLocalHistoryRetentionV1Schema)),
+                write: (request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['retention']>['write']>[0]) =>
+                    historyOperation(request, context => nativeHistory.retention!.write({
+                        ...withAccountSettings(context), days: request.days,
+                        ...(request.expectedCurrentDays === undefined ? {} : { expectedCurrentDays: request.expectedCurrentDays }),
+                    }), parseSchema(LocalHistoryRetentionSetResultV1Schema)),
+            },
+        }),
+        ...(nativeHistory.keep && {
+            async keep(request: Parameters<NonNullable<BoundedAgentLocalHistoryContribution['keep']>>[0]) {
+                const identity = readIdentity(request);
+                if (!identity) return invalidRequest();
+                return await historyOperation(request, context => nativeHistory.keep!({ ...context, ...identity }), parseSchema(keepResult));
+            },
+        }),
+        ...(historyRemoval && { remove: historyRemoval }),
+    } : undefined;
     const wrap = Object.freeze({
-        ...(historyRemoval && { localHistory: { storage: 'database' as const, remove: historyRemoval } }),
+        ...(localHistory && { localHistory }),
         supportsTranscriptMedia,
         async materializeTranscriptMedia(request) {
             const operation = params.contribution.materializeTranscriptMedia;
@@ -1370,6 +1504,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 || (request.searchTarget !== undefined && request.searchTarget !== 'metadata' && request.searchTarget !== 'content')
                 || (request.updatedAfterMs !== undefined && (!Number.isSafeInteger(request.updatedAfterMs) || request.updatedAfterMs < 0))
                 || (request.includeTitles !== undefined && typeof request.includeTitles !== 'boolean')
+                || (request.logFacts !== undefined && request.logFacts !== true)
                 || (request.includeThreads !== undefined && typeof request.includeThreads !== 'boolean')
                 || (request.cursor !== undefined && cursor === null)
                 || !scope
@@ -1404,6 +1539,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                         ...(request.searchTarget === undefined ? {} : { searchTarget: request.searchTarget }),
                         ...(request.updatedAfterMs === undefined ? {} : { updatedAfterMs: request.updatedAfterMs }),
                         ...(request.includeTitles === undefined ? {} : { includeTitles: request.includeTitles }),
+                        ...(request.logFacts === undefined ? {} : { logFacts: request.logFacts }),
                         ...(request.includeThreads === undefined ? {} : { includeThreads: request.includeThreads }),
                         ...(request.readCandidateIndexState === undefined
                             ? {}
@@ -1419,7 +1555,7 @@ export function createBoundedAgentExternalSessionsContribution(params: Readonly<
                 },
                 parse: (value) => parseAndBoundResult(
                     value,
-                    (candidate) => parseListCandidatesValue(candidate, maxItems, params.identity, scope),
+                    (candidate) => parseListCandidatesValue(candidate, maxItems, params.identity, scope, request.logFacts === true),
                     maxSerializedBytes,
                 ),
             });

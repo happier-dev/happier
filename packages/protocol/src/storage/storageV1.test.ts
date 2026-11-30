@@ -23,6 +23,12 @@ const summary: HappierStorageSummaryV1 = {
 };
 
 describe('storage V1 contract', () => {
+  it('defaults automatic Agent session cleanup off and admits only positive per-Agent periods', () => {
+    expect(storage.MachineStoragePolicyV1Schema.parse({}).agentSessionCleanup).toEqual({});
+    const agentSessionCleanup = { codex: { olderThanDays: 90 } };
+    expect(storage.MachineStoragePolicyV1Schema.parse({ agentSessionCleanup }).agentSessionCleanup).toEqual(agentSessionCleanup);
+    expect(storage.MachineStoragePolicyPatchV1Schema.safeParse({ agentSessionCleanup: { codex: { olderThanDays: 0 } } }).success).toBe(false);
+  });
   it('normalizes future presentation evidence without weakening item identity or admitting non-string evidence', () => {
     expect(StorageItemV1Schema.parse({ ...item, evidence: ['managed_cache_root', 'recognizer:future-tool', 'manifest:package.json', 'future_evidence'] }).evidence)
       .toEqual(['managed_cache_root', 'recognizer:future-tool', 'manifest:package.json', 'unknown']);

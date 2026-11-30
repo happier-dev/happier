@@ -9,6 +9,7 @@ import type {
     AgentExternalSessionsContribution,
     AgentExternalSessionsFailureCode,
     AgentExternalSessionsInvocation,
+    AgentLocalHistoryContribution,
     AgentExternalSessionsReadAfterTranscriptResult,
     AgentExternalSessionsResult,
     AgentExternalSessionsTranscriptPage,
@@ -21,9 +22,12 @@ import {
 import { CLAUDE_ASSISTANT_USAGE_SOURCE } from '../../../usage/buildAssistantObservation.js';
 import { CLAUDE_SDK_RESULT_USAGE_SOURCE } from '../../../usage/buildSdkResultObservation.js';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import { lstat, readdir, realpath, utimes } from 'node:fs/promises';
+import { join, relative, sep } from 'node:path';
+import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { isSafeClaudeJsonlPathSegment, resolveClaudeJsonlSessionFile } from './files.js';
+import { inspectClaudeProjectsRoot, isSafeClaudeJsonlPathSegment, lookupClaudeJsonlSessionFileWithStats, resolveClaudeJsonlSessionFile, resolveClaudeLogCompanionPath } from './files.js';
+import { resolveClaudeManagedConfigDir } from '../../../environment.js';
 import {
     projectClaudeExternalSessionSource,
     validateClaudeExternalSessionSource,
@@ -226,6 +230,7 @@ function mapCandidate(candidate: Readonly<{
     details?: unknown;
     candidateIndexState?: AgentExternalSessionCandidate['candidateIndexState'];
     match?: AgentExternalSessionCandidate['match'];
+    logFacts?: AgentExternalSessionCandidate['logFacts'];
 }>): AgentExternalSessionCandidate {
     const details = isPlainObject(candidate.details) ? candidate.details : null;
     const projectId = typeof details?.projectId === 'string' ? details.projectId : null;
@@ -238,6 +243,7 @@ function mapCandidate(candidate: Readonly<{
         ...(candidate.createdAtMs !== undefined ? { createdAtMs: candidate.createdAtMs } : {}),
         ...(candidate.archived !== undefined ? { archived: candidate.archived } : {}),
         ...(candidate.match ? { match: candidate.match } : {}),
+        ...(candidate.logFacts ? { logFacts: candidate.logFacts } : {}),
         ...(projectId ? { linkData: { projectId } } : {}),
         ...(candidate.candidateIndexState === undefined
             ? {}
@@ -254,12 +260,226 @@ function readProjectId(linkData: AgentExternalSessionLinkData | undefined): stri
     return projectId && isSafeClaudeJsonlPathSegment(projectId) ? projectId : null;
 }
 
+async function lookupLocalHistoryLog(
+    request: Readonly<{ remoteSessionId: string; linkData?: AgentExternalSessionLinkData }>,
+    source: ClaudeExternalSessionSource,
+    env: NodeJS.ProcessEnv,
+    signal: AbortSignal,
+) {
+    const projectId = readProjectId(request.linkData);
+    if ((request.linkData?.projectId !== undefined && !projectId) || (source.projectId && projectId && source.projectId !== projectId)) {
+        return failed('invalid_request', 'local_history_invalid_project');
+    }
+    const log = await lookupClaudeJsonlSessionFileWithStats({
+        source: projectId ? { ...source, projectId } : source,
+        env, signal, remoteSessionId: request.remoteSessionId,
+    });
+    if ('filePath' in log) return ok(log);
+    if (log.code === 'transcript_missing') return ok(null);
+    if (log.code === 'invalid_session_id') return failed('invalid_request', 'local_history_invalid_session_id');
+    if (log.code === 'permission_denied') return failed('not_authorized', 'local_history_log_permission_denied');
+    return failed('source_invalid', 'local_history_log_unavailable');
+}
+
+function missingPath(error: unknown): boolean {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT';
+}
+
+async function readLocalHistoryPathStats(path: string) {
+    return await lstat(path).catch(error => {
+        if (missingPath(error)) return null;
+        throw error;
+    });
+}
+
+async function readLocalHistoryCompanions(filePath: string, remoteSessionId: string) {
+    const companion = resolveClaudeLogCompanionPath(filePath, remoteSessionId);
+    const companionStats = await readLocalHistoryPathStats(companion);
+    if (!companionStats?.isDirectory()) return { paths: [filePath], subagentTranscripts: 0 };
+
+    const subagents = join(companion, 'subagents');
+    const subagentStats = await readLocalHistoryPathStats(subagents);
+    const entries = subagentStats?.isDirectory() ? await readdir(subagents, { withFileTypes: true }).catch(error => {
+        if (missingPath(error)) return [];
+        throw error;
+    }) : [];
+    return {
+        paths: [filePath, companion],
+        subagentTranscripts: entries.filter(entry => entry.isFile() && entry.name.endsWith('.jsonl')).length,
+    };
+}
+
+function createClaudeLocalHistory(readEnv: () => NodeJS.ProcessEnv): AgentLocalHistoryContribution {
+    const retention = {
+        async read(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            const { readClaudeLocalHistoryRetention } = await import('../../../settings/sessionRetention.js');
+            const accountSettings = await request.readAccountSettings?.().catch(() => null);
+            const value = await readClaudeLocalHistoryRetention({
+                configDir: resolveClaudeConfigDir({ source: source.value.legacySource, env }),
+                systemDir: resolveClaudeManagedConfigDir(process.platform, env),
+                accountSettings,
+            });
+            return invocationFailure(request) ?? ok(value);
+        },
+        async write(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            const { writeClaudeLocalHistoryRetention } = await import('../../../settings/sessionRetention.js');
+            const accountSettings = await request.readAccountSettings?.().catch(() => null);
+            const beforeWrite = invocationFailure(request);
+            if (beforeWrite) return beforeWrite;
+            const result = await writeClaudeLocalHistoryRetention({
+                configDir: resolveClaudeConfigDir({ source: source.value.legacySource, env }),
+                systemDir: resolveClaudeManagedConfigDir(process.platform, env),
+                accountSettings,
+                days: request.days,
+                expectedCurrentDays: request.expectedCurrentDays,
+                signal: request.signal,
+            });
+            return result.ok ? result : invocationFailure(request) ?? result;
+        },
+    } satisfies NonNullable<AgentLocalHistoryContribution['retention']>;
+    return {
+        storage: 'files',
+        retention,
+        async resolveRoots(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            try {
+                const root = await inspectClaudeProjectsRoot({
+                    configDir: resolveClaudeConfigDir({ source: source.value.legacySource, env }), signal: request.signal,
+                });
+                return invocationFailure(request) ?? ('projectsRoot' in root
+                    ? ok({ roots: [root.projectsRoot] })
+                    : root.code === 'transcript_missing' ? ok({ roots: [] })
+                        : failed('source_invalid', 'local_history_root_unavailable'));
+            } catch {
+                return invocationFailure(request) ?? failed('source_invalid', 'local_history_root_unavailable');
+            }
+        },
+        async findCandidates(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const validation = validateSource({ source: request.source, env });
+            if (!validation.ok) return validation;
+            const source = validation.value.legacySource;
+            try {
+                const root = await inspectClaudeProjectsRoot({ configDir: resolveClaudeConfigDir({ source, env }), signal: request.signal });
+                if ('code' in root) return root.code === 'transcript_missing' ? ok({ candidates: [] })
+                    : failed('source_invalid', 'local_history_root_unavailable');
+                const candidates = new Map<string, AgentExternalSessionCandidate>();
+                for (const path of request.paths) {
+                    request.signal.throwIfAborted();
+                    if (!isCanonicalAbsolutePathInsideRoot(root.projectsRoot, path)) continue;
+                    const [projectId, leaf, ...descendant] = relative(root.projectsRoot, path).split(sep);
+                    if (!projectId || !leaf || !isSafeClaudeJsonlPathSegment(projectId) || !isSafeClaudeJsonlPathSegment(leaf)
+                        || (source.projectId && source.projectId !== projectId)) continue;
+                    const projectPath = join(root.projectsRoot, projectId);
+                    if (!(await readLocalHistoryPathStats(projectPath))?.isDirectory()) continue;
+                    const leafStats = await readLocalHistoryPathStats(join(projectPath, leaf));
+                    const primary = descendant.length === 0 && leaf.endsWith('.jsonl') && leafStats?.isFile();
+                    if (!primary && !leafStats?.isDirectory()) continue;
+                    const remoteSessionId = primary ? leaf.slice(0, -'.jsonl'.length) : leaf;
+                    if (!isSafeClaudeJsonlPathSegment(remoteSessionId)) continue;
+                    const key = `${projectId}\0${remoteSessionId}`;
+                    if (candidates.has(key)) continue;
+                    const log = await lookupLocalHistoryLog({ remoteSessionId, linkData: { projectId } }, source, env, request.signal);
+                    if (!log.ok) return log;
+                    if (!log.value) continue;
+                    const { filePath, stats } = log.value;
+                    const companion = resolveClaudeLogCompanionPath(filePath, remoteSessionId);
+                    if (!primary && descendant.length > 0) {
+                        const physicalPath = await realpath(path).catch(error => {
+                            if (missingPath(error)) return null;
+                            throw error;
+                        });
+                        if (!physicalPath || relative(path, physicalPath) !== ''
+                            || !isCanonicalAbsolutePathInsideRoot(companion, physicalPath)) continue;
+                    }
+                    candidates.set(key, { remoteSessionId, linkData: { projectId }, updatedAtMs: Math.trunc(stats.mtimeMs),
+                        logFacts: { primaryPath: filePath, sizeBytes: stats.size, relatedPaths: [companion] } });
+                }
+                return invocationFailure(request) ?? ok({ candidates: [...candidates.values()] });
+            } catch {
+                return invocationFailure(request) ?? failed('agent_error', 'local_history_log_description_failed');
+            }
+        },
+        async describeLogs(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            try {
+                const logs = [];
+                for (const candidate of request.candidates) {
+                    const log = await lookupLocalHistoryLog(candidate, source.value.legacySource, env, request.signal);
+                    if (!log.ok) return log;
+                    const { remoteSessionId } = candidate;
+                    if (!log.value) {
+                        logs.push({ remoteSessionId, exists: false, sizeBytes: null, subagentTranscripts: null, paths: null, mtimeMs: null });
+                        continue;
+                    }
+                    const { filePath, stats } = log.value;
+                    const companions = request.includeCompanions === false
+                        ? { paths: [filePath], subagentTranscripts: null }
+                        : await readLocalHistoryCompanions(filePath, remoteSessionId);
+                    logs.push({ remoteSessionId, exists: true, sizeBytes: stats.size, mtimeMs: stats.mtimeMs, ...companions });
+                }
+                return invocationFailure(request) ?? ok({ logs });
+            } catch {
+                return invocationFailure(request) ?? failed('agent_error', 'local_history_log_description_failed');
+            }
+        },
+        async keep(request) {
+            const stopped = invocationFailure(request);
+            if (stopped) return stopped;
+            const env = readEnv();
+            const source = validateSource({ source: request.source, env });
+            if (!source.ok) return source;
+            try {
+                const log = await lookupLocalHistoryLog(request, source.value.legacySource, env, request.signal);
+                if (!log.ok) return log;
+                if (!log.value) return failed('candidate_not_found', 'local_history_log_missing');
+                const beforeTouch = invocationFailure(request);
+                if (beforeTouch) return beforeTouch;
+                const { filePath, stats, projectId } = log.value;
+                await utimes(filePath, stats.atimeMs / 1000, Date.now() / 1000);
+                const after = await lstat(filePath);
+                if (!after.isFile()) return failed('candidate_not_found', 'local_history_log_missing');
+                return ok({
+                    activityMs: stats.mtimeMs,
+                    touchedMtimeMs: after.mtimeMs,
+                    linkData: { projectId },
+                });
+            } catch (error) {
+                return invocationFailure(request) ?? (missingPath(error)
+                    ? failed('candidate_not_found', 'local_history_log_missing')
+                    : failed('agent_error', 'local_history_log_touch_failed'));
+            }
+        },
+    };
+}
+
 export function createClaudeExternalSessionsContribution(params: Readonly<{
     env?: NodeJS.ProcessEnv;
 }> = {}): AgentExternalSessionsContribution {
     const readEnv = () => params.env ?? process.env;
 
     return Object.freeze({
+        localHistory: createClaudeLocalHistory(readEnv),
         async materializeTranscriptMedia(request) {
             const stopped = invocationFailure(request);
             if (stopped) return stopped;
@@ -318,6 +538,9 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
             if (!Number.isFinite(request.maxItems) || request.maxItems < 1) {
                 return failed('invalid_request', 'Claude external-session candidate limit must be positive.');
             }
+            if (request.logFacts && (request.searchTerm?.trim() || request.searchTarget === 'content')) {
+                return failed('invalid_request', 'local_history_inventory_search_unsupported');
+            }
             const env = readEnv();
             const validation = validateSource({ source: request.source, env });
             if (!validation.ok) return validation;
@@ -336,6 +559,7 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                     searchTarget: request.searchTarget,
                     updatedAfterMs: request.updatedAfterMs,
                     includeTitles: request.includeTitles,
+                    logFacts: request.logFacts,
                     ripgrep: request.ripgrep,
                     logger: request.logger,
                     signal: request.signal,

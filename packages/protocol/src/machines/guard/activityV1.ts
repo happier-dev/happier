@@ -32,7 +32,7 @@ export const MachineGuardActivityEntryV1Schema = lazyZodSchema(() => z.strictObj
     z.strictObject({ kind: z.literal('processes'), count: count() }),
     z.strictObject({ kind: z.literal('trash'), items: count() }),
     z.strictObject({ kind: z.literal('terminal'), terminalKey: id(), label: z.string(), idleMs: bytes() }),
-    z.strictObject({ kind: z.literal('housekeeping'), logs: z.optional(count()), recordings: z.optional(count()), trashEntries: z.optional(count()) }),
+    z.strictObject({ kind: z.literal('housekeeping'), logs: z.optional(count()), recordings: z.optional(count()), trashEntries: z.optional(count()), agentSessions: z.optional(count()) }),
   ])),
   trigger: z.optional(z.strictObject({ level: z.enum(['elevated', 'critical']), sinceMs: bytes(),
     inUseBytes: z.optional(bytes()), swapBytes: z.optional(bytes()) })),

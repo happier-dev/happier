@@ -1220,6 +1220,12 @@ function createOccurrenceBoundExternalSessionTakeover(params: Readonly<{
     });
 }
 
+type ReadAgentAccountSettings = (request: Readonly<{
+    pluginId: string;
+    localAgentId: string;
+    signal: AbortSignal;
+}>) => Promise<Readonly<Record<string, unknown>> | null>;
+
 function createLease(params: Readonly<{
     pluginId: string;
     pluginVersion: string;
@@ -1244,6 +1250,7 @@ function createLease(params: Readonly<{
     boundedExternalSessionTakeover?: OccurrenceBoundExternalSessionTakeover;
     boundedDaemonSpawnHooks?: AgentDaemonSpawnHooks;
     createAgentInvocationServices?: CreateAgentInvocationServices;
+    readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
 }>): AgentRuntimeRegistrationLease {
@@ -1361,6 +1368,11 @@ function createLease(params: Readonly<{
                 createInvocationExec: async (signal, retainCleanup) => (
                     (await createInvocationServices(signal, process.cwd(), { retainCleanup })).exec
                 ),
+                ...(params.readAgentAccountSettings && {
+                    readAccountSettings: signal => params.readAgentAccountSettings!({
+                        pluginId: params.pluginId, localAgentId: params.localAgentId, signal,
+                    }),
+                }),
                 ...(managedEndpointRead
                     ? { managedEndpointRead }
                     : {}),
@@ -1694,6 +1706,7 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
     readPluginSourceCustody(pluginId: string): PluginSourceCustodyV1 | null;
     isOccurrenceCurrent(): boolean;
     createAgentInvocationServices?: CreateAgentInvocationServices;
+    readAgentAccountSettings?: ReadAgentAccountSettings;
     managedEndpointRead?: AgentExternalSessionsManagedEndpointReadHost;
     /** Registry-lifetime memo so a lease rebuild reuses an unchanged occurrence's managed server. */
     contributionOwnedManagedEndpointReads?: ContributionOwnedManagedServiceEndpointReadHostCache;
@@ -1816,6 +1829,7 @@ export function createTargetAgentRuntimeRegistry(params: Readonly<{
                         params.createAgentInvocationServices,
                 }
                 : {}),
+            readAgentAccountSettings: params.readAgentAccountSettings,
             ...(params.managedEndpointRead
                 ? { managedEndpointRead: params.managedEndpointRead }
                 : {}),

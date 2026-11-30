@@ -61,6 +61,7 @@ export const MachineResourcesPolicyMutationResultV1Schema = lazyZodSchema(() => 
   z.strictObject({ status: z.enum(['unavailable', 'unsupported']), reason: z.string().check(z.minLength(1)) }),
 ]));
 export type MachineResourcesPolicyMutationResultV1 = z.infer<typeof MachineResourcesPolicyMutationResultV1Schema>;
+export type MachineAgentSessionCleanupChangeV1 = Readonly<{ agentId: string; olderThanDays: number | null }>;
 const definition = { field: 'resourcesPolicyV1', storedSchema: MachineResourcesPolicyV1StoredSchema,
   defaultValue: (): MachineResourcesPolicyV1 => MachineResourcesPolicyV1Schema.parse({ v: 1 }), equal: sameStrictJsonValue };
 export function readMachineResourcesPolicyV1(metadata: unknown) { return readMachineMetadataFieldV1(metadata, definition); }
@@ -76,7 +77,11 @@ export async function getMachineResourcesPolicyV1(port: MachineMetadataFieldPort
   const { metadataVersion, ...snapshot } = result;
   return { ...snapshot, revision: metadataVersion };
 }
-export async function mutateMachineResourcesPolicyV1(input: unknown, port: MachineMetadataFieldPortV1, options?: Readonly<{ signal?: AbortSignal }>): Promise<MachineResourcesPolicyMutationResultV1> {
+export async function mutateMachineResourcesPolicyV1(input: unknown, port: MachineMetadataFieldPortV1, options?: Readonly<{
+  signal?: AbortSignal;
+  /** Only the reviewed Local History Action can supply this internal policy change. */
+  agentSessionCleanup?: MachineAgentSessionCleanupChangeV1;
+}>): Promise<MachineResourcesPolicyMutationResultV1> {
   const parsed = MachineResourcesPolicyMutationV1Schema.safeParse(input);
   if (!parsed.success) return { status: 'unavailable', reason: 'invalid_policy_patch' };
   const snapshot = await readMachineMetadataSnapshotV1(port);
@@ -84,10 +89,16 @@ export async function mutateMachineResourcesPolicyV1(input: unknown, port: Machi
   const current = readMachineResourcesPolicyV1(snapshot.metadata);
   if (current.status !== 'ready') return { status: 'unavailable', reason: current.status };
   const patch = parsed.data.patch.alerts;
+  const cleanupChange = options?.agentSessionCleanup;
+  const currentCleanup = current.policy.storage.agentSessionCleanup;
+  const agentSessionCleanup = !cleanupChange ? currentCleanup
+    : cleanupChange.olderThanDays === null
+      ? Object.fromEntries(Object.entries(currentCleanup).filter(([agentId]) => agentId !== cleanupChange.agentId))
+      : { ...currentCleanup, [cleanupChange.agentId]: { olderThanDays: cleanupChange.olderThanDays } };
   const merged = MachineResourcesPolicyV1Schema.safeParse({ ...current.policy,
     monitoring: { ...current.policy.monitoring, ...parsed.data.patch.monitoring },
     processes: { ...current.policy.processes, ...parsed.data.patch.processes },
-    storage: { ...current.policy.storage, ...parsed.data.patch.storage },
+    storage: { ...current.policy.storage, ...parsed.data.patch.storage, agentSessionCleanup },
     guard: mergeMachineGuardPolicyV1(current.policy.guard, parsed.data.patch.guard), alerts: {
     memory: { ...current.policy.alerts.memory, ...patch?.memory }, cpu: { ...current.policy.alerts.cpu, ...patch?.cpu },
     disk: { ...current.policy.alerts.disk, ...patch?.disk },

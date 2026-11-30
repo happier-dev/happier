@@ -14,11 +14,33 @@ import type {
   AgentExternalSessionTerminalObservation,
   AgentExternalSessionCandidateIndexState,
   AgentExternalSessionsTranscriptPage,
+  AgentExternalSessionCandidate,
+  AgentLocalHistoryContribution,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
 export type IndexedExternalSessionCandidate = ExternalSessionCandidateV1 & Readonly<{
   /** Private Agent checkpoint consumed and persisted only by candidateQuery. */
   candidateIndexState?: AgentExternalSessionCandidateIndexState;
+  logFacts?: AgentExternalSessionCandidate['logFacts'];
+}>;
+
+type LocalHistoryRequest<T> = Omit<T, 'source' | 'signal' | 'managedEndpointRead' | 'managedEndpointDelete' | 'exec' | 'ripgrep' | 'logger' | 'readAccountSettings'> &
+  Readonly<{ source: ExternalSessionsSource; signal?: AbortSignal }>;
+type LocalHistoryOperation<T> = NonNullable<T> extends (request: infer Request) => infer Result
+  ? (request: LocalHistoryRequest<Request>) => Promise<Extract<Awaited<Result>, { ok: true }>['value']>
+  : never;
+
+export type ExternalSessionLocalHistoryOperations = Readonly<{
+  storage: AgentLocalHistoryContribution['storage'];
+  describeLogs: LocalHistoryOperation<AgentLocalHistoryContribution['describeLogs']>;
+  resolveRoots?: LocalHistoryOperation<AgentLocalHistoryContribution['resolveRoots']>;
+  findCandidates?: LocalHistoryOperation<AgentLocalHistoryContribution['findCandidates']>;
+  retention?: {
+    read: LocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['read']>;
+    write: LocalHistoryOperation<NonNullable<AgentLocalHistoryContribution['retention']>['write']>;
+  };
+  keep?: LocalHistoryOperation<AgentLocalHistoryContribution['keep']>;
+  remove?: LocalHistoryOperation<AgentLocalHistoryContribution['remove']>;
 }>;
 
 export type ExternalSessionCandidatesPage = Readonly<{
@@ -72,6 +94,7 @@ export type ExternalSessionSourceValidationResult =
   | Readonly<{ ok: false; error: string }>;
 
 export type ExternalSessionProviderOps = Readonly<{
+  localHistory?: ExternalSessionLocalHistoryOperations;
   /** Positive source-declaration evidence; missing is unsupported. */
   contentSearch?: boolean;
   /**
@@ -100,6 +123,8 @@ export type ExternalSessionProviderOps = Readonly<{
     searchMode?: 'fast' | 'full';
     searchTarget?: 'metadata' | 'content';
     includeThreads?: boolean;
+    includeTitles?: boolean;
+    logFacts?: true;
     maxBytes?: number;
     signal?: AbortSignal;
     /** Containing caller's hard invocation deadline. */

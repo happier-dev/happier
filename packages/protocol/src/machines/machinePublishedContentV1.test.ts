@@ -282,6 +282,16 @@ describe('whole Machine publication', () => {
     expect(() => parseMachinePublishedDaemonStateV1({ ...facts, managedServices: { running: -1, failing: 0 } })).toThrow();
   });
 
+  it('retains the Local History notice date and drops malformed retained dates', () => {
+    const running = { status: 'running', runtimeId: 'daemon' };
+    for (const keptDueAtMs of [1000, null]) {
+      const value = { ...running, keptDueAtMs };
+      expect(StoredMachinePublishedDaemonStateV1Schema.parse(parseMachinePublishedDaemonStateV1(value))).toEqual(value);
+    }
+    expect(StoredMachinePublishedDaemonStateV1Schema.parse({ ...running, keptDueAtMs: -1 })).toEqual(running);
+    expect(() => parseMachinePublishedDaemonStateV1({ ...running, keptDueAtMs: -1 })).toThrow();
+  });
+
   it('keeps unrelated retained daemon facts when the optional service summary is unrecognized or malformed', () => {
     const facts = { status: 'running', runtimeId: 'daemon-occurrence', contributionRegistryProjectionRevision: 7,
       workspaceSync: { v: 1, readiness } };

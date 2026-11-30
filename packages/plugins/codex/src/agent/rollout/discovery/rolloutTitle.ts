@@ -1,10 +1,10 @@
-import { stat } from 'node:fs/promises';
+import { open, stat } from 'node:fs/promises';
 
 import { isChangeTitleToolNameAlias } from '@happier-dev/plugin-sdk/sessions';
 import { isPluginError, isRecord } from '@happier-dev/plugin-sdk';
 import { readSessionInputPromptUserTextV1 } from '@happier-dev/plugin-sdk/sessions/external';
 import { readJsonlFileForwardLines } from '@happier-dev/plugin-sdk/sessions/file-stores';
-import { projectExternalSessionCandidateTitle } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { projectExternalSessionCandidateTitle } from '@happier-dev/plugin-sdk/sessions/external';
 
 import {
   createCodexExternalSessionJsonlScannerFileSystem,
@@ -13,6 +13,7 @@ import {
 } from '../../surfaces/sessions/external/invocationBounds.js';
 import { mapCodexRolloutEventToActions } from '../projection/actions.js';
 import { classifyCodexSessionThread, type CodexSessionThread } from './sessionThread.js';
+import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from './compressed.js';
 
 const CODEX_TITLE_SCAN_CHUNK_MAX_BYTES = 128 * 1024;
 const CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES = 512 * 1024;
@@ -73,6 +74,28 @@ export async function readCodexRolloutHead(
   filePath: string,
   bounds: CodexExternalSessionInvocationBounds & CodexRolloutHeadReadScope,
 ): Promise<CodexRolloutHead> {
+  let fileSystem = createCodexExternalSessionJsonlScannerFileSystem(bounds);
+  if (isCodexCompressedRolloutPath(filePath)) {
+    try {
+      const handle = await open(filePath, 'r');
+      try {
+        const prefix = await readCodexCompressedRolloutPrefix(
+          handle, CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES, bounds, bounds.includeTitles === false ? 0x0a : undefined,
+        );
+        const head = prefix.length < CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES
+          ? prefix : prefix.subarray(0, prefix.lastIndexOf(0x0a) + 1);
+        fileSystem = {
+          stat: async () => ({ size: head.length, mtimeMs: 0 }),
+          read: async (_path, position, length) => head.subarray(position, position + length),
+        };
+      } finally {
+        await handle.close();
+      }
+    } catch {
+      throwIfCodexExternalSessionInvocationStopped(bounds);
+      return { title: null, thread: null };
+    }
+  }
   let thread: CodexSessionThread | null = null;
   let cwd: string | undefined;
   let firstRecord = true;
@@ -98,7 +121,7 @@ export async function readCodexRolloutHead(
       // escaping through one pathological record.
       maxOversizeLineBytes: remainingTraversalBytes,
       signal: bounds.signal,
-      fileSystem: createCodexExternalSessionJsonlScannerFileSystem(bounds),
+      fileSystem,
     }).catch((error: unknown) => {
       if (!isPluginError(error) || error.code !== 'JSONL_RECORD_TOO_LARGE') throw error;
       // This is advisory metadata, not a transcript completion claim.
@@ -206,7 +229,8 @@ export async function readCodexRolloutHeadWithIndexState(
     && previous.inode === current.inode
     && previous.birthtimeNs === current.birthtimeNs
     && (
-      (previous.sizeBytes > CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES && current.sizeBytes >= previous.sizeBytes)
+      (!isCodexCompressedRolloutPath(filePath)
+        && previous.sizeBytes > CODEX_TITLE_SCAN_MAX_TRAVERSED_BYTES && current.sizeBytes >= previous.sizeBytes)
       || (previous.sizeBytes === current.sizeBytes && previous.mtimeNs === current.mtimeNs)
     )
   ) {

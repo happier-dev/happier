@@ -1,6 +1,7 @@
 import { appendFile, mkdir, mkdtemp, readFile, rename, rm, stat, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { zstdCompressSync } from 'node:zlib';
 
 import { describe, expect, it } from 'vitest';
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/plugin-sdk/sessions/external';
@@ -138,6 +139,37 @@ function decodeSingleStreamCursor(cursor: string): Record<string, unknown> {
 }
 
 describe('Codex external transcript cursor generations', () => {
+  it('pages a compressed legacy rollout without modifying it or requiring SQLite history', async () => {
+    const fixture = await createFixture();
+    try {
+      const timestamp = '2026-07-23T10:00:00.000Z';
+      const path = join(fixture.dayDir, `rollout-2026-07-23T10-00-00-${fixture.remoteSessionId}.jsonl.zst`);
+      const compressed = zstdCompressSync(Buffer.from(rollout({
+        remoteSessionId: fixture.remoteSessionId, timestamp, messages: ['oldest from compressed history', 'latest from compressed history'],
+      })));
+      const plain = path.slice(0, -4);
+      const request = { ...sourceParams(fixture), direction: 'older' as const, maxBytes: 8_192, maxItems: 1 };
+      await writeFile(plain, rollout({
+        remoteSessionId: fixture.remoteSessionId, timestamp, messages: ['oldest from compressed history', 'latest from compressed history'],
+      }));
+      const original = await pageCodexExternalSessionTranscript(request);
+      await rm(plain);
+      await writeFile(path, compressed);
+      const before = await stat(path);
+      const latest = await pageCodexExternalSessionTranscript(request);
+      expect(latest.items.map(transcriptItemText)).toEqual(['latest from compressed history']);
+      expect(latest.items).toEqual(original.items);
+      expect(latest.nextCursor).toBeTruthy();
+      const older = await pageCodexExternalSessionTranscript({ ...request, cursor: latest.nextCursor! });
+      expect(older.items.map(transcriptItemText)).toEqual(['oldest from compressed history']);
+      expect(await readFile(path)).toEqual(compressed);
+      expect((await stat(path)).mtimeMs).toBe(before.mtimeMs);
+      await expect(stat(path.slice(0, -4))).rejects.toMatchObject({ code: 'ENOENT' });
+    } finally {
+      await rm(fixture.root, { recursive: true, force: true });
+    }
+  });
+
   it('keeps recorder-tagged compaction output out of append reads before the checkpoint', async () => {
     const fixture = await createFixture();
     try {

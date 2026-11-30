@@ -1,4 +1,4 @@
-import { getMachineResourcesPolicyV1, mutateMachineResourcesPolicyV1, readMachineResourcesPolicyV1SnapshotFromMetadata, MachineResourcesPolicyMutationV1Schema, type MachineResourcesPolicyV1, type MachineResourcesPolicyGetResultV1, type MachineResourcesPolicyMutationResultV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
+import { getMachineResourcesPolicyV1, mutateMachineResourcesPolicyV1, readMachineResourcesPolicyV1SnapshotFromMetadata, MachineResourcesPolicyMutationV1Schema, type MachineResourcesPolicyV1, type MachineResourcesPolicyGetResultV1, type MachineResourcesPolicyMutationResultV1, type MachineAgentSessionCleanupChangeV1 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { MachineMetadataFieldPortV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import type { MachineGuardStateV1 } from '@happier-dev/protocol/machines/guard/guardStateV1';
@@ -10,6 +10,8 @@ export type MachineResourcesPolicyRuntime = Readonly<{
   subscribe: (listener: () => void) => () => void;
   subscribeKey: (key: keyof MachineResourcesPolicyV1, listener: () => void) => () => void;
   set: (input: unknown, options?: Readonly<{ signal?: AbortSignal }>) => Promise<MachineResourcesPolicyMutationResultV1>;
+  setAgentSessionCleanup: (input: MachineAgentSessionCleanupChangeV1 & Readonly<{ expectedRevision: number }>,
+    options?: Readonly<{ signal?: AbortSignal }>) => Promise<MachineResourcesPolicyMutationResultV1>;
   stop: () => void;
 }>;
 export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
@@ -38,15 +40,7 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
     const next = await getMachineResourcesPolicyV1(dependencies.port);
     publish(next);
   };
-  return { read: () => snapshot, reload, subscribe(listener) { if (!stopped) listeners.add(listener); return () => { listeners.delete(listener); }; },
-    subscribeKey(key, listener) {
-      if (stopped) return () => {};
-      let subscribed = keyListeners.get(key);
-      if (!subscribed) { subscribed = new Set(); keyListeners.set(key, subscribed); }
-      subscribed.add(listener);
-      return () => { subscribed.delete(listener); if (!subscribed.size && keyListeners.get(key) === subscribed) keyListeners.delete(key); };
-    },
-    async set(input, options) {
+  async function set(input: unknown, options?: Parameters<typeof mutateMachineResourcesPolicyV1>[2]): Promise<MachineResourcesPolicyMutationResultV1> {
       if (stopped) return { status: 'unavailable', reason: 'stopped' };
       const parsed = MachineResourcesPolicyMutationV1Schema.safeParse(input);
       if (!parsed.success) return { status: 'unavailable', reason: 'invalid_policy_patch' };
@@ -89,6 +83,18 @@ export function createMachineResourcesPolicyRuntime(dependencies: Readonly<{
         source: observed.status === 'ready' && observed.revision === result.revision ? observed.source : 'stored' });
       else if (observed.status !== 'ready') publish(observed);
       return result;
+  }
+  return { read: () => snapshot, reload, subscribe(listener) { if (!stopped) listeners.add(listener); return () => { listeners.delete(listener); }; },
+    subscribeKey(key, listener) {
+      if (stopped) return () => {};
+      let subscribed = keyListeners.get(key);
+      if (!subscribed) { subscribed = new Set(); keyListeners.set(key, subscribed); }
+      subscribed.add(listener);
+      return () => { subscribed.delete(listener); if (!subscribed.size && keyListeners.get(key) === subscribed) keyListeners.delete(key); };
+    },
+    set,
+    setAgentSessionCleanup({ expectedRevision, ...agentSessionCleanup }, options) {
+      return set({ expectedRevision, patch: {} }, { ...options, agentSessionCleanup });
     },
     stop() { stopped = true; snapshot = { status: 'unavailable' }; listeners.clear(); keyListeners.clear(); },
   };

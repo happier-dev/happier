@@ -1,11 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ActionIdSchema } from './actionIds.js';
-import { getActionSpec } from './actionSpecs.js';
+import { ActionSpecSchema, getActionSpec } from './actionSpecs.js';
 import { createActionExecutor, type ActionExecutorDeps } from './actionExecutor.js';
 import { ActionsSettingsV1Schema } from './actionSettings.js';
 import { isApprovalRequiredByActionsSettings } from './actionApprovalPolicy.js';
 import type { HappierStorageSummaryV1 } from '../storage/storageV1.js';
 import { resolveMachineRpcRoutePolicy } from '../machines/peer/mediation/rpc/routePolicyV1.js';
+import { LOCAL_HISTORY_ACTION } from './specs/localHistoryActionIdsV1.js';
+import type { LocalHistoryStatusResultV1 } from '../storage/localHistoryV1.js';
 
 const summary: HappierStorageSummaryV1 = {
   revision: 1, sizedAt: 1000, volumes: [], categories: [], suggestionsTop: [],
@@ -14,6 +16,42 @@ const summary: HappierStorageSummaryV1 = {
 };
 
 describe('machine storage Action front door', () => {
+  it('makes Local History Manage-only and asks by default for changes that shorten retention', () => {
+    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    for (const actionId of Object.values(LOCAL_HISTORY_ACTION)) {
+      const id = ActionIdSchema.parse(actionId);
+      const spec = ActionSpecSchema.parse(getActionSpec(id));
+      expect(resolveMachineRpcRoutePolicy(spec.bindings!.rpcMethod!))
+        .toMatchObject({ sharedMachineAccess: 'manage', actionSpecId: id });
+    }
+    const cleanup = LOCAL_HISTORY_ACTION.setCleanup;
+    const retention = LOCAL_HISTORY_ACTION.setRetention;
+    const letGo = LOCAL_HISTORY_ACTION.letGo;
+    const direct = [LOCAL_HISTORY_ACTION.status, LOCAL_HISTORY_ACTION.due, LOCAL_HISTORY_ACTION.list,
+      LOCAL_HISTORY_ACTION.preview, LOCAL_HISTORY_ACTION.keep];
+    for (const id of direct) {
+      expect(isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent' })).toBe(false);
+    }
+    expect(getActionSpec(cleanup).surfaces.voice).toBe(false);
+    const asks = (id: typeof cleanup, input: object) =>
+      isApprovalRequiredByActionsSettings(id, settings, { surface: 'agent' }, undefined, undefined,
+        { machineId: 'machine', agentId: 'codex', ...input });
+    expect(asks(cleanup, { olderThanDays: 90, expectedCurrentDays: null })).toBe(true);
+    expect(asks(cleanup, { olderThanDays: 30, expectedCurrentDays: 90 })).toBe(true);
+    expect(asks(cleanup, { olderThanDays: 90, expectedCurrentDays: 30 })).toBe(false);
+    expect(asks(cleanup, { olderThanDays: null })).toBe(false);
+    const asksRetention = (days: number, expectedCurrentDays: number) =>
+      isApprovalRequiredByActionsSettings(retention, settings, { surface: 'agent' }, undefined, undefined,
+        { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days, expectedCurrentDays });
+    expect(asksRetention(30, 90)).toBe(true);
+    expect(asksRetention(90, 30)).toBe(false);
+    expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'agent' }, undefined, undefined,
+      { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days: 'never' })).toBe(false);
+    expect(asks(letGo, {})).toBe(true);
+    const shortening = { machineId: 'machine', source: { agentId: 'claude', sourceKey: 'source' }, days: 30, expectedCurrentDays: 90 };
+    expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'cli' }, undefined, undefined, shortening)).toBe(true);
+    expect(isApprovalRequiredByActionsSettings(retention, settings, { surface: 'voice' }, undefined, undefined, shortening)).toBe(true);
+  });
   it('exposes exact-target path capacity through the Storage Action front door', async () => {
     const id = ActionIdSchema.parse('machines.storage.path.capacity.get');
     const spec = getActionSpec(id);
@@ -30,6 +68,22 @@ describe('machine storage Action front door', () => {
     expect(await executor.execute(id, input, { surface: 'ui', serverId: 'home' }))
       .toEqual({ ok: true, result: { status: 'known', path: '/archive', freeBytes: 0, observedAt: 1234 } });
     expect(spec.outputSchema.safeParse({ status: 'unknown', path: '/archive', reason: 'ENOTSUP' }).success).toBe(true);
+  });
+  it('binds an authored retention increase to the observed native period before executing it', async () => {
+    const source = { agentId: 'claude', sourceKey: 'source' };
+    const status: LocalHistoryStatusResultV1 = { keptDueAtMs: null, sources: [{ source, label: 'Claude Code',
+      storage: 'files', canKeep: true, olderThanDays: null, count: null, sizeBytes: null,
+      retention: { currentDays: 30, never: false, defaultDays: 30, minDays: 1, presets: [30, 90], neverDays: 36500, writable: true } }] };
+    const input = { serverId: 'home', machineId: 'machine', source, days: 90 };
+    const outcome = { currentDays: 90, never: false };
+    const executor = createActionExecutor({ machineStorageAction: async request => {
+      if (request.actionId === LOCAL_HISTORY_ACTION.status) return status;
+      expect(request.actionId).toBe(LOCAL_HISTORY_ACTION.setRetention);
+      expect(request.input).toEqual({ ...input, expectedCurrentDays: 30 });
+      return outcome;
+    } } as ActionExecutorDeps);
+    expect(await executor.execute(LOCAL_HISTORY_ACTION.setRetention, input, { surface: 'agent', serverId: 'home' }))
+      .toEqual({ ok: true, result: outcome });
   });
 
   it('admits Manage scan and protection Actions with strict inputs and only ordinary agent-asks removal', () => {

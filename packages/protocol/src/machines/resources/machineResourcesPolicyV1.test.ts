@@ -4,6 +4,22 @@ import { MACHINE_RESOURCES_ACTION_SPECS } from '../../actions/specs/machineResou
 import type { MachineMetadataFieldPortV1 } from '../machineMetadataFieldV1.js';
 
 describe('machine resources policy', () => {
+  it('changes one cleanup period through the reviewed owner and preserves other Agent entries', async () => {
+    const metadata = { resourcesPolicyV1: { v: 1, storage: {
+      agentSessionCleanup: { codex: { olderThanDays: 90 }, pi: { olderThanDays: 365 } },
+    } } };
+    const port: MachineMetadataFieldPortV1 = {
+      read: async () => ({ status: 'ready', metadata, metadataVersion: 4 }),
+      compareAndSwap: async request => ({ status: 'applied', metadata: request.metadata, metadataVersion: 5 }),
+    };
+    const request = { expectedRevision: 4, patch: {} };
+    expect(MachineResourcesPolicyPatchV1Schema.safeParse({ storage: { agentSessionCleanup: {} } }).success).toBe(false);
+    expect(await mutateMachineResourcesPolicyV1(request, port, {
+      agentSessionCleanup: { agentId: 'codex', olderThanDays: null },
+    })).toMatchObject({ status: 'applied', policy: { storage: {
+      agentSessionCleanup: { pi: { olderThanDays: 365 } },
+    } } });
+  });
   it('persists deliberate monitoring mode and interval through the sole per-Machine policy writer', async () => {
     expect(readMachineResourcesPolicyV1({})).toMatchObject({ status: 'ready', policy: {
       monitoring: { mode: 'always', intervalMs: 2_000 },

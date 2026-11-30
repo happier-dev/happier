@@ -1,4 +1,4 @@
-import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, mkdir, mkdtemp, readFile, realpath, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -6,14 +6,22 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentExternalSessionsContribution } from '@happier-dev/plugin-sdk/sessions/external';
 
 import * as providerOps from './contribution.js';
+import { CLAUDE_SESSION_RETENTION_SETTING_ID } from '../../../../protocol/sessionRetention.js';
 import { classifyClaudeNativeTranscriptRow } from '../../../transcripts/nativeSemanticProjection.js';
 import { projectClaudeTranscriptRowToProviderPayload } from '../../../runtime/terminal/unified/providerTranscript.js';
 
 const roots: string[] = [];
-const fsBoundary = vi.hoisted(() => ({ failNextOpen: false }));
+const fsBoundary = vi.hoisted(() => ({ failNextOpen: false, opens: 0, transcriptStats: 0, directoryReads: 0 }));
 vi.mock('node:fs/promises', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs/promises')>();
-    return { ...actual, open: (...args: Parameters<typeof actual.open>) => {
+    return { ...actual, lstat: (...args: Parameters<typeof actual.lstat>) => {
+        if (String(args[0]).endsWith('.jsonl')) fsBoundary.transcriptStats++;
+        return actual.lstat(...args);
+    }, readdir: (...args: Parameters<typeof actual.readdir>) => {
+        fsBoundary.directoryReads++;
+        return actual.readdir(...args);
+    }, open: (...args: Parameters<typeof actual.open>) => {
+        fsBoundary.opens++;
         if (fsBoundary.failNextOpen) {
             fsBoundary.failNextOpen = false;
             throw Object.assign(new Error('/private/unreadable'), { code: 'EIO' });
@@ -69,6 +77,124 @@ async function createTranscript(params: Readonly<{
 }
 
 describe('Claude native External Sessions contribution', () => {
+
+    it('reports explicit Account policy as read-only and refuses local changes without writing settings', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'claude-account-policy-'));
+        roots.push(configDir);
+        const settings = join(configDir, 'settings.json');
+        const contents = '{"cleanupPeriodDays":90,"includeCoAuthoredBy":false}\n';
+        await writeFile(settings, contents);
+        const retention = createClaudeExternalSessionsContribution({ env: { HOME: configDir } }).localHistory?.retention;
+        if (!retention) throw new Error('Claude local retention is unavailable');
+        const request = {
+            ...invocation(), source: { kind: 'claudeConfig', configDir },
+            readAccountSettings: async () => ({ [CLAUDE_SESSION_RETENTION_SETTING_ID]: { mode: 'days', days: 90 } }),
+        };
+        await expect(retention.read(request)).resolves.toMatchObject({ ok: true, value: {
+            currentDays: 90, writable: false, blockedReason: 'managed',
+        } });
+        await expect(retention.write({ ...request, days: 365 })).resolves.toMatchObject({ ok: false, code: 'not_authorized' });
+        expect(await readFile(settings, 'utf8')).toBe(contents);
+
+        const unset = { ...request, readAccountSettings: async () => ({}) };
+        await expect(retention.read(unset)).resolves.toMatchObject({ ok: true, value: { currentDays: 90, writable: true } });
+        await expect(retention.write({ ...unset, days: 365 })).resolves.toMatchObject({ ok: true, value: { currentDays: 365 } });
+    });
+
+    it('resolves exact Storage paths to owned Claude logs without a corpus walk', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'claude-storage-path-'));
+        roots.push(configDir);
+        const file = await createTranscript({ configDir, projectId: 'project-a', remoteSessionId: 'session-a', title: 'private' });
+        const physicalFile = await realpath(file);
+        const folder = join(await realpath(configDir), 'projects', 'project-a', 'session-a');
+        const child = join(folder, 'subagents', 'agent-child.jsonl');
+        await mkdir(join(folder, 'subagents'), { recursive: true });
+        await writeFile(child, '{}\n');
+        const foreignFile = await createTranscript({ configDir, projectId: 'project-b', remoteSessionId: 'session-a', title: 'foreign' });
+        const linkedDirectory = join(folder, 'linked');
+        await symlink(join(await realpath(configDir), 'projects', 'project-b'), linkedDirectory, 'junction');
+        const history = createClaudeExternalSessionsContribution({ env: { HOME: configDir } }).localHistory;
+        if (!history?.findCandidates) throw new Error('Claude exact Storage path lookup is unavailable');
+        const request = { ...invocation(), source: { kind: 'claudeConfig', configDir, projectId: 'project-a' } };
+        const { size, mtimeMs } = await stat(file);
+        const { directoryReads, opens } = fsBoundary;
+
+        const expected = {
+            ok: true, value: { candidates: [{ remoteSessionId: 'session-a', linkData: { projectId: 'project-a' },
+                updatedAtMs: Math.trunc(mtimeMs), logFacts: { sizeBytes: size, primaryPath: physicalFile, relatedPaths: [folder] } }] },
+        };
+        await expect(history.findCandidates({ ...request, paths: [child] })).resolves.toEqual(expected);
+        await expect(history.findCandidates({ ...request, paths: [physicalFile, child, foreignFile] })).resolves.toEqual(expected);
+        await expect(history.findCandidates({ ...request, paths: [
+            join(folder, 'subagents', 'gone.jsonl'), join(linkedDirectory, 'session-a.jsonl'), foreignFile,
+        ] })).resolves.toEqual({
+            ok: true, value: { candidates: [] },
+        });
+        expect(fsBoundary.directoryReads).toBe(directoryReads);
+        expect(fsBoundary.opens).toBe(opens);
+    });
+
+    it('inventories Claude log files without opening them and keeps the selected project log without changing its bytes', async () => {
+        const configDir = await mkdtemp(join(tmpdir(), 'claude-local-history-logs-'));
+        roots.push(configDir);
+        const remoteSessionId = 'same-id';
+        const original = await createTranscript({ configDir, projectId: 'project-a', remoteSessionId, title: 'old' });
+        const sibling = await createTranscript({ configDir, projectId: 'project-b', remoteSessionId, title: 'new' });
+        const originalContents = await readFile(original);
+        const old = new Date('2025-07-01T00:00:00Z');
+        await utimes(original, old, old);
+        const originalStats = await stat(original);
+        const siblingStats = await stat(sibling);
+        const companion = join(configDir, 'projects', 'project-a', remoteSessionId);
+        await mkdir(join(companion, 'subagents'), { recursive: true });
+        await writeFile(join(companion, 'subagents', 'agent-a.jsonl'), '{}\n');
+        await writeFile(join(companion, 'subagents', 'agent-a.meta.json'), '{}\n');
+        const source = { kind: 'claudeConfig', configDir };
+        const contribution = createClaudeExternalSessionsContribution({ env: { HOME: configDir } });
+
+        const opensBefore = fsBoundary.opens;
+        const statsBefore = fsBoundary.transcriptStats;
+        const list = { ...invocation(), source, maxItems: 1, logFacts: true as const };
+        const inventory = await contribution.listCandidates(list);
+        expect(inventory).toMatchObject({ ok: true, value: { candidates: [
+            { remoteSessionId, updatedAtMs: originalStats.mtimeMs, linkData: { projectId: 'project-a' },
+                logFacts: { sizeBytes: originalContents.length, primaryPath: await realpath(original) } },
+        ] } });
+        if (!inventory.ok || !inventory.value.nextCursor) throw new Error('The inventory should continue');
+        await expect(contribution.listCandidates({ ...list, cursor: inventory.value.nextCursor })).resolves.toMatchObject({
+            ok: true, value: { candidates: [{ remoteSessionId, linkData: { projectId: 'project-b' } }], nextCursor: null },
+        });
+        expect(fsBoundary.transcriptStats - statsBefore).toBe(2);
+        const request = { ...invocation(), source };
+        const target = { remoteSessionId, linkData: { projectId: 'project-a' } };
+        const history = contribution.localHistory;
+        if (!history?.keep) throw new Error('Claude local history keep is unavailable');
+        await expect(history.describeLogs({ ...request, candidates: [target, { remoteSessionId: 'missing' }] })).resolves.toMatchObject({
+            ok: true, value: { logs: [
+                { remoteSessionId, exists: true, sizeBytes: originalContents.length, mtimeMs: originalStats.mtimeMs,
+                    subagentTranscripts: 1, paths: [await realpath(original), await realpath(companion)] },
+                { remoteSessionId: 'missing', exists: false, paths: null },
+            ] },
+        });
+        await expect(history.describeLogs({ ...request, candidates: [{ remoteSessionId }] })).resolves.toMatchObject({
+            ok: true, value: { logs: [{ paths: [await realpath(sibling)] }] },
+        });
+        const readsBefore = fsBoundary.directoryReads;
+        await expect(history.describeLogs({ ...request, candidates: [target], includeCompanions: false })).resolves.toMatchObject({
+            ok: true, value: { logs: [{ mtimeMs: originalStats.mtimeMs, subagentTranscripts: null }] },
+        });
+        expect(fsBoundary.directoryReads - readsBefore).toBe(0);
+        expect(fsBoundary.opens - opensBefore).toBe(0);
+
+        const kept = await history.keep({ ...request, ...target });
+        const touchedStats = await stat(original);
+        expect(kept).toEqual({ ok: true, value: { activityMs: originalStats.mtimeMs, touchedMtimeMs: touchedStats.mtimeMs,
+            linkData: { projectId: 'project-a' } } });
+        expect(touchedStats.mtimeMs).toBeGreaterThan(originalStats.mtimeMs);
+        expect(touchedStats.atimeMs).toBe(originalStats.atimeMs);
+        expect(await readFile(original)).toEqual(originalContents);
+        expect((await stat(sibling)).mtimeMs).toBe(siblingStats.mtimeMs);
+    });
 
     it.each(['page', 'follow'] as const)('preserves an actionable record-limit failure for %s reads', async operation => {
         const root = await mkdtemp(join(tmpdir(), 'claude-record-limit-')); roots.push(root);
@@ -181,6 +307,7 @@ describe('Claude native External Sessions contribution', () => {
         });
         expect(Object.keys(contribution).sort()).toEqual([
             'listCandidates',
+            'localHistory',
             'materializeTranscriptMedia',
             'pageTranscript',
             'readAccounting',

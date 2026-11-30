@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { constants as fsConstants } from 'node:fs';
 import * as childProcess from 'node:child_process';
 import * as filesystem from 'node:fs/promises';
@@ -14,6 +15,7 @@ import { createStorageService, type StorageOperationActor, type StorageService, 
 import { createDaemonStorageRoutes, registerDaemonStorageRpcHandlers } from '@/rpc/handlers/storage';
 import { readProcessCensus } from '@/processes/census/processCensus';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import type { RpcHandlerMap, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { createHappierTempDir, getHappierTempRoot, getHappierTempDirOwnerPath } from '@happier-dev/cli-common/tempDirs';
 import { createActivityLog } from '@/daemon/guard/activityLog';
@@ -41,6 +43,7 @@ import { createTrashStore, resolveTrashOsUserId } from './trash/trashStore';
 import { createMachineResourcesPolicyRuntime } from '@/daemon/resources/machineResourcesPolicy';
 import { startNativeDiskScan, measureNativeDisk } from './measure/nativeDiskMeasure';
 import { createStoragePolicyFixture } from './storagePolicy.testkit';
+import { createLocalHistoryService } from './agentSessions/localHistoryService';
 
 // Pass through the real OS boundaries while observing summary enumeration and helper work.
 vi.mock('node:fs/promises', async importOriginal => {
@@ -91,6 +94,115 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
     afterAll(async () => {
         await disposeNative?.();
         if (scratch) await rm(scratch, { recursive: true, force: true });
+    });
+
+    it('keeps live Agent logs and moves a complete finished session through the Storage pile and Undo', async () => {
+        const root = join(scratch, 'agent-sessions');
+        const home = join(root, 'home');
+        const project = join(root, 'agent', 'project');
+        const log = join(project, 'external-session.jsonl');
+        const attachments = join(project, 'external-session');
+        const subagent = join(attachments, 'subagents', 'one.jsonl');
+        await mkdir(home, { recursive: true });
+        await mkdir(join(attachments, 'subagents'), { recursive: true });
+        await writeFile(log, 'transcript');
+        await writeFile(subagent, 'subagent');
+        const modified = new Date('2026-10-01T00:00:00Z');
+        await utimes(log, modified, modified);
+        await utimes(subagent, modified, modified);
+        const activityLog = await createActivityLog({ activeServerDir: home, resourceSummary: { reportAutomaticAction() {} } });
+        const actor: StorageOperationActor = { accountId: 'owner', kind: 'person', custodianAccountId: 'owner',
+            assertCurrent: async () => {}, assertCurrentAuthority: async () => {} };
+        let running = true;
+        let scopedReads = 0;
+        type TestCatalog = StorageServiceDeps['catalog'];
+        const provider = {
+            roots: async () => [project],
+            find: async (paths: readonly string[]) => {
+                scopedReads++;
+                return paths.includes(log) && await lstat(log).catch(() => null) ? [{
+                    agentId: 'claude', sourceKey: 'fixture', title: 'Agent session', remoteSessionId: 'external-session',
+                    paths: [log, attachments] as const, updatedAtMs: modified.getTime(), keptAtMs: null, sizeBytes: 18,
+                    annotation: 'clear' as const, project, subagentTranscripts: 1, leavesAtMs: null, linkedSessionId: null,
+                }] : [];
+            },
+            readCleanupCandidates: async () => ({ items: [], find: async () => [] }),
+        };
+        const catalog = {
+            happyHomeDir: home, activeServerDir: home, tempRoot: join(root, 'absent-temp'),
+            readProjects: () => ({ status: 'ready' as const, projects: [] }), readInUsePaths: () => ({ reliable: true, paths: [] }),
+            agentSessions: provider,
+            readTrackedSessions: () => [{ sessionId: 'happier-session', cwd: root, running,
+                agentId: 'claude', nativeSessionId: 'external-session' }],
+        } satisfies TestCatalog;
+        const service = createStorageService({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: root,
+            machineId: 'machine', activityLog, scmRegistry: createScmBackendRegistry([]), catalog,
+            readVolumes: () => [{ id: 'main', label: 'Main', mount: root, totalBytes: 1_000_000, availableBytes: 500_000 }] });
+        const ref = { itemId: createHash('sha256').update(`agentSessions\0${log}`).digest('hex'), path: log };
+        try {
+            await service.summary();
+            expect(scopedReads).toBe(0);
+            expect((await service.itemsCheck([ref], { actor })).staying)
+                .toMatchObject([{ reason: { code: 'in_use' } }]);
+            running = false;
+            expect((await service.pileSet({ machineId: 'machine', add: [ref] }, { actor })).items).toHaveLength(1);
+            const reviewed = (await service.itemsCheck([ref], { actor })).items[0];
+            expect(reviewed.verdict).toBe('caution');
+            const moved = await service.trashMove({ machineId: 'machine', items: [{ ref: reviewed.ref, expect: reviewed.expect }] }, { actor });
+            expect(moved.outcomes).toMatchObject([{ status: 'moved' }]);
+            await expect(lstat(log)).rejects.toMatchObject({ code: 'ENOENT' });
+            await expect(lstat(attachments)).rejects.toMatchObject({ code: 'ENOENT' });
+            expect(await service.trashRestore({ machineId: 'machine', entryIds: moved.trashEntryIds }, { actor }))
+                .toMatchObject({ outcomes: [{ status: 'restored' }] });
+            expect(await readFile(log, 'utf8')).toBe('transcript');
+            expect(await readFile(subagent, 'utf8')).toBe('subagent');
+            expect((await lstat(log)).mtimeMs).toBe(modified.getTime());
+            expect((await lstat(subagent)).mtimeMs).toBe(modified.getTime());
+        } finally { service.dispose(); }
+    });
+
+    it('shares one local history walk while the managing Storage view watches and releases it on close', async () => {
+        const home = join(scratch, 'agent-sessions-watch');
+        await mkdir(home, { recursive: true });
+        const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
+        let walks = 0;
+        const history = createLocalHistoryService({ machineId: target.machineId, activeServerDir: home,
+            discover: async () => [{ key: { agentId: 'codex', sourceKey: 'fixture' }, label: 'Fixture', storage: 'files',
+                async listMetadata() { walks++; return []; }, async describe() { return []; } }],
+            readCleanupPolicy: async () => ({}), publishKeptDueAtMs() {} });
+        const routes = createDaemonStorageRoutes({ target: () => target, readOwnSessionIds: () => new Set(),
+            deps: async () => ({ resourcesPolicy: await createStoragePolicyFixture(), homeDir: home, readVolumes: () => [],
+                catalog: { happyHomeDir: home, activeServerDir: home, tempRoot: join(home, 'absent-temp') },
+                localHistory: async () => history }) });
+        const handlers: RpcHandlerMap = new Map();
+        registerDaemonStorageRpcHandlers({ registerHandler(method, handler) { handlers.set(method, handler); } }, routes);
+        const cancellation = new AbortController();
+        const context: RpcHandlerContext = { signal: cancellation.signal,
+            machineAdmission: { ...target, actorAccountId: 'owner', role: 'manage', encryptionMode: 'plain' },
+            verifyMachineAdmissionCurrent: async () => true };
+        let watch: Promise<unknown> | undefined;
+        try {
+            const service = await routes.getService(target);
+            await service.refresh();
+            const readSummary = handlers.get(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET)!;
+            await expect(readSummary({ machineId: target.machineId }, context)).resolves.toMatchObject({ agentSessionsAvailable: true });
+            const recipient = { ...context, machineAdmission: { ...context.machineAdmission!, actorAccountId: 'recipient', role: 'use' as const } };
+            await expect(readSummary({ machineId: target.machineId }, recipient)).resolves.not.toHaveProperty('agentSessionsAvailable');
+            watch = handlers.get(RPC_METHODS.DAEMON_STORAGE_WATCH)!({ machineId: target.machineId, agentSessions: true }, context);
+            await vi.waitFor(() => expect(watcherCount()).toBe(1));
+            expect(walks).toBe(0);
+            await history.status({ includeTotals: true });
+            await history.list({ sort: 'oldest' });
+            expect(walks).toBe(1);
+            cancellation.abort();
+            await expect(watch).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+            await history.list({ sort: 'newest' });
+            expect(walks).toBe(2);
+        } finally {
+            cancellation.abort();
+            await watch?.catch(() => {});
+            routes.dispose();
+        }
     });
 
     it('keeps no-op Storage mutations quiet and publishes an actual Trash change once', async () => {
@@ -909,7 +1021,7 @@ describe.skipIf(process.platform !== 'linux' && process.platform !== 'darwin')('
             expect(summary.categories.find(category => category.categoryId === 'caches')?.size.allocatedBytes)
                 .toBeGreaterThanOrEqual((await lstat(shared)).blocks * 512);
             expect(summary.categories.map(category => category.categoryId).sort())
-                .toEqual(['agentHomes', 'caches', 'logs', 'modelPacks', 'ownData', 'recordings', 'sessionFolders', 'temporary', 'trash', 'worktrees'].sort());
+                .toEqual(['agentHomes', 'agentSessions', 'caches', 'logs', 'modelPacks', 'ownData', 'recordings', 'sessionFolders', 'temporary', 'trash', 'worktrees'].sort());
             capacityReads = 0;
             const ownData = await service.categoryList('ownData');
             expect(ownData).toMatchObject({ revision: summary.revision, sizedAt: summary.sizedAt });

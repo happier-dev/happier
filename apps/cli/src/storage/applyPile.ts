@@ -5,7 +5,7 @@ import type { PileApplyResultV1, PileItemRefV1, StorageActorV1 } from '@happier-
 import type { StorageCategoryAdapter, StorageCleanupItem } from './categories/types';
 import type { PileReviewDeps } from './reviewPile';
 import type { createTrashStore } from './trash/trashStore';
-import { PileFactError, pileFactsExpect, readPileFacts, storageSizeFromMeasurement } from './reviewPile';
+import { PileFactError, pileFactsExpect, pileItemPaths, readPileFacts, storageSizeForPaths } from './reviewPile';
 import { readStoragePathIdentity } from './trash/removeStoragePath';
 import { storagePathsEqual as canonicalAbsolutePathsEqual } from './storagePath';
 import { minimalPileUnion } from './pileStore';
@@ -63,10 +63,11 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             // still takes fresh facts at each destructive owner boundary.
             const facts = separateChildren.length ? await recheck() : reviewedFacts;
             const adapter = await deps.resolveAdapter(facts.item);
-            const measured = await deps.measure({ paths: [facts.ref.path], measureSharedExtents: true });
-            const measurement = measured.perPath.find(value => canonicalAbsolutePathsEqual(value.path, facts.ref.path));
-            if (!measurement) throw new PileFactError('facts_unavailable');
-            const size = storageSizeFromMeasurement(measurement);
+            const paths = pileItemPaths(facts.item);
+            const measured = await deps.measure({ paths, measureSharedExtents: true });
+            if (paths.some(path => !measured.perPath.some(value => canonicalAbsolutePathsEqual(value.path, path))))
+                throw new PileFactError('facts_unavailable');
+            const size = storageSizeForPaths(measured.perPath);
             const beforeEffect = async () => {
                 await ancestorBeforeEffect?.();
                 const current = await recheck();
@@ -75,7 +76,7 @@ export async function applyPile(input: PileApplyInput, deps: PileApplyDeps): Pro
             if (input.mode === 'trash') {
                 const prepared = await deps.trashStore.prepare({ path: facts.ref.path, batchId: result.batchId, title: facts.item.title,
                     categoryId: facts.item.categoryId, identity: facts.identity, size, movedBy: input.actor, ownerData: adapter.ownerData,
-                    restorable: adapter.restorable, assertCurrentAuthority: input.assertCurrent });
+                    restorable: adapter.restorable, payloadIdentityLeaf: adapter.payloadIdentityLeaf, assertCurrentAuthority: input.assertCurrent });
                 const entry = await prepared.commit(async ({ payloadPath, beforeEffect: trashBeforeEffect }) => {
                     const composedBeforeEffect = async () => { await trashBeforeEffect?.(); await beforeEffect(); };
                     await input.assertCurrent?.();

@@ -1,7 +1,7 @@
 import type { ActionInputFieldHint } from '../actionInputHintsRuntime.js';
-import type { MACHINE_STORAGE_ACTION_IDS } from './storageActionIdsV1.js';
+import type { MACHINE_STORAGE_OPERATION_ACTION_IDS } from './storageActionIdsV1.js';
 
-type ActionId = typeof MACHINE_STORAGE_ACTION_IDS[number];
+type ActionId = typeof MACHINE_STORAGE_OPERATION_ACTION_IDS[number];
 const scanId = { path: 'scanId', title: 'Scan id', widget: 'text', required: true } as const;
 const path = { path: 'path', title: 'Folder path', widget: 'text', required: true } as const;
 const entryIds = { path: 'entryIds', title: 'Trash entry ids', widget: 'json' } as const;

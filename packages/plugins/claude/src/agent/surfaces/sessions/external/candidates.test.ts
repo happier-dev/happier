@@ -94,6 +94,10 @@ vi.mock('node:fs/promises', async () => {
             }
             return await actualFs.readdir(path, options);
         },
+        lstat: async (path: Parameters<typeof actualFs.lstat>[0], options?: Parameters<typeof actualFs.lstat>[1]) => {
+            fsMockState.onStat?.(String(path));
+            return await actualFs.lstat(path, options);
+        },
         stat: async (path: Parameters<typeof actualFs.stat>[0], options?: Parameters<typeof actualFs.stat>[1]) => {
             fsMockState.statCalls.push(String(path));
             fsMockState.onStat?.(String(path));

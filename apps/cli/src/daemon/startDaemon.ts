@@ -3412,7 +3412,8 @@ export async function startDaemon(
         const [{ createManagedSessionDirectories }, projectRows, { getSharedTerminalProcessRegistry }, { readStorageWorktrees },
           { readStorageComposerMediaStageFacts }, { readStorageSessionHandoffFacts }, { resolveCanonicalAbsolutePath },
           { readResidentVoiceModelPackPaths }, { readSessionDraftPresence },
-          { createStorageWorktreeOperations }, { createLogRetentionOwner }, { createProjectWorkspaceRetirement }] = await Promise.all([
+          { createStorageWorktreeOperations }, { createLogRetentionOwner }, { createProjectWorkspaceRetirement },
+          { resolveTrackedSessionRuntimeAgentId }, { resolveVendorResumeIdFromSessionMetadata }, { storagePolicyUnavailableError }] = await Promise.all([
           import('@/session/creation/managedSessionDirectories'), import('@/workspaces/projectAccountRows'),
           import('./local/services/inventory/terminalRegistry'), import('./resources/readStorageWorktrees'),
           import('@/transfers/staging/composerMediaStageStore'), import('@/session/handoff/state/sessionHandoffSourceExportStore'),
@@ -3422,13 +3423,43 @@ export async function startDaemon(
           import('@/storage/worktrees/storageWorktreeOperations'),
           import('@/utils/logs/logRetention'),
           import('@/workspaces/projectWorkspaceRetirement'),
+          import('./sessions/resolveTrackedSessionCatalogAgentId'),
+          import('@happier-dev/agents'),
+          import('@/storage/storagePolicy'),
         ]);
         // Storage reads policy only through this runtime (created before Storage, retired at shutdown).
         const resourcesPolicy = machineResourcesPolicy;
-        if (!resourcesPolicy) throw Object.assign(new Error('Machine resources policy is stopped'), { code: 'policy_unavailable' });
+        if (!resourcesPolicy) throw storagePolicyUnavailableError();
+        let localHistory: Promise<ReturnType<typeof import('@/storage/agentSessions/localHistoryService').createLocalHistoryService>> | undefined;
+        const getLocalHistory = () => localHistory ??= import('@/storage/agentSessions/localHistoryService').then(({ createLocalHistoryService }) =>
+          createLocalHistoryService({
+            machineId: target.machineId, serverId: target.serverId, activeServerDir,
+            readCredentials: async () => credentials === capturedCredentials ? capturedCredentials : null,
+            readCleanupPolicy: async () => {
+              const snapshot = resourcesPolicy.read();
+              if (snapshot.status !== 'ready') throw storagePolicyUnavailableError();
+              return snapshot.policy.storage.agentSessionCleanup;
+            },
+            projectItems: async rows => (await storageRoutes!.getService(target)).projectAgentSessionItems(rows),
+            async publishKeptDueAtMs(keptDueAtMs) {
+              const current = machineResourceTarget();
+              if (!apiMachine || credentials !== capturedCredentials || !current || current.serverId !== target.serverId
+                || current.machineId !== target.machineId || current.installationId !== target.installationId
+                || current.custodianAccountId !== target.custodianAccountId) {
+                throw Object.assign(new Error('Machine publication is unavailable'), { code: 'machine_unavailable' });
+              }
+              const outcome = await apiMachine.updateDaemonState(state => ({ ...(state ?? { status: 'running' }), keptDueAtMs }));
+              if (outcome === 'suppressed') throw Object.assign(new Error('Machine publication is unavailable'), { code: 'machine_unavailable' });
+            },
+          }));
         const readTrackedSessions = () => [...trackedSessionsByKey.values()].flatMap(tracked => {
           const cwd = tracked.runnerAgentInvocationContext?.cwd ?? tracked.spawnOptions?.directory ?? tracked.happySessionMetadataFromLocalWebhook?.path;
-          return tracked.happySessionId && cwd ? [{ sessionId: tracked.happySessionId, cwd, running: true }] : [];
+          if (!tracked.happySessionId || !cwd) return [];
+          const agentId = resolveTrackedSessionRuntimeAgentId(tracked);
+          const nativeSessionId = (agentId && resolveVendorResumeIdFromSessionMetadata(agentId, tracked.happySessionMetadataFromLocalWebhook))
+            || tracked.vendorResumeId;
+          return [{ sessionId: tracked.happySessionId, cwd, running: true, ...(agentId ? { agentId } : {}),
+            ...(nativeSessionId ? { nativeSessionId } : {}) }];
         });
         const readProjects = () => {
           const expectedScope = `${target.serverId}:${resolveAccountSettingsScopeKey(capturedCredentials)}`;
@@ -3467,7 +3498,7 @@ export async function startDaemon(
           };
         };
         return {
-          serverId: target.serverId, machineId: target.machineId, custodianAccountId: target.custodianAccountId,
+          serverId: target.serverId, machineId: target.machineId, custodianAccountId: target.custodianAccountId, localHistory: getLocalHistory,
           ...(await import('@/storage/dockerStorage')).createStorageDockerForHost({
             credentials: capturedCredentials, serverId: target.serverId, serverHttpBaseUrl: configuration.serverUrl,
             machineId: target.machineId, installationId: target.installationId, happyHomeDir: home,
@@ -3552,6 +3583,12 @@ export async function startDaemon(
                   throw Object.assign(new Error('Storage reference authority changed'), { code: 'unauthorized' });
               } }),
             readProjects, readTrackedSessions,
+            agentSessions: {
+              roots: async () => (await getLocalHistory()).inventory.roots(),
+              find: async paths => (await getLocalHistory()).inventory.find(paths),
+              readCleanupCandidates: async (agentIds, cutoffs) => (await getLocalHistory()).inventory.readCleanupCandidates(agentIds, cutoffs),
+              invalidate: () => { void localHistory?.then(owner => owner.inventory.invalidate(), () => {}); },
+            },
             readAcpCatalog: () => getActiveAccountSettingsSnapshot()?.scopeKey === resolveAccountSettingsScopeKey(capturedCredentials)
               ? readActiveAcpCatalog() : undefined,
             acpAccountId: target.custodianAccountId,

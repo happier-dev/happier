@@ -7,7 +7,7 @@ import {
 import { open, readdir, realpath, stat } from 'node:fs/promises';
 import { basename, join, posix, win32 } from 'node:path';
 import { StringDecoder } from 'node:string_decoder';
-import { createZstdDecompress } from 'node:zlib';
+import { isCodexCompressedRolloutPath, readCodexCompressedRolloutPrefix } from './compressed.js';
 
 import {
     throwIfCodexExternalSessionInvocationStopped,
@@ -52,7 +52,26 @@ export function isCodexRolloutFilePath(path: string): boolean {
 
 /** Codex indexes the logical plain path even while the physical rollout is compressed. */
 export function resolveCodexLogicalRolloutPath(path: string): string {
-    return /\.jsonl\.zst$/i.test(path) ? path.slice(0, -4) : path;
+    return isCodexCompressedRolloutPath(path) ? path.slice(0, -4) : path;
+}
+
+/** Directory discovery accepts both physical forms and prefers a plain sibling. */
+export function selectCodexRolloutDirectoryFiles(
+    entries: readonly Pick<Dirent, 'name' | 'isFile'>[],
+    includePhysicalSiblings = false,
+): ReadonlySet<string> {
+    const names = new Set<string>();
+    for (const entry of entries) {
+        const name = String(entry.name);
+        if (entry.isFile() && name.startsWith('rollout-') && isCodexRolloutFilePath(name)) names.add(name);
+    }
+    if (!includePhysicalSiblings) {
+        for (const name of names) {
+            const logical = resolveCodexLogicalRolloutPath(name);
+            if (name !== logical && names.has(logical)) names.delete(name);
+        }
+    }
+    return names;
 }
 
 /** Leave decoding and append-time materialization to Codex's native rollout owner. */
@@ -186,6 +205,7 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
             return;
         }
         entries.sort((left, right) => String(right.name).localeCompare(String(left.name)));
+        const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
         for (const entry of entries) {
             if (results.length >= scanLimit) return;
             const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
@@ -195,8 +215,7 @@ async function collectRolloutFiles(opts: ScanOptions): Promise<RolloutFileEntry[
                 await walk(full, depth + 1);
                 continue;
             }
-            if (!entry.isFile()) continue;
-            if (!name.startsWith('rollout-') || !name.endsWith('.jsonl')) continue;
+            if (!rolloutNames.has(name)) continue;
             results.push(full);
         }
     }
@@ -336,27 +355,9 @@ function readFirstLineSync(filePath: string): string | null {
 }
 
 async function readFirstCompressedLine(fh: FileHandle, bounds: CodexExternalSessionInvocationBounds): Promise<string | null> {
-    const file = fh.createReadStream({ autoClose: false, signal: bounds.signal });
-    const decoder = createZstdDecompress();
-    file.on('error', error => decoder.destroy(error));
-    file.pipe(decoder);
-    const chunks: Buffer[] = [];
-    let bytes = 0;
-    try {
-        for await (const chunk of decoder as AsyncIterable<Buffer>) {
-            throwIfCodexExternalSessionInvocationStopped(bounds);
-            const newline = chunk.indexOf(0x0a);
-            const length = newline < 0 ? chunk.length : newline;
-            bytes += length;
-            if (bytes >= CODEX_SESSION_META_PROBE_BYTES) return null;
-            chunks.push(chunk.subarray(0, length));
-            if (newline >= 0) break;
-        }
-        return Buffer.concat(chunks, bytes).toString('utf8').trim() || null;
-    } finally {
-        file.destroy();
-        decoder.destroy();
-    }
+    const prefix = await readCodexCompressedRolloutPrefix(fh, CODEX_SESSION_META_PROBE_BYTES, bounds, 0x0a);
+    if (prefix.length === CODEX_SESSION_META_PROBE_BYTES && prefix.at(-1) !== 0x0a) return null;
+    return prefix.toString('utf8').trim() || null;
 }
 
 export function parseCodexSessionMetaLine(

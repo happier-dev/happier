@@ -29,10 +29,19 @@ export class PileFactError extends Error {
         super(code); this.name = 'PileFactError';
     }
 }
-export function storageSizeFromMeasurement(value: NativeDiskMeasurement['perPath'][number]): StorageSizeV1 {
-    return { allocatedBytes: value.allocatedBytes, freesBytes: value.exclusiveBytes, sharedBytes: value.sharedBytes,
-        sharedExtentsUnmeasured: value.sharedExtentsUnmeasured, atLeast: value.atLeast,
-        ...(value.freesUpToBytes === undefined ? {} : { freesUpToBytes: value.freesUpToBytes }) };
+export function storageSizeForPaths(values: readonly NativeDiskMeasurement['perPath'][number][]): StorageSizeV1 {
+    return {
+        allocatedBytes: values.reduce((sum, value) => sum + value.allocatedBytes, 0),
+        freesBytes: values.reduce((sum, value) => sum + value.exclusiveBytes, 0),
+        sharedBytes: values.reduce((sum, value) => sum + value.sharedBytes, 0),
+        sharedExtentsUnmeasured: values.some(value => value.sharedExtentsUnmeasured),
+        atLeast: values.some(value => value.atLeast),
+        ...(values.some(value => value.freesUpToBytes !== undefined)
+            ? { freesUpToBytes: values.reduce((sum, value) => sum + (value.freesUpToBytes ?? value.exclusiveBytes), 0) } : {}),
+    };
+}
+export function pileItemPaths(item: Pick<StorageCleanupItem, 'path' | 'additionalPaths'>): readonly string[] {
+    return [item.path, ...(item.additionalPaths ?? [])];
 }
 type PileClassification = Awaited<ReturnType<PileReviewDeps['classify']>>;
 export type PileChildFact = Readonly<{ ref: PileItemRefV1; item: StorageCategoryItem; ownFingerprint?: string; ownVerdict: PileClassification }>;
@@ -138,7 +147,7 @@ export async function reviewPile(refs: readonly PileItemRefV1[], deps: PileRevie
     // Native attribution belongs to the most-specific selected root. Include
     // absorbed roots in this one union, then fold their attributed bytes back
     // into the surviving parent instead of measuring overlapping paths twice.
-    const paths = [...new Set(selected.map(fact => fact.ref.path))];
+    const paths = [...new Set(selected.flatMap(fact => pileItemPaths(fact.item)))];
     const measured = paths.length ? await deps.measure({ paths, measureSharedExtents: true }) : null;
     const absorbedPaths = new Set(selected.filter(fact => !minimal.includes(fact)).map(fact => fact.ref.path));
     review.countedOnceBytes = measured?.perPath.filter(value => absorbedPaths.has(value.path))
@@ -146,16 +155,8 @@ export async function reviewPile(refs: readonly PileItemRefV1[], deps: PileRevie
     for (const fact of minimal) {
         const measurement = measured?.perPath.find(value => canonicalAbsolutePathsEqual(value.path, fact.ref.path));
         if (!measurement && fact.classification.verdict !== 'forbidden') throw new PileFactError('facts_unavailable');
-        const attributed = measured?.perPath.filter(value => pilePathContains(fact.ref.path, value.path)) ?? [];
-        const size: StorageSizeV1 = measurement ? {
-            allocatedBytes: attributed.reduce((sum, value) => sum + value.allocatedBytes, 0),
-            freesBytes: attributed.reduce((sum, value) => sum + value.exclusiveBytes, 0),
-            sharedBytes: attributed.reduce((sum, value) => sum + value.sharedBytes, 0),
-            sharedExtentsUnmeasured: attributed.some(value => value.sharedExtentsUnmeasured),
-            atLeast: attributed.some(value => value.atLeast),
-            ...(attributed.some(value => value.freesUpToBytes !== undefined)
-                ? { freesUpToBytes: attributed.reduce((sum, value) => sum + (value.freesUpToBytes ?? value.exclusiveBytes), 0) } : {}),
-        }
+        const attributed = measured?.perPath.filter(value => pileItemPaths(fact.item).some(path => pilePathContains(path, value.path))) ?? [];
+        const size: StorageSizeV1 = measurement ? storageSizeForPaths(attributed)
             : { allocatedBytes: 0, freesBytes: 0, sharedBytes: 0, sharedExtentsUnmeasured: true, atLeast: true };
         const absorbs = [...new Set([...facts.filter(other => other !== fact && pilePathContains(fact.ref.path, other.ref.path)).map(other => other.ref.itemId),
             ...fact.children.map(child => child.ref.itemId)])];

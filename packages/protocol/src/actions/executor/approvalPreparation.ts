@@ -60,6 +60,8 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs
 import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
 import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { prepareTeamMemberApprovalPresentation } from '../specs/teamMemberApproval.js';
+import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
+import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 
 export function mapApprovalCreatedBySurface(surface: ActionExecutorContext['surface']): ApprovalRequestV1['createdBy']['surface'] {
   if (surface === 'voice') return 'voice';
@@ -341,6 +343,10 @@ export async function prepareApprovalRequest(params: Readonly<{
   executeCanonicalAction?: ExecutePreparationAction;
 }>): Promise<Readonly<{ actionArgs: unknown; preview: unknown }> | ActionExecuteFailure | null> {
   const spec = getActionSpec(params.actionId);
+  if (params.actionId === LOCAL_HISTORY_ACTION.setCleanup || params.actionId === LOCAL_HISTORY_ACTION.setRetention) {
+    const review = await prepareLocalHistoryApproval(params.actionId, params.input, params.context, params.deps.machineStorageAction);
+    if (review) return review;
+  }
   if (params.actionId === 'machines.pools.delete') {
     if (!params.deps.machinePoolAction) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
     const { poolId, expectedRevision } = MachinePoolDeleteInputV1Schema.parse(params.input);

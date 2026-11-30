@@ -37,6 +37,7 @@ const contentReadClock = vi.hoisted(() => ({ advance: null as (() => void) | nul
   nativeProxyAvailable: true,
   onDirectoryRead: null as (() => void) | null,
   onMetadataRead: null as (() => void) | null,
+  onLogStat: null as ((path: string, phase: 'start' | 'finish') => void) | null,
   slowOffset: 64 * 1024,
   onRead: null as ((position: number, length: number) => Promise<void>) | null }));
 // Native filesystem and clock are the only substituted boundaries.
@@ -51,6 +52,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     const metadata = await actual.stat(...args);
     contentReadClock.onMetadataRead?.();
     return metadata;
+  }, lstat: async (...args: Parameters<typeof actual.lstat>) => {
+    const path = String(args[0]);
+    contentReadClock.onLogStat?.(path, 'start');
+    try {
+      return await actual.lstat(...args);
+    } finally {
+      contentReadClock.onLogStat?.(path, 'finish');
+    }
   }, readdir: async (...args: Parameters<typeof actual.readdir>) => {
     const entries = await actual.readdir(...args);
     contentReadClock.onDirectoryRead?.();
@@ -194,6 +203,123 @@ function invocation(overrides: Readonly<{
 }
 
 describe('Codex public Agent External Sessions contribution', () => {
+  it('lists local log facts without reading bodies and describes selected paths without a corpus walk', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-local-log-facts-'));
+    try {
+      const dir = join(home, 'sessions', '2026', '09', '26');
+      await mkdir(dir, { recursive: true });
+      await mkdir(join(home, 'archived_sessions'));
+      const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+      const filePath = join(dir, `rollout-2026-09-26T10-00-00-${remoteSessionId}.jsonl`);
+      // A metadata-only pass is valid even before Codex populates the file.
+      await writeFile(filePath, '');
+      const canonicalFile = await realpath(filePath);
+      const source = { kind: 'codexHome' as const, home: 'user' as const, homePath: home };
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation(), source };
+      const continuationId = '22222222-2222-2222-2222-222222222222';
+      const independentId = '33333333-3333-3333-3333-333333333333';
+      const continuation = join(dir, `rollout-2026-09-26T10-02-00-${remoteSessionId}_${continuationId}.jsonl`);
+      const independent = join(dir, `rollout-2026-09-26T10-01-00-${independentId}.jsonl`);
+      await writeFile(continuation, 'metadata-only fixture');
+      await writeFile(independent, 'belongs to another thread');
+      const canonicalContinuation = await realpath(continuation);
+      const canonicalIndependent = await realpath(independent);
+      let bodyReads = 0;
+      contentReadClock.onRead = async () => { bodyReads += 1; };
+      const candidates = [];
+      let cursor: string | undefined;
+      for (let index = 0; index < 3; index += 1) {
+        const page = await contribution.listCandidates({ ...request, cursor, logFacts: true, includeTitles: false, maxItems: 1 });
+        if (!page.ok) throw new Error(page.code);
+        candidates.push(...page.value.candidates);
+        cursor = page.value.nextCursor ?? undefined;
+      }
+      expect(cursor).toBeUndefined();
+      expect(candidates).toMatchObject([
+        { remoteSessionId, logFacts: { primaryPath: canonicalContinuation, sizeBytes: 21, segments: [{ path: canonicalContinuation, sizeBytes: 21 }] } },
+        { remoteSessionId: independentId, logFacts: { primaryPath: canonicalIndependent, sizeBytes: 25 } },
+        { remoteSessionId, logFacts: { primaryPath: canonicalFile, sizeBytes: 0, segments: [{ path: canonicalFile, sizeBytes: 0 }] } },
+      ]);
+      expect(bodyReads).toBe(0);
+      let reads = 0;
+      contentReadClock.onDirectoryRead = () => { reads += 1; };
+      let pendingFileStats = 0;
+      let peakFileStats = 0;
+      contentReadClock.onLogStat = (path, phase) => {
+        if (!path.endsWith('.jsonl')) return;
+        pendingFileStats += phase === 'start' ? 1 : -1;
+        peakFileStats = Math.max(peakFileStats, pendingFileStats);
+      };
+      const census = await contribution.listCandidates({
+        ...request, logFacts: true, includeTitles: false,
+        maxItems: Number.MAX_SAFE_INTEGER, maxSerializedBytes: Number.MAX_SAFE_INTEGER,
+      });
+      expect(census).toMatchObject({ ok: true, value: { nextCursor: null } });
+      if (!census.ok) throw new Error(census.code);
+      expect(census.value.candidates).toHaveLength(2);
+      expect(reads).toBe(5); // sessions, year, month, day, archive
+      expect(peakFileStats).toBeGreaterThan(1);
+      expect(pendingFileStats).toBe(0);
+      reads = 0;
+      const paths = candidates.filter(candidate => candidate.remoteSessionId === remoteSessionId)
+        .flatMap(candidate => candidate.logFacts?.segments?.map(segment => segment.path) ?? []);
+      await expect(contribution.localHistory!.describeLogs({ ...request, candidates: [{ remoteSessionId, paths }] })).resolves.toMatchObject({
+        ok: true, value: { logs: [{ remoteSessionId, exists: true, sizeBytes: 21, paths: [canonicalContinuation, canonicalFile], subagentTranscripts: null }] },
+      });
+      await expect(contribution.localHistory!.describeLogs({
+        ...request, candidates: [{ remoteSessionId, paths: [independent] }],
+      })).resolves.toMatchObject({ ok: false, code: 'invalid_request' });
+      await expect(contribution.localHistory!.resolveRoots!(request)).resolves.toEqual({
+        ok: true, value: { roots: [await realpath(join(home, 'sessions')), await realpath(join(home, 'archived_sessions'))] },
+      });
+      expect(reads).toBe(0);
+      expect(bodyReads).toBe(0);
+      const touched: string[] = [];
+      contentReadClock.onLogStat = (path, phase) => {
+        if (phase === 'start') touched.push(path);
+      };
+      await expect(contribution.localHistory!.findCandidates!({ ...request, paths: [filePath] })).resolves.toMatchObject({
+        ok: true, value: { candidates: [{ remoteSessionId, logFacts: {
+          sizeBytes: 21, segments: [{ path: canonicalContinuation, sizeBytes: 21 }, { path: canonicalFile, sizeBytes: 0 }],
+        } }] },
+      });
+      expect(touched).not.toContain(canonicalIndependent);
+      await expect(contribution.localHistory!.findCandidates!({
+        ...request, paths: [join(home, 'outside', 'rollout-2026-09-26T10-00-00-' + remoteSessionId + '.jsonl')],
+      })).resolves.toEqual({ ok: true, value: { candidates: [] } });
+      expect(bodyReads).toBe(0);
+    } finally {
+      contentReadClock.onDirectoryRead = null;
+      contentReadClock.onRead = null;
+      contentReadClock.onLogStat = null;
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
+  it('uses the physical storage paths for rollouts under a linked native root', async () => {
+    const home = await mkdtemp(join(tmpdir(), 'codex-local-log-shared-root-'));
+    try {
+      const shared = join(home, 'shared-rollouts');
+      await mkdir(shared);
+      await symlink(shared, join(home, 'sessions'), process.platform === 'win32' ? 'junction' : 'dir');
+      const remoteSessionId = '11111111-1111-1111-1111-111111111111';
+      const path = join(shared, `rollout-2026-09-26T10-00-00-${remoteSessionId}.jsonl`);
+      await writeFile(path, 'log');
+      const physicalPath = await realpath(path);
+      const source = { kind: 'codexHome' as const, home: 'user' as const, homePath: home };
+      const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
+      const request = { ...invocation(), source };
+      const expected = { ok: true, value: { candidates: [{ remoteSessionId, logFacts: {
+        primaryPath: physicalPath, segments: [{ path: physicalPath, sizeBytes: 3 }],
+      } }] } };
+      await expect(contribution.listCandidates({ ...request, logFacts: true, maxItems: 10 })).resolves.toMatchObject(expected);
+      await expect(contribution.localHistory!.findCandidates!({ ...request, paths: [physicalPath] })).resolves.toMatchObject(expected);
+    } finally {
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('hydrates only selected native names through one existing proxy and falls back freshly after failure', async () => {
     const home = await mkdtemp(join(tmpdir(), 'codex-selected-native-names-'));
     try {

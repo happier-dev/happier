@@ -11,11 +11,12 @@ import { modelPacks } from './categories/modelPacks';
 import { sessionFolders } from './categories/sessionFolders';
 import { logs } from './categories/logs';
 import { agentHomes } from './categories/agentHomes';
+import { agentSessions } from './categories/agentSessions';
 import { temporary } from './categories/temporary';
 import { recordings } from './categories/recordings';
 import { ownData, trash } from './categories/retainedData';
 import { StorageCategoryAdapterError } from './categories/types';
-import type { StorageCategoryAdapter, StorageCategoryCatalogDeps, StorageCategoryItem, StorageCleanupItem, StorageCategoryContext, StorageCategoryDefinition, StorageCategoryDiscoverySnapshot, StorageProjectFacts, StorageCategoryVerdict, StoragePathUse } from './categories/types';
+import type { AgentSessionLookup, StorageCategoryAdapter, StorageCategoryCatalogDeps, StorageCategoryItem, StorageCleanupItem, StorageCategoryContext, StorageCategoryDefinition, StorageCategoryDiscoverySnapshot, StorageProjectFacts, StorageCategoryVerdict, StoragePathUse } from './categories/types';
 import { bindFilesystemItem, filesystemAdapterForEntry } from './categories/filesystemAdapters';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { HappierStorageCategoryIdV1 } from '@happier-dev/protocol/storage/storageV1';
@@ -26,7 +27,7 @@ import { timeWebLatencyPhase } from '@/daemon/externalActions/webLatencyTrace';
 export type { StorageCategoryAdapter, StorageCategoryCatalogDeps, StorageCategoryItem, StorageProjectFacts, StorageCategoryDiscoverySnapshot } from './categories/types';
 
 const categories: readonly StorageCategoryDefinition[] = [worktrees, caches, modelPacks, sessionFolders, logs,
-    agentHomes, temporary, recordings, trash, ownData];
+    agentHomes, agentSessions, temporary, recordings, trash, ownData];
 export const STORAGE_CATEGORY_IDS = categories.map(category => category.id);
 
 /** Private custody/fingerprint facts never become Machine RPC presentation fields. */
@@ -145,27 +146,32 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             const facts = await context();
             return categories.map(category => ({ categoryId: category.id, paths: category.roots(facts) }));
         },
-        async discoverSnapshot(paths: readonly string[] = [], inUse?: StoragePathUse): Promise<StorageCategoryDiscoverySnapshot> {
-            return projectSnapshot(await context(paths, inUse));
+        async discoverSnapshot(paths: readonly string[] = [], inUse?: StoragePathUse, findAgentSessions?: AgentSessionLookup): Promise<StorageCategoryDiscoverySnapshot> {
+            return projectSnapshot({ ...await context(paths, inUse), findAgentSessions });
         },
-        async discoverPage(paths: readonly string[], inUse: StoragePathUse): Promise<readonly StorageCategoryItem[]> {
+        async discoverPage(paths: readonly string[], inUse: StoragePathUse, findAgentSessions?: AgentSessionLookup): Promise<readonly StorageCategoryItem[]> {
             // An ancestor of own data is already Forbidden; do not walk its entire
             // inventory just to prove that again. ownData still contributes that fact.
             const roots = (await Promise.all(dataRoots().map(async root =>
                 await exists(root) ? await realStoragePathWithAbsentSuffix(root) : undefined))).filter(root => root !== undefined);
             const scope = paths.filter(path => !roots.some(root => storagePathContains(path, root)));
-            const snapshot = await projectSnapshot(await context([], inUse, scope));
+            const [facts, agentSessionRoots] = await Promise.all([
+                context([], inUse, scope), findAgentSessions ? scope : scope.length ? deps.agentSessions?.roots() : [],
+            ]);
+            const snapshot = await projectSnapshot({ ...facts, agentSessionRoots, findAgentSessions });
             return (await Promise.all(snapshot.items.map(async item => {
                 // Discovery already recorded denied ancestry as Check. Probing
                 // it again cannot prove more and would fail the readable page.
                 const physical = item.evidence.includes('directory_permission_unavailable') ? item.path
                     : await physicalStoragePathWithoutFollowingLeaf(item.path);
-                return paths.some(path => storagePathContains(path, physical) || storagePathContains(physical, path))
+                return paths.some(path => [physical, ...(item.additionalPaths ?? [])].some(member =>
+                    storagePathContains(path, member) || storagePathContains(member, path)))
                     ? { ...item, path: physical } : undefined;
             }))).filter(item => item !== undefined);
         },
-        async discover(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], suppliedInUse?: StoragePathUse): Promise<readonly StorageCategoryItem[]> {
-            if (!current) return (await catalog.discoverSnapshot(paths, suppliedInUse)).items;
+        async discover(paths: readonly string[] = [], current?: readonly StorageCategoryItem[], suppliedInUse?: StoragePathUse,
+            findAgentSessions?: AgentSessionLookup): Promise<readonly StorageCategoryItem[]> {
+            if (!current) return (await catalog.discoverSnapshot(paths, suppliedInUse, findAgentSessions)).items;
             // Indexed aliases keep the same freshly inspected SCM path, even when their item ids differ.
             const missingPaths = paths.filter(path => !current.some(item => item.categoryId === 'worktrees'
                 && canonicalAbsolutePathsEqual(item.path, path)));
@@ -185,9 +191,16 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
             const refreshed = [...supplemental, ...discoveryIssues];
             return projectDiscoveredItems([...current.filter(item => !refreshed.some(value => canonicalAbsolutePathsEqual(value.path, item.path))), ...refreshed]);
         },
+        groupedCleanupLimitation(path: string, discovered: readonly StorageCategoryItem[]): StorageReasonV1 | null {
+            const owner = discovered.find(item => !canonicalAbsolutePathsEqual(item.path, path)
+                && item.additionalPaths?.some(member => contains(member, path)
+                    || contains(path, member) && !contains(path, item.path)
+                    || contains(path, item.path) && !contains(path, member)));
+            return owner ? { code: 'unsupported', detail: { cause: 'owner_requires_whole_item', categoryId: owner.categoryId, path: owner.path } } : null;
+        },
         descendantCleanupLimitation(path: string, discovered: readonly StorageCategoryItem[]): StorageReasonV1 | null {
-            const owner = discovered.find(item => !canonicalAbsolutePathsEqual(item.path, path) && contains(item.path, path)
-                && (item.retirementKind === 'common'
+            const owner = discovered.find(item => !canonicalAbsolutePathsEqual(item.path, path)
+                && contains(item.path, path) && (item.retirementKind === 'common'
                     || categories.find(category => category.id === item.categoryId)?.descendantCleanup === 'whole-item-only'));
             return owner ? { code: 'unsupported', detail: { cause: 'owner_requires_whole_item', categoryId: owner.categoryId, path: owner.path } } : null;
         },
@@ -216,6 +229,9 @@ export function createStorageCategoryCatalog(deps: StorageCategoryCatalogDeps) {
         },
         async resolveAdapter(item: StorageCleanupItem): Promise<StorageCategoryAdapter> {
             if (item.categoryId === undefined) return bindFilesystemItem(item);
+            if (item.categoryId === agentSessions.id && agentSessions.adapterForEntry && item.referenceOwnerData !== undefined) {
+                return await agentSessions.adapterForEntry(item.referenceOwnerData, deps);
+            }
             const category = categories.find(category => category.id === item.categoryId);
             if (!category?.bindAdapter) throw new StorageCategoryAdapterError('owner_unavailable');
             const facts = await context([], undefined, [item.path]);
