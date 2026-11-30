@@ -1,4 +1,4 @@
-import { DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
+import { type DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
     type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1, type DeploymentEnvironmentControllerResultV1,
     type DeploymentEnvironmentGetInputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptGetInputV1,
     type DeploymentEnvironmentListInputV1, type DeploymentReceiptListInputV1, DeploymentStateV1Schema } from '@happier-dev/protocol';
@@ -265,13 +265,13 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
         reason: DEPLOYMENT_MACHINE_INSTALLATION_REPLACED_REASON_V1, machines: reinstalled,
         available: !loaded.row.deletedAt && loaded.admission.canManage && await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId,
             loaded.admission.owner, reinstalled.map(member => ({ machineId: member.machineId, installationId: member.currentInstallationId }))) === null,
-        actionIds: DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1,
+        actionIds: [...DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1],
         // Re-saving re-seals a Saved Secret at its captured revision only while the requester can still use it.
         savedSecrets: { reseal: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
             ? [capture.resourceId] : []) ?? [],
             reenter: captures?.flatMap(capture => current.get(formatSharedSavedSecretRefV1(capture.resourceId)) === capture.revision
                 ? [] : [capture.resourceId]) ?? [] },
-    } : undefined;
+    } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['runtimeReinstall']> : undefined;
     const databasePolicy = acceptedEnvironment || registryEnvironment ? loaded.row : await readDeploymentDatabasePolicyInTx(tx, loaded.row);
     return { ok: true,
         environment: projectDeploymentEnvironmentHeader(loaded.row, input.serverId, loaded.admission,
@@ -299,11 +299,12 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
         ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, row, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read');
     if (contentFailure) return contentFailure;
     const deployment = projectDeploymentReceiptHeader(row);
-    return DeploymentReceiptGetResultV1Schema.parse({ ok: true, deployment,
+    return { ok: true, deployment,
         // Same Source admission and lifecycle rule as requestCancelDeploymentInTx.
         // This is presentation, not a second authority or an admission proof.
         cancellable: canDeployDeploymentEnvironment(loaded.admission, loaded.row)
-            && deployment.cancelRequestedAtMs === undefined && canTransitionDeploymentV1(deployment.state, 'outcome_unknown') });
+            && deployment.cancelRequestedAtMs === undefined && canTransitionDeploymentV1(deployment.state, 'outcome_unknown')
+    } satisfies ReturnType<typeof DeploymentReceiptGetResultV1Schema.parse>;
 }
 
 /** Source and exact Machine selectors reach the relational owner before pagination, never private bodies. */

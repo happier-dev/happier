@@ -13,7 +13,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof,
-    DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
+    DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
 import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -112,22 +112,31 @@ describe('current Source deployment authority', () => {
             contentHeaderVersion: 1, contentBodyVersion: 1, telemetryMetricsEnabled: true } });
         const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const [ownerToken, readerToken, outsiderToken] = await Promise.all([token(owner.id), token(teammate.id), token(outsider.id)]);
+        const observeSourceAdmission = () => {
+            let reads = 0;
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'ProjectSource' && request.action === 'findUnique') reads++;
+            } });
+            return { count: () => reads, stop };
+        };
         await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
             const get = (bearer: string) => app.inject({ method: 'GET',
                 url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}`,
                 headers: { authorization: `Bearer ${bearer}` } });
             const internalDtoParse = vi.spyOn(DeploymentEnvironmentGetResultV1Schema, 'parse');
+            const admission = observeSourceAdmission();
             try {
                 const allowed = await get(readerToken);
                 expect(allowed.statusCode, allowed.body).toBe(200);
                 expect(DeploymentEnvironmentGetResultV1Schema.safeParse(allowed.json())).toMatchObject({
                     success: true, data: { ok: true, environment: { id: environment.id } },
                 });
+                expect(admission.count()).toBe(1);
                 const refused = await get(outsiderToken);
                 expect(refused.statusCode).toBe(404);
                 expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
                 expect(internalDtoParse).not.toHaveBeenCalled();
-            } finally { internalDtoParse.mockRestore(); }
+            } finally { admission.stop(); internalDtoParse.mockRestore(); }
         }, { authentication: 'real' });
         const relayed: Array<{ machineId: string; installationId: string }> = [];
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
@@ -288,11 +297,11 @@ describe('current Source deployment authority', () => {
                     createdByAccountId: owner.id, role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server',
                     targetKind: 'ownServer', state: 'deployed', contentArtifactId: artifact.artifact.id,
                     contentHeaderVersion: 1, contentBodyVersion: 1 } });
-                await db.deployment.create({ data: { environmentId, targetLinkId: link.id,
+                const deployment = await db.deployment.create({ data: { environmentId, targetLinkId: link.id,
                     operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
                     actionOperationId: crypto.randomUUID(), contentArtifactId: content.artifact.id,
                     contentHeaderVersion: 1, contentBodyVersion: 1 } });
-                return content.artifact.id;
+                return { artifactId: content.artifact.id, deploymentId: deployment.id };
             };
             const readArtifact = (root: typeof regression, artifactId: string, effectActionId: string = ACTION_INVOKE_ACTION_ID_V1) => {
                 const target = root.binding.target;
@@ -306,13 +315,32 @@ describe('current Source deployment authority', () => {
             };
             const admittedReceipt = await receiptContent(environment.id);
             const otherEnvironmentReceipt = await receiptContent(preview.id);
-            expect((await readArtifact(regression, admittedReceipt))?.deploymentChildArtifactRead).toMatchObject({
-                content: { contentArtifactId: admittedReceipt, contentHeaderVersion: 1, contentBodyVersion: 1 },
+            expect((await readArtifact(regression, admittedReceipt.artifactId))?.deploymentChildArtifactRead).toMatchObject({
+                content: { contentArtifactId: admittedReceipt.artifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
                 requesterAccountId: teammate.id });
             expect(await readArtifact(regression, artifact.artifact.id)).toBeNull();
-            expect(await readArtifact(regression, otherEnvironmentReceipt)).toBeNull();
-            expect(await readArtifact(regression, admittedReceipt, 'deployments.receipts.get')).toBeNull();
-            expect(await readArtifact(signed, admittedReceipt)).toBeNull();
+            expect(await readArtifact(regression, otherEnvironmentReceipt.artifactId)).toBeNull();
+            expect(await readArtifact(regression, admittedReceipt.artifactId, 'deployments.receipts.get')).toBeNull();
+            expect(await readArtifact(signed, admittedReceipt.artifactId)).toBeNull();
+            await withAuthenticatedTestApp(registerDeploymentRoutes, async deploymentsApp => {
+                const get = (bearer: string) => deploymentsApp.inject({ method: 'GET',
+                    url: `/v1/deployments/receipts/${admittedReceipt.deploymentId}?serverId=${serverId}`,
+                    headers: { authorization: `Bearer ${bearer}` } });
+                const internalDtoParse = vi.spyOn(DeploymentReceiptGetResultV1Schema, 'parse');
+                const admission = observeSourceAdmission();
+                try {
+                    const allowed = await get(ownerToken);
+                    expect(allowed.statusCode, allowed.body).toBe(200);
+                    expect(DeploymentReceiptGetResultV1Schema.safeParse(allowed.json())).toMatchObject({
+                        success: true, data: { ok: true, deployment: { id: admittedReceipt.deploymentId } },
+                    });
+                    expect(admission.count()).toBe(1);
+                    const refused = await get(outsiderToken);
+                    expect(refused.statusCode).toBe(404);
+                    expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+                    expect(internalDtoParse).not.toHaveBeenCalled();
+                } finally { admission.stop(); internalDtoParse.mockRestore(); }
+            }, { authentication: 'real' });
             await db.teamMembership.delete({ where: { id: membership.id } });
             expect((await admit(readerToken, makeRead(teammate.id, collector.id).body)).statusCode).toBe(403);
             expect((await post(readerToken, route, { ...body, executionAuthorization })).statusCode).toBe(403);
