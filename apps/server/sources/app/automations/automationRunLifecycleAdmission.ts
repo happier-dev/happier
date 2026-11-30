@@ -4,6 +4,7 @@ import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automatio
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import type { Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveReadableWorkflowRunAccountsInTx, resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess";
 import { readWorkflowRunInvocationAttentionInTx, workflowRunFailureUnseen } from "@/app/workflows/workflowRunAttention";
 import { AUTOMATION_RUN_TERMINAL_STATES } from "./automationTypes";
@@ -55,8 +56,9 @@ async function reserveAndAdmitLifecycleMatchesTx(params: Readonly<{
         if (ids) ids.push(match.row.id);
         else idsByRevision.set(match.row.revision, [match.row.id]);
     }
+    const supportsUpdateManyAndReturn = getDbProviderFromEnv(process.env, "postgres") !== "mysql";
     for (const [revision, ids] of idsByRevision) {
-        if (typeof params.tx.automationTrigger.updateManyAndReturn === "function") {
+        if (supportsUpdateManyAndReturn) {
             for (const chunk of portableQueryChunks({ values: ids, bindingsPerValue: 1, fixedBindings: 4 })) {
                 const updated = await params.tx.automationTrigger.updateManyAndReturn({
                     where: {

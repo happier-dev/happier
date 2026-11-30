@@ -295,4 +295,85 @@ describe('Run lifecycle source admission (retained SQLite owners)', () => {
     expect(automationRunFindMany).toBe(1);
     expect(automationFindMany).toBe(1);
   });
+
+  it('uses per-id updateMany CAS instead of updateManyAndReturn when DB provider is mysql (Prisma 7.10.1 delegate parity)', async () => {
+    const f = await fixture();
+    const run = await db.automationRun.create({ data: { accountId: f.accountId, originKind: 'direct', causeKind: null,
+      state: 'succeeded', scheduledAt: new Date(), dueAt: new Date(), workflowCustodyState: 'settled',
+      workflowAcceptedSnapshotEnvelope: '{}', revision: 4, finishedAt: new Date() } });
+    const recipe = await db.automation.findUniqueOrThrow({ where: { id: f.automationId } });
+    const automationIds = [f.automationId];
+    for (let i = 0; i < 2; i += 1) {
+      const child = await db.automation.create({ data: {
+        accountId: f.accountId, name: `MySQL Watcher ${i + 2}`, enabled: true,
+        templateCiphertext: recipe.templateCiphertext, templateVersion: recipe.templateVersion,
+        assignments: { create: { machineId: f.machineId, enabled: true } },
+      } });
+      automationIds.push(child.id);
+    }
+    const triggerIds = await Promise.all(automationIds.map(async (automationId) => (await db.automationTrigger.create({
+      data: {
+        automationId, kind: 'runLifecycle', enabled: true, sourceRunId: run.id, remainingOccurrences: 1,
+        runLifecycleConfigurationJson: JSON.stringify({ kind: 'runLifecycle', source: { kind: 'workflow_run', runId: run.id }, condition: 'terminal' }),
+      },
+    })).id));
+
+    let updateManyAndReturnCalls = 0;
+    let updateManyCalls = 0;
+    const prevHappierProvider = process.env.HAPPIER_DB_PROVIDER;
+    const prevHappyProvider = process.env.HAPPY_DB_PROVIDER;
+    try {
+      await inTx(async (tx) => {
+        const mysqlLikeTriggerDelegate = new Proxy(tx.automationTrigger, {
+          get(target, prop, receiver) {
+            if (prop === 'updateManyAndReturn') {
+              return () => {
+                updateManyAndReturnCalls += 1;
+                throw new Error("Operation 'updateManyAndReturn' for model 'AutomationTrigger' does not match any query.");
+              };
+            }
+            if (prop === 'updateMany') {
+              return (...args: Parameters<typeof target.updateMany>) => {
+                updateManyCalls += 1;
+                return target.updateMany(...args);
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        const wrappedTx = new Proxy(tx, {
+          get(target, prop, receiver) {
+            if (prop === 'automationTrigger') return mysqlLikeTriggerDelegate;
+            if (prop === '$queryRawUnsafe') {
+              return (query: string, ...values: unknown[]) =>
+                target.$queryRawUnsafe(query.replace(/\s+FOR\s+UPDATE\b/gi, ''), ...values);
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        });
+        expect(typeof wrappedTx.automationTrigger.updateManyAndReturn).toBe('function');
+        process.env.HAPPIER_DB_PROVIDER = 'mysql';
+        delete process.env.HAPPY_DB_PROVIDER;
+        try {
+          await admitWorkflowRunLifecycleAutomationRunsTx(wrappedTx, run.id);
+        } finally {
+          if (prevHappierProvider === undefined) delete process.env.HAPPIER_DB_PROVIDER;
+          else process.env.HAPPIER_DB_PROVIDER = prevHappierProvider;
+          if (prevHappyProvider === undefined) delete process.env.HAPPY_DB_PROVIDER;
+          else process.env.HAPPY_DB_PROVIDER = prevHappyProvider;
+        }
+      });
+    } finally {
+      if (prevHappierProvider === undefined) delete process.env.HAPPIER_DB_PROVIDER;
+      else process.env.HAPPIER_DB_PROVIDER = prevHappierProvider;
+      if (prevHappyProvider === undefined) delete process.env.HAPPY_DB_PROVIDER;
+      else process.env.HAPPY_DB_PROVIDER = prevHappyProvider;
+    }
+
+    expect(updateManyAndReturnCalls).toBe(0);
+    expect(updateManyCalls).toBe(3);
+    expect(await db.automationRun.count({ where: { triggerId: { in: triggerIds } } })).toBe(3);
+    const triggers = await db.automationTrigger.findMany({ where: { id: { in: triggerIds } }, select: { remainingOccurrences: true } });
+    expect(triggers.every(t => t.remainingOccurrences === 0)).toBe(true);
+  });
 });
