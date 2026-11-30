@@ -13,9 +13,12 @@ import {
     Step,
     Tabs,
     Text,
+    useCollectionConditionEditorLabels,
     useHappierCollection,
     usePluginTheme,
     type CollectionAnatomy,
+    type CollectionConditionField,
+    type CollectionFilter,
     type IconName,
     type TextTone,
 } from '@happier-dev/plugin-ui';
@@ -139,10 +142,14 @@ function useAnatomy(open: (key: string) => void): CollectionAnatomy<PreviewEntry
 }
 
 const NO_ENTRIES: readonly PreviewEntry[] = [];
-const SAMPLE_TOKENS = [
-    { key: 'view', qualifier: 'view', label: 'My work' },
-    { key: 'state', qualifier: 'is', label: 'open' },
-] as const;
+/** The lab's conditions in force: a view and a state, each one field of the sample's filter. */
+const SAMPLE_FIELDS: readonly CollectionConditionField[] = [
+    { id: 'view', label: 'View', icon: 'view', kind: 'set', operators: ['is'], valueOptions: [{ value: 'my-work', label: 'My work' }] },
+    { id: 'state', label: 'State', icon: 'neutral', kind: 'set', operators: ['is', 'is_not'], valueOptions: [{ value: 'open', label: 'open' }, { value: 'closed', label: 'closed' }] },
+];
+const SAMPLE_ROWS = SAMPLE_FIELDS.map((field) => ({
+    id: `${field.id}:is`, fieldId: field.id, field, operator: 'is' as const, values: [field.valueOptions[0]!.value], available: true,
+}));
 
 export function CollectionPreviewSample(): React.ReactElement {
     const [openKey, setOpenKey] = React.useState<string | null>(null);
@@ -162,13 +169,16 @@ export function CollectionPreviewSample(): React.ReactElement {
         window: { kind: 'partial', continuations: [{ key: 'ado', label: 'Load more from Azure DevOps', load: () => undefined }] },
     });
     const anatomy = useAnatomy(setOpenKey);
-    // The lab's toolbar field: the narrowings in force as tokens (this sample narrows nothing; removing one drops it).
+    // The lab's toolbar field: the conditions in force as tokens (this sample narrows nothing; removing one drops it).
     const [query, setQuery] = React.useState('');
-    const [tokens, setTokens] = React.useState<readonly Readonly<{ key: string; qualifier: string; label: string }>[]>(SAMPLE_TOKENS);
-    const searchTokens = React.useMemo(() => tokens.map((token) => ({
-        ...token,
-        onRemove: () => { setTokens((current) => current.filter((candidate) => candidate.key !== token.key)); },
-    })), [tokens]);
+    const [rows, setRows] = React.useState(SAMPLE_ROWS);
+    const filterWords = useCollectionConditionEditorLabels();
+    const filter = React.useMemo((): CollectionFilter => ({
+        model: { rows, availableFields: SAMPLE_FIELDS }, labels: filterWords,
+        onChange: (edit) => {
+            if (edit.type === 'remove') setRows((current) => current.filter((row) => row.id !== edit.rowId));
+        },
+    }), [filterWords, rows]);
     const opened = ENTRIES.find((entry) => entry.id === openKey) ?? null;
     return (
         <View testID="dev-collection-preview" style={{ height: 760 }}>
@@ -197,7 +207,7 @@ export function CollectionPreviewSample(): React.ReactElement {
                 minDetailWidth={520}
                 preferredListRatio={0.37}
                 windowStatement={['12 loaded', 'complete for GitHub, GitLab, Sentry, PostHog', 'Azure DevOps has more']}
-                search={{ label: 'Search PRs & Issues', value: query, onValueChange: setQuery, tokens: searchTokens, testID: 'dev-collection-search' }}
+                search={{ label: 'Search PRs & Issues', value: query, onValueChange: setQuery, conditions: filter, testID: 'dev-collection-search' }}
                 testID="dev-collection"
                 // The shared toolbar, as a plugin page composes it: one row on a wide page, folded on a phone.
                 header={(slots) => (
@@ -214,7 +224,7 @@ export function CollectionPreviewSample(): React.ReactElement {
                         )}
                         refine={{
                             label: 'Filters',
-                            activeCount: tokens.length,
+                            activeCount: rows.length,
                             // Order is all this sample narrows by: it stands in the wide row, and folds behind the funnel.
                             inline: true,
                             render: () => (
