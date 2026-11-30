@@ -970,9 +970,11 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         await params.awaitInitialRuntimeActivation?.();
         // Registration uses the published registry. The Machine policy is
         // hydrated by its existing binding step before background activation.
-        for (const pluginId of machineAllocatedDatabases) {
-          if (registry.activatedPluginIds.has(pluginId)) await prepareDaemonDatabase(registry, pluginId);
-        }
+        await Promise.all(
+          [...machineAllocatedDatabases]
+            .filter((pluginId) => registry.activatedPluginIds.has(pluginId))
+            .map((pluginId) => prepareDaemonDatabase(registry, pluginId)),
+        );
       };
 
       const initialization = (async () => {
@@ -1152,13 +1154,17 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
             const databasesByPlugin = new Map(coldStartActivationTargets
               .filter(target => registry.activatedPluginIds.has(target.pluginId) && target.manifest.contributes.daemonDatabases.length > 0)
               .map(target => [target.pluginId, target.manifest.contributes.daemonDatabases] as const));
+            const immediateDaemonDatabasePluginIds: string[] = [];
             for (const [pluginId, declarations] of [...databasesByPlugin].sort(([left], [right]) => left.localeCompare(right))) {
               if (params.awaitInitialRuntimeActivation && usesMachineDaemonDatabaseAllocation(declarations)) {
                 machineAllocatedDatabases.add(pluginId);
               } else {
-                await prepareDaemonDatabase(registry, pluginId);
+                immediateDaemonDatabasePluginIds.push(pluginId);
               }
             }
+            await Promise.all(
+              immediateDaemonDatabasePluginIds.map((pluginId) => prepareDaemonDatabase(registry, pluginId)),
+            );
             params.signal?.throwIfAborted();
             return registry;
           } catch (error) {

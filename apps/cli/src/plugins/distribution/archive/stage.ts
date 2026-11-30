@@ -496,16 +496,18 @@ async function createStagedPackageAssetArchive(input: Readonly<{
   if (!declaredAssets) {
     return reject('package_asset_invalid', 'Manifest package asset declarations are not archive-safe');
   }
-  const files: Array<Readonly<{ path: string; bytes: Uint8Array }>> = [];
-  for (const asset of declaredAssets) {
-    const inventory = findInventoryFile(input.inventoryByPath, asset.path, 'declared_file_missing');
+  const declaredEntries = declaredAssets.map((asset) => ({
+    asset,
+    inventory: findInventoryFile(input.inventoryByPath, asset.path, 'declared_file_missing'),
+  }));
+  const files = await Promise.all(declaredEntries.map(async ({ asset, inventory }) => {
     const bytes = await readFile(join(input.rootPath, ...asset.path.split('/')), { signal: input.signal });
     assertStagingNotAborted(input.signal);
     if (bytes.byteLength !== inventory.byteLength) {
       return reject('package_asset_invalid', `Package asset bytes changed during staging: ${describeUntrustedPath(asset.path)}`);
     }
-    files.push({ path: asset.path, bytes });
-  }
+    return { path: asset.path, bytes };
+  }));
   const archive = createPackageAssetArchiveV1({ manifest: input.manifest, files });
   if (!archive) return reject('package_asset_invalid', 'Package asset bytes do not match the declared archive contract');
   return archive;

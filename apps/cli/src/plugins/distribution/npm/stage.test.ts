@@ -12,11 +12,18 @@ import type { DownloadedNpmArtifactCandidate } from './types';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 
 // Filesystem boundary observer: passes every read through unchanged and lets a case act at the moment a path is read.
-const fsReads = vi.hoisted(() => ({ onRead: null as null | ((path: string) => void) }));
+const fsReads = vi.hoisted(() => ({
+  onRead: null as null | ((path: string) => void),
+  wrapRead: null as null | (<T>(path: string, run: () => Promise<T>) => Promise<T>),
+}));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   const readFile = (async (...args: Parameters<typeof actual.readFile>) => {
-    fsReads.onRead?.(String(args[0]));
+    const path = String(args[0]);
+    fsReads.onRead?.(path);
+    if (fsReads.wrapRead) {
+      return await fsReads.wrapRead(path, () => actual.readFile(...args));
+    }
     return await actual.readFile(...args);
   }) as typeof actual.readFile;
   return { ...actual, readFile };
@@ -37,6 +44,7 @@ function uiArtifactFile(relativePath: string, bytes: Uint8Array): Readonly<{
 }
 
 afterEach(async () => {
+  fsReads.wrapRead = null;
   await Promise.all(tempDirs.splice(0).map((path) => rm(path, { recursive: true, force: true })));
 });
 
@@ -344,6 +352,51 @@ describe('stageDownloadedNpmArtifactCandidate', () => {
       },
     });
     if (result.ok) await cleanupStagedNpmArtifactCandidate(result.candidate);
+  });
+
+  it('reads declared package assets concurrently while preserving deterministic archive ordering', async () => {
+    const assets = [
+      { id: 'asset-f', path: 'assets/f.png', contentType: 'image/png', body: new Uint8Array([6, 1]) },
+      { id: 'asset-b', path: 'assets/b.svg', contentType: 'image/svg+xml', body: new Uint8Array([2, 1]) },
+      { id: 'asset-e', path: 'assets/e.png', contentType: 'image/png', body: new Uint8Array([5, 1]) },
+      { id: 'asset-a', path: 'assets/a.svg', contentType: 'image/svg+xml', body: new Uint8Array([1, 1]) },
+      { id: 'asset-d', path: 'assets/d.png', contentType: 'image/png', body: new Uint8Array([4, 1]) },
+      { id: 'asset-c', path: 'assets/c.svg', contentType: 'image/svg+xml', body: new Uint8Array([3, 1]) },
+    ] as const;
+    const fixture = await createCandidateFixture({ packageAssets: assets });
+
+    let inFlight = 0;
+    let maxInFlight = 0;
+    fsReads.wrapRead = async (path, run) => {
+      if (!path.includes(`${join('package', 'assets')}`) && !path.includes('/assets/')) {
+        return await run();
+      }
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        return await run();
+      } finally {
+        inFlight -= 1;
+      }
+    };
+
+    const result = await stageDownloadedNpmArtifactCandidate({
+      candidate: fixture.candidate,
+      stagingParentPath: fixture.stagingParentPath,
+    });
+
+    expect(result.ok).toBe(true);
+    expect(maxInFlight).toBe(assets.length);
+    if (result.ok) {
+      expect(result.candidate.packageAssetArchive.descriptor.resources.map((r) => r.resourceId)).toEqual([
+        'asset-a', 'asset-b', 'asset-c', 'asset-d', 'asset-e', 'asset-f',
+      ]);
+      expect(result.candidate.packageAssetArchive.body.resources.map((r) => r.resourceId)).toEqual([
+        'asset-a', 'asset-b', 'asset-c', 'asset-d', 'asset-e', 'asset-f',
+      ]);
+      await cleanupStagedNpmArtifactCandidate(result.candidate);
+    }
   });
 
   it('derives compatibility facts from the staged manifest and generated UI inventory instead of package metadata', async () => {

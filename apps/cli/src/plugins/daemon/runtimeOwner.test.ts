@@ -957,6 +957,72 @@ describe('createDaemonPluginRuntimeOwner publication join', () => {
     expect(dispose).not.toHaveBeenCalled();
   });
 
+  it('prepares independent plugin daemon databases concurrently during cold boot (both immediate and machine-allocated)', async () => {
+    const events: string[] = [];
+    let inFlightImmediate = 0;
+    let peakImmediate = 0;
+    let inFlightMachine = 0;
+    let peakMachine = 0;
+    const immediateIds = new Set(['com.acme.imm-1', 'com.acme.imm-2', 'com.acme.imm-3']);
+    const machineIds = new Set(['com.acme.mach-1', 'com.acme.mach-2', 'com.acme.mach-3']);
+    const prepareDaemonDatabases = vi.fn(async ({ pluginIds }: Readonly<{ pluginIds: readonly string[] }>) => {
+      const pluginId = pluginIds[0]!;
+      const isMachine = machineIds.has(pluginId);
+      if (isMachine) {
+        inFlightMachine += 1;
+        peakMachine = Math.max(peakMachine, inFlightMachine);
+      } else if (immediateIds.has(pluginId)) {
+        inFlightImmediate += 1;
+        peakImmediate = Math.max(peakImmediate, inFlightImmediate);
+      }
+      try {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+        if (pluginId === 'com.acme.mach-2') {
+          throw new PluginContextServiceError('daemon_database_ledger_invalid', 'Simulated ledger failure');
+        }
+        events.push(`prepared:${pluginId}`);
+      } finally {
+        if (isMachine) inFlightMachine -= 1;
+        else if (immediateIds.has(pluginId)) inFlightImmediate -= 1;
+      }
+    });
+    const dispose = vi.fn(async () => undefined);
+    const activatedPluginIds = new Set([...immediateIds, ...machineIds]);
+    const fencing = createReadinessFencingRecorder(activatedPluginIds);
+    ownerMocks.resolveRuntimeRegistryOverride = Object.freeze({
+      claimReleaseLessDeclarations: async () => undefined,
+      contributes: createResolvedContributionRegistry({
+        activationTargets: Object.freeze([
+          ...[...immediateIds].map((id) => createReadinessActivationTarget(id, 'external', [{ id: 'index' }])),
+          ...[...machineIds].map((id) => createReadinessActivationTarget(id, 'first_party', [{
+            id: 'capture', retention: [{ table: 'events', timeColumn: 'at' }],
+          }])),
+        ]),
+      }),
+      activatedPluginIds,
+      activatePluginsForValidation: vi.fn(async () => Object.freeze([])),
+      agentRuntimesByAgentId: new Map(),
+      stableEventsBroker: ownerMocks.stableEventsBroker,
+      prepareDaemonDatabases,
+      recordPluginActivationFailure: fencing.recordPluginActivationFailure,
+      dispose,
+    });
+    const owner = createDaemonPluginRuntimeOwner({
+      happyHomeDir,
+      staleCandidateCleanup: 'disabled',
+      reloadController: createColdStartReloadController(events),
+      connectedAccounts: createUnusedConnectedAccountsOwner(),
+      awaitInitialRuntimeActivation: async () => { events.push('machine-bound'); },
+    });
+
+    await owner.initialize();
+
+    expect(peakImmediate).toBe(3);
+    expect(peakMachine).toBe(3);
+    expect(fencing.fenced.map((entry) => entry.pluginId)).toEqual(['com.acme.mach-2']);
+    expect(dispose).not.toHaveBeenCalled();
+  });
+
   it('keeps demand-ready bundled Agent runtimes cold while proving cold-start participants', async () => {
     const events: string[] = [];
     const dispose = vi.fn(async () => undefined);

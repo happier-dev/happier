@@ -643,12 +643,12 @@ export async function readSessionHandoffStorageStates(input: Readonly<{ activeSe
   const directory = join(input.activeServerDir, 'session-handoff', 'prepare-target-jobs');
   const directoryStat = await lstat(directory).catch(() => null);
   if (!directoryStat?.isDirectory() || directoryStat.isSymbolicLink()) return new Map();
-  const records: SessionHandoffPrepareTargetJobRecord[] = [];
-  for (const entry of await readdir(directory, { withFileTypes: true })) {
-    if (!entry.isFile() || entry.isSymbolicLink() || !entry.name.endsWith('.json')) continue;
+  const entries = (await readdir(directory, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && !entry.isSymbolicLink() && entry.name.endsWith('.json'));
+  const records = (await Promise.all(entries.map(async (entry) => {
     const record = await readPrepareTargetJobFileUnlocked(join(directory, entry.name), false);
-    if (record && entry.name === `${record.jobId}.json`) records.push(record);
-  }
+    return record && entry.name === `${record.jobId}.json` ? record : null;
+  }))).filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
   return new Map([...new Set(records.map(record => record.handoffId))].map(handoffId => [
     handoffId, readSessionHandoffStorageState(selectHandoffJob(records, handoffId)),
   ]));

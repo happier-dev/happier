@@ -163,22 +163,32 @@ export async function readStorageSessionHandoffFacts(input: Readonly<{ activeSer
   const root = join(input.activeServerDir, 'session-handoff');
   const rootStat = await lstat(root).catch(() => null);
   if (!rootStat?.isDirectory() || rootStat.isSymbolicLink()) return [];
-  const states = await readSessionHandoffStorageStates(input);
+  const [states, entries] = await Promise.all([
+    readSessionHandoffStorageStates(input),
+    readdir(root, { withFileTypes: true }),
+  ]);
   const exports = createSessionHandoffSourceExportStore(input);
-  const facts: { path: string; state: 'closed' | 'in_use' | 'unknown' }[] = [];
-  for (const entry of await readdir(root, { withFileTypes: true })) {
+  const candidates: Array<Readonly<{ name: string; path: string }>> = [];
+  for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || entry.name === 'prepare-target-jobs') continue;
-    let path: string;
-    try { path = resolveHandoffDirectory(input.activeServerDir, entry.name); } catch { continue; }
+    try {
+      candidates.push({ name: entry.name, path: resolveHandoffDirectory(input.activeServerDir, entry.name) });
+    } catch {
+      continue;
+    }
+  }
+  return await Promise.all(candidates.map(async ({ name, path }) => {
     let record: SessionHandoffSourceExportRecord | null;
-    try { record = await exports.load(entry.name); }
-    catch { facts.push({ path, state: 'unknown' }); continue; }
+    try {
+      record = await exports.load(name);
+    } catch {
+      return { path, state: 'unknown' as const };
+    }
     // Receivers have a job but no source export. Only actual enumerated artifact
     // directories qualify; corrupt or mismatched source custody remains unknown.
-    const state = !record || record.handoffId === entry.name ? states.get(entry.name) ?? 'unknown' : 'unknown';
-    facts.push({ path, state });
-  }
-  return facts;
+    const state = !record || record.handoffId === name ? states.get(name) ?? 'unknown' : 'unknown';
+    return { path, state };
+  }));
 }
 
 export function createSessionHandoffSourceExportStore(input: Readonly<{ activeServerDir: string; happyHomeDir?: string }>) {
@@ -311,20 +321,46 @@ export function createSessionHandoffSourceExportStore(input: Readonly<{ activeSe
       transferId: string;
       seed: Awaited<ReturnType<typeof createWorkspaceSyncSeedExport>>;
     }>): Promise<NonNullable<SessionHandoffSourceExportRecord['workspaceSeed']>> {
+      const WORKSPACE_SEED_WRITE_CONCURRENCY = 8;
       const directory = join(resolveHandoffDirectory(activeServerDir, params.handoffId), 'workspace-seed');
       await mkdir(directory, { recursive: true, mode: 0o700 });
+      const transferIds = [params.transferId, ...params.seed.blobTransferIds];
+      const entries = new Array<Readonly<[string, z.infer<typeof AgentBundleFileSchema>]>>(transferIds.length);
+      let nextIndex = 0;
+      let firstError: unknown;
+      let hasError = false;
+      const workerCount = Math.min(WORKSPACE_SEED_WRITE_CONCURRENCY, transferIds.length);
+      await Promise.all(Array.from({ length: workerCount }, async () => {
+        while (!hasError) {
+          const index = nextIndex++;
+          if (index >= transferIds.length) return;
+          const transferId = transferIds[index]!;
+          try {
+            const source = transferId === params.transferId ? params.seed.payloadSource
+              : await params.seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: undefined });
+            try {
+              const filePath = join(directory, createHash('sha256').update(transferId).digest('hex'));
+              if (source.kind === 'buffer') await writeFile(filePath, source.payload, { mode: 0o600 });
+              else await copyFile(source.filePath, filePath);
+              const [sizeBytes, manifestHash] = await Promise.all([
+                resolveTransferPayloadSizeBytes(source),
+                resolveTransferPayloadManifestHash(source),
+              ]);
+              entries[index] = [transferId, { transferId, filePath, sizeBytes, manifestHash }];
+            } finally { await disposeTransferPayloadSource(source); }
+          } catch (error) {
+            if (!hasError) {
+              hasError = true;
+              firstError = error;
+            }
+            return;
+          }
+        }
+      }));
+      if (hasError) throw firstError;
       const files: Record<string, z.infer<typeof AgentBundleFileSchema>> = {};
-      for (const transferId of [params.transferId, ...params.seed.blobTransferIds]) {
-        const source = transferId === params.transferId ? params.seed.payloadSource
-          : await params.seed.onDemandScope.resolvePayloadSourceOnOpen({ transferId, requestBody: undefined });
-        try {
-          const filePath = join(directory, createHash('sha256').update(transferId).digest('hex'));
-          if (source.kind === 'buffer') await writeFile(filePath, source.payload, { mode: 0o600 });
-          else await copyFile(source.filePath, filePath);
-          files[transferId] = { transferId, filePath,
-            sizeBytes: await resolveTransferPayloadSizeBytes(source), manifestHash: await resolveTransferPayloadManifestHash(source),
-          };
-        } finally { await disposeTransferPayloadSource(source); }
+      for (const [transferId, entry] of entries) {
+        files[transferId] = entry;
       }
       return { transferId: params.transferId, files };
     },
