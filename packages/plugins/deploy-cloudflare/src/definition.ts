@@ -66,7 +66,7 @@ const actions: Readonly<{
 
 // Wrangler Pages starts its deployment status wait at one second. The plugin declares the same cadence for Workers.
 const deploymentTargets = { workers: { statusIntervalMs: 1000, role: 'runtime', title: 'Cloudflare Workers', targetKind: 'cloudflare-workers', icon: 'server-outline',
-    description: 'Code that runs on Cloudflare’s network',
+    description: 'Runs at the edge on Cloudflare’s network',
     plans: [
       {
         "id": "workers-free",

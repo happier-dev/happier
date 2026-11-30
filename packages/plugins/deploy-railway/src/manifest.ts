@@ -31,7 +31,7 @@ export const plugin = definePlugin({
     'build-logs-read': buildLogsAction, 'runtime-logs-read': runtimeLogsAction },
   deploymentTargets: { runtime: {
     role: 'runtime', targetKind: 'railway', title: 'Railway', icon: 'server-outline',
-    description: 'Run a web app or backend from GitHub',
+    description: 'Runs your app as a long-running service',
     accepts: ['static', 'server', 'container'], needs: ['repository'],
     sources: { gitIntegration: ['github'], upload: false },
     gitSource: { guarantee: 'exactCommit', requiresPublishedCheckout: true, create: 'branchHead' },

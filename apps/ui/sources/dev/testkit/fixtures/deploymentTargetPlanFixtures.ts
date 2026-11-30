@@ -17,7 +17,7 @@ export const DEPLOYMENT_TARGET_PLAN_FIXTURES: ReadonlyArray<Readonly<{
   description: string;
   plans: Plans;
 }>> = [
-  { key: 'railway', pluginId: 'happier.deploy.railway', title: 'Railway', description: 'Run a web app or backend from GitHub', plans: [
+  { key: 'railway', pluginId: 'happier.deploy.railway', title: 'Railway', description: 'Runs your app as a long-running service', plans: [
     { id: 'free', title: 'Free', price: usd('0', 'month'), facts: [{ label: 'Memory limit', value: '0.5 GB per service' }],
       included: ['For small apps that can sleep when idle'], source: railway },
     { id: 'hobby', title: 'Hobby', price: usd('5', 'month'), facts: [{ label: 'Included resource usage', price: usd('5', 'month') }],
@@ -25,7 +25,7 @@ export const DEPLOYMENT_TARGET_PLAN_FIXTURES: ReadonlyArray<Readonly<{
     { id: 'pro', title: 'Pro', price: usd('20', 'month'), facts: [],
       included: ['Team collaboration', 'Subscription fee counts toward resource usage'], source: railway },
   ] },
-  { key: 'vercel', pluginId: 'happier.deploy.vercel', title: 'Vercel', description: 'Hosting for web apps · builds from your repository', plans: [
+  { key: 'vercel', pluginId: 'happier.deploy.vercel', title: 'Vercel', description: 'Hosting from the makers of Next.js', plans: [
     { id: 'hobby', title: 'Hobby', price: usd('0', 'month'), facts: [
       { label: 'Seats', value: '1 developer' }, { label: 'Transfer', value: '100 GB a month' },
       { label: 'CDN requests', value: '1M a month' }, { label: 'More usage', value: 'Not available' },
@@ -37,7 +37,7 @@ export const DEPLOYMENT_TARGET_PLAN_FIXTURES: ReadonlyArray<Readonly<{
     ], included: ['Free viewer seats', 'Team collaboration', 'Spend management'],
     source: { url: 'https://vercel.com/docs/plans/pro-plan', checkedAt: '2026-11-16' } },
   ] },
-  { key: 'cloudflare-workers', pluginId: 'happier.deploy.cloudflare', title: 'Cloudflare Workers', description: 'Code that runs on Cloudflare’s network', plans: [
+  { key: 'cloudflare-workers', pluginId: 'happier.deploy.cloudflare', title: 'Cloudflare Workers', description: 'Runs at the edge on Cloudflare’s network', plans: [
     { id: 'workers-free', title: 'Free', price: usd('0', 'month'), facts: [
       { label: 'Requests', value: '100,000 a day' }, { label: 'CPU time', value: '10 ms per invocation' },
     ], source: workers },
