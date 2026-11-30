@@ -359,6 +359,7 @@ function getWebKeyboardDispatchOptions(
 
 export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly<{
     handlers: KeyboardShortcutHandlers;
+    nativeDeliveryAvailable?: boolean;
 }>>) {
     const gestures = React.useRef(new Set<KeyboardGesture>());
     const registerGesture = React.useCallback((gesture: KeyboardGesture) => {
@@ -627,7 +628,9 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         () => ({ registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability }),
         [registerGesture, labels, hintsShown, registerHandlers, executeCommand, isCommandAvailable, submitFindInput, inspectNextKey, beginKeyRecording, find, refreshFindAvailability],
     );
+    const nativeDeliveryAvailable = Platform.OS !== 'web' && props.nativeDeliveryAvailable !== false;
     const nativeHardwareKeyboardRegistration = React.useMemo(() => {
+        if (!nativeDeliveryAvailable) return null;
         const hasAvailableHandler = hasAnyAvailableKeyboardHandler(dispatcherOptions) || nativeInputs.length > 0;
         const consumableEventSignatures = hasAvailableHandler
             ? [...resolveNativeHardwareKeyboardConsumableEventSignatures(dispatcherOptions)]
@@ -650,7 +653,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
                 ].join(HANDLER_KEY_SIGNATURE_SEPARATOR)
                 : '',
         };
-    }, [dispatcherOptions, findAvailability.open, findAvailability.inputFocused, nativeKeyboardConfigurationKey, nativeInputs, platform]);
+    }, [dispatcherOptions, findAvailability.open, findAvailability.inputFocused, nativeDeliveryAvailable, nativeKeyboardConfigurationKey, nativeInputs, platform]);
     const nativeHardwareKeyboardRegistrationRef = React.useRef(nativeHardwareKeyboardRegistration);
     nativeHardwareKeyboardRegistrationRef.current = nativeHardwareKeyboardRegistration;
 
@@ -759,8 +762,9 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
         const subscribeToNativeHardwareKeyboardEvents = bridge.subscribeToNativeHardwareKeyboardEvents;
         if (!subscribeToNativeHardwareKeyboardEvents) return;
 
-        if (!nativeHardwareKeyboardRegistration.key) return;
-        const { consumableEventSignatures } = nativeHardwareKeyboardRegistrationRef.current;
+        const registration = nativeHardwareKeyboardRegistrationRef.current;
+        if (!registration?.key) return;
+        const { consumableEventSignatures } = registration;
         bridge.configureNativeHardwareKeyboardConsumableEventSignatures?.(
             consumableEventSignatures,
         );
@@ -788,7 +792,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
             subscription?.remove();
             bridge.configureNativeHardwareKeyboardConsumableEventSignatures?.([]);
         };
-    }, [nativeHardwareKeyboardRegistration.key]);
+    }, [nativeHardwareKeyboardRegistration?.key]);
 
     return (
         <KeyboardShortcutRegistrationContext.Provider value={registrationContextValue}>

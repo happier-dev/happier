@@ -6,12 +6,15 @@ import type { UniversalSearchRuntime } from '@/components/appShell/search/Univer
 import type { WorkspaceSymbolSearchInput } from '@/components/appShell/search/workspaceSymbolSearchSource';
 import type { NativeHardwareKeyboardEvent } from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { act } from 'react-test-renderer';
+import { Platform } from 'react-native';
 
 const buildCommandPaletteCommands = vi.hoisted(() => vi.fn(() => []));
 
 const routerPushSpy = vi.hoisted(() => vi.fn());
 const capturedNative = vi.hoisted(() => ({
     listeners: new Set<(event: NativeHardwareKeyboardEvent) => void>(),
+    presenceListeners: new Set<() => void>(),
+    keyboardPresent: null as boolean | null,
 }));
 
 const testState = vi.hoisted(() => ({
@@ -64,9 +67,17 @@ vi.mock('@/sync/domains/state/storage', async () => {
 vi.mock('expo-modules-core', async (importOriginal) => ({
     ...await importOriginal<typeof import('expo-modules-core')>(),
     requireOptionalNativeModule: (name: string) => name === 'HappierHardwareKeyboardShortcuts' ? {
-        addListener: (event: string, listener: (event: NativeHardwareKeyboardEvent) => void) => {
-            if (event === 'hardwareKey') capturedNative.listeners.add(listener);
-            return { remove: () => capturedNative.listeners.delete(listener) };
+        ...(capturedNative.keyboardPresent === null ? {} : {
+            hasPhysicalKeyboard: () => capturedNative.keyboardPresent,
+        }),
+        addListener: (...[event, listener]: ['hardwareKey', (event: NativeHardwareKeyboardEvent) => void]
+            | ['hardwareKeyboardPresenceChanged', () => void]) => {
+            if (event === 'hardwareKey') {
+                capturedNative.listeners.add(listener);
+                return { remove: () => capturedNative.listeners.delete(listener) };
+            }
+            capturedNative.presenceListeners.add(listener);
+            return { remove: () => capturedNative.presenceListeners.delete(listener) };
         },
         setHardwareKeyEventsEnabled: () => {},
         setHardwareKeyConsumableEventSignatures: () => {},
@@ -147,6 +158,51 @@ describe('CommandPaletteProvider native', () => {
         // empty handler that silently swallows a hardware keyboard shortcut.
         await openFromNativeKeyboard();
         expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
+    });
+
+    it('only registers Android shortcut delivery while a physical keyboard is present and preserves touch Search', async () => {
+        const { renderScreen } = await import('@/dev/testkit');
+        const { CommandPaletteProvider } = await import('./CommandPaletteProvider');
+        const { useUniversalSearchRuntime } = await import('@/components/appShell/search/UniversalSearchRuntimeContext');
+        let childMounts = 0;
+        function SearchButton() {
+            const search = useUniversalSearchRuntime();
+            React.useEffect(() => { childMounts += 1; }, []);
+            return React.createElement('SearchButton', { onPress: () => search.open() });
+        }
+        const originalPlatform = Platform.OS;
+        Platform.OS = 'android';
+        capturedNative.keyboardPresent = false;
+        try {
+            const screen = await renderScreen(<CommandPaletteProvider><SearchButton /></CommandPaletteProvider>);
+            expect(capturedNative.listeners.size).toBe(0);
+            expect(capturedNative.presenceListeners.size).toBe(1);
+
+            await act(async () => {
+                capturedNative.keyboardPresent = true;
+                for (const listener of capturedNative.presenceListeners) listener();
+            });
+            await openFromNativeKeyboard('ctrl');
+            expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
+
+            await act(async () => {
+                capturedNative.keyboardPresent = false;
+                for (const listener of capturedNative.presenceListeners) listener();
+            });
+            expect(capturedNative.listeners.size).toBe(0);
+            expect(childMounts).toBe(1);
+            await screen.unmount();
+            expect(capturedNative.presenceListeners.size).toBe(0);
+
+            routerPushSpy.mockClear();
+            const touchScreen = await renderScreen(<CommandPaletteProvider><SearchButton /></CommandPaletteProvider>);
+            await act(async () => touchScreen.findByType('SearchButton')?.props.onPress());
+            expect(routerPushSpy).toHaveBeenCalledWith({ pathname: '/search', params: {} });
+            await touchScreen.unmount();
+        } finally {
+            Platform.OS = originalPlatform;
+            capturedNative.keyboardPresent = null;
+        }
     });
 
     it('coalesces repeated native Search opens until the route lifecycle catches up', async () => {
@@ -331,13 +387,13 @@ function Child() {
     return React.createElement('Child');
 }
 
-async function openFromNativeKeyboard(): Promise<void> {
+async function openFromNativeKeyboard(modifier: 'meta' | 'ctrl' = 'meta'): Promise<void> {
     expect(capturedNative.listeners.size).toBe(1);
     await act(async () => {
         for (const listener of capturedNative.listeners) listener({
             key: 'k',
             code: 'KeyK',
-            modifiers: { shift: false, ctrl: false, meta: true, alt: false },
+            modifiers: { shift: false, ctrl: modifier === 'ctrl', meta: modifier === 'meta', alt: false },
             repeat: false,
             target: 'native-search',
             isEditableTarget: false,

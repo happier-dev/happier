@@ -1,3 +1,7 @@
+import {
+    readHardwareKeyboardShortcutDelivery,
+    subscribeToHardwareKeyboardPresence,
+} from '@/components/sessions/agentInput/subscribeToIosHardwareShiftEnter';
 import { WorkspaceKeyboardShortcuts } from '@/components/appShell/workspace/useWorkspaceKeyboardShortcuts';
 import { WorkspaceRecentPlacesBridge } from '@/components/appShell/workspace/WorkspaceRecentPlaces';
 import { CommandPalettePluginActionProjectionDemand, useCommandPalettePluginActionPresentation } from './useCommandPalettePluginActionPresentation';
@@ -123,7 +127,7 @@ export function readActiveSessionIdFromRoute(
 }
 
 export function CommandPaletteProvider({ children }: { children: React.ReactNode }) {
-    return <WebCommandPaletteProvider>{children}</WebCommandPaletteProvider>;
+    return <CommandPaletteRuntime>{children}</CommandPaletteRuntime>;
 }
 
 /** The route facts the palette's context reads; a pane's own params (`right=`, `q=`) do not render it. */
@@ -131,7 +135,12 @@ const selectPaletteRouteParams = (params: Readonly<Record<string, string | strin
     id: params.id, sessionId: params.sessionId, serverId: params.serverId,
 });
 
-function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) {
+function CommandPaletteRuntime({ children }: { children: React.ReactNode }) {
+    const keyboardDeliveryAvailable = React.useSyncExternalStore(
+        subscribeToHardwareKeyboardPresence,
+        readHardwareKeyboardShortcutDelivery,
+        readHardwareKeyboardShortcutDelivery,
+    );
     const router = useRouter();
     const { open: openWorkspaceFile } = useWorkspaceFileOpener();
     const { toggle: togglePaneArrangement } = usePaneArrangement();
@@ -717,8 +726,10 @@ function WebCommandPaletteProvider({ children }: { children: React.ReactNode }) 
         <UniversalSearchRuntimeProvider value={universalSearchRuntime}>
             <KeyboardShortcutProvider
                 handlers={keyboardHandlers}
+                nativeDeliveryAvailable={keyboardDeliveryAvailable}
             >
-                <WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /><KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
+                {keyboardDeliveryAvailable ? <><WorkspaceKeyboardShortcuts /><WorkspaceRecentPlacesBridge /></> : null}
+                <KeyboardCommandPaletteBridge target={keyboardCommandsRef} />
                 <NextPendingNavigationHost />
                 {!commandContextSessionId && (paletteOpen || universalSearchRouteActive)
                     ? <CommandPalettePluginActionProjectionDemand /> : null}
