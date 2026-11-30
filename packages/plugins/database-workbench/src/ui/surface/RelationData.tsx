@@ -49,7 +49,7 @@ import {
 } from '../hooks.js';
 import type { WorkbenchChange, WorkbenchLocation } from '../models.js';
 import { CellText, presentCell } from './cells.js';
-import { isIdentifierColumn, useGridAnatomy } from './grid.js';
+import { isIdentifierColumn, namingColumnIndex, useGridAnatomy } from './grid.js';
 import { NewRow } from './NewRow.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -388,8 +388,8 @@ function rowIdentity(
 ): Readonly<{ title: string; subtitle: string; reviewLabel: string }> {
   // A key names its row: digits ungrouped, as the table shows it.
   const key = row.identity?.key.map((cell) => `${cell.column} ${presentCell(cell.value, translate, { identifier: true }).text}`).join(' · ');
-  const named = columns.findIndex((column) => column.kind === 'text' && uniqueColumns.includes(column.name)
-    && row.cells[columns.indexOf(column)]?.type === 'text');
+  const naming = namingColumnIndex(columns, uniqueColumns);
+  const named = naming >= 0 && row.cells[naming]?.type === 'text' ? naming : -1;
   const title = named >= 0 ? presentCell(row.cells[named], translate).text : key ?? row.rowKey;
   return { title, subtitle: [relation.name, named >= 0 ? key : null].filter(Boolean).join(' · '),
     reviewLabel: [key ?? row.rowKey, named >= 0 ? title : null].filter(Boolean).join(' · ') };
@@ -568,7 +568,8 @@ export function RelationData(
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell row={row} column={column} index={index} translate={translate} />
   ), [translate]);
-  const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true);
+  const anatomy = useGridAnatomy<PageRow, PageColumn>(page.columns, translate, renderCell, true,
+    { rows: page.rows, uniqueColumns: page.uniqueColumns ?? NO_UNIQUE });
   const tools = React.useMemo<ValueTools>(() => ({
     inspectJson: async (rowKey, column) => {
       if (!page.inspectJson) throw new Error('Rows are not loaded');

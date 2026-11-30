@@ -42,6 +42,8 @@ export function StatementDetail(
   const changedMean = change ? formatDuration(change.meanTimeMs) : null;
   // The shape is the fingerprint key; the person reads it as SQL.
   const shape = row.shape === undefined ? undefined : displayDatabaseStatementShape(row.shape);
+  const onOpenConsole = props.onOpenConsole;
+  const openConsole = shape && onOpenConsole ? () => onOpenConsole(shape) : null;
   return (
     <Stack gap="large">
       {shape ? (
@@ -132,29 +134,31 @@ export function StatementDetail(
           />
         ) : null}
       </Row>
-      <Text
-        tone="secondary"
-        variant="meta"
-        value={translate(
-          'plugins.database.insights.explainHint',
-          'Statement statistics say how much time it takes, not why. Explain shows how it reads its rows.',
-        )}
-      />
-      {shape && props.onOpenConsole ? (
-        <Row gap="small" wrap>
-          <Button
-            variant="secondary"
-            size="small"
-            title={translate(
-              'plugins.database.insights.openConsole',
-              'Open in Console',
-            )}
-            onPress={() => props.onOpenConsole?.(shape)}
-          />
-        </Row>
+      {/* Explain lives in the Console: the hint promises it only where the Console opens from here. */}
+      {openConsole ? (
+        <Text
+          tone="secondary"
+          variant="meta"
+          value={translate(
+            'plugins.database.insights.explainHint',
+            'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.',
+          )}
+        />
       ) : null}
+      <FindingBrief
+        key={detailKey}
+        target={target}
+        recordKey={row.key}
+        lead={openConsole ? (
+          <Button
+            variant="primary"
+            size="small"
+            title={translate('plugins.database.insights.openConsole', 'Open in Console')}
+            onPress={openConsole}
+          />
+        ) : null}
+      />
       {engine === 'postgresql' && shape ? <StatementIndexAdvice key={`advice:${detailKey}`} target={target} statementKey={row.key} /> : null}
-      <FindingBrief key={detailKey} target={target} recordKey={row.key} />
     </Stack>
   );
 }

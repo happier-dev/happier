@@ -1272,6 +1272,53 @@ describe('Database Insights surfaces', () => {
     }
   });
 
+  it.each([
+    { shared: true, name: 'with its text' },
+    { shared: false, name: 'without its text' },
+  ])('ranks the statement detail actions and promises Explain only where the Console opens ($name)', async ({ shared }) => {
+    const observation = () => {
+      const base = statements();
+      if (base.status !== 'available' || base.group !== 'statements') throw new Error('Expected statements');
+      return { ...base, data: base.data.map(row => {
+        if (shared || row.key !== 'q-slow') return row;
+        const { shape: _hidden, ...rest } = row;
+        return rest;
+      }) };
+    };
+    const details = await createPluginUiTestkit({
+      identity: { instanceId: `detail-actions-${shared}`, mountNonce: `detail-actions-${shared}` },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor, place: 'q-slow' }),
+      surfaceContext: createSurfaceContextFixture({
+        mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'insights-session-details' },
+          container: 'detailsTab' },
+        target: { kind: 'session', sessionId: 'session-1' },
+      }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...resourceHandlers(), executeAction: daemon(observation) },
+    });
+    try {
+      await settle();
+      const hint = 'Statement statistics say how much time it takes, not why. Open it in the Console and Explain shows how it reads its rows.';
+      const names = (await details.getAllByRole('button')).map(button => button.name);
+      if (shared) {
+        expect(await details.queryByText(hint)).toBeTruthy();
+        // One lead, then the brief, then the quiet actions, in that order.
+        const order = ['Open in Console', 'Prepare brief', 'Create workflow from finding', 'Check for index suggestions'];
+        expect(names.filter(name => name !== undefined && order.includes(name))).toEqual(order);
+      } else {
+        // No text to open: no Console action, and no promise of an Explain this detail cannot reach.
+        expect(await details.queryByText(hint)).toBeUndefined();
+        expect(await details.queryByText('The database didn’t share this statement’s text.')).toBeTruthy();
+        expect(names).not.toContain('Open in Console');
+        expect(names).toContain('Prepare brief');
+      }
+    } finally {
+      await details.dispose();
+    }
+  });
+
   it('reads index suggestions only on demand and retries without losing the statement detail', async () => {
     const normalStats = daemon(statements);
     let adviceReads = 0;

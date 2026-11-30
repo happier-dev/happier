@@ -243,6 +243,12 @@ export type CollectionAnatomy<Item> = Readonly<{
   glyphBadge?: (item: Item) => CollectionGlyphBadge | null;
   title: (item: Item) => string;
   /**
+   * A list row's title, where it differs from the table's first column: a data grid's table leads with each row's
+   * key, while its list row (a phone) is named by the value that tells rows apart ("INV-2026-04812", lab
+   * dbBrowse/gridp). Omitted, the list row draws `title`. Keep both names in `accessibilityLabel`.
+   */
+  listTitle?: (item: Item) => string;
+  /**
    * The title is an identifier (a host name, a path): the list row and the table's title cell draw it on one line in
    * the host's mono face, ending in an ellipsis, instead of wrapping it as a name. Keep the full title in
    * `accessibilityLabel`. A function decides per item, for a collection whose items are named either way (a check
@@ -1617,10 +1623,13 @@ function CollectionPendingTitle<Item>(props: Readonly<{ item: Item; anatomy: Col
     {...(props.anatomy.testID === undefined ? {} : { testID: `${props.anatomy.testID(props.item)}:title-pending` })} />;
 }
 
-/** The title's words: its quiet lead (`titleLead`), then the title, inheriting the title line's face. */
-function CollectionTitleText<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item> }>): ReactElement {
+/**
+ * The title's words: its quiet lead (`titleLead`), then the title, inheriting the title line's face. A list row reads
+ * the anatomy's `listTitle` where it has one.
+ */
+function CollectionTitleText<Item>(props: Readonly<{ item: Item; anatomy: CollectionAnatomy<Item>; list?: boolean }>): ReactElement {
   const lead = props.anatomy.titleLead?.(props.item) ?? null;
-  const title = props.anatomy.title(props.item);
+  const title = (props.list ? props.anatomy.listTitle?.(props.item) : undefined) ?? props.anatomy.title(props.item);
   if (lead === null || lead === '') return <>{title}</>;
   return <><HappierText tone="secondary">{`${lead} `}</HappierText>{title}</>;
 }
@@ -1630,6 +1639,8 @@ function TableTitle<Item>(props: Readonly<{
   anatomy: CollectionAnatomy<Item>;
   /** The list row's title step, when a single-line list row draws this line; the table's label otherwise. */
   titleStyle?: HappierPortableStyle;
+  /** A list row draws this line: it reads the anatomy's `listTitle`. */
+  list?: boolean;
 }>): ReactElement {
   const { item, anatomy } = props;
   const typography = useOptionalHappierUiTypography();
@@ -1638,7 +1649,7 @@ function TableTitle<Item>(props: Readonly<{
   const stepStyle = identifier
     ? [props.titleStyle ?? null, { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT }]
     : props.titleStyle ?? null;
-  const titleText = <CollectionTitleText item={item} anatomy={anatomy} />;
+  const titleText = <CollectionTitleText item={item} anatomy={anatomy} list={props.list === true} />;
   // The title starts beside the row's mark whatever its first word's script (`useHappierLayoutTextAlign`).
   const align = useHappierLayoutTextAlign();
   const suffix = anatomy.titleSuffix?.(item) ?? null;
@@ -1938,7 +1949,7 @@ function ListCells<Item>(props: Readonly<{
           <View pointerEvents={layer?.content} style={lineStyle}>
             <View pointerEvents={layer?.content} style={flexCellStyle}>
               {/* The table's own title line (label weight, suffix after it); a page section keeps its row title step. */}
-              <TableTitle item={item} anatomy={anatomy} {...(page ? { titleStyle: resolveHappierPageTextStyle('rowTitle', typography) } : {})} />
+              <TableTitle item={item} anatomy={anatomy} list {...(page ? { titleStyle: resolveHappierPageTextStyle('rowTitle', typography) } : {})} />
             </View>
             {metaCell === null ? null : layer === null ? metaCell : <View pointerEvents={layer.leaf}>{metaCell}</View>}
             {age === null ? null : (
@@ -1953,7 +1964,7 @@ function ListCells<Item>(props: Readonly<{
           <HappierText variant="label" tone="neutral" {...((catalog || props.wrapTitle) && !titleIdentifier && !titleTruncates ? {} : { numberOfLines: 1 })}
             style={[titleTextStyle, catalog ? null : flexCellStyle, resolveHappierTextStepStyle(listTitleStep, typography), titleAlign,
               titleIdentifier ? { fontFamily: typography?.mono?.fontFamily ?? IDENTIFIER_FALLBACK_FONT } : null]}>
-            <CollectionTitleText item={item} anatomy={anatomy} />
+            <CollectionTitleText item={item} anatomy={anatomy} list />
             {kindWord}
           </HappierText>)}
           {/* A catalog name keeps its natural width, so its meta grows to stand at the line's end; any other title fills

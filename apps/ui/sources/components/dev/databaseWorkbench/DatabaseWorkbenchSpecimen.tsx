@@ -353,6 +353,8 @@ export function DatabaseWorkbenchSpecimen(
                 }
               : { kind: 'embedded', role: 'section', presentation: 'content' },
         target: { kind: 'app' },
+        // A mounted page, as the app mounts it: its addressed controls (Filter, references, Clear history) show.
+        mountId: 'dev-database-workbench',
         accountScope: { serverId: 'home', accountId: BILLING_SCOPE.accountId },
         accountEncryptionMode: 'plain',
         environment,

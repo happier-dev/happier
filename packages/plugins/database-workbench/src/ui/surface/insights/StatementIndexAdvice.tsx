@@ -57,8 +57,8 @@ export function StatementIndexAdvice({ target, statementKey }: Readonly<{ target
   const checkLabel = t('plugins.database.insights.adviceCheck', 'Check for index suggestions');
   const retryLabel = t('plugins.database.insights.adviceRetry', 'Retry');
   if (execution.status === 'idle' || execution.status === 'pending') {
-    // A button at its own width, like the detail's other actions; the pane never stretches it across.
-    return <Row><Button variant="secondary" size="small"
+    // A quiet text action under the statement's lead actions (lab dbInsights/detail "Automate…"), at its own width.
+    return <Row><Button variant="plain" size="small"
       title={execution.status === 'pending' ? t('plugins.database.insights.adviceChecking', 'Checking for index suggestions…') : checkLabel}
       disabled={execution.status === 'pending'} onPress={run} /></Row>;
   }

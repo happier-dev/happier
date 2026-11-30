@@ -414,8 +414,9 @@ describe('Database workbench surfaces', () => {
     try {
       const reference = await vi.waitFor(async () => {
         const buttons = await fixture.getAllByRole('button');
-        const reference = buttons.find(button => button.name?.includes('public.customers (code)'));
-        if (!reference) throw new Error('Expected a pressable reference to public.customers (code)');
+        // A reference is a navigation row: a button named by where it goes (lab dbBrowse/structure).
+        const reference = buttons.find(button => button.name === 'Open customers rows');
+        if (!reference) throw new Error('Expected a pressable reference that opens customers rows');
         return reference;
       });
       const { instance } = mounted;
@@ -2103,7 +2104,9 @@ describe('Database workbench surfaces', () => {
     });
     try {
       await settle(20);
-      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: '48212' })); });
+      // The row is spoken by its name and its key wherever a unique worded value names it.
+      const row = unique ? 'INV-2026-04812, 48212' : '48212';
+      await act(async () => { await fixture.press(await fixture.getByRole('button', { name: row })); });
       await settle(20);
       // A status tells no row apart; only a unique worded value or the key names one.
       expect(await fixture.getByRole('heading', { name: title })).toBeTruthy();
@@ -2820,6 +2823,36 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Refresh' }));
       await settle(20);
       expect([countReads(structure), countReads(rows)]).toEqual([2, 2]);
+    } finally {
+      await fixture.dispose();
+    }
+  });
+  it('names a narrow row by the column that tells rows apart, not by its key (lab dbBrowse/gridp)', async () => {
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'named-rows', mountNonce: 'named-rows' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID,
+      }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...connectionResourceHandlers(),
+        // A unique index covers `number`: it names each invoice.
+        executeAction: daemonAnswers([descriptor], false, true),
+        setUnsavedChanges: async () => {},
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('INV-2026-04812')).toBeTruthy();
+      expect(await fixture.getByText('open')).toBeTruthy();
+      // The key no longer titles the row; it stays in the row's spoken name beside the invoice number.
+      expect(await fixture.queryByText('48212')).toBeUndefined();
+      expect(await fixture.queryByText('INV-2026-04812 · open')).toBeUndefined();
     } finally {
       await fixture.dispose();
     }

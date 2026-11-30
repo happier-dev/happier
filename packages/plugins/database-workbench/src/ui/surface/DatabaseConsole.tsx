@@ -4,7 +4,6 @@ import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happ
 import {
   Action,
   Button,
-  CodeBlock,
   ErrorState,
   Item,
   ItemGroup,
@@ -31,6 +30,7 @@ import type { WorkbenchLaunchInput } from './mount.js';
 import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
 import { ConsoleParameters } from './ConsoleParameters.js';
+import { ExplainResult } from './ExplainResult.js';
 import { isIdentifierColumn, useGridAnatomy, type GridColumn, type GridRow } from './grid.js';
 
 const EMPTY_SET: ReadonlySet<string> = new Set();
@@ -60,7 +60,7 @@ const ResultRows = React.memo(function ResultRows(
     ),
     [props.translate],
   );
-  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false);
+  const anatomy = useGridAnatomy(columns, props.translate, renderCell, false, { rows });
   const model = useHappierCollection({
     items: rows,
     keyOf: (row) => row.rowKey,
@@ -115,22 +115,7 @@ function ConsoleResult(
 ) {
   const result = props.result;
   if (!result || !result.ok) return null;
-  if (result.operation === 'statement.explain') {
-    return (
-      <CodeBlock
-        code={
-          typeof result.plan === 'string'
-            ? result.plan
-            : JSON.stringify(result.plan, null, 2)
-        }
-        language={result.format === 'json' ? 'json' : undefined}
-        copyLabel={props.translate(
-          'plugins.database.console.copyPlan',
-          'Copy plan',
-        )}
-      />
-    );
-  }
+  if (result.operation === 'statement.explain') return <ExplainResult result={result} translate={props.translate} />;
   if (result.operation !== 'statement.run') return null;
   const last = result.results[result.results.length - 1];
   if (!last)

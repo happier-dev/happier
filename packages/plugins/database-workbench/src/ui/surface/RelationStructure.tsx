@@ -9,6 +9,7 @@ import {
   CodeBlock,
   EmptyState,
   ErrorState,
+  Icon,
   Item,
   ItemGroup,
   LoadingState,
@@ -220,13 +221,21 @@ export function RelationStructure(
           )}
         >
           {structure.foreignKeys.map((key) => (
+            // A reference opens its table's rows: a navigation row with the table mark and the chevron, as the row
+            // pane's "Referenced by" draws them (lab dbBrowse/structure "customer_id → customers.id").
             <Item
               key={`${key.columns.join(',')}>${key.target.schema}.${key.target.name}`}
-              title={key.columns.join(', ')}
-              subtitle={`${key.target.schema}.${key.target.name} (${key.targetColumns.join(', ')})`}
-              onPress={mountId ? () => void navigate.execute(projectNativeJsonValueForTransport({
-                address: { mountId }, relation: key.target, mode: 'data',
-              })) : undefined}
+              title={`${key.columns.join(', ')} → ${key.target.name}.${key.targetColumns.join(', ')}`}
+              identifier
+              {...(key.target.schema === props.relation.schema ? {} : { subtitle: key.target.schema })}
+              {...(mountId ? {
+                icon: <Icon name="table" tone="secondary" />,
+                showChevron: true,
+                accessibilityLabel: translate('plugins.database.structure.openReference', 'Open {table} rows', { table: key.target.name }),
+                onPress: () => void navigate.execute(projectNativeJsonValueForTransport({
+                  address: { mountId }, relation: key.target, mode: 'data',
+                })),
+              } : {})}
             />
           ))}
         </ItemGroup>

@@ -28,9 +28,14 @@ const buildAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_BRIEF_BUILD_ACTION
 const readAction = databaseActionLocalIdV1(DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1);
 type Brief = Extract<DatabaseFindingBriefBuildResultV1, { ok: true }>['brief'];
 
-export function FindingBrief({ target, recordKey, sourceSelection, request, finding }: Readonly<{
+/**
+ * A finding's next steps on one line: the surface's own lead action (`lead`, a statement's Open in Console) first, then
+ * Prepare brief, then Create workflow as a quiet text action (lab dbInsights/detail "Ask an agent… · Explain", with
+ * "Automate…" quiet). A prepared brief shows above the line and its send actions take Prepare brief's place.
+ */
+export function FindingBrief({ target, recordKey, sourceSelection, request, finding, lead }: Readonly<{
   target: DatabaseTargetV1; recordKey: string; sourceSelection?: PluginTargetedContributionSelectionV1; request?: DatabaseStatsReadV1;
-  finding?: DatabaseFindingV1;
+  finding?: DatabaseFindingV1; lead?: React.ReactNode;
 }>) {
   const t = usePluginTranslation();
   const surface = useSurfaceContext();
@@ -122,19 +127,20 @@ export function FindingBrief({ target, recordKey, sourceSelection, request, find
     kind: 'new', seed: placement ? { placement } : {},
   };
   return <Stack gap="small">
-    {brief ? <>
-      <Markdown value={brief.text} />
-      <Row gap="small" wrap>
+    {brief ? <Markdown value={brief.text} /> : null}
+    <Row gap="small" align="center" wrap>
+      {lead}
+      {brief ? <>
         {sessionChoice ? <Action.Control
           {...openDraft(brief, { v: 1, sessionChoice, delivery: 'compose' })}
           title={t('plugins.database.insights.sendBrief', 'Send brief')} variant="secondary" /> : null}
         <Action.Control {...openDraft(brief, { v: 1, sessionChoice: { kind: 'new' }, delivery: 'compose', newSession })}
           title={t('plugins.database.insights.askInvestigation', 'Ask for investigation')} variant="secondary" />
-      </Row>
-    </> : <Button size="small" variant="secondary" busy={build.execution.status === 'pending'}
-      title={t('plugins.database.insights.prepareBrief', 'Prepare brief')} onPress={prepare} />}
-    {!sourceSelection ? <Button size="small" variant="secondary" busy={read.execution.status === 'pending'}
-      title={t('plugins.database.insights.createWorkflow', 'Create workflow from finding')} onPress={createWorkflow} /> : null}
+      </> : <Button size="small" variant="secondary" busy={build.execution.status === 'pending'}
+        title={t('plugins.database.insights.prepareBrief', 'Prepare brief')} onPress={prepare} />}
+      {!sourceSelection ? <Button size="small" variant="plain" busy={read.execution.status === 'pending'}
+        title={t('plugins.database.insights.createWorkflow', 'Create workflow from finding')} onPress={createWorkflow} /> : null}
+    </Row>
     {error && ('status' in error ? <Action.Failure execution={error} /> : <ErrorState layout="line" {...error} />)}
   </Stack>;
 }

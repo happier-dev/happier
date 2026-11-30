@@ -389,9 +389,14 @@ export const CONSOLE_RESULT = {
 
 /** What Explain answers for the lab's open-invoices query (PostgreSQL's text plan). */
 export const CONSOLE_PLAN = [
-  'Limit  (cost=0.29..42.18 rows=50 width=48)',
-  '  ->  Index Scan Backward using invoices_due_at_idx on invoices  (cost=0.29..1934.51 rows=2310 width=48)',
-  "        Filter: ((customer_id = $1) AND (status = 'open'::invoice_status))",
+  'Sort  (cost=1934.51..1940.29 rows=2310 width=48)',
+  '  Sort Key: i.due_at',
+  '  ->  Hash Join  (cost=389.90..1805.37 rows=2310 width=48)',
+  '        Hash Cond: (i.customer_id = c.id)',
+  '        ->  Seq Scan on invoices i  (cost=0.00..1409.62 rows=2310 width=40)',
+  "              Filter: ((customer_id = $1) AND (status = 'open'::invoice_status))",
+  '        ->  Hash  (cost=239.40..239.40 rows=12040 width=16)',
+  '              ->  Seq Scan on customers c  (cost=0.00..239.40 rows=12040 width=16)',
 ].join('\n');
 
 /** The Console draft and history this device kept (lab dbConsole): the open-invoices query, by customer. */
