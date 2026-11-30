@@ -198,5 +198,5 @@ export function deploymentUnavailableDiagnostic<T extends object>(value: T, phas
 
 export function deploymentUnavailableError(phase: string,
     causeKind: ActionFailureDiagnosticInput['causeKind'], error?: unknown): Error & { code: 'deployment_unavailable' } {
-    return deploymentUnavailableDiagnostic(createActionExecuteFailureError({ ok: false, errorCode: 'deployment_unavailable' as const, error: 'deployment_unavailable' }), phase, causeKind, error);
+    return deploymentUnavailableDiagnostic(Object.assign(createActionExecuteFailureError({ ok: false, errorCode: 'deployment_unavailable' as const, error: 'deployment_unavailable' }), { code: 'deployment_unavailable' as const }), phase, causeKind, error);
 }

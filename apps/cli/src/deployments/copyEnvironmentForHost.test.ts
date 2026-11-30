@@ -56,6 +56,7 @@ describe('Copy acknowledged step result', () => {
         const result = await createEnvironmentWithCopyForHost({ input, context: { hostReviewedChild: { async invoke(request) {
             expect(request.action).toBe('deployments.bindings.set');
             const selection = DeploymentBindingsSetInputV1Schema.parse(request.input);
+            if (!('set' in selection)) throw new Error('Expected bindings set input');
             expect(selection.set).toEqual([binding]);
             bound = true;
             return { ok: true, result: { ok: true, environmentId: base.environment.id, revision: 2 } };
@@ -234,8 +235,9 @@ describe('Copy acknowledged step result', () => {
                 content: { ...base.content, bindings: [] }, targetLinks: base.targetLinks.map(link => link.targetLink) }; },
         });
         const diagnostics: unknown[] = [];
-        const settled = settleActionOutput('deployments.environments.create', result, undefined, undefined,
-            diagnostic => { diagnostics.push(diagnostic); });
+        const settled = settleActionOutput('deployments.environments.create',
+            result.ok ? { ok: true, result } : 'errorCode' in result ? result : { ok: false, errorCode: result.error, error: result.error },
+            undefined, undefined, diagnostic => { diagnostics.push(diagnostic); });
         expect(settled).toMatchObject({ ok: false, errorCode: 'invalid_action_output', details: {
             kind: 'partial', environmentId: base.environment.id, revision: 1,
             continuation: { actionId: 'deployments.bindings.set' } } });

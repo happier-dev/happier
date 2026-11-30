@@ -40,7 +40,8 @@ it.each(['POSTGRES_DB', 'AWS_ACCESS_KEY_ID', 'RESTIC_PASSWORD_FILE'])('resolves 
         expect(prepare).toBeTypeOf('function');
         for (const invalid of [undefined, { ...database, phase: 'build' }, { ...database, name: 'ABSENT' },
             { ...database, source: uses[0].source }]) {
-            await expect(prepare({ repository: 's3:https://storage.invalid/recovery', databaseBindings: [database, invalid],
+            await expect(prepare({ repository: 's3:https://storage.invalid/recovery',
+                databaseBindings: [database, invalid] as unknown as Parameters<typeof backupEnvironment.prepareDeploymentBackupEnvironmentForHost>[0]['databaseBindings'],
                 preparation, signal: new AbortController().signal, isCurrent: () => true }))
                 .rejects.toMatchObject({ data: { code: 'secret_missing' } });
             expect(await readdir(root)).toEqual([]);

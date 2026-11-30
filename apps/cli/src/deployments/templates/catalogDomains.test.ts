@@ -334,6 +334,9 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
                             { serverId: 'public_app', listen: [':443'], tls: true, automaticHttpsDisabled: false,
                                 endpoints: [{ hostAddress: '0.0.0.0', hostPort: 443, containerPort: 443 }] },
                         ] } });
+                if (!('capture' in job) || !('expectedDomainRevision' in job) || !('domainId' in job.input)) {
+                    throw new Error(`Unexpected domain child job: ${job.kind}`);
+                }
                 nativeEffects++;
                 nativeCaptures.push(job.capture);
                 if (outcome === 'nativeFailure') return { ok: false, errorCode: 'native_effect_failed', error: 'native_effect_failed',
@@ -446,8 +449,11 @@ it.each(['active', 'warning', 'failed', 'nativeFailure', 'discoveryFailure', 'op
         if (document.content?.t !== 'plain') throw new Error('Expected plain fixture Settings');
         let actionsSettingsV1 = setActionApprovalOverride({ settings: accountSettingsParse(document.content.v).actionsSettingsV1,
             actionId: rootAction, surface, approvalRequired: false });
-        for (const child of normalized.hostReviewedChildren.children) actionsSettingsV1 = setActionApprovalOverride({
-            settings: actionsSettingsV1, actionId: child.action, surface, approvalRequired: false });
+        for (const child of normalized.hostReviewedChildren.children) {
+            if (typeof child.action !== 'string') throw new Error('Expected host Action id for catalog child');
+            actionsSettingsV1 = setActionApprovalOverride({
+                settings: actionsSettingsV1, actionId: child.action, surface, approvalRequired: false });
+        }
         settings.data = { ...document, content: { t: 'plain', v: { ...document.content.v, actionsSettingsV1 } } };
         sourceReads = 0;
         const target = { kind: 'machine' as const, machineId: 'target' };

@@ -163,7 +163,7 @@ async function readPrivateServiceExportAdmissionForHost(input: PrivateServiceRef
             if (row.environmentId !== source.environmentId || row.deployment?.installationId !== member.installationId
                 || row.deployment.service.composeService !== exported.service
                 || row.health?.freshness !== 'current' || row.health.status === 'down'
-                || row.native?.phase !== 'running') continue;
+                || row.native?.phase !== 'running' || !row.generation) continue;
             for (const { address, family } of readSharedPrivateNetworkAddresses({ observer: observerNetworks,
                 target: networks, networkIdentity: exported.privateNetwork })) {
                 for (const port of row.configuration?.ports ?? []) {

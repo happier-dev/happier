@@ -203,7 +203,12 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
     const acceptance = context.operationAcceptance;
     if (!acceptance) return refuse('action_operation_unavailable');
 
-    let changed = Promise.withResolvers<DeploymentReceiptCompletionV1 | undefined>();
+    const createDeferred = <T>() => {
+        let resolve!: (value: T | PromiseLike<T>) => void;
+        const promise = new Promise<T>(res => { resolve = res; });
+        return { promise, resolve };
+    };
+    let changed = createDeferred<DeploymentReceiptCompletionV1 | undefined>();
     const isCurrent = () => context.signal?.aborted !== true;
     const receipt = request.events.subscribeHost({
         target: { eventId: HAPPIER_DEPLOYMENT_RECEIPT_INVALIDATED_HOST_EVENT_ID_V1, scope: { kind: 'account' } },
@@ -239,7 +244,7 @@ export async function waitForPlatformDeploymentReceiptForHost(request: Readonly<
         let completion = await readCompletion();
         while (!completion) {
             const delivered = await raceWithAbort(changed.promise, context.signal);
-            changed = Promise.withResolvers<DeploymentReceiptCompletionV1 | undefined>();
+            changed = createDeferred<DeploymentReceiptCompletionV1 | undefined>();
             // A committed wake carries the Receipt owner's result. Reconnects
             // and old senders only invalidate and need one exact read.
             completion = delivered ?? await readCompletion();

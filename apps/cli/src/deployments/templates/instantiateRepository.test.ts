@@ -117,7 +117,10 @@ it.each(['pullRequest', 'bindings'] as const)('retains the repository owner and 
             sharedRepositoryWorkspace: { readWorkspaceRows: async selection => fixture.inHome(() => readProjectAccountRows({ credentials, serverId: 'home', selection })),
                 readSource: sources.projectSourcesRead! },
             // The installed daemon's one checkout scope; the forge and OS Git remote are the boundaries.
-            repositoryFiles: (cwd, context) => createAdmittedCheckoutRepositoryFiles({ root: cwd, context, registry: nativeRegistry, resolveRemovalRuntime: removal.resolveRemovalRuntime }),
+            repositoryFiles: (cwd, context) => createAdmittedCheckoutRepositoryFiles({ root: cwd, context, registry: nativeRegistry, resolveRemovalRuntime: async removalContext => {
+                const resolved = await removal.resolveRemovalRuntime(removalContext);
+                return { ...resolved, ingress: { ...resolved.ingress, signal: resolved.ingress.signal ?? new AbortController().signal } };
+            } }),
             createContent: async () => { throw new Error('Bindings Action must prepare its own content'); },
             storage: async () => { throw new Error('Repository definition must use SCM'); },
         });

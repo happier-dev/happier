@@ -231,6 +231,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                     material: storage.material, intent: projectNativeJsonValueForTransport({ input: resolvedInput,
                         content, projectOwner, targetLinkContent, copyPlan: copy?.copyPlan }) });
             }
+            const previewDataLinks = preview.dataTargetLinks ?? [];
             async function publish(context: ActionExecutorContext): Promise<DeploymentEnvironmentCreateInputV1 | ActionExecuteFailure> {
                 try {
                     const createContent = async (kind: typeof DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 | typeof DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1,
@@ -254,7 +255,7 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
                             contentBodyVersion: created.revision.bodyVersion };
                     };
                     const previewDataTargetLinks: NonNullable<DeploymentEnvironmentCreateInputV1['previewDataTargetLinks']> = [];
-                    for (const data of preview.dataTargetLinks ?? []) previewDataTargetLinks.push({
+                    for (const data of previewDataLinks) previewDataTargetLinks.push({
                         templateDataTargetLinkId: data.targetLink.id, expectedTemplateTargetLinkRevision: data.targetLink.revision,
                         ...await createContent(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, data.content, { templateDataTargetLinkId: data.targetLink.id }),
                     });

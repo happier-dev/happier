@@ -22,9 +22,9 @@ describe('current workload aggregate', () => {
         const environment = createDeploymentEnvironmentHeaderV1({ protection: 'production' });
         const targetLink = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id, machines: ['machine-a'],
             members: [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }] });
-        const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        const receipt = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({
             id: 'release-1', environmentId: environment.id, targetLinkId: targetLink.id, state: 'running_unverified',
-        }) });
+        }), contentArtifactId: 'artifact-release-1' } });
         const member = { machineId: 'machine-a', installationId: 'installation-a' };
         receipt.content.machineResults = [{ ...member, steps: [], activation: 'succeeded', health: 'unverified', currentDeploymentId: receipt.deployment.id }];
         targetLink.activeDeploymentId = receipt.deployment.id;

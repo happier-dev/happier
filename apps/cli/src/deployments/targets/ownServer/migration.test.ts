@@ -67,7 +67,8 @@ describe('own-server migration native backup consumer', () => {
                     members: [{ machineId: source.machineId, installationId: source.installationId }], bindings: [],
                     images: seedReceipt.content.images, health: [{ service: 'worker', participates: false }] });
                 let receipt: OwnServerDeploymentReceipt = { ...seedReceipt,
-                    deployment: createDeploymentReceiptHeaderV1({ environmentId: source.environmentId }),
+                    deployment: { ...createDeploymentReceiptHeaderV1({ environmentId: source.environmentId }),
+                        contentArtifactId: seedReceipt.deployment.contentArtifactId },
                     content: DeploymentOwnServerContentV1Schema.parse({ ...seedReceipt.content, ownServer: { approvedInputBasis } }) };
                 const controller = new AbortController();
                 let passwordPath: string | undefined;

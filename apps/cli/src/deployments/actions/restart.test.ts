@@ -10,7 +10,7 @@ import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { createDeploymentSourceMaterializationPort } from '@/deployments/targets/ownServer/exactCommitRelease';
@@ -131,7 +131,8 @@ describe('existing deployment native restart', () => {
                 const requester = await prepareRequesterAccountActionContext({ authorization: sealed, purpose: { kind: 'external_action' },
                     machineId: 'machine-a', installationId: 'installation-a', installationPrivateKey: keys.secretKey,
                     serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: host.serverHttpBaseUrl, ownCredentials: credentials,
-                    isCurrent: async () => true, createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps }) });
+                    isCurrent: async () => true, createExecutor: () => createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+                        prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'] }) });
                 if (!requester) throw new Error('Expected admitted requester projection');
                 const context = { surface: 'cli' as const, authority: 'present_user' as const, originalActionEnvelope: envelope,
                     externalActionTarget: target, externalActionExecutionAuthorization: requester.authorization,

@@ -17,7 +17,7 @@ import { readDeploymentCreationDefaultInputsForHost } from '../readCreationDefau
 import { createDeploymentTemplateInstantiationForHost } from './instantiate';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createDaemonDeploymentActionDeps } from '../createDaemonDeploymentActionDeps';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentSecretVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentEnvironmentCreateInputV1Schema } from '@happier-dev/protocol';
@@ -195,7 +195,8 @@ it.each([
         credentials, serverId: 'home', machineId: 'target',
         serverHttpBaseUrl: 'https://home.test', savedSecretOperationContext: operation,
         runtime: { async acquire() { throw new Error('Creation has no native deployment effect'); } } });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+        prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'] });
     const authored = DeploymentEnvironmentCreateIntentInputV1Schema.parse({
         serverId: 'home', name: 'App', newProject, definition: { from: 'catalogApp', templateRef },
         protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',

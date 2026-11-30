@@ -27,8 +27,8 @@ export function createInstalledDeploymentTargetContributions(loaded: LoadedPlugi
 export function createExampleDeploymentTargetContributions(withCreate = false, statusIntervalMs?: number) {
     const pluginId = 'example.deploy';
     const closed = { type: 'object', properties: {}, additionalProperties: false } as const;
-    const selector = { type: 'object', properties: { kind: { type: 'string', const: 'production' } },
-        required: ['kind'], additionalProperties: false } as const;
+    const selector = { type: 'object' as const, properties: { kind: { type: 'string' as const, const: 'production' } },
+        required: ['kind'], additionalProperties: false };
     const roles = [...(['inspect', 'link', 'deploy', 'observe'] as const), ...(withCreate ? ['create' as const] : [])];
     const manifest = normalizePluginManifestV2({ schemaVersion: 2, id: pluginId, version: '1.0.0', displayName: 'External target',
         entrypoints: { daemon: './daemon.js' }, contributes: {

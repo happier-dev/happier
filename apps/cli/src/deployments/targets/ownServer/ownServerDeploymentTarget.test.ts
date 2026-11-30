@@ -187,9 +187,9 @@ function fixture(state: 'queued' | 'succeeded' | 'outcome_unknown' = 'queued', a
     const environment = createDeploymentEnvironmentDetailV1();
     delete environment.targetLinks[0].targetLink.activeDeploymentId;
     const receipt = createDeploymentReceiptDetailV1();
-    receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, acceptedExecution: { v: 1,
+    receipt.deployment = { ...receipt.deployment, acceptedExecution: { v: 1,
         controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
-        builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} });
+        builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} };
     receipt.deployment.state = state;
     if (state === 'queued') receipt.content.machineResults = [];
     let runtimeAcquisitions = 0;
@@ -289,6 +289,7 @@ describe('own-server target at the Action host boundary', () => {
         environment.content.definition = { ...receipt.content.sourceIntent, document: '{"services":{"app":{"image":"example/old"}}}',
             contentRevision: 3, composeDigest: `sha256:${'c'.repeat(64)}` };
         const candidateEnvironmentContent = prepareStoredPromotionCandidate(receipt, environment);
+        if (candidateEnvironmentContent.definition.kind !== 'stored') throw new Error('Expected stored promotion candidate');
         const content = { ...receipt.content, sourceIntent: candidateEnvironmentContent.definition };
         const input = { ...request.input, sourceEnvironmentId: 'source-environment', sourceDeploymentId: 'source-receipt',
             artifact: 'image' as const, destinationContent: { contentArtifactId: 'destination-candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } };
@@ -494,9 +495,9 @@ describe('own-server target at the Action host boundary', () => {
             capture: { installationId: scenario === 'adopted_installation_changed' ? 'retired-installation' : 'installation-a' },
         } };
         let receipt = createDeploymentReceiptDetailV1();
-        receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, state: 'queued', acceptedExecution: { v: 1,
+        receipt.deployment = { ...receipt.deployment, state: 'queued', acceptedExecution: { v: 1,
             controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
-            builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} });
+            builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} };
         receipt.content.machineResults = [];
         receipt.content.images = [image];
         if (storedPrivatePublication) {
@@ -2439,7 +2440,8 @@ describe('own-server target at the Action host boundary', () => {
                                 contributes: mounted.registry.contributes, signal: caller.signal,
                                 event: { id: '17', number: 17, action: 'opened', headSha: git('rev-parse', 'HEAD'),
                                     headRef: 'feature/postgres', baseRef: 'main', baseRepository: repositoryIdentity,
-                                    headRepository: repositoryIdentity, author: { id: '19', login: 'contributor', kind: 'human' } },
+                                    headRepository: repositoryIdentity, author: { id: '19', login: 'contributor', kind: 'human' },
+                                    authorAssociation: 'unknown' },
                             });
                             expect(composed, JSON.stringify(composed)).toMatchObject({ kind: 'available' });
                             if (composed.kind !== 'available') throw new Error(composed.reason);
@@ -2492,7 +2494,7 @@ describe('own-server target at the Action host boundary', () => {
                                     contributes: mounted.registry.contributes, signal: caller.signal,
                                     event: { id: '17', number: 17, action, headSha: git('rev-parse', 'HEAD'),
                                         headRef: 'feature/postgres', baseRef: 'main', baseRepository: repositoryIdentity, headRepository: repositoryIdentity,
-                                        author: { id: '19', login: 'contributor', kind: 'human' } },
+                                        author: { id: '19', login: 'contributor', kind: 'human' }, authorAssociation: 'unknown' },
                                 });
                             }
                             async function closePreviewChildren(page: ReturnType<typeof WorkflowInvocationListResultV1Schema.parse>,
@@ -2886,7 +2888,7 @@ describe('own-server target at the Action host boundary', () => {
                                 receipt.deployment = { ...receipt.deployment, id: deploymentId, actionOperationId: `${deploymentId}-operation`,
                                     contentArtifactId: deployInput.contentArtifactId, contentHeaderVersion: deployInput.contentHeaderVersion,
                                     contentBodyVersion: deployInput.contentBodyVersion, revision: 1, state: 'queued' };
-                                request = { ...request, input: deployInput,
+                                request = { ...request, actionId: 'deployments.deploy', input: deployInput,
                                     receipt: { ...request.receipt, environmentId: environment.environment.id,
                                         revision: environment.environment.revision, deploymentId, deploymentRevision: 1, state: 'queued' },
                                     context: { ...actionContext, operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
@@ -3245,6 +3247,7 @@ describe('own-server target at the Action host boundary', () => {
                                 async invoke() { throw new Error('The local drill must use the mounted native service owner'); } },
                         }, { ...admission, projectHomeId: 'home', readEnvironmentAccess: storage.readEnvironmentAccess,
                             observeEnvironmentAccessChanges: storage.observeEnvironmentAccessChanges,
+                            resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
                             async callMachineAction() { throw new Error('The retained drill never forwards to another Machine'); },
                             executionRunActionFailure: fail });
                         const backup = createDeploymentBackupActionForHost({ serverId: 'home', machineId: 'machine-a',
@@ -3685,6 +3688,7 @@ describe('own-server target at the Action host boundary', () => {
                                         async invoke() { throw new Error('Restored service Exec must use the mounted owner'); } },
                                 }, { ...admission, projectHomeId: 'home', readEnvironmentAccess: storage.readEnvironmentAccess,
                                     observeEnvironmentAccessChanges: storage.observeEnvironmentAccessChanges,
+                                    resolveServerRequestHeaders: () => ({ Authorization: `Bearer ${token}` }),
                                     async callMachineAction() { throw new Error('Restored service Exec must remain local'); },
                                     executionRunActionFailure: fail });
                                 const serviceExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...machine,
@@ -5141,9 +5145,9 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
         request.input.expectedRevision = environment.environment.revision;
         environment.environment.revision += 1;
         request.receipt.revision = environment.environment.revision;
-        receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, acceptedExecution: {
+        receipt.deployment = { ...receipt.deployment, acceptedExecution: {
             ...receipt.deployment.acceptedExecution!,
-        } });
+        } };
         // A new admission will use this placement. The already accepted job
         // still belongs to its captured controller, not the edited header.
         environment.environment.controllerMachineId = 'replacement-controller';

@@ -317,7 +317,7 @@ async function withNativeRestore<T>(input: OwnServerNativeRestoreInput | OwnServ
                             const lifecycle = nativeService(name);
                             if (request.operation === 'stop') {
                                 const result = await lifecycle.stop({ signal: input.context.operation.signal });
-                                if (result.status !== 'stopped') return { kind: 'outcome_unknown' };
+                                if (!('status' in result) || result.status !== 'stopped') return { kind: 'outcome_unknown' };
                                 stoppedServices.add(name);
                             } else {
                                 if (!lifecycle.start) return unsupported();

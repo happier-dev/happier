@@ -24,7 +24,7 @@ it('admits the retained provider records and consumes them through the existing 
   expect(spec.inputSchema.parse(input)).toEqual(input);
   expect(spec.executionPlacement).toBe('machine');
   expect(spec.sideEffectClass).toBe('write');
-  const owner = createDomainDnsActionsForHost(host as Parameters<typeof createDomainDnsActionsForHost>[0]);
+  const owner = createDomainDnsActionsForHost(host as unknown as Parameters<typeof createDomainDnsActionsForHost>[0]);
   const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', serverId: 'home', signal: new AbortController().signal };
   const plan = await owner({ actionId, input, context });
   expect(plan).toMatchObject({ children: [{ action: input.dns.action, input: { name: 'app.example.test.', values: ['192.0.2.1'], ttl: 300 } }] });

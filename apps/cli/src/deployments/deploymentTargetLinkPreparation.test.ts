@@ -28,6 +28,21 @@ import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/own
 
 afterEach(() => vi.restoreAllMocks());
 
+function withRegistryLease(host: ReturnType<typeof createPlatformFailureNoticeFixture>['host']) {
+    return {
+        ...host,
+        acquirePluginRuntimeRegistryLease: async () => {
+            const lease = await host.acquirePluginRuntimeRegistryLease();
+            return { ...lease, source: 'ephemeral' as const, durableRevision: 0 } as unknown as Awaited<ReturnType<NonNullable<Parameters<typeof createDaemonDeploymentActionDeps>[0]['acquirePluginRuntimeRegistryLease']>>>;
+        },
+    };
+}
+
+function decodePlainStoredContent(value: unknown) {
+    if (typeof value !== 'string' && !(value instanceof Uint8Array)) throw new Error('Expected stored artifact string or bytes');
+    return decodePlainArtifactStoredContent(value);
+}
+
 it.each(['provider', 'artifact'] as const)('records a claimed created origin from %s Link input as linked', async form => {
     const fixture = createPlatformFailureNoticeFixture(true, true);
     const environment = await fixture.host.readEnvironment();
@@ -57,7 +72,10 @@ it.each(['provider', 'artifact'] as const)('records a claimed created origin fro
         }
         throw new Error(`Unexpected Home request: ${path}`);
     });
-    const deps = createDaemonDeploymentActionDeps({ ...fixture.host, accountArtifacts: artifacts });
+    const host = withRegistryLease(fixture.host);
+    const resolveRequesterIdentity = async () => ({ kind: 'unknown' as const, reason: 'requester_authority_unavailable' as const });
+    const runtime = createOwnServerDeploymentRuntimeForHost({ ...host, resolveRequesterIdentity });
+    const deps = createDaemonDeploymentActionDeps({ ...host, accountArtifacts: artifacts, runtime, resolveRequesterIdentity });
     const input = published ? { ...intent, contentArtifactId: published.artifactId,
         contentHeaderVersion: published.revision.headerVersion, contentBodyVersion: published.revision.bodyVersion }
         : { ...intent, provider, provisioned: true as const };
@@ -65,7 +83,7 @@ it.each(['provider', 'artifact'] as const)('records a claimed created origin fro
     expect(associatedArtifactId).toBeTruthy();
     const row = fixture.rows.get(associatedArtifactId!);
     expect(row).toBeDefined();
-    const stored = decodePlainArtifactStoredContent(row!.body);
+    const stored = decodePlainStoredContent(row!.body);
     expect(stored).toEqual({ body: JSON.stringify({ credentialPrincipal: provider.credentialPrincipal,
         providerIdentity: provider.providerIdentity, providerEnvironment: provider.providerEnvironment }) });
 });
@@ -105,15 +123,16 @@ it.each(['upload', 'gitIntegration'] as const)('completes titled native Create (
         }
         throw new Error(`Unexpected Home request: ${path}`);
     });
-    const runtime = createOwnServerDeploymentRuntimeForHost({ ...fixture.host,
+    const host = withRegistryLease(fixture.host);
+    const runtime = createOwnServerDeploymentRuntimeForHost({ ...host,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
-    const deps = createDaemonDeploymentActionDeps({ ...fixture.host,
+    const deps = createDaemonDeploymentActionDeps({ ...host,
         accountArtifacts: createCredentialedAccountArtifactStore(fixture.host.credentials), runtime,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
     const plan = await deps.prepareHostReviewedChildren!({ actionId: 'deployments.targets.link', input, context: {} });
     if (!plan || 'ok' in plan) throw new Error('Expected native Create review');
     // The reviewed decision names the Happier Environment the new resource joins (RAILWAY-VISUAL-ACCEPT2 N1).
-    expect(plan.approvalPreview).toMatchObject({ deploymentReview: { platformCreate: {
+    expect('approvalPreview' in plan ? plan.approvalPreview : undefined).toMatchObject({ deploymentReview: { platformCreate: {
         environment: { id: environment.environment.id, name: environment.content.name }, resourceName: 'reviewed-name' } } });
     const native = fastify();
     let creates = 0;
@@ -135,10 +154,10 @@ it.each(['upload', 'gitIntegration'] as const)('completes titled native Create (
             .toMatchObject({ state: 'succeeded', result: { ok: true, targetLinkId: 'created-link' } });
         expect(creates).toBe(1);
         expect(associations).toBe(1);
-        expect([...fixture.rows.values()].map(row => decodePlainArtifactStoredContent(row.header)))
+        expect([...fixture.rows.values()].map(row => decodePlainStoredContent(row.header)))
             .toContainEqual(expect.objectContaining({ kind: 'deployment-target-link.v1', title: input.title }));
         expect([...fixture.rows.values()].map(row => {
-            const stored = decodePlainArtifactStoredContent(row.body);
+            const stored = decodePlainStoredContent(row.body);
             return stored && typeof stored === 'object' && 'body' in stored && typeof stored.body === 'string'
                 ? JSON.parse(stored.body) : stored;
         })).toContainEqual({ ...provider, providerResourceOrigin: 'created' });
@@ -199,7 +218,7 @@ describe('provider link preparation through the installed Action host', () => {
                 acquirePluginRuntimeRegistryLease: async () => { throw new Error('Link preparation cannot execute native effects'); } });
             const deps = createDaemonDeploymentActionDeps({ credentials, accountArtifacts: createCredentialedAccountArtifactStore(credentials),
                 serverId: 'home', serverHttpBaseUrl: 'https://link.test', machineId: 'controller', runtime,
-                acquirePluginRuntimeRegistryLease: targetHost.acquirePluginRuntimeRegistryLease,
+                acquirePluginRuntimeRegistryLease: withRegistryLease(targetHost).acquirePluginRuntimeRegistryLease,
                 resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
             const result = await deps.deploymentAction('deployments.targets.link', { serverId: 'home', environmentId: current.id,
                 expectedRevision: current.revision, requestKey: 'link-provider', source, targetId: 'platform', targetKind: 'example',
@@ -290,9 +309,10 @@ it.each([false, true])('retains a native create acknowledgment before a failed H
         timeline.push('durable-checkpoint');
         throw new Error('Home unavailable');
     });
-    const runtime = createOwnServerDeploymentRuntimeForHost({ ...fixture.host,
+    const host = withRegistryLease(fixture.host);
+    const runtime = createOwnServerDeploymentRuntimeForHost({ ...host,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
-    const deps = createDaemonDeploymentActionDeps({ ...fixture.host, accountArtifacts: createCredentialedAccountArtifactStore(credentials), runtime,
+    const deps = createDaemonDeploymentActionDeps({ ...host, accountArtifacts: createCredentialedAccountArtifactStore(credentials), runtime,
         resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' }) });
     const plan = await deps.prepareHostReviewedChildren!({ actionId: 'deployments.targets.link', input: request, context: {} });
     if (!plan || 'ok' in plan) throw new Error('Expected reviewed native create plan');
@@ -363,7 +383,9 @@ it('gives the agent and UI the same read-only target Check that can report an ex
     const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
     const { checkDeploymentTargetV1, listDeploymentTargetsFromManifestsV1, readPluginActionCredentialPurposeV1 } = await import('@happier-dev/deployments');
     const { parseQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
-    const { manifest } = await import('../../../../packages/plugins/deploy-railway/src/manifest');
+    const { normalizePluginManifestV2 } = await import('@/plugins/manifest/normalize');
+    const { manifest: rawManifest } = await import('../../../../packages/plugins/deploy-railway/src/manifest');
+    const manifest = normalizePluginManifestV2(rawManifest);
     const manifests = [{ manifest }];
     const target = listDeploymentTargetsFromManifestsV1(manifests).find(target => target.source.kind === 'plugin');
     if (!target || target.role !== 'runtime' || target.source.kind !== 'plugin' || target.actions.inspect.kind !== 'plugin') throw new Error('Missing declared runtime fixture');

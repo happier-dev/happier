@@ -72,7 +72,7 @@ async function nativeCatalogFixture() {
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'acme/widgets' } as const;
 const event: PreviewLifecycleEventForHost = { id: '77', number: 12, action: 'opened', headSha: 'b'.repeat(40), headRef: 'feature/preview', baseRef: 'main',
-    baseRepository: repository, headRepository: repository, author: { id: '19', login: 'alice', kind: 'human' } };
+    baseRepository: repository, headRepository: repository, author: { id: '19', login: 'alice', kind: 'human' }, authorAssociation: 'unknown' };
 
 function fixture(manifest: typeof neon | typeof supabase) {
     const parsed = normalizePluginManifestV2(manifest);
@@ -102,7 +102,7 @@ function fixture(manifest: typeof neon | typeof supabase) {
     const detail = { environment, content, targetLinks: [header] };
     let reads = 0;
     return { detail, provider, parsed, registry, input: { templateRef: saved.deploymentPreview!, event, occurrenceKey: 'delivery-1',
-        readEnvironment: async () => { reads++; return detail; }, readTargetLink: async () => provider,
+        readEnvironment: async () => { reads++; return detail; }, readTargetLink: async () => ({ header, provider }),
         readTargetDeclaration: async (source: Parameters<typeof readDeploymentTargetV1>[0]) => readDeploymentTargetV1(source, registry.deploymentTargets) },
         reads: () => reads };
 }
@@ -351,12 +351,12 @@ describe('saved deployment preview Workflow composition', () => {
         let opened = 0;
         let peak = 0;
         let inFlight = 0;
-        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readTargetLink: async () => {
+        const workflow = await resolvePreviewWorkflowForHost({ ...current.input, readTargetLink: async reference => {
             opened++;
             peak = Math.max(peak, ++inFlight);
             await Promise.resolve();
             inFlight--;
-            return current.provider;
+            return { header: current.detail.targetLinks.find(link => link.id === reference.targetLinkId) ?? current.detail.targetLinks[0]!, provider: current.provider };
         } });
         expect.soft({ opened, peak }).toEqual({ opened: 2, peak: 2 });
         expect(workflow.kind).toBe('available');

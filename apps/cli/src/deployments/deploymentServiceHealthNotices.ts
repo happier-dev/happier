@@ -130,8 +130,9 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
     dispose(): void;
     settled(): Promise<void>;
 }> {
-    const accountId = readAccountIdFromToken(input.credentials.token);
-    if (!accountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'notice_account_scope_mismatch', error: 'notice_account_scope_mismatch' });
+    const resolvedAccountId = readAccountIdFromToken(input.credentials.token);
+    if (!resolvedAccountId) throw createActionExecuteFailureError({ ok: false, errorCode: 'notice_account_scope_mismatch', error: 'notice_account_scope_mismatch' });
+    const accountId: string = resolvedAccountId;
     const services = input.handles.map(handle => {
         const subject = MachineDeploymentServiceIdentityV1Schema.parse(handle.identity);
         if (subject.machineId !== input.machineId || subject.environmentId !== input.environment.environment.id

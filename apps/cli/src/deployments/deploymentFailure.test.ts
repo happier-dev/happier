@@ -60,7 +60,7 @@ describe('deployment failure diagnostics', () => {
             requiredFact: 'caddyAdminConfig' as const, remedy: 'Review the Caddy admin service.',
             failure: { kind: 'native_effect_failed' as const, reason: 'native_effect_failed' as const,
                 requiredFact: 'caddyAdminConfig' as const, errorCode: 'HTTP_503' } };
-        const failureCause = { phase: 'deployment.domain.native_execution', errorClass: 'Error', errorCode: null, httpStatus: 503 };
+        const failureCause = { phase: 'deployment.domain.native_execution', errorClass: 'Error' as const, errorCode: null, httpStatus: 503 };
         const error = createActionExecuteFailureError({ ok: false, errorCode: 'native_effect_failed',
             error: 'native_effect_failed', details, failureCause });
         expect(projectDeploymentException(error)).toMatchObject({ errorCode: 'native_effect_failed', details, failureCause });

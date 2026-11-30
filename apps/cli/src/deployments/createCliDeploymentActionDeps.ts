@@ -141,6 +141,10 @@ export function createCliDeploymentActionDeps(params: Readonly<{
 }>): Pick<ActionExecutorDeps, 'deploymentAction' | 'resolveEnvironmentApprovalScope'> & Readonly<{
   readEnvironmentAccess: CliDeploymentEnvironmentAccessRead;
   observeEnvironmentAccessChanges: CliDeploymentEnvironmentAccessObserve;
+  requestStop(input: DeploymentCancelInputV1, context: ActionExecutorContext): Promise<Readonly<{
+    result: ReturnType<(typeof DeploymentActionOutputSchemasV1)['deployments.cancel']['parse']> | ActionExecuteFailure;
+    accepted: boolean;
+  }>>;
 }> {
   const observeEnvironmentAccessChanges: CliDeploymentEnvironmentAccessObserve = async (input, context, listener) => {
     let release: (() => Promise<void>) | undefined;
@@ -252,7 +256,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
     let preparedUpdateArtifact: typeof preparedBindingArtifact;
     let providerVariables: PreparedDeploymentBindingStorageV1['providerVariables'];
     let completeProviderVariables: PreparedDeploymentBindingStorageV1['completeProviderVariables'];
-    let bindingsBody: DeploymentBindingsSetStorageInputV1 | undefined;
+    let bindingsBody: (Omit<DeploymentBindingsSetStorageInputV1, 'grants'> & Readonly<{ grants: readonly MachineSecretGrantV1[] }>) | undefined;
     let bindingsPersisted = false;
     const withProviderEffect = (result: ActionExecuteFailure): ActionExecuteFailure => providerVariables
       ? { ...result, effectAttempted: true, details: { providerVariables: normalizeProviderVariables(providerVariables, bindingsPersisted) } } : result;
@@ -295,7 +299,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
             serverId: preparedInput.serverId, environmentId: preparedInput.environmentId,
           }, { ...context, onTransportIssued: undefined }, authorizationActionId);
           if ('errorCode' in current || !('ok' in current) || !current.ok) return current;
-          if (!('environment' in current) || current.environment.id !== preparedInput.environmentId) return failure('invalid_action_output');
+          if (!('environment' in current) || !('targetLinks' in current) || current.environment.id !== preparedInput.environmentId) return failure('invalid_action_output');
           if (current.environment.revision !== preparedInput.expectedRevision) return failure('deployment_conflict');
           needsContentAdmission = hasDeploymentEnvironmentContentPatchV1(preparedInput.patch)
             || preparedInput.patch.buildMachineId !== undefined
@@ -457,7 +461,8 @@ export function createCliDeploymentActionDeps(params: Readonly<{
           const opened = readDeploymentTargetLinkArtifactV1(link, await open(link.contentArtifactId, context));
           if (!opened.ok) return refuseDeploymentArtifactRead(opened);
           const { providerIdentity } = opened.content;
-          if (!providerIdentity) return refuseDeploymentArtifactRead({ ok: false, error: 'deployment_content_unavailable' });
+          if (!providerIdentity) return refuseDeploymentArtifactRead({ ok: false, error: 'deployment_content_unavailable',
+            failureCause: { phase: 'deployment.target_link.read', errorClass: 'Error', errorCode: 'deployment_content_unavailable', httpStatus: null } });
           return { targetLinkId: link.id, providerIdentity };
         }));
         context.signal?.throwIfAborted();
@@ -479,7 +484,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
         const completed = await completeProviderVariables().catch(error => ({
           failure: normalizeActionExecutorThrownError(error, 'deployment.provider.variables.sync'),
         }));
-        if ('failure' in completed) return withProviderEffect(completed.failure);
+        if ('failure' in completed) return withProviderEffect({ ok: false, ...completed.failure });
         providerVariables = completed.providerVariables;
         if (completed.telemetrySyncAcknowledgement) {
           const candidate = bindingsBody?.targetLinkContent;
@@ -540,7 +545,7 @@ export function createCliDeploymentActionDeps(params: Readonly<{
       let accepted = false;
       const result = await request('deployments.cancel', input, context, undefined, undefined, false,
         { onStopAccepted: () => { accepted = true; } });
-      if ('errorCode' in result) return { result, accepted: false };
+      if ('errorCode' in result && 'ok' in result && !result.ok) return { result, accepted: false };
       return { result: DeploymentActionOutputSchemasV1['deployments.cancel'].parse(result), accepted };
     },
     resolveEnvironmentApprovalScope: args => {

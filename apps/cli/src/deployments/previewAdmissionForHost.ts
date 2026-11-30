@@ -70,6 +70,7 @@ export function readAdmittedPreviewForkEligibilityForHost(context: ForkUpdateCon
     environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'revision'>) {
     const admitted = context[admittedForkEligibility];
     if (admitted?.environmentId === environment.id && admitted.revision === environment.revision) return admitted.eligibility;
+    return undefined;
 }
 
 export function refusePreviewForkEligibilityForHost(

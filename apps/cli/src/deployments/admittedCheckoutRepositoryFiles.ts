@@ -97,7 +97,9 @@ export function createAdmittedCheckoutRepositoryFiles(
           });
           const { prepareProjectCheckoutRemoval, requireProjectCheckoutRemovalOperation } = await import('@/workspaces/projectSetup/projectCheckoutRemoval');
           const { runtime, ingress } = admittedRuntime;
-          const operation = requireProjectCheckoutRemovalOperation(context);
+          const removalContext = { ...context, actionRequestId: context.actionRequestId ?? undefined,
+            resumeActionRequest: context.resumeActionRequest ? true as const : undefined };
+          const operation = requireProjectCheckoutRemovalOperation(removalContext);
           let preparation: ReturnType<typeof prepareProjectCheckoutRemoval> | undefined;
           const removed = await removal.remove(async () => {
             preparation ??= prepareProjectCheckoutRemoval({ runtime, ingress, context, operation,

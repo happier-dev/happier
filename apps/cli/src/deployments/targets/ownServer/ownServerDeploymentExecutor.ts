@@ -143,7 +143,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         deploymentId: string;
         runtime: OwnServerDeploymentRuntimeAcquisition;
         homeServerIdentityId: string;
-        handles: Parameters<typeof attachDeploymentServiceHealthNotices>[0]['handles'];
+        handles: NonNullable<Parameters<typeof attachDeploymentServiceHealthNotices>[0]['nativeWorkload']>['handles'];
         installationId: string;
     }>) => attachDeploymentServiceHealthNotices({ credentials: host.credentials,
         serverId: host.serverId, serverHttpBaseUrl: host.serverHttpBaseUrl, machineId: host.machineId,
@@ -292,7 +292,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             actionId: request.actionId, environmentId: environment.environment.id, link, sourceIntent,
             servingReceipt: snapshot.servingReceipt });
         let rollbackReceipt: OwnServerDeploymentReceipt | undefined;
-        let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }>;
+        let retainedFolderSource: Readonly<{ environmentId: string; sources: NonNullable<NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['sources']> }> | undefined;
         const retainFolder = (receipt: OwnServerDeploymentReceipt) => {
             if (sourceIntent.kind === 'folder') retainedFolderSource = {
                 environmentId: receipt.deployment.environmentId, sources: receipt.content.ownServer?.sources ?? [],
@@ -1608,7 +1608,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     };
                     const project = await activate().then(async project => {
                         if (currentPhase) writePhase(currentPhase,
-                            project.health === 'healthy' ? 'succeeded' : project.health === 'unhealthy' ? 'failed' : 'outcome_unknown');
+                            project.health === 'healthy' ? 'succeeded' : 'outcome_unknown');
                         await phaseWrites;
                         return project;
                     }, async (error: unknown) => {

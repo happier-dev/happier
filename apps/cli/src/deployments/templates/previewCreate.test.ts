@@ -132,13 +132,17 @@ it.each([
         const provenance = { v: 1, templateEnvironmentId: parent.environment.id, runtimeTargetLinkId: runtime.id,
             repository, headRepository: repository, pullRequestId: 'pull-44', pullRequestNumber: 44, author: { id: 'author', login: 'author' } };
         const companion = storage === 'companion' || storage === 'companionRepeated' || storage === 'companionRepeatedBackup';
-        if (storage === 'companionRepeatedBackup') parent.content.previewTemplate.data[0] = {
-            ...parent.content.previewTemplate.data[0]!, destinationBackup: { prefix: 'previews', bindings: [],
-                configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'local' },
-                    occurrenceId: 'installed', config: { path: '/backups' }, credentialBindings: [],
-                    sources: [{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' },
-                        { kind: 'volume', sourceId: 'pg-files', service: 'database', volume: 'postgres-data', consistency: 'stopDuringCopy' }],
-                    retention: { kind: 'keepEverything' } } } };
+        if (storage === 'companionRepeatedBackup') {
+            const firstData = parent.content.previewTemplate.data[0]!;
+            if (firstData.kind !== 'template') throw new Error('Expected template preview data');
+            parent.content.previewTemplate.data[0] = {
+                ...firstData, destinationBackup: { prefix: 'previews', bindings: [],
+                    configuration: { configRevision: 1, destinationRef: { pluginId: 'example.storage', localId: 'local' },
+                        occurrenceId: 'installed', config: { path: '/backups' }, credentialBindings: [],
+                        sources: [{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' },
+                            { kind: 'volume', sourceId: 'pg-files', service: 'database', volume: 'postgres-data', consistency: 'stopDuringCopy' }],
+                        retention: { kind: 'keepEverything' } } } };
+        }
         if (storage === 'companionRepeated' || storage === 'companionRepeatedBackup' || storage === 'mixed')
             parent.content.previewTemplate.data.push(parent.content.previewTemplate.data[0]!);
         const host = { credentials: hostCredentials, serverHttpBaseUrl: fixture.origin, savedSecretOperationContext: hostOperation,

@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createActionExecutor, FeaturesResponseSchema, DeploymentBackupManifestV1Schema, DeploymentBackupRunResultV1Schema,
+import { createActionExecutor, type ActionExecutorDeps, FeaturesResponseSchema, DeploymentBackupManifestV1Schema, DeploymentBackupRunResultV1Schema,
   DeploymentBackupVerifyResultV1Schema } from '@happier-dev/protocol';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
 import { type DeploymentBackupConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
@@ -95,7 +95,9 @@ function readinessFixture(sourcePorts: Pick<Parameters<typeof createDaemonDeploy
     }, readBackupOperations: (target) => operations.readDeploymentBackupOperations({ target }),
     runtime: { acquire: async () => { throw new Error('Unexpected runtime acquisition'); } }, ...sourcePorts });
   const nativeReads: string[] = [];
-  const executor = createActionExecutor({ ...deps, routeHostChildAction: async request => {
+  const executor = createActionExecutor({ ...deps,
+    prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'],
+    routeHostChildAction: async request => {
     nativeReads.push(request.actionId);
     throw new Error('Unexpected native transport');
   } });

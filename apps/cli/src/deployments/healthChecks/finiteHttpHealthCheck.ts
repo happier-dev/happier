@@ -56,6 +56,7 @@ function nativeFailure(error: unknown, url: string) {
         case 'UND_ERR_HEADERS_TIMEOUT':
         case 'UND_ERR_BODY_TIMEOUT': return 'timeout';
     }
+    return undefined;
 }
 
 const nativeFailureFacts = {

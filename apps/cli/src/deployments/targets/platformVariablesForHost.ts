@@ -26,11 +26,11 @@ export function createPlatformVariablesForHost(host: Host) {
                 const child = request.context.hostReviewedChild ?? refuse('action_forbidden');
                 const keepTheirs = new Set('providerVariables' in request.input ? request.input.providerVariables?.keepTheirs ?? [] : []);
                 const ownCollector = usesOwnTelemetryCollectorV1(keepTheirs);
-                const previousManaged = new Set(request.previousContent.bindings.filter(binding => binding.purpose === 'variable'
-                    && binding.managedBy === 'telemetry').map(binding => binding.name));
+                const previousManaged = new Set(request.previousContent.bindings.flatMap(binding => binding.purpose === 'variable'
+                    && binding.managedBy === 'telemetry' ? [binding.name] : []));
                 const worker = request.targetLink.targetKind === 'cloudflare-workers';
                 const ownedDestinations = request.linkContent.ownedTelemetryDestinations ?? [];
-                const selectedCollector = request.input.telemetryMachineId;
+                const selectedCollector = 'telemetryMachineId' in request.input ? request.input.telemetryMachineId : undefined;
                 const exporterHeader = request.content.bindings.find(binding => binding.purpose === 'variable'
                     && binding.managedBy === 'telemetry' && binding.name === 'OTEL_EXPORTER_OTLP_HEADERS'
                     && binding.valueFormat === 'otelAuthorizationHeader');
@@ -55,7 +55,7 @@ export function createPlatformVariablesForHost(host: Host) {
                         bearer = exporterHeader.source;
                     }
                 }
-                const set = request.content.bindings.filter(binding => {
+                const set = request.content.bindings.filter((binding): binding is Extract<(typeof request.content.bindings)[number], { purpose: 'variable' }> => {
                     if (binding.purpose !== 'variable') return false;
                     if (worker && (telemetryDestination || ownedDestinations.length > 0) && binding.managedBy === 'telemetry'
                         && TELEMETRY_EXPORT_ENVIRONMENT_KEYS_V1.some(name => name === binding.name)) return false;

@@ -575,7 +575,7 @@ it.skipIf(process.platform === 'win32').each((['local-remove-environment', 'loca
                     { name: 'logs', machineId: 'machine-a', removed: false },
                 ] } } });
                 expect(mounted!.registry.projectManagedServices.listProjectServices()).toHaveLength(3);
-                if (!('input' in prepared)) throw new Error('Expected native volume preparation');
+                if (!('input' in prepared) || 'nothingDeployed' in prepared.input) throw new Error('Expected native volume preparation');
                 expect(await teardown.admit(environment, link.id, receipt.content, prepared.input, {})).toBeNull();
                 const forged = structuredClone(receipt.content);
                 forged.teardown!.resources.find(resource => resource.id === 'app_data')!.id = 'foreign_data';

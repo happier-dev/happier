@@ -721,7 +721,7 @@ export function createOwnServerDomainActions(host: Readonly<{
                         return { ok: false as const, failure: failure(result.errorCode, 'details' in result ? result.details : undefined,
                             'failureCause' in result ? result.failureCause : undefined,
                             'effectAttempted' in result ? result.effectAttempted : undefined,
-                            { ...nativeScope, tunnelId: undefined, machineId: capture.placement.machineId }) };
+                            nativeScope && { ...nativeScope, tunnelId: undefined, machineId: capture.placement.machineId }) };
                     if (actionId === 'deployments.domains.verify') {
                         const observation = DeploymentDomainVerifyChildResultV1Schema.safeParse(result);
                         if (!observation.success) return { ok: false as const, failure: failure('invalid_action_transport_output') };

@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
+import type { OwnServerDeploymentReceipt } from '../targets/ownServer/ownServerDeploymentTarget';
 import { createDeploymentTeardownExecutor } from './teardown';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 
@@ -13,7 +15,7 @@ describe('teardown operation custody', () => {
         const link = environment.targetLinks[0].targetLink;
         const member = link.members[0];
         const sample = createDeploymentReceiptDetailV1();
-        let receipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
+        let receipt: OwnServerDeploymentReceipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
             operation: 'teardown', state: 'running', environmentId: environment.environment.id,
             targetLinkId: link.id, actionOperationId: 'remove-operation' }, content: { ...sample.content,
             teardown: { reason: 'manual', targetLinkRevision: link.revision,
@@ -27,8 +29,9 @@ describe('teardown operation custody', () => {
             readEnvironment: async () => environment, readReceipt: async () => receipt,
             writeTransition: async transition => {
                 writes++;
-                receipt = createDeploymentReceiptDetailV1({ deployment: { ...receipt.deployment,
-                    revision: receipt.deployment.revision + 1, state: transition.state }, content: transition.content });
+                receipt = { deployment: { ...receipt.deployment,
+                    revision: receipt.deployment.revision + 1, state: transition.state },
+                    content: DeploymentOwnServerContentV1Schema.parse(transition.content) };
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
             },
@@ -49,7 +52,7 @@ describe('teardown operation custody', () => {
             context: { surface: 'cli' as const, operationAcceptance: { operationId: 'remove-operation', accept() {} } } };
         const first = await execute(request);
         expect(first).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: { errorCode: 'EACCES' } });
-        expect(receipt.content.failure?.failureCause).toEqual(first.ok ? undefined : first.failureCause);
+        expect(receipt.content.failure?.failureCause).toEqual(!first.ok && 'failureCause' in first ? first.failureCause : undefined);
         const initialWrites = writes;
         expect(await execute(request)).toMatchObject(first);
         expect(writes).toBe(initialWrites);
@@ -77,7 +80,7 @@ describe('teardown operation custody', () => {
         const link = environment.targetLinks[0].targetLink;
         const sample = createDeploymentReceiptDetailV1();
         const member = link.members[0];
-        let receipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
+        let receipt: OwnServerDeploymentReceipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
             operation: 'teardown', state: 'outcome_unknown', environmentId: environment.environment.id,
             targetLinkId: link.id, actionOperationId: 'remove-operation' }, content: { ...sample.content,
             teardown: { reason: 'manual', targetLinkRevision: link.revision,
@@ -93,8 +96,9 @@ describe('teardown operation custody', () => {
             readEnvironment: async () => environment, readReceipt: async () => receipt,
             writeTransition: async transition => {
                 writes++;
-                receipt = createDeploymentReceiptDetailV1({ deployment: { ...receipt.deployment,
-                    revision: receipt.deployment.revision + 1, state: transition.state }, content: transition.content });
+                receipt = { deployment: { ...receipt.deployment,
+                    revision: receipt.deployment.revision + 1, state: transition.state },
+                    content: DeploymentOwnServerContentV1Schema.parse(transition.content) };
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
             },
@@ -135,7 +139,7 @@ describe('teardown operation custody', () => {
         }));
         link.machines = link.members.map(member => member.machineId);
         const sample = createDeploymentReceiptDetailV1();
-        let receipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
+        let receipt: OwnServerDeploymentReceipt = createDeploymentReceiptDetailV1({ deployment: { ...sample.deployment,
             operation: 'teardown', state: 'running', environmentId: environment.environment.id,
             targetLinkId: link.id, actionOperationId: 'remove-operation' }, content: { ...sample.content,
             teardown: { reason: 'manual', targetLinkRevision: link.revision,
@@ -170,8 +174,9 @@ describe('teardown operation custody', () => {
                     || transition.expectedRevision !== receipt.deployment.revision) {
                     return { ok: false, errorCode: 'deployment_conflict', error: 'Home rejected stale revision' };
                 }
-                receipt = createDeploymentReceiptDetailV1({ deployment: { ...receipt.deployment,
-                    revision: receipt.deployment.revision + 1, state: transition.state }, content: transition.content });
+                receipt = { deployment: { ...receipt.deployment,
+                    revision: receipt.deployment.revision + 1, state: transition.state },
+                    content: DeploymentOwnServerContentV1Schema.parse(transition.content) };
                 if (change === 'cancelBetweenSteps' && effects === 1) receipt.deployment.cancelRequestedAtMs = 1000;
                 return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
                     deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };

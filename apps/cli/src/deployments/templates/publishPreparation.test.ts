@@ -1,7 +1,7 @@
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import axios from 'axios';
 import { afterEach, expect, it, vi } from 'vitest';
-import { accountSettingsParse, createActionExecutor } from '@happier-dev/protocol';
+import { accountSettingsParse, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { createRegistryHostV1, DeploymentTemplateV1Schema, REGISTRY_ACTION_OUTPUT_SCHEMAS_V1,
     type RegistrySourceDescriptorV1 } from '@happier-dev/protocol/registries';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
@@ -96,6 +96,7 @@ it.each(['happier-catalog', 'coolify-templates', 'dokploy-templates'] as const)(
         machineId: 'target', savedSecretOperationContext: operation,
         runtime: { async acquire() { throw new Error('Preparation may not acquire native custody'); } } });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+        prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'],
         registryActionExecute: ({ actionId, input }) => registry.execute(actionId, input) });
     const context = { surface: 'cli' as const, authority: 'account_automation' as const, actionCaller: { kind: 'host' as const },
         serverId: 'home', runtimeAccountId: 'owner', actionRequestId: 'catalog-entry' };

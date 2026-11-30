@@ -11,9 +11,9 @@ it('identifies the missing Cloudflare removal fact before any vendor effect', as
                 connector: { imageRef: 'cloudflare/cloudflared:2026.10.0', version: '2026.10.0' } } },
             credentialRefs: [{ purpose: 'tunnel.manage', credentialRef: { kind: 'connectedAccount',
                 account: { service: { pluginId: 'happier.deploy.cloudflare', localId: 'cloudflare' }, accountId: 'profile' } } }] } });
-    await expect(disableCloudflareDomainForHost(content, {})).rejects.toMatchObject({ code: 'required_fact_unavailable',
+    await expect(disableCloudflareDomainForHost(content, {}, false, undefined)).rejects.toMatchObject({ code: 'required_fact_unavailable',
         details: { requiredFact: 'reviewed_cloudflare_child' } });
     await expect(disableCloudflareDomainForHost({ ...content,
-        cloudflarePreparation: { tunnelId: 'reviewed-tunnel', owned: [], dnsOwnership: [] } }, {}))
+        cloudflarePreparation: { tunnelId: 'reviewed-tunnel', owned: [], dnsOwnership: [] } }, {}, false, undefined))
         .rejects.toMatchObject({ code: 'required_fact_unavailable', details: { requiredFact: 'reviewed_cloudflare_child' } });
 });

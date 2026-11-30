@@ -280,9 +280,9 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
         const receipt = createDeploymentReceiptDetailV1();
         receipt.deployment.id = options.deploymentId ?? receipt.deployment.id;
         receipt.deployment.state = 'running';
-        receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, acceptedExecution: { v: 1,
+        receipt.deployment = { ...createDeploymentReceiptHeaderV1({ ...receipt.deployment, acceptedExecution: { v: 1,
             controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
-            builder: { machineId: 'builder-c', installationId: 'installation-c' }} });
+            builder: { machineId: 'builder-c', installationId: 'installation-c' }} }), contentArtifactId: receipt.deployment.contentArtifactId };
         receipt.content.images = []; receipt.content.machineResults = [];
         receipt.content.machines = link.machines; receipt.content.buildMachineId = 'builder-c';
         if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository source fixture required');
@@ -346,13 +346,14 @@ export async function withOwnServerBuildFixture(run: (value: Readonly<{
                     definition, async assertCurrent() {} };
             } }).materialize({ environmentId: 'source-database', deploymentId: 'source-release' });
             await release.commit();
+            const referenceServiceExports = referenceEnvironment.content.ownServer.serviceExports;
             const referenceContainerId = JSON.stringify({ bindAddress: options.referenceBindAddress ?? '100.64.0.7',
-                publishedPort: referencePort, exports: referenceEnvironment.content.ownServer.serviceExports });
+                publishedPort: referencePort, exports: referenceServiceExports });
             const observeReference = (nativeContainerId: string) => mounted.lease.registry.projectManagedServices.superviseProject({ kind: 'environment',
                 serverId: homeServerIdentityId, machineId: 'builder-c', environmentId: 'source-database',
                 environmentInstanceId: sourceIdentity.environmentInstanceId, deploymentId: 'source-release', release,
                 composeService: 'db', serviceId: `${sourceIdentity.environmentInstanceId}/db`,
-                appliedServiceExports: referenceEnvironment.content.ownServer.serviceExports,
+                appliedServiceExports: referenceServiceExports,
                 specIdentity: JSON.stringify(['source-release', [nativeContainerId]]), isCurrent: () => true,
                 releaseObservation: async () => {}, nativeEffects: { keys: [] }, processSpec: { mode: { kind: 'native', builtinLifecycle: {
                     async inspect() { return { phase: 'running', readiness: 'not_reported', endpoint: null }; },

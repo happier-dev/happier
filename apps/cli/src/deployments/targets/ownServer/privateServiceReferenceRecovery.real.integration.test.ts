@@ -129,8 +129,13 @@ it.each(['cold replay', 'publisher restart', 'requester access loss'] as const)(
                 const sourceEndpoint = source.runtime.endpoint.endpointId;
                 const consumerEndpoint = consumer.runtime.endpoint.endpointId;
                 const before = await selectExport();
-                const lostCarrier = Promise.withResolvers<void>();
-                const lostExport = Promise.withResolvers<void>();
+                const createDeferred = () => {
+                    let resolve!: () => void;
+                    const promise = new Promise<void>(res => { resolve = res; });
+                    return { promise, resolve };
+                };
+                const lostCarrier = createDeferred();
+                const lostExport = createDeferred();
                 const waitBeforeFirstConnection = scenario === 'cold replay';
                 if (waitBeforeFirstConnection) vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
                 try {

@@ -16,7 +16,7 @@ describe('selected native database endpoint', () => {
             return { exitCode: 0, stdout: 'PRIVATE invalid endpoint JSON' };
         } }, ports: [port], containerPort: 5432, signal }); } catch (error) { caught = error; }
         const diagnostics: unknown[] = [];
-        const result = settleActionOutput('deployments.create', { ok: false, ...normalizeActionExecutorThrownError(caught) },
+        const result = settleActionOutput('deployments.deploy', { ok: false, ...normalizeActionExecutorThrownError(caught) },
             undefined, undefined, diagnostic => diagnostics.push(diagnostic));
         expect(result).toMatchObject({ ok: false, errorCode: 'database_transport_unavailable' });
         expect(diagnostics).toMatchObject([{ phase: 'deployment.database.endpoint_parse',

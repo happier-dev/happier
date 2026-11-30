@@ -118,7 +118,7 @@ export function createDeploymentTeardownExecutor(host: Pick<OwnServerDeploymentT
         if (receipt.deployment.state === 'succeeded' || receipt.deployment.state === 'cancelled') return result();
         const resumed = await resumeDeploymentTeardownReceiptForHost({ request, receipt, writeTransition: host.writeTransition });
         if (resumed) {
-            if (!resumed.ok) return resumed;
+            if (!resumed.ok || 'kind' in resumed) return resumed;
             receipt = { ...receipt, deployment: { ...receipt.deployment, state: resumed.state, revision: resumed.deploymentRevision } };
         }
         let observedProofs: DeploymentTeardownStepProofV1[] = [];

@@ -73,10 +73,13 @@ describe('Move definition post-effect continuation', () => {
           workspace.source = { sourceId: attached.id, revision: attached.revision };
           workspace.repositoryIdentity = identity;
         },
-        readWorkspaceRows: async () => ({ source: 'network', workspaceRefs: [workspace],
+        readWorkspaceRows: async () => ({ source: 'network', accountMode: 'plain', workspaceRefs: [workspace],
           relationships: [], organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 0, scopeKey: 'home:owner' }),
         repositoryFiles: (_cwd, context) => createAdmittedCheckoutRepositoryFiles({ root: git.rootPath, context, registry,
-          resolveRemovalRuntime: removal.resolveRemovalRuntime }),
+          resolveRemovalRuntime: async removalContext => {
+            const resolved = await removal.resolveRemovalRuntime(removalContext);
+            return { ...resolved, ingress: { ...resolved.ingress, signal: resolved.ingress.signal ?? new AbortController().signal } };
+          } }),
         createContent: unexpected,
       });
       const input = DeploymentMoveToRepositoryInputV1Schema.parse({ mode: 'apply', serverId: 'home',

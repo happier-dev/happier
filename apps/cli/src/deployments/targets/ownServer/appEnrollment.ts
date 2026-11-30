@@ -1,5 +1,5 @@
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
-import type { ActionExecutorContext, MachineInstallationIdentityV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, JsonValue, MachineInstallationIdentityV1 } from '@happier-dev/protocol';
 import { DeploymentAppEnrollmentAdmissionResultV1Schema, type DeploymentAppEnrollmentCorrelationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/protocol/plugins/installations/manifests';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1, MachineRolesGetResultV1Schema, MachineRolesMutationResultV1Schema } from '@happier-dev/protocol/machines/roles/machineRolesV1';
@@ -39,6 +39,9 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
     const guestCli = await readManagedGuestCliIdentity({ homeUrl: host.serverHttpBaseUrl, signal: input.signal });
     for (const declaration of input.render.appEnrollments) {
         const channel = declaration.releaseChannel;
+        if (channel === 'alpha') {
+            throw new PluginError({ code: 'unsupported', message: 'App enrollment does not support the alpha release channel' });
+        }
         input.signal?.throwIfAborted();
         const ids = input.project.nativeIdsForService(declaration.serviceName);
         const service = input.services.find(value => value.composeService === declaration.serviceName);
@@ -63,7 +66,7 @@ export async function enrollOwnServerAppServices(input: EnrollmentInput, host: R
             throw new PluginError({ code: 'client_required', message: 'The deployment requester must approve App enrollment' });
         }
         const resource = { value: { ...enrollment, nativeIds: [...ids] } };
-        const native = createManagedNativeBootstrapIO({ resource }, async (role, body, options) => {
+        const native = createManagedNativeBootstrapIO({ resource }, async (role, body, options): Promise<JsonValue> => {
             // This body is produced in-process by createManagedNativeBootstrapIO, never by an Action caller.
             const request = body as Readonly<{ argv: readonly string[]; inputBase64?: string; guestPath: string; bytesBase64: string }>;
             const launch = input.project.authorizeServiceObserver();

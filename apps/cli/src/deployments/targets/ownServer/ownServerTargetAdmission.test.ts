@@ -37,8 +37,9 @@ describe('own-server catalog admission', () => {
 
 
 it('selects only exact current serving U for a joining deploy, including a successor membership link', () => {
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
-        id: 'serving-u', environmentId: 'environment', targetLinkId: 'predecessor', state: 'succeeded' }) });
+    const receipt = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({
+        id: 'serving-u', environmentId: 'environment', targetLinkId: 'predecessor', state: 'succeeded' }),
+        contentArtifactId: 'artifact-serving-u' } });
     const link = createDeploymentTargetLinkHeaderV1({ id: 'membership-successor', environmentId: 'environment',
         activeDeploymentId: receipt.deployment.id, machines: ['machine-a', 'machine-d'], members: [
             { machineId: 'machine-a', installationId: 'installation-a', state: 'active' },

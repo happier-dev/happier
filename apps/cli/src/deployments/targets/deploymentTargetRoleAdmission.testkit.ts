@@ -18,7 +18,7 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
         : dataRole ? role.toLowerCase().replaceAll('.', '-') : role;
     const providerIdentity = { providerAccountId: 'provider-owner', providerResourceId: 'provider-project',
         providerEnvironment: dataRole ? 'branch:branch-main' : 'preview:main' };
-    const providerEnvironment = { kind: 'native' as const, selection: dataRole ? { branchId: 'branch-main' }
+    const providerEnvironment: { kind: 'native'; selection: Record<string, string> } = { kind: 'native', selection: dataRole ? { branchId: 'branch-main' }
         : { kind: 'preview', gitBranch: 'main' } };
     const targetLinkId = dataRole ? 'data-link' : 'target-link';
     const baseline = createDeploymentEnvironmentDetailV1();
@@ -34,8 +34,10 @@ export function createDeploymentTargetRoleAdmissionFixture(role: DeploymentTarge
             content: { credentialPrincipal, providerIdentity, providerEnvironment } }, ...(dataRole ? baseline.targetLinks : [])],
     });
     const native = createDeploymentReceiptDetailV1();
-    const receipt = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({ state: 'queued',
+    if (native.content.sourceIntent.kind === 'folder') throw new Error('Expected repository or stored source intent');
+    const receipt = createDeploymentReceiptDetailV1({ deployment: { ...createDeploymentReceiptHeaderV1({ state: 'queued',
         startedAtMs: undefined, settledAtMs: undefined, acceptedExecution: { v: 1, controller: { machineId: 'controller', installationId: 'installation-controller' } } }),
+        contentArtifactId: native.deployment.contentArtifactId },
         content: { sourceIntent: native.content.sourceIntent, sourceMethod: 'gitIntegration', machines: [], images: [],
             machineResults: [], steps: [], platform: { targetLinkRevision: 1, credentialPrincipal, providerIdentity,
                 providerEnvironment, observation: { v: 1, state: 'queued', observedAtMs: 1000 } } },

@@ -88,8 +88,9 @@ describe('native restore adapter', () => {
                     resourceId: role, resourceRevision: 1 }, installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
                     content: { kind: 'secret', value: role === 'repositoryPassword' ? 'repository-private' : role === 'accessKeyId' ? 'access-private' : 'secret-private' } }));
                 const username = "database user\\' --literal";
+                const usernameGrantRef = crypto.randomUUID();
                 const usernameBinding: Extract<EnvironmentSecretBindingV1, { purpose: 'variable' }> = {
-                    purpose: 'variable', phase: 'runtime', name: 'LOGICAL_USER', grantRef: crypto.randomUUID(), source: mode === 'receiptCapture' || mode === 'dumpFailure'
+                    purpose: 'variable', phase: 'runtime', name: 'LOGICAL_USER', grantRef: usernameGrantRef, source: mode === 'receiptCapture' || mode === 'dumpFailure'
                         ? { kind: 'secret', ref: formatSharedSavedSecretRefV1('logical-user'), resourceRevision: 1 }
                         : { kind: 'value', value: username } };
                 const usernameGrant = usernameBinding.source.kind === 'secret'
@@ -98,10 +99,10 @@ describe('native restore adapter', () => {
                         installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey, content: { kind: 'secret', value: username } })
                     : sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues',
                     environmentId: source.environmentId, machineId: source.machineId, installationId: source.installationId,
-                    binding: { purpose: 'variable', phase: 'runtime', grantRef: usernameBinding.grantRef } },
+                    binding: { purpose: 'variable', phase: 'runtime', grantRef: usernameGrantRef } },
                     installationPublicKey: nacl.sign.keyPair.fromSeed(seed).publicKey,
                     content: { kind: 'environmentValues', definition: usernameBinding.source,
-                        binding: { purpose: 'variable', phase: 'runtime', name: usernameBinding.name, grantRef: usernameBinding.grantRef } } });
+                        binding: { purpose: 'variable', phase: 'runtime', name: usernameBinding.name, grantRef: usernameGrantRef } } });
                 const controller = new AbortController();
                 let passwordPath: string | undefined;
                 let destinationPasswordPath: string | undefined;
@@ -444,7 +445,7 @@ describe('native restore adapter', () => {
                                 members: [{ machineId: 'machine-a', installationId: 'installation-a' }], bindings: [],
                                 images: seedReceipt.content.images, health: [{ service: 'worker', participates: false }] });
                             const receipt: OwnServerDeploymentReceipt = { ...seedReceipt,
-                                deployment: createDeploymentReceiptHeaderV1({ environmentId: source.environmentId }),
+                                deployment: { ...seedReceipt.deployment, environmentId: source.environmentId },
                                 content: DeploymentOwnServerContentV1Schema.parse({ ...seedReceipt.content, ownServer: { approvedInputBasis } }),
                             };
                             const backup = adapter.runOwnServerNativePreMigrationBackup(input, {
@@ -587,6 +588,10 @@ describe('native restore adapter', () => {
                         await expect(access(preparedPassword)).rejects.toMatchObject({ code: 'ENOENT' });
                         // The standalone prepare phase retired its attachment.
                         // A separately admitted confirmation owns fresh P42 material.
+                        if ('kind' in prepared.source && prepared.source.kind === 'upload') throw new Error('Expected repository restore preparation');
+                        if (!prepared.repository || prepared.sourceFormat === 'postgresSql' || prepared.sourceFormat === 'volumeTar') {
+                            throw new Error('Expected repository restore format and target');
+                        }
                         restoreInput = forRecordedCapture({ source: prepared.source, sourceFormat: prepared.sourceFormat,
                             destination: prepared.destination, configuration, repository: prepared.repository });
                         let watcher: ReturnType<typeof watch> | undefined;

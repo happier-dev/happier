@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -104,7 +105,8 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
             const eventRef = HEALTH_CHECK_EVENT_REFS_V1.failed;
             const triggerId = AutomationTriggerIdSchema.parse('11111111-1111-4111-8111-111111111111');
             const binding = { v: 1 as const, automationId: 'saved-health', triggerId, triggerRevision: 0,
-                triggerKind: 'pluginEvent' as const, eventRef, sourceSelectorId: 'c79a9957-537c-4f21-a08d-289245801c05' };
+                triggerKind: 'pluginEvent' as const, eventRef,
+                sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('c79a9957-537c-4f21-a08d-289245801c05') };
             saveAlerts = (alerts, enabled = true) => { savedSource = AutomationDefinitionDetailSchema.parse({ id: binding.automationId, name: 'Saved health',
                 description: null, enabled: true, targetType: null, existingSessionId: null, templateVersion: 1,
                 lastRunAt: null, createdAt: 1, updatedAt: 1, assignments: [],

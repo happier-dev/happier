@@ -118,7 +118,7 @@ export async function resolveEnvironmentCreateCopyForHost(
                 const validate = compilePluginJsonSchema(declaration.inputSchema);
                 if (!validate(choice.provision.input)) {
                     const { actionInputIssueFailure, projectActionInputJsonSchemaIssues } = await import('@happier-dev/protocol/actions/executor/actionInputValidation');
-                    return actionInputIssueFailure(...projectActionInputJsonSchemaIssues(validate, declaration.inputSchema, choice.provision.input)
+                    return actionInputIssueFailure(...projectActionInputJsonSchemaIssues(validate, choice.provision.input)
                         .map(issue => ({ ...issue, path: ['copyFrom', 'choices', 'data', index, 'provision', 'input', ...issue.path] })));
                 }
                 copiedData.push({ targetLinkId: link.id, targetId: declaration.target.id, targetKind: link.targetKind,

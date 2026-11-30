@@ -77,11 +77,12 @@ describe('installed deployment child ingress', () => {
         link.machines = ['receiver']; link.members = [{ machineId: 'receiver', installationId: 'receiver-installation', state: 'active' }];
         if (mismatch === 'implicit link') environment.targetLinks.push({ content: {}, targetLink: {
             ...link, id: 'different-runtime', predecessorTargetLinkId: link.id, contentArtifactId: 'different-link-content' } });
-        receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, environmentId: environment.environment.id, targetLinkId: link.id,
+        receipt.deployment = { ...createDeploymentReceiptHeaderV1({ ...receipt.deployment, environmentId: environment.environment.id, targetLinkId: link.id,
             id: 'deployment', state: 'running', actionOperationId: 'operation', requestKey: 'event-A', contentArtifactId: 'candidate',
             ...(kind !== 'review' ? { acceptedExecution: { v: 1 as const,
                 controller: { machineId: 'receiver', installationId: 'receiver-installation' },
-                builder: { machineId: 'receiver', installationId: 'receiver-installation' }} } : {}) });
+                builder: { machineId: 'receiver', installationId: 'receiver-installation' }} } : {}) }),
+            contentArtifactId: 'candidate' };
         if (receipt.content.sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
         const selected = { ...receipt.content.sourceIntent, sha: 'a'.repeat(40),
             ...(mismatch === 'pr selector' ? { pullRequestHead: { number: 42 } } : {}) };

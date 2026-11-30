@@ -33,7 +33,7 @@ it.each([undefined, ['machine-b']])('prepares exactly the selected fleet members
     const prepared = await teardown.prepare({ readWorkflowInvocation: async () => { throw new Error('This teardown must not read a Workflow invocation'); }, input: { serverId: 'home', environmentId: environment.environment.id,
         targetLinkId: link.id, reason: 'manual', requestKey: 'fleet-teardown', ...(machines ? { machines } : {}) }, context: {} });
     expect(prepared, JSON.stringify(prepared)).toHaveProperty('input');
-    if (!('input' in prepared) || !candidate) throw new Error('Expected admitted fleet review');
+    if (!('input' in prepared) || 'nothingDeployed' in prepared.input || !candidate) throw new Error('Expected admitted fleet review');
     const selected = link.members.filter(member => !machines || machines.includes(member.machineId));
     expect(candidate.teardown?.machines).toEqual(selected.map(({ machineId, installationId }) => ({ machineId, installationId })));
     expect(candidate.teardown?.resources).toEqual(selected.map(({ machineId }) => ({ id: environment.environment.id,

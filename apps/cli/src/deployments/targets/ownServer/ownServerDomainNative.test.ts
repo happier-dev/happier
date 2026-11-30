@@ -228,7 +228,7 @@ it.each([
         const nativeFetch = globalThis.fetch;
         vi.stubGlobal('fetch', vi.fn<typeof globalThis.fetch>(async (input, options) => {
             if (!String(input).startsWith('http://app.example.test/.well-known/happier-dns/')) return nativeFetch(input, options);
-            const challenge = publicHttpServer.routes[0] as { handle: { body: string }[] };
+            const challenge = publicHttpServer.routes[0] as { handle: readonly { body?: string }[] };
             return new Response(challenge.handle[0]!.body);
         }));
     }
@@ -444,7 +444,9 @@ it.each([
                 read: async () => ({ status: 'ready' as const, metadata: {}, metadataVersion: 1 }),
                 async compareAndSwap() { throw new Error('Collector read cannot write Machine setup'); },
             }), elevation: {
-                readPolicy: async () => ({ version: 1 as const, mode: collectorTopology === 'ask' ? 'ask' as const : 'preauthorized' as const }),
+                readPolicy: async () => (collectorTopology === 'ask'
+                    ? { version: 1 as const, mode: 'ask' as const, administratorUsername: 'admin' }
+                    : { version: 1 as const, mode: 'preauthorized' as const }),
                 observe: async () => ({ version: 1 as const, observedAt: 0, daemonUid: 1001, daemonUsername: 'happier',
                     daemonIdentity: 'nonRoot' as const, rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed' as const,
                     managedDropIn: 'absent' as const, tailscaledOperator: { authorization: 'unknown' as const } }),

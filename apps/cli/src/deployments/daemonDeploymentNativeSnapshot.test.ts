@@ -48,7 +48,7 @@ function opaqueSnapshotRead(machine: ReturnType<typeof ManagedMachineV1Schema.pa
         ...(machine.controller ? { controller: machine.controller } : {}),
         optionStatus: 'current' as const,
         billing: { location: 'unknown' as const, stoppedBilling: 'unknown' as const },
-        prerequisites: [], retentionCapabilities: { supportedIntents: ['start', 'stop'] as const },
+        prerequisites: [], retentionCapabilities: { supportedIntents: ['start' as const, 'stop' as const] },
         retention: machine.retention, wakeOnAcceptedMessage: machine.wakeOnAcceptedMessage,
         preset: { id: presetId, revision: 1, name: launch.name },
     };
@@ -143,7 +143,13 @@ describe('installed restore snapshot child', () => {
             let managedReads = 0;
             const managedRequests: Array<{ url: string; body: unknown; headers: AxiosHeaders }> = [];
             vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
-                managedRequests.push({ url: String(url), body, headers: new AxiosHeaders(config?.headers) });
+                const headers = config?.headers instanceof AxiosHeaders ? new AxiosHeaders(config.headers) : new AxiosHeaders();
+                if (config?.headers && !(config.headers instanceof AxiosHeaders)) {
+                    for (const [key, value] of Object.entries(config.headers)) {
+                        if (value !== undefined) headers.set(key, value);
+                    }
+                }
+                managedRequests.push({ url: String(url), body, headers });
                 managedReads++;
                 return { status: 200, data: opaque };
             });
@@ -159,7 +165,9 @@ describe('installed restore snapshot child', () => {
                 resolveInstalledRuntime: async () => ({ serverId: fixture.profileId, machineId: job.machineId,
                     accountId: machine.custodianAccountId, credentials: native.driverInput.credentials,
                     serverHttpBaseUrl: fixture.serverHttpBaseUrl, isCurrent: async () => true }),
-                acquirePluginRuntimeRegistryLease: async () => ({ registry: native.native.runtimeRegistry, release() {} }),
+                acquirePluginRuntimeRegistryLease: async () => ({
+                    registry: native.native.runtimeRegistry, source: 'ephemeral' as const, durableRevision: 0, release: async () => {},
+                }),
                 executeManagedSnapshot: request => driver.snapshotAdmitted(request),
             });
             const handler = handlers.get(RPC_METHODS.DAEMON_DEPLOYMENT_CHILD);

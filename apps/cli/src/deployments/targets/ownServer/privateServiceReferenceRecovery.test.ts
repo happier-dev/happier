@@ -24,7 +24,7 @@ it('rebinds the recorded native reference address on restart and closes it with 
                 referenceAddresses: [{ machineId: host.machineId, installationId: 'installation-c', phase: 'runtime', name: 'DATABASE_URL',
                     source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'privateNetwork' },
                     address: `postgres://127.0.0.1:${address.port}`, route: { kind: 'iroh', observedPath: 'direct' } }],
-                host: { ...host, async acquirePluginRuntimeRegistryLease() { return lease; }, async acquireServiceExportForward(input) {
+                host: { ...host, async acquireServiceExportForward(input) {
                     expect(input.preferredListenPort).toBe(address.port);
                     expect(input.serviceExport.destination).toEqual({ host: '127.0.0.1', port: 25432 });
                     server.listen(input.preferredListenPort, '127.0.0.1'); await once(server, 'listening');
@@ -56,7 +56,7 @@ it.skipIf(process.platform !== 'linux')('restores a recorded Iroh container alia
                 referenceAddresses: [{ machineId: host.machineId, installationId: 'installation-c', phase: 'runtime', name: 'DATABASE_URL',
                     source: { kind: 'reference', environmentId: 'source-database', export: 'database', via: 'auto' },
                     address: `postgres://${alias}:8080`, route: { kind: 'iroh', observedPath: 'direct', containerNetworkId: 'consumer-network' } }],
-                host: { ...host, async acquirePluginRuntimeRegistryLease() { return lease; }, async acquireServiceExportForward(input) {
+                host: { ...host, async acquireServiceExportForward(input) {
                     expect(input.preferredListenPort).toBeUndefined();
                     expect(input.serviceExport.destination).toEqual({ host: '127.0.0.1', port: 25433 });
                     server.listen(0, '127.0.0.1'); await once(server, 'listening');

@@ -428,7 +428,7 @@ it.each([
                 environmentId: environment.id, expectedRevision: environment.revision, set: [],
                 remove: [{ purpose: 'dataRole', service: 'database', role: 'write' }] },
             { surface: 'cli', authority: 'present_user', runtimeAccountId: 'owner' });
-            expect(result, 'errorCode' in result ? result.errorCode : undefined).toMatchObject({ ok: true });
+            expect(result, result && 'errorCode' in result ? result.errorCode : undefined).toMatchObject({ ok: true });
             expect(bindingAdmissionReads).toBe(0);
             expect(materialReads).toBe(0);
             expect(writes).toHaveLength(1);
@@ -564,7 +564,13 @@ it.each([
             expect(opened.content.definition).toMatchObject({ kind: 'stored', document: definition.document });
             expect(opened.content.bindings.slice(0, operational.length)).toEqual(operational);
             const materializedVariables = opened.content.bindings.slice(operational.length);
-            expect(materializedVariables).toMatchObject(bindings.map(({ grantRef: _grantRef, ...binding }) => binding));
+            expect(materializedVariables).toMatchObject(bindings.map(binding => {
+                if ('grantRef' in binding) {
+                    const { grantRef: _grantRef, ...rest } = binding;
+                    return rest;
+                }
+                return binding;
+            }));
             expect(materializedVariables.every(binding => binding.purpose !== 'variable' || binding.grantRef !== bindingGrantRef(1))).toBe(true);
             expect(JSON.stringify(written)).not.toContain('private-runtime-value');
             expect(written.patch).toEqual({});
@@ -575,7 +581,7 @@ it.each([
             const before = writes.length;
             const beforeAdmission = bindingAdmissionReads;
             const actionResult = await daemon.deploymentAction!('deployments.bindings.set', request.input, request.context);
-            if ('errorCode' in actionResult) return actionResult;
+            if (actionResult && 'errorCode' in actionResult) return actionResult;
             const result = DeploymentBindingsSetResultV1Schema.parse(actionResult);
             if (!result.ok) return { ok: false as const, errorCode: result.error, error: result.error };
             expect(writes.length, 'the real Action must reach the sole binding storage transport').toBe(before + 1);

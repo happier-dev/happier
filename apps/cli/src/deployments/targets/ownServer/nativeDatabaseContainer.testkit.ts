@@ -27,7 +27,8 @@ export async function createNativeDatabaseContainerFixture(engine: 'mysql' | 'po
     return {
         name, execute,
         async openStream(args: readonly string[], signal?: AbortSignal) {
-            return openNativeDockerStream({ command: docker, args: [], env: process.env, release() {} }, [], args, signal);
+            const env = Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined));
+            return openNativeDockerStream({ command: docker, args: [], env, release() {} }, [], args, signal);
         },
         async close() { await (closing ??= run(docker, ['stop', name])); },
     };

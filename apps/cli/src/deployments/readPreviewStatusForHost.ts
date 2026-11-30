@@ -23,6 +23,7 @@ function findDeploymentPreviewReceiptRuntimeLinkV1(
     }
     if (receipt.operation === 'teardown' && receipt.state === 'succeeded'
         && environment.runtimeTargetLinkId === undefined && link.deletedAtMs !== undefined) return link;
+    return undefined;
 }
 
 /** Native Account storage reads the exact private documents and returns only publication facts. */

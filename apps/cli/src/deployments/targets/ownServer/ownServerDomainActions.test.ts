@@ -66,6 +66,7 @@ describe('Environment Domain retirement', () => {
                 expectedRevision: 1, expectedTargetLinkRevision: 1, requestKey: 'delete-project', reason: 'manual',
                 contentArtifactId: 'receipt', contentHeaderVersion: 1, contentBodyVersion: 1 } }, {
             serverId: 'home', readEnvironment: unexpected, open: unexpected,
+            dispatch: unexpected, readReceipt: unexpected, readInstallation: unexpected,
             // Home storage is the boundary; the real review owner must select the same scope as retirement.
             storage: async actionId => actionId === 'deployments.domains.list'
                 ? { ok: true, environmentId: 'environment', revision: 1, domains: [domain], nextCursor: null }

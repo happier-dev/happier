@@ -43,10 +43,13 @@ export function createOwnServerDataRoleBindingsForHost(host: OwnServerDataServic
             const candidate = 'set' in job.input ? { ok: true as const, content: { ...current.content,
                 bindings: applyEnvironmentSecretBindingsPatchV1(current.content.bindings, job.input, randomUUID,
                     { railpack: definition.kind === 'repository' && definition.railpack !== undefined }) } }
-                : readDeploymentEnvironmentArtifactV1(job.input, await host.open(job.input.contentArtifactId, context));
+                : 'contentArtifactId' in job.input
+                    ? readDeploymentEnvironmentArtifactV1(job.input, await host.open(job.input.contentArtifactId, context))
+                    : refuse('invalid_action_transport_input');
             if (!candidate.ok) return refuseDeploymentArtifactRead(candidate);
             environment = { ...current, content: candidate.content };
         }
+        if (job.use.purpose !== 'dataRole') return refuse('target_mismatch');
         const scope = await acquireOwnServerDataServiceForHost(host, { ...job.input, targetLinkId: job.targetLinkId,
             deploymentId: job.deploymentId, machineId: job.machineId, installationId: job.installationId, service: job.service,
             role: job.use.role }, context, environment);

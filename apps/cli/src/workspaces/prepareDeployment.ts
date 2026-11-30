@@ -61,7 +61,7 @@ export function createPrepareDeployment(host: PrepareHost): NonNullable<ActionEx
       const workspace = resolved.workspace;
       if (host.machineId !== workspace.machineId) {
         // The originating Account routes the unchanged Prepare intent before native reads.
-        if (authorization || host.machineId) return { kind: 'refused', reason: 'workspace_unavailable' };
+        if (authorization || host.machineId || !workspace.machineId) return { kind: 'refused', reason: 'workspace_unavailable' };
         const target = { kind: 'machine' as const, machineId: workspace.machineId };
         const authentication = readAuthTokenProvenance(decodeJwtPayload(credentials.token), { allowLegacyHome: true })?.provenance.kind;
         const serverIdentityId = context.serverIdentityId ?? host.serverIdentityId;

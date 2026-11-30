@@ -67,7 +67,8 @@ async function fixture(setupRefused = false, statusJourney = false, projectNameU
     // are outside this remote plugin-declaration boundary fixture.
     const machineManifest = normalizePluginManifestV2(definePlugin({
         id: DEPLOYMENT_RECEIPT_EVENT_REFS_V1.failed.pluginId, version: '0.0.0', displayName: 'Deployment receipts',
-        entrypoints: { daemon: './daemon.js' }, actions: deploymentEventActions,
+        entrypoints: { daemon: './daemon.js' },
+        actions: Object.fromEntries(Object.entries(deploymentEventActions).map(([id, action]) => [id, { ...action, run: async () => {} }])),
         events: deploymentEvents, backgroundServices: deploymentEventBackgroundServices,
     }).manifest);
     const machineLoaded: LoadedPlugin = { ...loaded, pluginId: machineManifest.id, manifest: machineManifest };
@@ -365,7 +366,7 @@ it('requires explicit review before enabling the GitHub hook even with a saved U
         const effect = vi.fn(async () => ({ ok: true as const, environmentId: input.environmentId, revision: 4 }));
         const confirm = vi.fn(async () => false);
         const deploymentAction = async (id: string) => id === 'deployments.environments.get'
-            ? { ok: true, environment: f.environment.environment, targetLinks: [] }
+            ? { ok: true as const, environment: f.environment.environment, targetLinks: [] }
             : effect();
         const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
             prepareHostReviewedChildren: async request => request.actionId === actionId
@@ -543,16 +544,21 @@ it.each([
             try { return requester.identity; } finally { await requester.dispose(); }
         }, runtime: { async acquire() { throw new Error('Publication evidence is read-only'); } } });
     const artifactExecutor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...native,
-        artifactAction: request => execute(request.actionId, request.input) });
+        artifactAction: request => {
+            if (request.actionId === 'artifact.get') return (execute as (id: string, input: unknown) => ReturnType<NonNullable<Parameters<typeof createActionExecutor>[0]['artifactAction']>>)('artifact.get', request.input);
+            throw new Error(`Unexpected artifact action: ${request.actionId}`);
+        } });
     const pluginContext: ActionExecutorContext = { surface: 'plugin', serverId: 'srv_preview', serverIdentityId: 'srv_preview',
         authority: 'account_automation', actionCaller: { kind: 'plugin', pluginId: PLUGIN_MANIFEST.id },
         verifyMachineAdmissionCurrent: async () => true, machineAdmission: {
             actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'preview-controller',
             installationId: 'installation', role: 'manage', encryptionMode: 'plain' } };
-    const guardedExecute = (async (...args: Parameters<typeof execute>) => {
-        if (args[0] !== 'artifact.get' &&
-            !(args[0] === 'deployments.receipts.get' && readRecord(args[1]).projection === 'previewStatus')) return execute(...args);
-        const result = await artifactExecutor.execute(args[0], args[1], pluginContext);
+    const guardedExecute = (async (actionId: Parameters<typeof artifactExecutor.execute>[0] | Parameters<typeof execute>[0], input: unknown, options?: unknown) => {
+        if (actionId !== 'artifact.get' &&
+            !(actionId === 'deployments.receipts.get' && readRecord(input).projection === 'previewStatus')) {
+            return (execute as (id: unknown, input: unknown, options?: unknown) => Promise<unknown>)(actionId, input, options);
+        }
+        const result = await artifactExecutor.execute(actionId, input, pluginContext);
         if (!result.ok) throw new PluginError({ code: result.errorCode });
         return result.result;
     }) as typeof execute;

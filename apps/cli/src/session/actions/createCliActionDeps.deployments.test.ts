@@ -226,7 +226,7 @@ it.each(['exact tag', 'script name'] as const)('checks an owned Cloudflare Worke
       canManage: true, source: { id: projectSourceId, revision: 1, name: 'Worker', owner, audience: [], createdByAccountId: accountId } } };
     if (url.pathname === '/v1/deployments/targets/list') {
       inventoryReads++;
-      return request.data.serverId === serverId
+      return typeof request.data === 'object' && request.data !== null && 'serverId' in request.data && request.data.serverId === serverId
         ? { status: 200, data: { ok: true, items: [{ environment, targetLink }], coverage: 'complete', nextCursor: null } }
         : { status: 404, data: { ok: false, error: 'deployment_unavailable' } };
     }
@@ -483,7 +483,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
       sessionId: 'deployment-session', mode: 'plain', ctx: null,
       serverId: 'deployment-home', serverHttpBaseUrl: 'https://deployment-home.test' });
     const input = { homeId: 'deployment-home', machineId: 'parent-host', targets: [{ homeId: 'deployment-home',
-      machineId: 'target', desiredRevision: 0, sources: createEmptyMachineSetupDesiredV1().sources, exclusions: [], recipePlans: [] }] };
+      machineId: 'target', desiredRevision: 0, sources: [], exclusions: [], recipePlans: [] }] };
     const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: 'deployment-home',
       runtimeAccountId: 'deployment-account', actionCaller: { kind: 'host' as const } };
     expect(await deps.prepareMachineSetupApply!({ input, context })).toMatchObject({ input,
@@ -638,7 +638,7 @@ describe('Deployment Actions through the default CLI Account front door', () => 
               environmentId: environment.id,
               deploymentNativeAdmission: projectDeploymentNativeAdmissionV1(actionId, input),
             } : {}),
-            ...(actionId === 'deployments.teardown' || actionId === 'deployments.bindings.set' ? { environmentId: environment.id } : isRead || actionId === 'deployments.targets.link' || actionId === 'deployments.bindings.set' ? {}
+            ...(actionId === 'deployments.teardown' || actionId === 'deployments.bindings.set' ? { environmentId: environment.id } : isRead || actionId === 'deployments.targets.link' ? {}
               : { deploymentCandidatePublication: createDeploymentCandidatePublicationV1({ accountId: 'deployment-account',
                 serverIdentityId: 'srv_deployment_home', actionId, requestId: 'relay-request',
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(prepared.envelope), environmentId: environment.id,

@@ -125,7 +125,7 @@ it.each([['plain', 's3', false, 'none'], ['e2ee', 's3', false, 'none'], ['plain'
         const runtimeLink = { ...detail.targetLinks[0]!.targetLink,
             members: [{ machineId: runtimeMachine, installationId: 'controller-installation', state: 'active' as const }] };
         const environment = { ...detail, environment: { ...detail.environment, controllerMachineId: 'controller',
-            runtimeTargetLinkId: runtimeMachine === 'none' ? null : runtimeLink.id },
+            runtimeTargetLinkId: runtimeMachine === 'none' ? undefined : runtimeLink.id },
             content: { ...detail.content, bindings }, targetLinks: runtimeMachine === 'none' ? [] : [runtimeLink] };
         delete environment.content.backup;
         let context: ActionExecutorContext = {};
@@ -268,7 +268,8 @@ it.each(['first-party', 'external'] as const)('prepares selected sources through
                 const cases = [
                     { reason: 'backup_required', invocation: targetActionInvocations, config: configuration.config,
                         descriptorMissing: true },
-                    { reason: 'plugin_action_handler_missing', invocation: missing, config: configuration.config },
+                    { reason: 'plugin_action_handler_missing', invocation: { ...missing,
+                        writeManagedGithubRepositoryHook: targetActionInvocations.writeManagedGithubRepositoryHook }, config: configuration.config },
                     { reason: 'plugin_action_input_schema_invalid', invocation: targetActionInvocations,
                         config: { ...configuration.config, bucket: '' } },
                     { reason: 'approval_required', config: configuration.config, invocation: {

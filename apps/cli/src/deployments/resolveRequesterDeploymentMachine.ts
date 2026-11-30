@@ -27,7 +27,7 @@ export function resolveRequesterDeploymentMachine(params: Readonly<{
         dispatchReceipt: async () => actionFailure('deployment_executor_unavailable'),
       });
       const loaded = await deploymentAction!(DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, request, params.context);
-      if ('errorCode' in loaded) return loaded;
+      if ('errorCode' in loaded && 'ok' in loaded && !loaded.ok) return loaded;
       const result = DeploymentEnvironmentGetResultV1Schema.parse(loaded);
       return result.ok ? { ok: true, machineId: result.environment.controllerMachineId } : actionFailure(result.error);
     },

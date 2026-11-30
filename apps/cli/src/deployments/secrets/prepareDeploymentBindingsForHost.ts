@@ -106,7 +106,7 @@ export function createPrepareDeploymentBindingsForHost(host: Readonly<{
             const childRole = readHostAdmittedReviewedChildRoleV1(request.context, DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, request.input);
             const telemetryChild = childRole === DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1;
             const databaseReadAccessChild = childRole === DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1;
-            if ((input.telemetryMachineId !== undefined || 'telemetry' in input && input.telemetry !== undefined
+            if (('telemetryMachineId' in input && input.telemetryMachineId !== undefined || 'telemetry' in input && input.telemetry !== undefined
                 || 'telemetryCollector' in input && input.telemetryCollector !== undefined) && !telemetryChild)
                 return refuse('action_forbidden');
             if ('set' in input && input.set.some(binding => binding.source.kind === 'secret'

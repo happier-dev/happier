@@ -78,7 +78,7 @@ const refuse = (code: string, details?: unknown, failureCause?: ActionFailureCau
 const failure = (job: DomainJob, errorCode: string, details?: unknown, failureCause?: ActionFailureCauseV1) => {
     const parsed = DeploymentDomainFailureDetailsV1Schema.safeParse(details);
     const result = { ok: false as const, errorCode, error: errorCode,
-        details: parsed.success && parsed.data.step !== 'native_execution' ? parsed.data : projectDeploymentFailureRecoveryV1({
+        details: parsed.success && 'step' in parsed.data && parsed.data.step !== 'native_execution' ? parsed.data : projectDeploymentFailureRecoveryV1({
             ...(parsed.success ? parsed.data : details && typeof details === 'object' && !Array.isArray(details) ? details : {}),
             environmentId: job.input.environmentId, domainId: 'domainId' in job.input ? job.input.domainId : undefined, step: 'native_execution' as const,
         }, errorCode === 'private_scope_unenforceable' ? errorCode : undefined),
@@ -231,7 +231,7 @@ export function createOwnServerDomainNative(host: Readonly<{
             if (result.status === 'rejected') throw result.reason;
             return result.value;
         };
-        const opened = job.kind === 'domainDns' || reviewing && 'content' in job.input
+        const opened = (job.kind === 'domainDns' || reviewing) && 'content' in job.input
             ? { ok: true as const, content: job.input.content } : await (async () => {
             const reference = job.kind === 'domain' ? job.capture.content : job.input;
             if (!('contentArtifactId' in reference)) return refuse('invalid_action_transport_input');

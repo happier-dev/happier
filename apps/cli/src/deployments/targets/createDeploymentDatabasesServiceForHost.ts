@@ -25,6 +25,7 @@ import { decideDatabaseAccessV1, resolveDatabaseRequesterKindV1, summarizeDataba
 import { isAgentCaller } from '@happier-dev/protocol/actions/executor/callerContext';
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveDeploymentTelemetryCapabilitiesV1 } from '@happier-dev/protocol/deployments/deploymentTelemetryV1';
+import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { resolvePluginContributionHostAccessRequestsV2 } from '@happier-dev/protocol/plugins/manifest/v2';
 import { projectConnectedAccountHostAccessScopes } from '@happier-dev/cli-common/connectedAccounts';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
@@ -501,7 +502,11 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                         if (!decision.ok) return refuse(decision.refusal);
                         input.seed.signal.throwIfAborted();
                         signal.throwIfAborted();
-                        const mounted = await acquireOwnServerMountedDataServiceForHost({ ...host, ensureServiceObservations: input.ensureEnvironmentServices },
+                        const mounted = await acquireOwnServerMountedDataServiceForHost({ ...host, ensureServiceObservations: input.ensureEnvironmentServices,
+                            readReceipt: async req => {
+                                const receipt = await host.readReceipt(req);
+                                return { ...receipt, content: DeploymentOwnServerContentV1Schema.parse(receipt.content) };
+                            } },
                             { ...target.environment, expectedRevision: detail.environment.revision, targetLinkId: target.targetLinkId,
                                 deploymentId: target.deploymentId, service: target.serviceId, machineId: host.machineId,
                                 installationId: placement.installationId }, context, detail, () => undefined);

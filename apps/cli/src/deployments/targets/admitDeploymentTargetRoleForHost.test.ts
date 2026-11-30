@@ -543,7 +543,7 @@ describe('deployment role host admission', () => {
     it.each([401, 403])('projects provider HTTP %s with its phase and no response body', async status => {
         const failure = await requestCloudflareDeployment({ signal: new AbortController().signal, now: () => 1,
             http: { async request({ url }) { return { status, finalUrl: url, headers: {}, body: new TextEncoder().encode('private-provider-body') }; } } },
-            'account', '/pages/projects/project/deployments', 'send', 'POST', {})
+            'account', '/pages/projects/project/deployments', 'send', ['write', 'POST'], {})
             .then(() => null, error => {
                 expect(error).toMatchObject({ code: 'deployment_access_denied' });
                 return normalizeActionExecutorThrownError(error);
@@ -580,7 +580,7 @@ describe('deployment role host admission', () => {
         const fixture = createDeploymentTargetRoleAdmissionFixture('inspect');
         const { environmentId: _environment, expectedRevision: _revision, targetLinkId: _link,
             expectedTargetLinkRevision: _linkRevision, providerIdentity: _identity, providerAccountId: _account,
-            preparedNative: _native, ...rest } = fixture.input as typeof fixture.input & { providerAccountId?: string };
+            preparedNative: _native, ...rest } = fixture.input as typeof fixture.input & { providerAccountId?: string; preparedNative?: unknown };
         const input = { ...rest, sourceMethod: 'upload' as const, credentialPrincipal: { ...rest.credentialPrincipal,
             purpose: fixture.request.purposeAuthorization!.purpose } };
         await expect(admitDeploymentTargetRoleForHost({ ...fixture.request, input }, fixture.host))

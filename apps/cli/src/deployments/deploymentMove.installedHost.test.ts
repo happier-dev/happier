@@ -1,6 +1,6 @@
 import { MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, type WorktreeRemovedEventV1 } from '@happier-dev/protocol/plugins/events/machineServiceObservationV1';
 import axios from 'axios';
-import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -240,7 +240,10 @@ async function createInstalledMoveHost(
     machineId: 'controller', accountId: 'account', credentials, installedPluginRuntime: true });
   const host = {
     credentials,
-    resolveRepositoryRemovalRuntime: removal.resolveRemovalRuntime,
+    resolveRepositoryRemovalRuntime: async (context: Parameters<typeof removal.resolveRemovalRuntime>[0]) => {
+      const resolved = await removal.resolveRemovalRuntime(context);
+      return { ...resolved, ingress: { ...resolved.ingress, signal: resolved.ingress.signal ?? new AbortController().signal } };
+    },
     accountArtifacts: createCredentialedAccountArtifactStore(credentials),
     serverId: 'home',
     serverHttpBaseUrl: 'https://move.test',
@@ -464,7 +467,7 @@ it.each([false, true])('previews, opens the pull request and switches after merg
     const removals: WorktreeRemovedEventV1[] = [];
     const subscription = runtime!.registry.stableEventsBroker!.subscribeHost({
       target: { eventId: MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1, scope: { kind: 'account' } },
-      privileged: true, isCurrent: () => true, listener: event => {
+      isCurrent: () => true, listener: event => {
         if (event.eventId === MACHINE_SERVICE_OBSERVED_HOST_EVENT_V1 && event.payload.kind === 'worktreeRemoved')
           removals.push(event.payload.removal);
       },
@@ -588,7 +591,10 @@ it.each([false, true])('previews, opens the pull request and switches after merg
         }
         return originalRequest(request);
       });
-      const executor = createActionExecutor(deps);
+      const executor = createActionExecutor({
+        ...deps,
+        prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'],
+      });
       const result = await executor.execute('deployments.environments.moveToRepository',
         { ...input, mode: 'apply', continuation }, { ...context, actionCaller: { kind: 'host' },
           externalActionExecutionAuthorization: authorization, externalActionTarget: { kind: 'machine', machineId: 'controller' },

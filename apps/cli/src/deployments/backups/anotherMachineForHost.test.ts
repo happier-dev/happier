@@ -66,8 +66,8 @@ describe('Another Machine configuration through existing Setup children', () => 
             const input = MachineSetupApplyInputV1Schema.parse(request.input);
             const backupReceivers = projectBackupReceiverResults({ machineId: setup.machineId,
                 installationId: setup.expectedInstallationId,
-                recipes: input.targets[0]!.sources.flatMap((source, sourceIndex) => (source.setup.items ?? [])
-                    .flatMap((item, itemIndex) => item.kind === 'app' ? [] : [{ sourceIndex, itemIndex,
+                recipes: input.targets[0]!.sources.flatMap((source, sourceIndex) => ('setup' in source ? (source.setup.items ?? []) : [])
+                    .flatMap((item, itemIndex) => item.kind === 'app' || item.kind === 'agent' ? [] : [{ sourceIndex, itemIndex,
                         selection: item.selection, evidence: { status: 'ready' as const, publicKey: senderIdentity.publicKey,
                             fingerprint: computeSshHostKeyFingerprint(senderIdentity.publicKey.split(' ')[1]!) } }])) });
             return { ok: true, result: MachineSetupApplyResultV1Schema.parse({ operationId: 'receiver-operation',

@@ -26,7 +26,8 @@ it('preserves the template read refusal through preview workflow preparation', a
   try {
     await resolveDeploymentPreviewWorkflowSourceForHost({ templateRef: { serverId: 'home', environmentId: 'template' },
       event: { id: '77', number: 12, action: 'opened', headSha: 'b'.repeat(40), headRef: 'feature', baseRef: 'main',
-        baseRepository: repository, headRepository: repository, author: { id: 'person', login: 'person', kind: 'human' } },
+        baseRepository: repository, headRepository: repository, author: { id: 'person', login: 'person', kind: 'human' },
+        authorAssociation: 'unknown' },
       occurrenceKey: 'delivery', executor, credentials: { token: 'fixture', encryption: null },
       serverHttpBaseUrl: 'https://preview.test', contributes: createResolvedContributionRegistry({}) });
   } catch (error) { caught = error; }

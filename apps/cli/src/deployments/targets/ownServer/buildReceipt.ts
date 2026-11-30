@@ -288,7 +288,7 @@ export async function buildOwnServerDeploymentReceipt(host: OwnServerDeploymentT
             } finally { if (!committed) await source.abort(); }
         } catch (error) {
             const code = error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'deployment_failed';
-            const state = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
+            const state: 'outcome_unknown' | 'cancelled' | 'failed' = code === 'outcome_unknown' || isProjectNativeProcessUncertain(error) ? 'outcome_unknown'
                 : signal.aborted ? 'cancelled' : 'failed';
             const steps = initial.content.steps.map(step => step.id === 'pull' && step.state === 'running' ? { ...step, state } : step);
             const captured = captureOwnServerDeploymentStageLog({ ...initial.content, steps }, stageOutput);

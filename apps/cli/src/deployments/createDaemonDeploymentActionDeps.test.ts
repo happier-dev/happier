@@ -27,7 +27,7 @@ import { afterEach, describe, expect, it, onTestFailed, onTestFinished, vi } fro
 import { encodePlainArtifactStoredContent, decodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
-import { ActionExecuteFailureSchema, createActionExecuteFailureError, createActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { ActionExecuteFailureSchema, createActionExecuteFailureError, createActionExecuteResultSchema, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleActionOutput } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { ACTION_IDS } from '@happier-dev/protocol/actions/actionIds';
 import { readActionOutputDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
@@ -188,8 +188,9 @@ const stageLogWriteBoundary = vi.hoisted(() => ({ diskFull: false }));
 vi.mock('node:fs', async importOriginal => {
     const actual = await importOriginal<typeof import('node:fs')>();
     return { ...actual, writeSync: (...args: Parameters<typeof actual.writeSync>) => {
-        if (stageLogWriteBoundary.diskFull && args[1] instanceof Uint8Array
-            && Buffer.from(args[1]).includes('controller build stdout')) {
+        const data: unknown = args[1];
+        if (stageLogWriteBoundary.diskFull && typeof data === 'object' && data !== null && data instanceof Uint8Array
+            && Buffer.from(data).includes('controller build stdout')) {
             throw Object.assign(new Error('Stage log disk is full'), { code: 'ENOSPC' });
         }
         return Reflect.apply(actual.writeSync, actual, args);
@@ -1526,7 +1527,7 @@ describe('installed deployment storage and target composition', () => {
             scripts: string[]; configuration: Record<string, unknown> }>();
         const collectorBearer = 'fixture-worker-collector-bearer';
         const targetKind = workerDestination ? 'cloudflare-workers' : vercelTelemetryOn ? 'vercel' : 'platform';
-        const nativeVariableRequests: { method: string; path: string; body?: unknown }[] = [];
+        const nativeVariableRequests: { method: string | undefined; path: string; body?: unknown }[] = [];
         let nativeVariableSecretReads = 0;
         let telemetryRuntimeLinkReads = 0;
         const runtimeLogs = scenario === 'runtime logs';
@@ -1539,11 +1540,11 @@ describe('installed deployment storage and target composition', () => {
         const assignedDomain = assignedDomainAdd || assignedDomainVerify;
         const domainAdd = scenario === 'provider Domain add' || vercelActiveDomainAdd || assignedDomainAdd;
         const domainState = vercelActiveDomainAdd || assignedDomain ? 'active' as const : 'warning' as const;
-        const selector = workerDestination ? { type: 'object', properties: { kind: { type: 'string', const: 'script' },
-            scriptName: { type: 'string' } }, required: ['kind', 'scriptName'], additionalProperties: false } as const : assignedDomain ? { type: 'object', properties: {}, additionalProperties: false } as const
+        const selector: Parameters<typeof deploymentTargetRoleWithNativeSelectorV1>[1] = workerDestination ? { type: 'object', properties: { kind: { type: 'string', const: 'script' },
+            scriptName: { type: 'string' } }, required: ['kind', 'scriptName'], additionalProperties: false } : assignedDomain ? { type: 'object', properties: {}, additionalProperties: false }
             : { type: 'object', properties: { kind: { type: 'string', const: 'production' } },
-                required: ['kind'], additionalProperties: false } as const;
-        const nativeDomainRequests: { method: string; path: string }[] = [];
+                required: ['kind'], additionalProperties: false };
+        const nativeDomainRequests: { method: string | undefined; path: string }[] = [];
         const domainRole = domainTeardown || domainRemove ? 'domains.remove' as const : domainAdd ? 'domains.add' as const : 'domains.verify' as const;
         const confirmedUpload = scenario === 'confirmed repository upload';
         const confirmedTeardown = scenario === 'provider teardown confirm re-entry';
@@ -2126,6 +2127,7 @@ describe('installed deployment storage and target composition', () => {
                         reviewed: { contentArtifactId, contentHeaderVersion, contentBodyVersion } });
                     await expect(deps.prepareDeploymentTeardown!({ input: teardownInput, context: confirm.context, readWorkflowInvocation }))
                         .resolves.toEqual(reviewed);
+                    if (!row.content.providerIdentity) throw new Error('Expected providerIdentity on target link');
                     row.content = { ...row.content, providerIdentity: { ...row.content.providerIdentity, providerResourceId: 'moved-project' } };
                     put(row.targetLink.contentArtifactId, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, row.content);
                     await expect(deps.prepareDeploymentTeardown!({ input: teardownInput, context: confirm.context, readWorkflowInvocation }))
@@ -2660,7 +2662,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 if (vercelTelemetryOn) {
                     const previousHttp = vi.mocked(axios.request).getMockImplementation()!;
-                    const writes: Record<string, unknown>[] = [];
+                    const writes: unknown[] = [];
                     vi.mocked(axios.request).mockImplementation(async request => {
                         if (!new URL(request.url!).pathname.endsWith('/bindings')) return previousHttp(request);
                         writes.push(request.data);
@@ -2699,6 +2701,9 @@ describe('installed deployment storage and target composition', () => {
                         const write = request.data;
                         expect(write).toMatchObject({ telemetryMachineId: null, targetLinkContent: {
                             targetLinkId: row.targetLink.id, expectedTargetLinkRevision: row.targetLink.revision } });
+                        if (!isRecord(write) || !isRecord(write.targetLinkContent) || typeof write.targetLinkContent.contentArtifactId !== 'string') {
+                            throw new Error('Expected targetLinkContent.contentArtifactId');
+                        }
                         const candidate = documents.get(write.targetLinkContent.contentArtifactId);
                         expect(decodePlainArtifactStoredContent(String(candidate?.body))).toMatchObject({
                             body: expect.stringContaining(workerDestinationOff ? '"ownedTelemetryDestinations":[]' : '"ownedVariables":[]') });
@@ -2915,7 +2920,8 @@ describe('installed deployment storage and target composition', () => {
                 targetLinkId: row.targetLink.id, state: scenario === 'uncertain receipt observe' ? 'outcome_unknown' : scenario === 'build logs' ? 'succeeded' : scenario === 'retained receipt observe' ? 'running' : 'queued', requestKey: candidate.input.requestKey,
                 actionOperationId: 'platform-operation', requestedByAccountId: 'owner',
                 startedAtMs: undefined, settledAtMs: undefined, contentArtifactId: 'reserved-platform-content',
-                acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' } } }) };
+                acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' } } }),
+                contentArtifactId: 'reserved-platform-content' };
             const receiptContent = scenario === 'receipt source differs'
                 ? { ...candidate.content, sourceIntent: { ...sourceIntent, contentRevision: sourceIntent.contentRevision + 1 } }
                 : scenario === 'build logs' || runtimeLogs || scenario === 'retained receipt observe' || backgroundObservation ? { ...platformCandidate,
@@ -2975,6 +2981,7 @@ describe('installed deployment storage and target composition', () => {
                 ] } });
                 if (!('input' in prepared)) throw new Error('Expected a prepared provider traffic change');
                 if (scenario === 'promote retained platform') {
+                    if (!row.content.providerIdentity) throw new Error('Expected providerIdentity on target link');
                     expect(prepared.preview).toMatchObject({ platformPromotion: {
                         environment: { id: environment.environment.id, name: environment.content.name },
                         revision: { kind: 'repository', sha: rootSourceIntent.sha },
@@ -3164,7 +3171,7 @@ describe('installed deployment storage and target composition', () => {
                 const subscription = { hostAccountId: 'owner', subscriptionId: 'runtime-follow', resource: reference };
                 try {
                     await watches.openHost({ accountId: 'owner', subscriptionId: subscription.subscriptionId, resource: reference,
-                        bind: (signal, emit, end) => hostRead.observe(reference, 'machine-a', resourceContext, signal, emit, end) });
+                        bind: (signal, emit, end) => hostRead.observeAdmitted(reference, 'machine-a', resourceContext, signal, emit, end) });
                     for (const text of ['Follow first\n', 'Follow second\n']) {
                         const next = await watches.next(subscription);
                         expect(next).toMatchObject({ status: 'event', event: { kind: 'pages', pages: [expect.objectContaining({ contentType: 'application/json' })] } });
@@ -3569,7 +3576,9 @@ describe('installed deployment storage and target composition', () => {
                 expect(result).toMatchObject({ effectAttempted: false });
                 const refusal = ActionExecuteFailureSchema.parse(result);
                 for (const actionId of ACTION_IDS.filter(id => id.startsWith('deployments.'))) {
-                    const output = createActionExecuteResultSchema(getActionSpec(actionId).outputSchema);
+                    const outputSchema = getActionSpec(actionId).outputSchema;
+                    if (!outputSchema) throw new Error(`Expected outputSchema for ${actionId}`);
+                    const output = createActionExecuteResultSchema(outputSchema);
                     expect(output.parse(settleActionOutput(actionId, refusal)), actionId).toEqual(refusal);
                 }
                 expect(childInvocations).toBe(0);
@@ -4292,17 +4301,20 @@ describe('installed deployment storage and target composition', () => {
         source.content.definition = receipt.content.sourceIntent;
         destination.content.definition = { ...receipt.content.sourceIntent, contentRevision: 1 };
         const link = destination.targetLinks[0].targetLink;
+        const promotedDefinition = prepareStoredPromotionCandidate(receipt, destination).definition;
+        if (promotedDefinition.kind !== 'stored') throw new Error('Expected stored promotion definition');
         const content = { ...receipt.content, machines: link.machines, buildMachineId: destination.environment.buildMachineId!,
-            machineResults: [], steps: [], sourceIntent: prepareStoredPromotionCandidate(receipt, destination).definition };
+            machineResults: [], steps: [], sourceIntent: promotedDefinition };
         const admitted = createDeploymentReceiptDetailV1();
         admitted.deployment = { ...admitted.deployment, id: 'parent-release', operation: 'promote', state: 'running',
             requestKey: 'promotion', contentArtifactId: 'candidate', actionOperationId: 'parent-operation' };
         if (member) {
             if (kind === 'queued member') admitted.deployment.state = 'queued';
             destination.environment.revision++;
-            admitted.deployment = createDeploymentReceiptHeaderV1({ ...admitted.deployment, acceptedExecution: { v: 1,
+            admitted.deployment = { ...createDeploymentReceiptHeaderV1({ ...admitted.deployment, acceptedExecution: { v: 1,
                 controller: { machineId: destination.environment.controllerMachineId, installationId: 'installation-a' },
-                builder: { machineId: content.buildMachineId, installationId: 'installation-a' }} });
+                builder: { machineId: content.buildMachineId, installationId: 'installation-a' }} }),
+                contentArtifactId: 'candidate' };
             destination.content.definition = content.sourceIntent;
             admitted.deployment.contentHeaderVersion = 2;
             admitted.deployment.contentBodyVersion = 2;
@@ -6618,7 +6630,8 @@ describe('installed deployment storage and target composition', () => {
                                 signal: context.signal, operationAcceptance: context.operationAcceptance,
                                 operationOwnerUpdate: { update: context.publishOwnerUpdate },
                             });
-                            return 'errorCode' in result ? result : { ok: true as const, result };
+                            if (!result) return { ok: false as const, errorCode: 'invalid_action_output', error: 'invalid_action_output' };
+                            return isActionExecuteFailure(result) ? result : { ok: true as const, result };
                         } });
                     phase('pending-accepted');
                     expect(accepted).toMatchObject({ ok: true, result: { kind: 'pending', actionOperationId: 'pending-native' } });
@@ -6636,7 +6649,9 @@ describe('installed deployment storage and target composition', () => {
                     const terminal = await runner.waitForTerminal(scope, 'pending-native', undefined, { includeSetupReview: true });
                     pendingPhase = 'terminal-refusal-and-cleanup';
                     await nativePhase('pending-terminal');
-                    const terminalErrorCode = terminal && 'failure' in terminal ? terminal.failure?.errorCode : undefined;
+                    const terminalRecord: Record<string, unknown> | null = isRecord(terminal) ? terminal : null;
+                    const terminalErrorCode = terminalRecord && isRecord(terminalRecord.failure) && typeof terminalRecord.failure.errorCode === 'string'
+                        ? terminalRecord.failure.errorCode : undefined;
                     expect(resumed, terminalErrorCode).toBe(1);
                     expect(terminal).toMatchObject({ state: 'failed' });
                     expect(terminalErrorCode).not.toBe('deployment_content_unavailable');

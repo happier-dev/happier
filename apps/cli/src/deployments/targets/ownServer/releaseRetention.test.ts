@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, readlink, realpath, rename, rm, syml
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { expect, it, vi } from 'vitest';
-import { OwnServerDeploymentInputBasisV1Schema, type DeploymentReceiptDetailV1, type OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
+import { DeploymentOwnServerContentV1Schema, OwnServerDeploymentInputBasisV1Schema, type OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { configuration } from '@/configuration';
@@ -19,7 +19,7 @@ import { createOwnServerSourceRetention, projectOwnServerDeploymentRetention, pr
 import { createOwnServerDeploymentRuntimeForHost } from './ownServerDeploymentHostRuntime';
 import { resolveOwnServerImageArchivePathForHost } from './releaseProvenance';
 import { createOwnServerDockerBoundary } from './ownServerDeployment.testkit';
-import type { OwnServerDeploymentTargetHostInput, OwnServerDeploymentRequest } from './ownServerDeploymentTarget';
+import type { OwnServerDeploymentReceipt, OwnServerDeploymentTargetHostInput, OwnServerDeploymentRequest } from './ownServerDeploymentTarget';
 
 const file = (relativePath: string, bytes: string) => ({ kind: 'file' as const, relativePath, sizeBytes: Buffer.byteLength(bytes),
     executable: false, digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` });
@@ -27,10 +27,15 @@ const file = (relativePath: string, bytes: string) => ({ kind: 'file' as const, 
 function retentionRecords() {
     const environment = createDeploymentEnvironmentDetailV1();
     const link = environment.targetLinks[0].targetLink;
-    const receipt = createDeploymentReceiptDetailV1();
-    receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, acceptedExecution: { v: 1,
-        controller: { machineId: 'machine-a', installationId: 'installation-a' },
-        builder: { machineId: 'machine-a', installationId: 'installation-a' } } });
+    const baseReceipt = createDeploymentReceiptDetailV1();
+    const receipt: OwnServerDeploymentReceipt = {
+        ...baseReceipt,
+        deployment: { ...createDeploymentReceiptHeaderV1({ ...baseReceipt.deployment, acceptedExecution: { v: 1,
+            controller: { machineId: 'machine-a', installationId: 'installation-a' },
+            builder: { machineId: 'machine-a', installationId: 'installation-a' } } }),
+            contentArtifactId: baseReceipt.deployment.contentArtifactId },
+        content: DeploymentOwnServerContentV1Schema.parse(baseReceipt.content),
+    };
     const approvedInputBasis = OwnServerDeploymentInputBasisV1Schema.parse({ v: 1, environmentId: environment.environment.id,
         environmentRevision: environment.environment.revision, targetLinkId: link.id, targetLinkRevision: link.revision,
         sourceIntent: receipt.content.sourceIntent, manifestFingerprint: 'manifest', configInputDigests: [],
@@ -49,7 +54,7 @@ it.each(['staging-only', 'promoted-to-production'] as const)('keeps the serving 
     const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
     const originalSettingsFile = Object.getOwnPropertyDescriptor(configuration, 'settingsFile')!;
     const { environment, link, receipt: initial, approvedInputBasis } = retentionRecords();
-    const history: DeploymentReceiptDetailV1[] = [];
+    const history: OwnServerDeploymentReceipt[] = [];
     const imageIds: string[] = [];
     const departedProjects: string[] = [];
     const archivePaths: string[] = [];
@@ -311,7 +316,7 @@ it('admits retention once across unrelated edits and refuses a changed active re
         const referenced = createDeploymentReceiptDetailV1();
         referenced.deployment = { ...referenced.deployment, id: 'pending-predecessor', requestedAtMs: 2 };
         pending.deployment.predecessorDeploymentId = referenced.deployment.id;
-        const putLog = async (record: DeploymentReceiptDetailV1) => {
+        const putLog = async (record: typeof receipt) => {
             const path = join(resolveDeploymentSourcePathForHost({ ...placement,
                 deploymentId: record.deployment.id, materializationRole: undefined }), '.happier', 'deploy.log');
             await mkdir(join(path, '..'), { recursive: true, mode: 0o700 });
@@ -319,7 +324,7 @@ it('admits retention once across unrelated edits and refuses a changed active re
             return { path, log: { machineId: 'machine-a', installationId: 'installation-a',
                 relativePath: '.happier/deploy.log' as const } };
         };
-        const putArchive = async (record: DeploymentReceiptDetailV1) => {
+        const putArchive = async (record: typeof receipt) => {
             const id = record.deployment.id;
             const sha256 = createHash('sha256').update(id).digest('hex');
             const archive = resolveOwnServerImageArchivePathForHost({ ...placement, deploymentId: id }, sha256);

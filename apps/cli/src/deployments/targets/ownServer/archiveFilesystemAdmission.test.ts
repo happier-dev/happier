@@ -22,7 +22,7 @@ const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
 /** A signed archive copy whose child routing is the given kind. */
 function archiveCopyContext(routing: DeploymentChildRoutingV1 | DeploymentChildRpcV1): Parameters<typeof readDeploymentArchiveRpcAdmission>[0] {
     const source = { v: 1 as const, authorization, target, installationId: 'installed', machineSignature: 's'.repeat(86),
-        effectActionId: 'deployments.domains.add', deploymentChildRouting: routing };
+        effectActionId: 'deployments.domains.add', deploymentChildRouting: routing as unknown as DeploymentChildRoutingV1 };
     return {
         callerInputAuthorization: authorization,
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'receiver',

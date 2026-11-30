@@ -65,7 +65,7 @@ it.each([false, true])('retires a finite runtime Iroh attachment without an unha
                     closed = true; if (closeFails) throw new Error('TCP carrier close failed'); } }; },
         };
         const port = createDeploymentTargetRoleExecEnvironmentForHost({ host: roleHost, source,
-            admission: { input: stored.input, role: 'deploy', environment, receipt,
+            admission: { input: { ...stored.input, v: 1 as const }, role: 'deploy', environment, receipt,
                 executionEnvironment: { phase: 'runtime', machineId: host.machineId, installationId: 'installation-c' },
                 workloadControl: { operationId: receipt.deployment.actionOperationId, kind: 'deployments.deploy' } },
             context: request.context, signal: lifetime.signal, retainCleanup: resource => { cleanup.push(resource); },

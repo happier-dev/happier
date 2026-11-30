@@ -92,7 +92,7 @@ describe('finite saved HTTP and certificate health', () => {
         let status = 302;
         const url = await endpoint((_request, response) => { response.statusCode = status; response.end(); });
         const { expectStatus: _exact, ...target } = admitted(url).target;
-        const check = { ...admitted(url), target };
+        const check = { ...admitted(url), target } as unknown as Parameters<typeof readHttpHealthCheckV1>[0];
         for (const [answer, verdict] of [[302, 'up'], [404, 'up'], [502, 'down']] as const) {
             status = answer;
             const result = HealthCheckResultV1Schema.parse(await readHttpHealthCheckV1(check, context(url)));

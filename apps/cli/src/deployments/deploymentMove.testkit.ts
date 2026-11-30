@@ -89,10 +89,14 @@ export async function createDeploymentMoveFixture({ attach, create, existingChec
       workspace.source = { sourceId: attached.id, revision: attached.revision };
       workspace.repositoryIdentity = identity;
     },
-    readWorkspaceRows: async () => ({ workspaceRefs: [workspace], relationships: [], source: 'network',
+    readWorkspaceRows: async () => ({ workspaceRefs: [workspace], relationships: [], source: 'network', accountMode: 'plain',
       organizations: [], rows: [], graphRevision: 'absent', loadedAtMs: 1, scopeKey: 'home:account' }), scmRegistry: registry,
     // The installed daemon's one checkout scope, with the forge and OS Git remote as boundaries.
-    repositoryFiles: (cwd, context) => createAdmittedCheckoutRepositoryFiles({ root: cwd, context, registry, resolveRemovalRuntime: removal.resolveRemovalRuntime }),
+    repositoryFiles: (cwd, context) => createAdmittedCheckoutRepositoryFiles({ root: cwd, context, registry,
+      resolveRemovalRuntime: async ctx => {
+        const resolved = await removal.resolveRemovalRuntime(ctx);
+        return { ...resolved, ingress: { ...resolved.ingress, signal: resolved.ingress.signal ?? new AbortController().signal } };
+      } }),
     createContent: async content => { const id = `candidate-${candidates.size}`; candidates.set(id, content);
       return { contentArtifactId: id, contentHeaderVersion: 1, contentBodyVersion: 1 }; },
   });

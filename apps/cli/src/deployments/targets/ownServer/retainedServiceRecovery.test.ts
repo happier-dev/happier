@@ -156,12 +156,16 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
     const link = createDeploymentTargetLinkHeaderV1({ environmentId: environment.id, activeDeploymentId: servingDeploymentId });
     const unreadableEnvironment = createDeploymentEnvironmentHeaderV1({ ...environment, id: 'unreadable-environment',
         runtimeTargetLinkId: 'unreadable-link' });
-    const unreadableReceipt = createDeploymentReceiptHeaderV1({ id: 'unreadable-deployment',
+    const receiptHeader = (overrides?: Parameters<typeof createDeploymentReceiptHeaderV1>[0] & { contentArtifactId?: string }) => {
+        const header = createDeploymentReceiptHeaderV1(overrides);
+        return { ...header, contentArtifactId: overrides?.contentArtifactId ?? header.contentArtifactId ?? 'artifact-receipt' };
+    };
+    const unreadableReceipt = receiptHeader({ id: 'unreadable-deployment',
         environmentId: unreadableEnvironment.id, targetLinkId: 'unreadable-link', contentArtifactId: 'unreadable-receipt-artifact' });
     const unreadableLink = createDeploymentTargetLinkHeaderV1({ ...link, id: unreadableReceipt.targetLinkId,
         environmentId: unreadableEnvironment.id, activeDeploymentId: unreadableReceipt.id });
     const sourceReceipt = createDeploymentReceiptDetailV1({
-        deployment: createDeploymentReceiptHeaderV1({ environmentId: sourceIdentity.environmentId, id: sourceDeploymentId,
+        deployment: receiptHeader({ environmentId: sourceIdentity.environmentId, id: sourceDeploymentId,
             ...(sourceCase ? { contentArtifactId: 'artifact-retained-a' } : {}) }),
         content: { sourceIntent: definition, machines: ['machine-a'], buildMachineId: 'machine-a', onFailure: 'rollbackAll',
             images, machineResults: [{ machineId: target.machineId, installationId: 'installation-a',
@@ -176,7 +180,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
             } } },
     });
     const receipt = sourceCase ? createDeploymentReceiptDetailV1({
-        deployment: createDeploymentReceiptHeaderV1({ environmentId: environment.id, id: servingDeploymentId, revision: 2,
+        deployment: receiptHeader({ environmentId: environment.id, id: servingDeploymentId, revision: 2,
             contentArtifactId: 'artifact-serving-b' }),
         content: { ...sourceReceipt.content,
             machineResults: sourceReceipt.content.machineResults.map(result => ({ ...result, currentDeploymentId: servingDeploymentId })),
@@ -208,7 +212,7 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         const key = await createResourceDataKey({ credentials, mode });
         const encode = (value: unknown) => key.mode === 'plain' ? encodePlainArtifactStoredContent(value)
             : encodeBase64(encryptWithDataKey(value, key.dataKey));
-        const failed = createDeploymentReceiptDetailV1({ deployment: createDeploymentReceiptHeaderV1({
+        const failed = createDeploymentReceiptDetailV1({ deployment: receiptHeader({
             environmentId: environment.id, id: 'deployment-newer-failed', state: 'failed', revision: 2,
             contentArtifactId: 'artifact-newer-failed', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
             content: { ...receipt.content, machineResults: [] } });
@@ -363,7 +367,12 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         async executeNoticeRestart(input: unknown) {
             const request = DeploymentActionInputSchemasV1['deployments.restart'].parse(input);
             const host = { ...target, credentials, serverHttpBaseUrl: serverUrl,
-                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const) };
+                resolveRequesterIdentity: async () => ({ kind: 'unknown', reason: 'requester_authority_unavailable' } as const),
+                async acquirePluginRuntimeRegistryLease() {
+                    const lease = pluginReloadController.tryAcquireRuntimeRegistry();
+                    if (!lease) throw new Error('Expected admitted native runtime');
+                    return lease;
+                } };
             const deps = createDaemonDeploymentActionDeps({ ...host, runtime: createOwnServerDeploymentRuntimeForHost(host) });
             const operations = createHostActionOperationRuntime({ machineId: target.machineId, resolveAccountId: async () => 'owner' });
             return await operations.observeExecution({ actionId: 'deployments.restart', input: request,
@@ -436,7 +445,8 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         async resolveReference(component: 'host' | 'port', applied = false) {
             const sourceEnvironment = createDeploymentEnvironmentDetailV1({ environment });
             sourceEnvironment.environment.runtimeTargetLinkId = link.id;
-            sourceEnvironment.content.ownServer = { ...sourceEnvironment.content.ownServer, serviceExports: appliedServiceExports };
+            sourceEnvironment.content.ownServer = { rollout: 'recreate', autoRestorePreviousRelease: false,
+                ...sourceEnvironment.content.ownServer, serviceExports: appliedServiceExports };
             sourceEnvironment.targetLinks[0]!.targetLink = { ...link, machines: [target.machineId], members: [
                 { machineId: target.machineId, installationId: installation.installationId, state: 'active' },
             ] };
@@ -502,7 +512,7 @@ describe('retained Environment service recovery on first use', () => {
                     controller: workload, workload, actionOperationId: 'operation', requestId: 'request' },
                 ...(actionId === 'deployments.domains.add' ? { origin: { provider, target: { service: 'app', containerPort: 5432 } } } : {}),
             });
-        const ended = Promise.withResolvers<temporaryRelayAccess.TemporaryRelayAccessStopResult>();
+        const ended = createDeferred<temporaryRelayAccess.TemporaryRelayAccessStopResult>();
         const url = 'https://owner-preview.trycloudflare.com';
         const native = vi.spyOn(temporaryRelayAccess, 'openTemporaryRelayAccess').mockImplementation(async request => {
             expect(request.provider).toEqual(provider);
@@ -537,7 +547,7 @@ describe('retained Environment service recovery on first use', () => {
         await once(receiver, 'listening');
         const address = receiver.address();
         if (!address || typeof address === 'string') throw new Error('Expected a TCP receiver');
-        const recovery = Promise.withResolvers<void>();
+        const recovery = createDeferred<void>();
         const lifetime = new AbortController();
         const collector = createDeploymentTelemetryHost({
             serverBaseUrl: 'https://home.test', machineId: 'machine-a', token: 'fixture',
@@ -561,7 +571,7 @@ describe('retained Environment service recovery on first use', () => {
             expect(fixture.inventoryReads).toBe(1);
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
             const handle = fixture.readHandle();
-            if (!handle) throw new Error('Expected a recovered native service observation');
+            if (!handle?.readNativeEffectKeys) throw new Error('Expected a recovered native service observation');
             await releaseRemovedServiceReferenceForwards(new Set([handle.retirementSignal]), await handle.readNativeEffectKeys());
             await expect(fixture.docker.readPrivateRelaySocketPath(exporter.hostname)).rejects.toThrow('fixture_private_relay_missing');
         } finally {
@@ -616,7 +626,7 @@ describe('retained Environment service recovery on first use', () => {
             expect((await fixture.docker.readInvocations()).filter(call => call.args.includes('up'))).toHaveLength(1);
             const notice = (await fixture.readNotices()).find(value => value?.kind === 'account_notice.v1'
                 && value.source.kind === 'host' && value.source.topic === 'service_health'
-                && value.page?.kind === 'host' && value.page.page === 'machine_service');
+                && value.page && 'kind' in value.page && value.page.kind === 'host' && value.page.page === 'machine_service');
             if (notice?.kind !== 'account_notice.v1') throw new Error('Expected restored service notice');
             const restart = notice.recoveryChoices?.find(choice => choice.actionId === 'deployments.restart');
             if (!restart) throw new Error('Expected native restart recovery choice');
@@ -1051,15 +1061,15 @@ describe('retained Environment service recovery on first use', () => {
                 toolVersion: '2.39.4', services: ['app'], profiles: [], platform: 'linux/amd64' }],
         };
         const dep1 = createDeploymentReceiptDetailV1({
-            deployment: createDeploymentReceiptHeaderV1({ id: dep1Id, environmentId: identity.environmentId, targetLinkId: link1.id,
-                contentArtifactId: 'artifact-dep1', requestedAtMs: 1000, startedAtMs: 1001, settledAtMs: 1002 }),
+            deployment: { ...createDeploymentReceiptHeaderV1({ id: dep1Id, environmentId: identity.environmentId, targetLinkId: link1.id,
+                requestedAtMs: 1000, startedAtMs: 1001, settledAtMs: 1002 }), contentArtifactId: 'artifact-dep1' },
             content: { sourceIntent: definition, machines: [installationA.machineId], buildMachineId: installationA.machineId, onFailure: 'rollbackAll',
                 images, machineResults: [{ ...installationA, actionOperationId: 'op-1', steps: [], currentDeploymentId: dep1Id, activation: 'succeeded', health: 'healthy' }],
                 steps: [], ownServer: { sources: [], approvedInputBasis: dep1Basis } },
         });
         const depJoin = createDeploymentReceiptDetailV1({
-            deployment: createDeploymentReceiptHeaderV1({ id: depJoinId, environmentId: identity.environmentId, targetLinkId: link2.id,
-                contentArtifactId: 'artifact-dep-join', requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }),
+            deployment: { ...createDeploymentReceiptHeaderV1({ id: depJoinId, environmentId: identity.environmentId, targetLinkId: link2.id,
+                requestedAtMs: 2000, startedAtMs: 2001, settledAtMs: 2002 }), contentArtifactId: 'artifact-dep-join' },
             content: { sourceIntent: definition, machines: [installationA.machineId, installationB.machineId], buildMachineId: installationA.machineId, onFailure: 'rollbackAll',
                 images, machineResults: [
                     { ...installationA, actionOperationId: 'op-join', steps: [], currentDeploymentId: dep1Id, activation: 'succeeded', health: 'healthy' },

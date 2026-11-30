@@ -175,7 +175,7 @@ it.skipIf(!dockerExecutable)(
             await clean(() => owner.dispose());
             if (consumerCreated) await clean(() => checked(['compose', '--project-name', consumerProject, '--file', consumerFile, 'down']));
             for (const id of containers.reverse()) await clean(() => checked(['rm', '--force', id]));
-            if (sourceCompose) await clean(() => checked([...sourceCompose, 'down']));
+            if (sourceCompose) { const args = [...sourceCompose, 'down']; await clean(() => checked(args)); }
             for (const id of networks.reverse()) await clean(async () => {
                 // Compose removes its own network; the external consumer network
                 // belongs to this fixture and is removed here by exact identity.

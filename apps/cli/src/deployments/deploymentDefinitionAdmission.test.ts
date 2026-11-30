@@ -32,7 +32,8 @@ describe('deployment definition authority provenance', () => {
         const environment = state.environment;
         const row = environment.targetLinks.find(item => item.targetLink.id === input.targetLinkId)!;
         if (recorded) row.content = { ...row.content, sourceMethod: recorded };
-        const content = { ...state.receipt.content, sourceIntent: environment.content.definition, sourceMethod: method };
+        const content = { ...state.receipt.content,
+            sourceIntent: environment.content.definition, sourceMethod: method } as unknown as Parameters<typeof admitUseDeploymentDefinition>[1];
         const admit = () => admitUseDeploymentDefinition(environment, content, input.targetLinkId);
         if (admitted) expect(admit).not.toThrow();
         else expect(admit).toThrow('action_forbidden');

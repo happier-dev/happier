@@ -53,7 +53,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
         let resticReference: string | undefined;
         const volume = `happier-sqlite-test-${randomUUID()}`;
         const repositoryOperation = randomUUID(), uploadOperation = randomUUID(), recoveryOperation = randomUUID();
-        const operationIds = new Set([repositoryOperation, uploadOperation, recoveryOperation]);
+        const operationIds = new Set<string>([repositoryOperation, uploadOperation, recoveryOperation]);
         try {
             if (!incumbent) admitted = await createAdmittedPluginRuntimeFixture({ happyHomeDir: root,
                 controller: pluginReloadController, runtimeOptions: { pluginIds: [], contributes: createResolvedContributionRegistry({}) } });
@@ -143,7 +143,7 @@ describe.skipIf(!artifactDirectory)('native SQLite on the retained original OCI'
             await ready;
             const repository = join(root, 'repository');
             await mkdir(repository);
-            const binding = { purpose: 'backupDestination' as const, configKey: 'destination', role: 'repositoryPassword',
+            const binding = { purpose: 'backupDestination' as const, configKey: 'destination' as const, role: 'repositoryPassword' as const,
                 source: { kind: 'secret' as const, ref: formatSharedSavedSecretRefV1('native-sqlite-repository'), resourceRevision: 1 } };
             const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'secret', environmentId: source.environmentId,
                 machineId: source.machineId, installationId: source.installationId, resourceId: 'native-sqlite-repository', resourceRevision: 1 },

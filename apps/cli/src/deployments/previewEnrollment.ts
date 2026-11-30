@@ -162,7 +162,7 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                     const event = events[0];
                     const choices = readWatcherChoices(event, lease, context);
                     const requested = input.previewWatcher === 'options' ? undefined : input.previewWatcher;
-                    let account = requested === undefined ? await choices?.readBinding() : undefined;
+                    let account: Awaited<ReturnType<NonNullable<typeof choices>['readBinding']>> | Awaited<ReturnType<NonNullable<typeof choices>['list']>>[number]['value'] = requested === undefined ? await choices?.readBinding() : undefined;
                     if (choices && !account) {
                         const options = await choices.list();
                         account = requested === undefined ? (options.length === 1 ? options[0]?.value : undefined)

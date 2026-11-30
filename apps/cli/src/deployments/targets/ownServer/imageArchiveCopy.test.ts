@@ -58,6 +58,7 @@ describe('installed receipt image archive copy', () => {
                 selectedDeploymentId: 'receipt', actionOperationId: 'operation',
                 input: { serverId: 'srv_archive_home', environmentId: 'environment', targetLinkId: 'link', expectedRevision: 1,
                     expectedTargetLinkRevision: 1, requestKey: 'request', contentArtifactId: 'candidate', contentHeaderVersion: 1, contentBodyVersion: 1 } });
+            if (job.kind !== 'member') throw new Error('Expected member deployment job');
             const requester = await createDeploymentChildRequesterHarness({ encryptionMode: 'plain', job,
                 receivingIdentity: { machineId: job.machineId, installationId: job.installationId, homeIdentityId: 'srv_archive_home' },
                 source: { id: primary.sourceIntent.projectSourceId, revision: primary.sourceIntent.sourceRevision },
@@ -114,7 +115,7 @@ describe('installed receipt image archive copy', () => {
                 const settings = await persistence.readSettings();
                 vi.spyOn(persistence, 'readSettings').mockResolvedValue({ ...settings, servers: {
                     profile: { id: 'profile', name: 'QA Home', serverUrl: 'https://home.test', webappUrl: 'https://home.test',
-                        createdAt: 1, updatedAt: 1, lastUsedAt: 1, homeConnectionDescriptorAuthority: 'exact',
+                        createdAt: 1, updatedAt: 1, homeConnectionDescriptorAuthority: 'exact',
                         homeConnectionDescriptor: { v: 1, homeServerIdentityId: 'srv_archive_home', canonicalServerUrl: 'https://home.test',
                             revision: 1, endpoints: [{ kind: 'https', url: 'https://home.test' }] } },
                 } });

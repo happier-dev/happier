@@ -120,9 +120,10 @@ it('releases superseded and failed Compose networks, tears down the project, and
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, services: ['app'], profiles: [] };
             environment.content.definition = sourceIntent;
             const receipt = createDeploymentReceiptDetailV1();
-            receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, id, requestKey: id, state: 'queued', actionOperationId: `operation-${id}`,
+            receipt.deployment = { ...createDeploymentReceiptHeaderV1({ ...receipt.deployment, id, requestKey: id, state: 'queued', actionOperationId: `operation-${id}`,
                 acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: identity.installationId },
-                    builder: { machineId: 'machine-a', installationId: identity.installationId } } });
+                    builder: { machineId: 'machine-a', installationId: identity.installationId } } }),
+                contentArtifactId: receipt.deployment.contentArtifactId };
             receipt.content = { sourceIntent, machines: link.machines, buildMachineId: 'machine-a', onFailure: 'rollbackAll',
                 images: [image], machineResults: [], steps: [] };
             receipts.set(id, receipt);
@@ -139,7 +140,8 @@ it('releases superseded and failed Compose networks, tears down the project, and
         };
         const stop = async (id: string) => {
             const receipt = createDeploymentReceiptDetailV1();
-            receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, id, operation: 'teardown', state: 'queued', actionOperationId: `operation-${id}` });
+            receipt.deployment = { ...createDeploymentReceiptHeaderV1({ ...receipt.deployment, id, operation: 'teardown', state: 'queued', actionOperationId: `operation-${id}` }),
+                contentArtifactId: receipt.deployment.contentArtifactId };
             receipt.content = { sourceIntent: [...receipts.values()].at(-1)!.content.sourceIntent, machines: link.machines,
                 buildMachineId: 'machine-a', onFailure: 'keepPartial', images: [], machineResults: [], steps: [],
                 teardown: { reason: 'manual', targetLinkRevision: link.revision,

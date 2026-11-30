@@ -398,12 +398,12 @@ describe('deployment read placement from a CLI on another Machine', () => {
                 record(url);
                 return Response.json({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' }, { status: 403 });
             }));
-            for (const method of ['get', 'post'] as const) {
-                vi.spyOn(axios, method).mockImplementation(async url => {
-                    record(url);
-                    return { status: 403, data: { ok: false, error: 'action_forbidden' } };
-                });
-            }
+            const mockHttp = async (url: string) => {
+                record(url);
+                return { status: 403, data: { ok: false, error: 'action_forbidden' } };
+            };
+            vi.spyOn(axios, 'get').mockImplementation(mockHttp);
+            vi.spyOn(axios, 'post').mockImplementation(mockHttp);
             vi.spyOn(axios, 'request').mockImplementation(async config => {
                 record(config.url);
                 return { status: 403, data: { ok: false, error: 'action_forbidden' } };

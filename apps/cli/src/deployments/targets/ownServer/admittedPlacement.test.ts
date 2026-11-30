@@ -13,9 +13,10 @@ it('settles an admitted rollout on captured Machines after the next placement ch
     link.members = [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }];
     link.activeDeploymentId = 'uniform';
     const receipt = createDeploymentReceiptDetailV1();
-    receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, id: 'rollback', operation: 'rollback',
+    receipt.deployment = { ...createDeploymentReceiptHeaderV1({ ...receipt.deployment, id: 'rollback', operation: 'rollback',
         state: 'queued', acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' },
-            builder: { machineId: 'machine-a', installationId: 'installation-a' } } });
+            builder: { machineId: 'machine-a', installationId: 'installation-a' } } }),
+        contentArtifactId: receipt.deployment.contentArtifactId };
     receipt.content = { ...receipt.content, machines: ['machine-a'], machineResults: [],
         ownServer: { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
             environmentId: environment.environment.id, environmentRevision: environment.environment.revision,

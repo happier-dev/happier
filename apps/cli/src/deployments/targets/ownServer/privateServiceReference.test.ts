@@ -187,7 +187,7 @@ it('reads a four-member fleet in one metadata wave and uses only the exact Iroh 
             try {
                 await new Promise<void>(resolve => setImmediate(resolve));
                 if (!replaced.includes(machineId)) return previousGet(url, options);
-                const original = await previousGet(String(url).replace(machineId, valid.machineId), options);
+                const original = await previousGet(String(url).replace(machineId, valid.machineId), options) as { status: number; data: { machine: Record<string, unknown> } };
                 return { ...original, data: { machine: { ...original.data.machine, id: machineId } } };
             } finally { inFlight--; }
         });

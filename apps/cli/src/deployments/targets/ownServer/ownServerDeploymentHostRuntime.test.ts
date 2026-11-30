@@ -65,7 +65,7 @@ const artifact = { contentArtifactId: 'artifact', contentHeaderVersion: 1, conte
 const environment: DeploymentEnvironmentDetailV1 = {
     environment: { v: 1, id: 'environment', serverId: 'home', projectSourceId: 'source', revision: 2,
         owner: { kind: 'account', accountId: 'owner' }, protection: 'nonProduction', purpose: 'standard',
-        deployerMode: 'managers', controllerMachineId: 'machine', buildMachineId: 'machine', runtimeTargetLinkId: 'link',
+        deployerMode: 'managers', dataEditorMode: 'off', dataAgentAccess: 'read', controllerMachineId: 'machine', buildMachineId: 'machine', runtimeTargetLinkId: 'link',
         ...artifact, capabilities: { editData: false, role: 'manager', read: true, deploy: true, manage: true, manageBindings: true,
             manageTargets: true, delete: true }, createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1 },
     content: { name: 'Staging', retainPreviousDeployments: 1, bindings: [],
@@ -76,11 +76,11 @@ const environment: DeploymentEnvironmentDetailV1 = {
         createdByAccountId: 'owner', createdAtMs: 1, updatedAtMs: 1, ...artifact }, content: {} }],
 };
 const receipt: OwnServerDeploymentReceipt = {
-    deployment: createDeploymentReceiptHeaderV1({ v: 1, id: 'deployment', environmentId: 'environment', targetLinkId: 'link', revision: 1,
+    deployment: { ...createDeploymentReceiptHeaderV1({ v: 1, id: 'deployment', environmentId: 'environment', targetLinkId: 'link', revision: 1,
         operation: 'deploy', state: 'queued', requestKey: 'request', requestedByAccountId: 'actor',
         actionOperationId: 'operation', requestedAtMs: 1, ...artifact,
         acceptedExecution: { v: 1, controller: { machineId: 'machine', installationId: 'installation' },
-            builder: { machineId: 'machine', installationId: 'installation' } } }),
+            builder: { machineId: 'machine', installationId: 'installation' } } }), contentArtifactId: artifact.contentArtifactId },
     content: { sourceIntent: { kind: 'repository', projectSourceId: 'source', sourceRevision: 1, sha: 'a'.repeat(40),
         compose: { path: 'compose.yaml', profiles: [], services: [] } }, machines: ['machine'],
         buildMachineId: 'machine', onFailure: 'rollbackAll', images: [], machineResults: [], steps: [] },
@@ -225,6 +225,7 @@ describe('own-server installed host acquisition', () => {
         try {
             const prepare = Reflect.get(runtime, 'prepareBackupSourceChoices');
             expect(prepare).toBeTypeOf('function');
+            if (typeof prepare !== 'function') throw new Error('Expected prepareBackupSourceChoices');
             const choices = await Reflect.apply(prepare, runtime, [{ environment: selected, context: request.context }]);
             expect(choices).toEqual([
                 { kind: 'volume', sourceId: expect.any(String), service: 'web', volume: 'content', consistency: 'stopDuringCopy' },
@@ -684,7 +685,8 @@ describe('own-server installed host acquisition', () => {
             };
             if (!config.url?.endsWith('/environment/secret-launch-admission')
                 && !config.url?.endsWith('/source-environment/secret-launch-admission')) throw new Error('Unexpected source or native read');
-            materializations.push(config.data.materialization);
+            materializations.push(typeof config.data === 'object' && config.data !== null && 'materialization' in config.data
+                ? config.data.materialization : undefined);
             return { status: 200, data: { ok: true, grants } };
         });
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`;
@@ -800,6 +802,7 @@ describe('own-server installed host acquisition', () => {
             observedAt: 123, freshness: 'current' };
         const binding = EnvironmentVariableBindingV1Schema.parse({ purpose: 'variable', phase: 'runtime', name: 'DATABASE_URL', grantRef: randomUUID(),
             source: { kind: 'reference', environmentId: 'data', export: 'database', via: 'privateNetwork' } });
+        if (binding.source.kind === 'secret') throw new Error('Expected non-secret reference binding');
         const grant = sealMachineSecretGrant({ subject: { v: 1, kind: 'environmentValues', environmentId: 'environment',
             machineId: 'machine', installationId: 'installation', binding: { purpose: 'variable', phase: binding.phase, grantRef: binding.grantRef } },
             installationPublicKey: keys.publicKey, content: { kind: 'environmentValues', binding: { purpose: binding.purpose,

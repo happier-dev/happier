@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DeploymentTeardownInputV1Schema, encodeBase64, type ActionExecutorContext } from '@happier-dev/protocol';
 import { createHostReviewedChildPortV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { normalizeStrictJsonValue, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createDeploymentReceiptHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DeploymentProviderTeardownContentV1Schema } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -58,6 +58,7 @@ it('carries the provider scope from the linked database preview into the Delete 
             input: { serverId, environmentId: environment.environment.id, targetLinkId: targetLink.id, reason: 'manual', providerRemoval: 'delete' },
             context: { surface: 'cli', serverId },
             invokePreview: async () => ({ ok: true, result: { volumeRemoval: { kind: 'removed' }, providerScope } }),
+            readWorkflowInvocation: unexpected,
         }, environment);
         expect(prepared).toMatchObject({ preview: { removal: { providerScope, environment: base.content.name, volumeRemoval: { kind: 'removed' } } } });
     } finally { await mounted.dispose(); }
@@ -89,8 +90,9 @@ describe('Railway teardown receipt observation', () => {
                 providerEnvironment: { kind: 'native', selection: { projectId: 'project-one', environmentId: 'production', serviceId: 'database-one' } },
                 observation: { v: 1, state: 'queued', observedAtMs: 1000 } },
         });
-        const deployment = createDeploymentReceiptHeaderV1({ operation: 'teardown', state: 'queued',
+        const rawDeployment = createDeploymentReceiptHeaderV1({ operation: 'teardown', state: 'queued',
             acceptedExecution: { v: 1, controller: { machineId, installationId } } });
+        const deployment = { ...rawDeployment, contentArtifactId: rawDeployment.contentArtifactId ?? 'artifact-teardown' };
         const receipt = createDeploymentReceiptDetailV1({ deployment, content });
         const input = DeploymentTeardownInputV1Schema.parse({ serverId: 'home', environmentId: deployment.environmentId,
             expectedRevision: 1, targetLinkId: deployment.targetLinkId, expectedTargetLinkRevision: 1,
@@ -139,7 +141,7 @@ describe('Railway teardown receipt observation', () => {
                 execute: async (envelope) => {
                     const { input: child, action } = envelope as { input: unknown; action: typeof remove };
                     try {
-                        return { ok: true, result: normalizeStrictJsonValue(await provider.invokeAction(action.localId, child)) };
+                        return { ok: true, result: normalizeStrictJsonValue(await provider.invokeAction(action.localId, StrictJsonValueSchema.parse(child))) };
                     } catch (error) {
                         return { ok: false, ...normalizeActionExecutorThrownError(error) };
                     }

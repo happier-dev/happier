@@ -37,7 +37,9 @@ function fixture() {
         async readEnvironment() { counts.reads++; return { ...environment,
             targetLinks: environment.targetLinks.map(row => row.targetLink) }; },
         async acquirePluginRuntimeRegistryLease() { counts.descriptors++; return { registry: {
-            contributes: { backupDestinations: [{ identity: configuration.destinationRef, definition: {
+            contributes: { backupDestinations: [{ provenance: 'first_party' as const, source: { kind: 'bundled' as const },
+                pluginId: configuration.destinationRef.pluginId, manifestPath: '/fixture/plugin.json',
+                identity: configuration.destinationRef, definition: {
                 id: 'local', title: 'Local', resticTransport: 'local' as const, locality: 'local' as const,
                 credentialRoles: [{ role: 'repositoryPassword' }], configSchema: { type: 'object' as const, properties: { path: { type: 'string' as const } },
                     required: ['path'], additionalProperties: false },

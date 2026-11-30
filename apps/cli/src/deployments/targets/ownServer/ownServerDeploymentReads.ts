@@ -97,7 +97,7 @@ export function createOwnServerDeploymentReads(host: Pick<OwnServerDeploymentTar
             // facts, so they do not need to open or decrypt the receipt artifact body.
             let environmentHeader: DeploymentEnvironmentDetailV1['environment'];
             let link: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink'];
-            let deploymentHeader: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>>['deployment'];
+            let deploymentHeader: Awaited<ReturnType<NonNullable<OwnServerDeploymentTargetHostInput['readRetentionHeaders']>>>['deployment'];
             let receipt: Awaited<ReturnType<OwnServerDeploymentTargetHostInput['readReceipt']>> | undefined;
             if (actionId === 'deployments.health.read') {
                 const headers = await host.readRetentionHeaders({ environmentId: input.environmentId,

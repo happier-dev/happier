@@ -216,7 +216,7 @@ it.each([
                         : { ok: false, errorCode: failure, error: failure };
                 }
             }
-            if (phase === 'cleanup' && 'cleanupFailure' in scenario) {
+            if (phase === 'cleanup' && 'cleanupFailure' in scenario && scenario.cleanupFailure) {
                 if ('cleanupAuthored' in scenario) {
                     receipt.content.machineResults[0].steps.push({ id: 'own-server-candidate-cleanup', label: 'Remove first-deploy candidate', state: 'failed' });
                     receipt.deployment.revision++;
@@ -228,15 +228,21 @@ it.each([
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
         },
     };
-    const request: OwnServerDeploymentRequest = { actionId: 'restoreBackupId' in scenario || 'rollback' in scenario ? 'deployments.rollback' : 'deployments.deploy', input: {
+    const baseInput = {
         serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
         targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: receipt.deployment.requestKey,
         contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1,
-        ...('rollback' in scenario ? { deploymentId: uniform.deployment.id } : {}),
-        ...('restoreBackupId' in scenario ? { deploymentId: uniform.deployment.id, restoreBackupId: scenario.restoreBackupId } : {}) },
-        receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
-            deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'queued' },
-        context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } } };
+    };
+    const requestReceipt = { ok: true as const, environmentId: environment.environment.id, revision: environment.environment.revision,
+        deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'queued' as const };
+    const requestContext = { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } };
+    const request: OwnServerDeploymentRequest = 'restoreBackupId' in scenario
+        ? { actionId: 'deployments.rollback', input: { ...baseInput, deploymentId: uniform.deployment.id, restoreBackupId: scenario.restoreBackupId },
+            receipt: requestReceipt, context: requestContext }
+        : 'rollback' in scenario
+            ? { actionId: 'deployments.rollback', input: { ...baseInput, deploymentId: uniform.deployment.id },
+                receipt: requestReceipt, context: requestContext }
+            : { actionId: 'deployments.deploy', input: baseInput, receipt: requestReceipt, context: requestContext };
     let executionRequest = request;
     if (retryAfterEnvironmentEdit) {
         // The first admission committed, but its dispatch response was lost.
@@ -287,7 +293,7 @@ it.each([
         expect(operationStore.get(operationScope, receipt.deployment.actionOperationId)?.state).not.toBe('running');
     }
     const outcome = await executed;
-    expect(outcome).toMatchObject('cleanupFailure' in scenario
+    expect(outcome).toMatchObject('cleanupFailure' in scenario && scenario.cleanupFailure
         ? { ok: false, errorCode: scenario.cleanupFailure, error: expect.stringContaining(scenario.cleanupFailure) }
         : 'restoreBackupId' in scenario || retryAfterEnvironmentEdit
         ? { ok: false, errorCode: failure } : { ok: true, state });
@@ -573,9 +579,9 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
                 composeDigest: `sha256:${createHash('sha256').update(document).digest('hex')}`, services: ['app'], profiles: [] };
             environment.content.definition = sourceIntent;
             const receipt = createDeploymentReceiptDetailV1();
-            receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, id: version, requestKey: version, state: 'queued', actionOperationId: `operation-${version}`,
+            receipt.deployment = { ...receipt.deployment, id: version, requestKey: version, state: 'queued', actionOperationId: `operation-${version}`,
                 acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId },
-                    builder: { machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId } } });
+                    builder: { machineId: 'machine-a', installationId: identities.get('machine-a')!.installationId } } };
             receipt.content = { sourceIntent, machines: [...link.machines], buildMachineId: 'machine-a', onFailure,
                 images: [images[0]], machineResults: previous?.content.machineResults ?? [], steps: [] };
             receipts.set(version, receipt);
@@ -720,9 +726,9 @@ it.for(['ordered mixed-fleet compensation', 'mid-rollout bindings edit', 'retain
 
             for (const mode of (unverified ? ['retained'] : ['joining', 'retained']) as readonly ('joining' | 'retained')[]) {
                 const recovery = createDeploymentReceiptDetailV1();
-                recovery.deployment = createDeploymentReceiptHeaderV1({ ...second.receipt.deployment,
+                recovery.deployment = { ...second.receipt.deployment,
                     id: `rollback-${mode}`, operation: 'rollback', rollbackOfDeploymentId: 'v1',
-                    requestKey: `rollback-${mode}`, actionOperationId: `operation-rollback-${mode}`, revision: 1, state: 'queued' });
+                    requestKey: `rollback-${mode}`, actionOperationId: `operation-rollback-${mode}`, revision: 1, state: 'queued' };
                 const prepared = await prepareRollbackForHost({ input: { serverId: 'home', environmentId: environment.environment.id,
                     deploymentId: first.receipt.deployment.id, requestKey: recovery.deployment.requestKey }, context: {} }, {
                     ...hosts.get('machine-a')!, async createCandidate(_environment, content) {
@@ -875,8 +881,8 @@ it.each(['action_forbidden', 'outcome_unknown'] as const)(
     link.members = [{ machineId: 'machine-a', installationId: 'installation-a', state: 'active' }];
     link.activeDeploymentId = 'uniform';
     const receipt = createDeploymentReceiptDetailV1();
-    receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, id: 'rollback', operation: 'rollback',
-        state: 'queued', acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' }, builder: { machineId: 'machine-a', installationId: 'installation-a' } } });
+    receipt.deployment = { ...receipt.deployment, id: 'rollback', operation: 'rollback',
+        state: 'queued', acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' }, builder: { machineId: 'machine-a', installationId: 'installation-a' } } };
     receipt.content = { ...receipt.content, machines: link.machines, machineResults: [],
         ownServer: { approvedInputBasis: OwnServerDeploymentInputBasisV1Schema.parse({ v: 1,
             environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
@@ -1031,10 +1037,10 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         receipt.content.ownServer.approvedInputBasis.images = [];
         receipt.content.ownServer.approvedInputBasis.buildServices = ['app'];
     }
-    receipt.deployment = createDeploymentReceiptHeaderV1({ ...receipt.deployment, requestKey: 'transport-rollout',
+    receipt.deployment = { ...receipt.deployment, requestKey: 'transport-rollout',
         acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' },
             builder: { machineId: receipt.content.buildMachineId,
-                installationId: receipt.content.buildMachineId === 'builder-c' ? 'installation-c' : 'installation-a' } } });
+                installationId: receipt.content.buildMachineId === 'builder-c' ? 'installation-c' : 'installation-a' } } };
     if (mode === 'missingPlatform') receipt.content.ownServer.approvedInputBasis.runtimeProjections![2].platform = 'linux/arm64';
     let beginActivation!: () => void;
     const activationBegan = new Promise<void>(resolve => { beginActivation = resolve; });

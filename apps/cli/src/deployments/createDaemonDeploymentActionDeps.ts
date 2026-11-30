@@ -287,10 +287,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
     const definitionRole = (context: ActionExecutorContext) => resolveDeploymentDefinitionRoleForHost(context, host);
     const copyEnvironmentChildren = (plan: NonNullable<import('@happier-dev/protocol').DeploymentEnvironmentCreateInputV1['copyPlan']>):
         HostReviewedChildrenPreparationV1['children'] => [
-        ...(plan.bindings.length ? [{ action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, role: COPY_ENVIRONMENT_BINDINGS_ROLE }] : []),
+        ...(plan.bindings.length ? [{ action: 'deployments.bindings.set' as const, role: COPY_ENVIRONMENT_BINDINGS_ROLE }] : []),
         ...(plan.data ?? []).flatMap(row => [
             { action: row.provision.action, role: copyEnvironmentDataProvisionRole(row.targetLinkId) },
-            { action: DEPLOYMENT_TARGET_LINK_ACTION_ID_V1, role: copyEnvironmentDataLinkRole(row.targetLinkId) },
+            { action: 'deployments.targets.link' as const, role: copyEnvironmentDataLinkRole(row.targetLinkId) },
         ]),
     ];
     const requireDefinitionManage = async (context: ActionExecutorContext, code = 'action_forbidden') => {
@@ -499,9 +499,13 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return refuseDeploymentAuthorization('child_root_derivation_refused');
             }
             const proof = await buildDeploymentChildMachineReadProof({ child: job, originalActionEnvelope,
-                sign: request => createExternalActionMachineRpcExecution({ ...request, context, effectActionId: job.actionId,
-                    installationId: identity.installationId, privateKey: identity.privateKey,
-                    deploymentChildRouting: projectDeploymentChildRoutingV1(job) }) });
+                sign: request => {
+                    const signedExecution = createExternalActionMachineRpcExecution({ ...request, context, effectActionId: job.actionId,
+                        installationId: identity.installationId, privateKey: identity.privateKey,
+                        deploymentChildRouting: projectDeploymentChildRoutingV1(job) ?? undefined });
+                    if (!signedExecution) throw createActionExecuteFailureError(deploymentAuthorizationFailure('child_dispatch_context_missing'));
+                    return signedExecution;
+                } });
             // Spend the same Home admission as an RPC child without acquiring socket custody.
             const path = `/v1/machines/${encodeURIComponent(job.machineId)}`;
             const signed = createExternalActionAuthorizedRequestHeaders({ authorization, effectActionId: job.actionId, target,
@@ -1088,7 +1092,8 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         if ('errorCode' in prepared) return prepared;
                         const result = await deps.deploymentAction!(DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, prepared,
                             context, DeploymentEnvironmentCreationReviewV1Schema.parse(preview));
-                        if ('errorCode' in result) return result;
+                        if (!result) return failure('invalid_action_output');
+                        if ('errorCode' in result && 'ok' in result && !result.ok) return result;
                         const created = DeploymentEnvironmentCreateResultV1Schema.parse(result);
                         return created.ok ? { ok: true, result: created } : failure(created.error, created);
                     } } };
@@ -1634,7 +1639,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             }
             if (proof && !uniqueDomainIds.includes(proof.domainId)) {
                 const checked = await validateEdgeProof(proof);
-                if ('error' in checked) return checked.error;
+                if ('error' in checked && checked.error !== undefined) return checked.error;
                 observation = checked.observation;
             }
             await assertHttpAuthority(context);
@@ -1644,7 +1649,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         let observation = null;
         if (proof) {
             const checked = await validateEdgeProof(proof);
-            if ('error' in checked) return checked.error;
+            if ('error' in checked && checked.error !== undefined) return checked.error;
             observation = checked.observation;
         }
         await assertHttpAuthority(context);
@@ -1660,7 +1665,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const environment = await targetHostReaders.readEnvironment({ environmentId: input.environmentId,
                 targetLinkId: input.targetLinkId, targetLinkScope: 'selected', context });
             return executeOwnServerDatabaseOperationForHost({ host: { ...host, assertCurrent,
-                readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readAnyReceipt },
+                readEnvironment: targetHostReaders.readEnvironment, readReceipt: targetHostReaders.readReceipt },
                 environment, installationId: input.installationId, request, context,
                 signal: context.signal ?? new AbortController().signal, operationId: context.operationAcceptance!.operationId });
         } });
@@ -1679,7 +1684,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
         publicCollectorDomain: {
             async get(input, context) {
                 const result = await storage('deployments.domains.get', input, context);
-                return 'errorCode' in result ? result : DeploymentDomainMutationResultV1Schema.parse(result);
+                return 'errorCode' in result && 'ok' in result && !result.ok ? result : DeploymentDomainMutationResultV1Schema.parse(result);
             },
             open: (id, context) => open(id, context),
         },
@@ -1806,7 +1811,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                                             current: lease?.registry.currentDomainEdgeObservation,
                                             source: { sourceInstanceId, observerMachineId: source.observer.machineId, checks: source.source.checks } });
                                         return readHealthCheckReadiness({ source, observerMachineId, observerOnline, domains,
-                                            ...('errorCode' in current ? {} : { current }) });
+                                            ...(!current || 'errorCode' in current ? {} : { current }) });
                                     } catch (error) {
                                         if (currentContext.signal?.aborted) throw error;
                                         return unavailable(errorCode(error));
@@ -1887,7 +1892,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     // The bindings child retains this reviewed sibling plan. Admit its
                     // provider effect before the root creates or rotates any secret.
                     return { children: [
-                        { action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, role: DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 },
+                        { action: 'deployments.bindings.set' as const, role: DEPLOYMENT_TELEMETRY_BINDINGS_CHILD_ROLE_V1 },
                         ...platform?.children ?? [],
                     ] };
                 } catch (error) { return failure(request.context.signal?.aborted ? 'cancelled' : errorCode(error), error); }
@@ -1915,7 +1920,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const savesBindings = input.data.intent !== 'test' && (input.data.intent === 'rekeyAndSave'
                     || Boolean(input.data.backupBindings?.length) || destinationSetup !== undefined);
                 const children = [...(setup?.children ?? []),
-                    ...(savesBindings ? [{ action: DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+                    ...(savesBindings ? [{ action: 'deployments.bindings.set' as const,
                         role: DEPLOYMENT_BACKUP_BINDINGS_CHILD_ROLE_V1 }] : [])];
                 return children.length ? { children } : null;
             }
@@ -2237,7 +2242,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                             }
                             if (checkSource) {
                                 const environment = await readDeploymentEnvironmentForHost(selected, { readMetadata: readLinkMetadata, open, assertCurrent });
-                                const sourceRefusal = checkSource(readDeploymentDefinitionSourceKindV1(environment.content.definition));
+                                const sourceRefusal = checkSource(environment.content.definition.kind === 'folder' ? null : readDeploymentDefinitionSourceKindV1(environment.content.definition));
                                 if (sourceRefusal) return failure(sourceRefusal);
                             }
                         }

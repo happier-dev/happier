@@ -2,6 +2,7 @@ import axios from 'axios';
 import { x25519 } from '@noble/curves/ed25519';
 import { afterEach, expect, it, vi } from 'vitest';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createActionOperationRunner } from '@/daemon/actionOperations/actionOperationRunner';
 import { createActionOperationStore } from '@/daemon/actionOperations/actionOperationStore';
@@ -113,7 +114,8 @@ it.each(['requestKey', 'actionOperationId', 'sourceIntent', 'sourceMethod', 'ser
                     signal: context.signal, operationAcceptance: context.operationAcceptance,
                     operationOwnerUpdate: { update: context.publishOwnerUpdate },
                 });
-                return 'errorCode' in result ? result : { ok: true as const, result };
+                if (!result) throw new Error('Expected deploymentAction result');
+                return isActionExecuteFailure(result) ? result : { ok: true as const, result };
             } });
             if (retained) {
                 expect(result).toMatchObject({ ok: true, result: { kind: 'pending', actionOperationId: operationId } });
@@ -196,7 +198,8 @@ it.each(['local cancellation', 'superseding intent', 'unsigned public cancellati
                 operationOwnerUpdate: { update: context.publishOwnerUpdate },
                 operationCancellation: { onRequest: context.onCancellationRequested },
             });
-            return 'errorCode' in result ? result : { ok: true as const, result };
+            if (!result) throw new Error('Expected deploymentAction result');
+            return isActionExecuteFailure(result) ? result : { ok: true as const, result };
         } });
         expect(accepted).toEqual({ ok: true, result: pending });
         expect(store.get(scope, pending.actionOperationId)).toMatchObject({ state: 'running' });

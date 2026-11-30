@@ -4,7 +4,7 @@ import { accountSettingsParse, ActionsSettingsV1Schema, ProjectDeploymentDefault
     decodePlainArtifactStoredContent } from '@happier-dev/protocol';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
-import { createActionExecutor, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { createActionExecutor, type ActionExecutorContext, type ActionExecutorDeps } from '@happier-dev/protocol/actions/actionExecutor';
 import { DeploymentEnvironmentCreateStorageInputV1Schema, DeploymentEnvironmentCreateIntentInputV1Schema, DeploymentEnvironmentCreateResultV1Schema,
     DeploymentEnvironmentGetResultV1Schema, DeploymentTargetLinkInputV1Schema, DeploymentTargetLinkResultV1Schema,
     DeploymentTargetLinksListResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -145,7 +145,9 @@ it('copies through the installed data declaration and reviewed children without 
         });
         const operations = createHostActionOperationRuntime({ machineId: 'controller', resolveAccountId: async () => 'owner' });
         const reviews: { actionId: string; input: unknown; preview: unknown }[] = [];
-        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps, runActionOperation: operations.runActionOperation,
+        const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...deps,
+            prepareHostReviewedChildren: deps.prepareHostReviewedChildren as ActionExecutorDeps['prepareHostReviewedChildren'],
+            runActionOperation: operations.runActionOperation,
             presentUserActionConfirmation: async request => {
                 reviews.push({ actionId: request.actionId, input: request.input, preview: request.preview });
                 return true;

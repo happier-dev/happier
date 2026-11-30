@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeploymentEnvironmentDetailV1, createDeploymentReceiptDetailV1 } from '@happier-dev/deployments/testing/v1';
+import type { DeploymentSourceIntentV1 } from '@happier-dev/deployments/contracts/v1';
 import { admitProjectSourceSelectionV1, ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { ExternalActionExecutionAuthorizationV1Schema, projectDeploymentNativeAdmissionV1,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
@@ -26,7 +27,7 @@ import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fu
 import { GIT_PLUGIN } from '../../../../packages/plugins/scm-git/src/manifest';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { execFileSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -150,7 +151,7 @@ it.each(['remote preview', 'local-only', 'pull request only'] as const)('pins an
 
 it('retains the Home Source purpose refusal and recovery through the deployment and public CLI result', async () => {
     const environment = createDeploymentEnvironmentDetailV1();
-    const sourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
+    const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
     if (sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
     // HTTP and the Machine signature are genuine boundaries; Source admission and failure projection stay real.
     const authorization = { ...ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'private-root-proof', binding: {
@@ -209,7 +210,7 @@ it('reads restore workspace rows under the signed public root while reading the 
         actionId: 'deployments.backups.restore', requestId: 'restore-request', requestEnvelopeDigest: 'a'.repeat(43),
         target: { kind: 'machine', machineId: 'controller' }, environmentId: environment.environment.id, deploymentNativeAdmission: native,
     } }), requesterAccountProjection: { accountId: 'owner', serverId: 'home', accountEncryptionMode: 'plain',
-        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain' }), isCurrent: async () => true, readArtifact: async () => null },
+        projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes }), isCurrent: async () => true, readArtifact: async () => null },
         requesterHttpProjection: { accountId: 'owner', serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://home.test',
             accountEncryptionMode: 'plain', isCurrent: async () => true, async createRequestHeaders(request) {
                 effects.push(request.effectActionId);
@@ -341,7 +342,7 @@ it.each([
 
 it.each([true, false])('captures an admitted exact provider Git commit without a local workspace (Compose: %s) and retains Source currentness', async hasCompose => {
     const environment = createDeploymentEnvironmentDetailV1();
-    const sourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
+    const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
     if (sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
     if (!hasCompose) {
         if (environment.content.definition.kind !== 'repository') throw new Error('Repository fixture required');
@@ -401,7 +402,7 @@ it.each([
 ] as const)('offers to check out a repository for %s with %s', async (method, observation) => {
     const environment = createDeploymentEnvironmentDetailV1();
     environment.content.definition = { kind: 'repository', ref: 'release' };
-    const sourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
+    const sourceIntent: DeploymentSourceIntentV1 = createDeploymentReceiptDetailV1().content.sourceIntent;
     if (sourceIntent.kind !== 'repository') throw new Error('Repository fixture required');
     const directory = await mkdtemp(join(tmpdir(), 'deployment-checkout-'));
     onTestFinished(() => rm(directory, { recursive: true, force: true }));
@@ -660,6 +661,8 @@ it("exports an admitted own-server repository commit without agentIsolation when
                     environmentId: "env-1",
                     environmentInstanceId: "env-inst-1",
                     deploymentId: "dep-1",
+                    machineId: "controller",
+                    installationId: "installation",
                     sourcePath: checkout,
                     commitSha: sha,
                     deploymentRoot,
@@ -668,7 +671,7 @@ it("exports an admitted own-server repository commit without agentIsolation when
                 };
             },
         });
-        const materialized = await port.materialize({ environmentId: "env-1", deploymentId: "dep-1", commitSha: sha });
+        const materialized = await port.materialize({ environmentId: "env-1", deploymentId: "dep-1" });
         expect(materialized.manifestFingerprint).toBeTruthy();
         expect(await readFile(join(materialized.rootPath, "index.html"), "utf8")).toBe("reviewed");
     });
