@@ -585,6 +585,35 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('says when no table matches the search', async () => {
+    const base = daemonAnswers([descriptor]);
+    const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      const input = request.input as { search?: string } | undefined;
+      if (request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1) || !input?.search) return base(request);
+      return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-search-none', mountNonce: 'rail-search-none' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'rail-search-none' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Find a table"]');
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'zzz');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await settle(20);
+      expect(await fixture.getByText('No table matches “zzz”.')).toBeTruthy();
+    } finally { await fixture.dispose(); }
+  });
+
   it.each(['cold', 'warm'])('reads just the selected relation for a %s header', async (cache) => {
     const targetKey = databaseTargetKey(descriptor);
     const executeAction = daemonAnswers([descriptor]);

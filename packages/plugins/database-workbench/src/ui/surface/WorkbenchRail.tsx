@@ -7,6 +7,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import {
   Action,
+  EmptyState,
   ErrorState,
   Icon,
   LoadingState,
@@ -328,6 +329,11 @@ function renderRelationRows(props: RelationNavigation, relations: RelationPage['
 function RelationSearchResults(props: RelationNavigation & { targetKey: string; search: string }) {
   const view = useDatabaseRelationSearch(props.targetKey, props.search);
   return renderRelationCatalogue(view, () => {
+    // A real query that finds nothing says so in one quiet row (`NavigationList` search contract).
+    if (view.status === 'empty') {
+      return <EmptyState layout="line" title={props.translate('plugins.database.rail.noMatch', 'No table matches “{query}”.',
+        { query: props.search })} />;
+    }
     const groups = new Map<string, RelationPage['relations'][number][]>();
     for (const relation of view.relations) {
       const group = groups.get(relation.schema);
