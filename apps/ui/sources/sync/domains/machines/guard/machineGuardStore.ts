@@ -115,6 +115,16 @@ export function createMachineGuardStore(clients: MachineGuardClients) {
         subscribeRecovery: subscribeMachineRpcRecovery,
         beginRefresh: state => ({ ...state, status: 'loading' }),
         refresh: async ({ input, state, snapshotClient, signal }): Promise<MachineGuardActivityState> => {
+            // Live demand bootstraps through the immediate watch: its list and revision
+            // are one answer. A finite list alone cannot seed the subsequent park.
+            if (activityDemands.has(activityKey(input))) {
+                const answer = await clients.activityWatchClient({ ...input, signal });
+                if (signal?.aborted) return state;
+                const current = activities.getState(input);
+                if (!answer.ok) return retainDeep(current, { ...current, status: failed(answer.reason), failure: answer });
+                if (!answer.value.changed) return retainDeep(current, { ...current, status: 'error', failure: { ok: false, reason: 'invalid_response' } });
+                return retainDeep(current, { status: 'ready', list: reconcileActivity(current.list, answer.value.list), since: answer.value.since });
+            }
             const answer = await snapshotClient({ ...input, signal });
             if (signal?.aborted) return state;
             const current: MachineGuardActivityState = activities.getState(input);

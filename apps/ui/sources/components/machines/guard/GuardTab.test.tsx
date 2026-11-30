@@ -68,6 +68,12 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [machine(options.overrides)]);
     transport.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: Record<string, unknown> }) => {
+        // A no-cursor watch supplies the finite baseline and its revision together.
+        if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+            const list = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload)
+                ?? { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+            return { changed: true, since: 0, list };
+        }
         const answer = options.rpc?.(method, payload);
         if (answer !== undefined) return answer;
         if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});

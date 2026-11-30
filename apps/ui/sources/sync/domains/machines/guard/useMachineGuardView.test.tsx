@@ -73,7 +73,7 @@ it('streams Activity receipts through the consumed hook without acquiring a Guar
         counts: { stopped: 0, cleanedUp: 1, needsLook: 0, others: 0 }, asOf: 2000 } }); });
     await act(async () => { await vi.waitFor(() => expect(hook.getCurrent().list?.entries).toEqual(entries)); });
     expect(network.rpc.mock.calls.map(([request]) => request.method)).toEqual([
-        RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH,
+        RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH, RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH,
     ]);
     await hook.unmount();
 });
@@ -176,8 +176,11 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, ['a', 'b', 'c'].map(machine));
     const list = { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1000 };
     const reads: string[] = [];
-    network.rpc.mockImplementation(async ({ method, machineId }: { method: string; machineId?: string }) => {
+    network.rpc.mockImplementation(async ({ method, machineId, payload }: { method: string; machineId?: string; payload: { since?: number } }) => {
         if (method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST) { reads.push(String(machineId)); return list; }
+        if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+            reads.push(String(machineId)); return { changed: true, since: 0, list };
+        }
         if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});
         throw new Error(`unexpected ${method}`);
     });

@@ -114,6 +114,11 @@ async function mount(
       method: string;
       payload: Record<string, unknown>;
     }) => {
+      if (method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH && payload.since === undefined) {
+        const list = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST, payload)
+          ?? { entries: options.activity ?? [], counts: { stopped: options.activity?.length ?? 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
+        return { changed: true, since: 0, list };
+      }
       const answer = options.rpc?.(method, payload);
       if (answer !== undefined) return answer;
       if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)
@@ -205,7 +210,7 @@ describe('MachineGuardWidget', () => {
       await flushHookEffects();
       expect(screen.getTextContent()).toContain(size === 'wide' ? 'It last acted' : 'Yesterday build');
     });
-    expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST
+    expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH
       && call.payload.range === '7d' && call.payload.filter === 'all')).toBe(true);
   });
 
@@ -217,7 +222,7 @@ describe('MachineGuardWidget', () => {
     const { screen } = await mount({ view });
     await vi.waitFor(async () => {
       await flushHookEffects();
-      expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.MACHINES_GUARD_ACTIVITY_LIST)).toBe(true);
+      expect(transport.rpc.mock.calls.some(([call]) => call.method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)).toBe(true);
     });
     expect(screen.getTextContent()).not.toContain('Last action');
   });
