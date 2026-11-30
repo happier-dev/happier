@@ -10,6 +10,7 @@ import { resolveWorkerTag, workerEnvironmentKey } from './workers.js';
 import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, pagesRepositoryAccess, workerBuildsRepositoryMatches } from './pagesSource.js';
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
+import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 
 type CreateInput = CloudflareRoleInput<DeploymentTargetCreateInputV1>;
 type ProductionBranchOutcome = NonNullable<NonNullable<ReturnType<typeof output.parse>['preparedNative']>['productionBranchOutcome']>;
@@ -57,10 +58,11 @@ async function buildsWrite(io: DeploymentContext, accountId: string, path: strin
  * Neither endpoint documents an idempotency operand; the host retains recovery.
  */
 async function create(input: CreateInput, context: PluginAccountActionContext, product: 'pages' | 'workers') {
-  const repository = input.sourceMethod === 'gitIntegration' ? input.repository : undefined;
+  const sourceMethod = resolveDeploymentCreateSourceMethod(input);
+  const repository = sourceMethod === 'gitIntegration' ? input.repository : undefined;
   const git = repository ? cloudflareGitRepository(repository) : null;
   const branch = input.productionBranch;
-  if (input.sourceMethod !== 'upload' && (!git || !branch)) throw new PluginError({ code: 'unsupported_action',
+  if (sourceMethod === 'gitIntegration' && (!git || !branch)) throw new PluginError({ code: 'unsupported_action',
     details: { phase: 'source', reason: 'cloudflare_git_repository_and_branch_required' } });
   const source = product === 'pages' && git && branch ? pagesCreateSource(git, branch) : null;
   if (product === 'pages' && input.providerEnvironment.selection.kind !== 'production') {
@@ -125,10 +127,10 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   return projectNativeJsonValueForTransport({ credentialPrincipal: input.credentialPrincipal,
     providerIdentity: { providerAccountId: accountId, providerResourceId,
       providerEnvironment: product === 'pages' ? 'production' : workerEnvironmentKey(native.name) },
-    providerEnvironment: { kind: 'native', selection: environment }, sourceMethod: input.sourceMethod,
+    providerEnvironment: { kind: 'native', selection: environment }, sourceMethod,
     ...(repositoryAccess ? { repositoryAccess } : {}),
     ...(product === 'pages' ? { providerUrl: `https://dash.cloudflare.com?to=/${encodeURIComponent(input.providerAccountId)}/pages/view/${encodeURIComponent(native.name)}` } : {}),
-    preparedNative: { projectName: native.name, reviewNotice: cloudflareReviewNotice(product, input.sourceMethod!),
+    preparedNative: { projectName: native.name, reviewNotice: cloudflareReviewNotice(product, sourceMethod),
       ...(triggerUuid ? { triggerUuid } : {}),
       ...(productionBranchOutcome ? { productionBranchOutcome } : {}),
       ...(product === 'pages' ? {
@@ -143,7 +145,7 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
 const accountHint = { path: 'providerAccountId', title: 'Cloudflare Account', widget: 'select', required: true,
   optionsDraftDependencies: [],
   inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'target-choice' } } as const;
-const sourceMethodHint = { path: 'sourceMethod', title: 'Source method', widget: 'select', required: true, defaultValue: 'upload',
+const sourceMethodHint = { path: 'sourceMethod', title: 'Source method', widget: 'select',
   options: [{ value: 'upload', label: 'Upload' }, { value: 'gitIntegration', label: 'Git integration' }] } as const;
 const gitOnly = { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } as const;
 export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudflare Pages project',

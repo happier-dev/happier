@@ -1,4 +1,5 @@
 import { seedInputByFieldHints } from '@happier-dev/protocol/inputs/inputFieldRuntime';
+import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import { readDeploymentTargetInspectionV1 } from '@happier-dev/deployments';
 import type { DeploymentRuntimeTargetV1, DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import type { PluginPortableReleaseManifestV1 } from '@happier-dev/protocol/plugins/availability';
@@ -186,10 +187,21 @@ export function readDeploymentPlatformTargets(
   });
 }
 
+export function seedPlatformTargetDraftValues(
+  fields: readonly EffectiveActionInputField[] | undefined,
+  values: Readonly<Record<string, unknown>>,
+  repository: ScmHostingRepositoryIdentityV1 | null,
+): Readonly<Record<string, unknown>> {
+  if (!fields) return values;
+  const seeded = seedInputByFieldHints({ inputHints: { fields: [...fields] } }, values);
+  if (seeded.sourceMethod !== undefined || !fields.some(field => field.path === 'sourceMethod')) return seeded;
+  return { ...seeded, sourceMethod: resolveDeploymentCreateSourceMethod({ repository: repository ?? undefined }) };
+}
+
 /** The options resolver and Inspect share this draft; saved Environments include their revision. */
 export function buildPlatformTargetDraft(
   input: Readonly<{
-    target: Pick<DeploymentPlatformTarget, 'pluginId' | 'inspectLocalId' | 'purpose'>;
+    target: Pick<DeploymentPlatformTarget, 'pluginId' | 'inspectLocalId' | 'purpose'> & Partial<Pick<DeploymentPlatformTarget, 'fields'>>;
     ownerAccountId: string;
     serverId: string;
     environment: Readonly<{ id?: string; revision?: number }>;
@@ -218,7 +230,7 @@ export function buildPlatformTargetDraft(
       target: { kind: 'account', account: input.account },
     },
     ...(input.repository ? { repository: input.repository } : {}),
-    ...input.values,
+    ...seedPlatformTargetDraftValues(input.target.fields, input.values, input.repository),
     ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}),
   };
 }

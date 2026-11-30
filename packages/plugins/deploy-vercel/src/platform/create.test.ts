@@ -95,7 +95,7 @@ it('keeps acknowledged identity when cancellation races with the response', asyn
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'example/app' };
 
-it('creates a Git-linked project through Vercel without a second mutation', async () => {
+it('defaults an agent-created GitHub project to Git integration without a second mutation', async () => {
   const requests: HttpRequest[] = [];
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
@@ -105,7 +105,8 @@ it('creates a Git-linked project through Vercel without a second mutation', asyn
     } }),
   } });
   try {
-    expect(await kit.invokeAction('project-create', { ...input, sourceMethod: 'gitIntegration', repository }))
+    const { sourceMethod: _explicitMethod, ...draft } = input;
+    expect(await kit.invokeAction('project-create', { ...draft, repository }, { surface: 'agent' }))
       .toMatchObject({ providerIdentity: { providerResourceId: 'prj_created' }, sourceMethod: 'gitIntegration' });
     expect(requests.map(request => request.method)).toEqual(['POST']);
     expect(JSON.parse(new TextDecoder().decode(requests[0].body))).toEqual({ name: 'reviewed-app',

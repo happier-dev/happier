@@ -75,6 +75,7 @@ import { DeploymentSourceMethodChoice } from './DeploymentSourceMethodChoice';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import {
   buildPlatformTargetDraft,
+  seedPlatformTargetDraftValues,
   buildPlatformTargetCreateLinkInput,
   buildPlatformTargetLinkInput,
   readDeploymentPlatformTargets,
@@ -375,12 +376,12 @@ export function DeploymentPlatformTargetEditor(
   const suggestedName = takesRepositoryBranch && repositoryName ? deriveRepositoryName(repositoryName) : '';
   const draftBranch = usesDraftBranch ? props.environment.repositoryBranch
     : source?.defaultRef ?? source?.repository?.repository.defaultBranch;
-  const values = React.useMemo(() => ({
+  const values = React.useMemo(() => seedPlatformTargetDraftValues(form?.fields, {
     ...enteredValues,
     ...(suggestedName && enteredValues.resourceName === undefined ? { resourceName: suggestedName } : {}),
     ...(takesRepositoryBranch && (usesDraftBranch || enteredValues.productionBranch === undefined)
       ? { productionBranch: draftBranch } : {}),
-  }), [draftBranch, enteredValues, suggestedName, takesRepositoryBranch, usesDraftBranch]);
+  }, repository), [draftBranch, enteredValues, form?.fields, repository, suggestedName, takesRepositoryBranch, usesDraftBranch]);
 
   const draft = React.useMemo(
     () =>

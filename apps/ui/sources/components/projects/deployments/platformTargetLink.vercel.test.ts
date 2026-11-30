@@ -23,9 +23,20 @@ it.each(['daemon-root', 'portable-account'] as const)('admits pre-Save sheet cho
     // The UI consumes this same plugin declaration through its portable projection.
     const [platform] = readDeploymentPlatformTargets([{ manifest: entry.manifest as unknown as PluginPortableReleaseManifestV1 }]);
     if (!platform) throw new Error('Missing Vercel platform');
-    const choices = [project.accountId, project.id, { kind: 'native', selection: { kind: 'production' } }];
+    if (!platform.create) throw new Error('Missing Vercel create');
+    const github = { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' } as const;
+    const create = (repository: typeof github | null, values: Record<string, unknown> = {}) => buildPlatformTargetDraft({
+      target: { ...platform, ...platform.create!, inspectLocalId: platform.create!.localId },
+      ownerAccountId: 'owner', serverId: 'home', environment: {},
+      account: { service: platform.create!.service, accountId: 'selected-pat' }, repository, values,
+    });
+    expect.soft(create(github)).toMatchObject({ sourceMethod: 'gitIntegration',
+      providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+    expect.soft(create(github, { sourceMethod: 'upload' })).toMatchObject({ sourceMethod: 'upload' });
+    expect.soft(create(null)).toMatchObject({ sourceMethod: 'upload' });
+    const choices = [project.accountId, project.id];
     let values: Record<string, unknown> = {};
-    platform.fields.forEach((field, index) => {
+    platform.fields.slice(0, choices.length).forEach((field, index) => {
       values = applyPlatformFieldPatch(platform.fields, values,
         patchHappierActionInputPath(values, field.path, choices[index])).values;
     });
@@ -33,6 +44,7 @@ it.each(['daemon-root', 'portable-account'] as const)('admits pre-Save sheet cho
       environment: {},
       account: { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'selected-pat' },
       repository: { kind: 'github', deployment: 'https://github.com', repository: 'happier-dev/triage-qa-sandbox' }, values });
+    expect(draft.providerEnvironment).toEqual({ kind: 'native', selection: { kind: 'production' } });
     // The unsaved form supplies account, project and native environment; Inspect owns the comparison tuple.
     const result = await kit.invokeAction('targets-inspect-v1', draft as JsonValue);
     expect(result).toMatchObject({ providerIdentity: { providerAccountId: project.accountId,

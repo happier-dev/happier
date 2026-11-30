@@ -8,7 +8,8 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/prot
 import type { PluginAccountActionContext, PluginActionDeclaration } from '@happier-dev/plugin-sdk/actions';
 import type { HttpResponse } from '@happier-dev/plugin-sdk/http';
 import { vercelGitGrantUrl, supportsVercelGitRepository, readVercelGitLink, vercelEndpoint, vercelRequest } from './operations.js';
-import { targetInputHints } from './options.js';
+import { productionEnvironment, targetInputHints } from './options.js';
+import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 
 type CreateInput = VercelRoleInput<DeploymentTargetCreateInputV1>;
 type ProductionBranchOutcome = NonNullable<NonNullable<ReturnType<typeof output.parse>['preparedNative']>['productionBranchOutcome']>;
@@ -39,24 +40,23 @@ export const projectCreateAction: AccountAction = {
   inputSchema: vercelRoleSchema(inputs.create.jsonSchema), resultSchema: vercelRoleSchema(output.jsonSchema),
   inputHints: { fields: [targetInputHints.fields[0],
     { path: 'resourceName', title: 'Project name', widget: 'text', required: true },
-    { path: 'sourceMethod', title: 'Source method', widget: 'select', required: true, defaultValue: 'upload',
+    { path: 'sourceMethod', title: 'Source method', widget: 'select',
       options: [{ value: 'upload', label: 'Upload' }, { value: 'gitIntegration', label: 'Git integration' }] },
     { path: 'productionBranch', title: 'Production branch', widget: 'text',
       visibleWhen: { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } },
     { path: 'providerEnvironment', title: 'Environment', widget: 'select', required: true,
       inputType: { pluginId: 'happier.deploy.vercel', localId: 'new-project-environment' },
-      defaultValue: { kind: 'native', selection: { kind: 'production' } },
-      options: [{ value: { kind: 'native', selection: { kind: 'production' } }, label: 'Production' }] },
+      defaultValue: productionEnvironment, options: [{ value: productionEnvironment, label: 'Production' }] },
   ] },
   async run(value, context) {
     const input = value as unknown as CreateInput;
-    if (input.sourceMethod === 'gitIntegration') {
+    const sourceMethod = resolveDeploymentCreateSourceMethod(input);
+    if (sourceMethod === 'gitIntegration') {
       if (!input.repository) throw new PluginError({ code: 'repository_required', details: { phase: 'source' } });
       if (!supportsVercelGitRepository(input.repository)) {
         throw new PluginError({ code: 'unsupported_action', details: { phase: 'source', reason: 'vercel_git_provider_unsupported' } });
       }
-    } else if (input.sourceMethod !== 'upload') throw new PluginError({ code: 'unsupported_action',
-      details: { phase: 'source', reason: 'unsupported_source_method' } });
+    }
     if (input.providerEnvironment.selection.kind !== 'production') throw new PluginError({ code: 'unsupported_action',
       details: { phase: 'link', reason: 'new_project_requires_production' } });
     const http = context.services.http;
@@ -66,7 +66,7 @@ export const projectCreateAction: AccountAction = {
       response = await vercelRequest({ http, signal: context.signal, now: Date.now },
         vercelEndpoint('/v11/projects', input.providerAccountId), ['write', 'POST'],
         { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify({ name: input.resourceName,
-          ...(input.sourceMethod === 'gitIntegration' ? { gitRepository: { type: input.repository!.kind, repo: input.repository!.repository } } : {}) })) }, 'link', input.repository?.kind);
+          ...(sourceMethod === 'gitIntegration' ? { gitRepository: { type: input.repository!.kind, repo: input.repository!.repository } } : {}) })) }, 'link', input.repository?.kind);
     } catch (error) { if (isPluginError(error)) throw error; return unknownOutcome(); }
     let body: unknown;
     try { body = JSON.parse(new TextDecoder().decode(response.body)); } catch { body = undefined; }
@@ -78,7 +78,7 @@ export const projectCreateAction: AccountAction = {
     }
     if (!record(body) || !text(body.id) || !text(body.accountId) || !text(body.name)) return unknownOutcome();
     let productionBranchOutcome: ProductionBranchOutcome | undefined;
-    if (input.sourceMethod === 'gitIntegration') {
+    if (sourceMethod === 'gitIntegration') {
       const nativeBranch = record(body.link) && text(body.link.productionBranch)
         ? normalizeScmBranchSourceRef(body.link.productionBranch) : null;
       const defaultBranch = nativeBranch?.ok ? nativeBranch.sourceRef : undefined;
@@ -104,11 +104,11 @@ export const projectCreateAction: AccountAction = {
     }
     // Vercel links `gitRepository` only through an integration that can read it and refuses
     // Create otherwise, so the acknowledged link is the same deployable fact Inspect observes.
-    const gitLink = input.sourceMethod === 'gitIntegration' ? readVercelGitLink(body.link, input.repository!) : null;
+    const gitLink = sourceMethod === 'gitIntegration' ? readVercelGitLink(body.link, input.repository!) : null;
     return projectNativeJsonValueForTransport({ credentialPrincipal: input.credentialPrincipal,
       providerIdentity: { providerAccountId: body.accountId, providerResourceId: body.id, providerEnvironment: 'production' },
-      providerEnvironment: { kind: 'native', selection: { kind: 'production' } }, sourceMethod: input.sourceMethod,
-      ...(input.sourceMethod === 'gitIntegration' ? { repositoryAccess: gitLink
+      providerEnvironment: productionEnvironment, sourceMethod,
+      ...(sourceMethod === 'gitIntegration' ? { repositoryAccess: gitLink
         ? { status: 'ready', repository: input.repository! }
         : { status: 'needsGitAccess', repository: input.repository!, grantUrl: vercelGitGrantUrl(input.repository!.kind) } } : {}),
       preparedNative: { projectName: body.name, ...(productionBranchOutcome ? { productionBranchOutcome } : {}),

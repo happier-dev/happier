@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { DeploymentTargetLinkProviderIntentInputV1Schema,
@@ -26,8 +27,11 @@ export function prepareRuntimeTargetCreateForHost(input: DeploymentTargetLinkCre
     if (target?.role !== 'runtime' || target.actions.create?.kind !== 'plugin') throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
     const action = parseQualifiedPluginActionId(target.actions.create.actionId);
     if (!action) throw createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
-    const operand = DeploymentTargetCreateInputV1Schema.parse({ ...input.providerCreate, v: 1,
+    const parsed = DeploymentTargetCreateInputV1Schema.parse({ ...input.providerCreate, v: 1,
         serverId: input.serverId, environmentId: input.environmentId, expectedRevision: input.expectedRevision, requestKey: input.requestKey });
+    const operand = target.sources?.upload && target.gitSource?.create === 'branchHead'
+        ? { ...parsed, sourceMethod: resolveDeploymentCreateSourceMethod(parsed) }
+        : parsed;
     const platformName = resolvePluginLocalizedStringV2Text(target.title);
     const source = {
         resourceName: operand.resourceName,

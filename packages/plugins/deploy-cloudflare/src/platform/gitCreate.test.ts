@@ -53,7 +53,8 @@ it.each(['github', 'gitlab'])('creates a %s Pages source and retains final mode 
     } }),
   } });
   try {
-    const result = await kit.invokeAction('pages-create', input(kind));
+    const { sourceMethod, ...draft } = input(kind);
+    const result = await kit.invokeAction('pages-create', kind === 'github' ? draft : { ...draft, sourceMethod }, { surface: 'agent' });
     expect(result).toMatchObject({ sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: input(kind).repository },
       preparedNative: { pages: { projectMode: 'gitIntegration', productionBranch: 'main' } } });
     expect(requests.map(r => [r.method, new URL(r.url).pathname])).toEqual([['POST', '/client/v4/accounts/account/pages/projects']]);

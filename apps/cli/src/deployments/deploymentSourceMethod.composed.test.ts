@@ -1,5 +1,6 @@
 import axios from 'axios';
 import fastify from 'fastify';
+import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ActionExecuteResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -72,6 +73,13 @@ it('retains a real Vercel Create choice through protected storage and omitted-me
     });
     try {
         const target = readDeploymentTargetV1(source, mounted.registry.contributes.deploymentTargets);
+        const { sourceMethod: _upload, ...providerCreate } = request.providerCreate;
+        const gitPlan = prepareRuntimeTargetCreateForHost({ ...request, providerCreate: {
+            ...providerCreate, repository: { kind: 'github', deployment: 'https://github.com', repository: 'owner/repo' },
+            productionBranch: 'main',
+        } }, target);
+        expect(gitPlan.children[0]?.input).toMatchObject({ sourceMethod: 'gitIntegration' });
+        expect(gitPlan.approvalPreview.deploymentReview).toMatchObject({ platformCreate: { followsBranch: true } });
         const plan = prepareRuntimeTargetCreateForHost(request, target);
         // Every provider's create reads as the same decision: the new resource and its platform, never provider ids.
         expect(plan.approvalPreview).toEqual({ deploymentReview: { platformCreate: { platformName: 'Vercel', resourceName: 'upload-app' } } });
@@ -240,11 +248,16 @@ it('reviews Railway Create as branch HEAD through the admitted target catalog', 
             resourceName: 'backend', productionBranch: 'release',
             repository: { kind: 'github', deployment: 'https://github.com', repository: 'acme/backend' } },
     });
-    const daemon = railway.manifest.entrypoints!.daemon!;
+    const fixtureFiles = async (packageName: 'machine-railway' | 'deploy-railway', manifest: typeof railway.manifest | typeof machineRailway) => ({
+        [manifest.entrypoints!.daemon!]: 'export function activate() {}',
+        ...Object.fromEntries(await Promise.all((manifest.contributes.resources ?? [])
+            .filter(resource => resource.kind === 'asset').map(async resource => [resource.path,
+                await readFile(new URL(`../../../../packages/plugins/${packageName}/${resource.path}`, import.meta.url))]))),
+    });
     const mounted = await createAuthoredAdmittedPluginRuntimeFixture({
         plugins: [
-            { manifest: machineRailway, files: { [machineRailway.entrypoints!.daemon!]: 'export function activate() {}' } },
-            { manifest: railway.manifest, files: { [daemon]: 'export function activate() {}' },
+            { manifest: machineRailway, files: await fixtureFiles('machine-railway', machineRailway) },
+            { manifest: railway.manifest, files: await fixtureFiles('deploy-railway', railway.manifest),
                 instantiateCommittedModule: () => ({ activate: railway.activate }) },
         ],
         resolveContributes: async happyHomeDir => createResolvedContributionRegistry(projectLoadedPluginContributes({
