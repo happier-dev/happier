@@ -35,11 +35,12 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
     let pending = Promise.resolve();
     let assignmentReads = Promise.resolve();
     let appliedAssignments: readonly TelemetryAssignment[] = [];
-    let queuedMissRefresh: Promise<void> | undefined;
+    let changeEpoch = 0;
+    let missRefreshedEpoch = -1;
+    let inFlightMissRefresh: Promise<void> | null = null;
 
-    function readAndApplyAssignments(onStart?: () => void): Promise<readonly TelemetryAssignment[]> {
+    function readAndApplyAssignments(): Promise<readonly TelemetryAssignment[]> {
         const read = assignmentReads.then(async () => {
-            onStart?.();
             if (stopped) return [];
             const assignments = await options.readAssignments();
             if (!stopped && !isDeepStrictEqual(appliedAssignments, assignments)) {
@@ -54,12 +55,24 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
     }
 
     function refreshOnMiss(): Promise<void> {
+        if (stopped) return Promise.resolve();
         // Await only the read and admission update. Receiver release waits for
         // in-flight HTTP requests, including the request asking for this read.
-        // Misses can share a queued read. Once it starts, a later miss needs
-        // another read because Home may have staged a candidate in the meantime.
-        queuedMissRefresh ??= readAndApplyAssignments(() => { queuedMissRefresh = undefined; }).then(() => {});
-        return queuedMissRefresh;
+        // Coalesce overlapping misses into one single-flight read and allow at
+        // most one successful miss read per change epoch until the next pushed
+        // change or explicit refresh advances changeEpoch.
+        if (inFlightMissRefresh) return inFlightMissRefresh;
+        if (missRefreshedEpoch === changeEpoch) return Promise.resolve();
+        const epochAtStart = changeEpoch;
+        const refreshPromise = readAndApplyAssignments()
+            .then(() => {
+                if (missRefreshedEpoch < epochAtStart) missRefreshedEpoch = epochAtStart;
+            })
+            .finally(() => {
+                if (inFlightMissRefresh === refreshPromise) inFlightMissRefresh = null;
+            });
+        inFlightMissRefresh = refreshPromise;
+        return refreshPromise;
     }
 
     async function reconcile(): Promise<void> {
@@ -95,6 +108,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
 
     function refresh(): Promise<void> {
         if (stopped) return Promise.resolve();
+        changeEpoch++;
         // Changes and initial adoption share one reconciliation. A failed read is
         // reported to its caller; a later pushed change can still recover it.
         pending = pending.then(reconcile, reconcile);

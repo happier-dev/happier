@@ -78,30 +78,32 @@ describe('production collector assignment lifecycle', () => {
         } finally { await collector.stop(); expect(subscribed).toBe(0); await runtime.ingest.settled(); database.close(); }
     });
 
-    it('admits candidate preflights through one trailing read and reads once per sequential miss', async () => {
+    it('coalesces overlapping concurrent misses into one read, fences sequential misses per change epoch, and resets on change event', async () => {
         const database = await fixture();
         const requests = 4;
-        const staleReadStarted = Promise.withResolvers<void>();
-        const releaseStaleRead = Promise.withResolvers<void>();
-        const preflightsArrived = Promise.withResolvers<void>();
+        const missReadStarted = Promise.withResolvers<void>();
+        const releaseMissRead = Promise.withResolvers<void>();
+        const overlappingArrived = Promise.withResolvers<void>();
         const serving = { environmentId: 'A', tokenHash: hash('token-A') };
         let assignments: readonly TelemetryAssignment[] = [serving];
-        let preflights = 0;
+        let notify: (() => Promise<void>) | undefined;
+        let overlapping = 0;
         let reads = 0;
         const runtime: typeof database.runtime = { ...database.runtime,
             acquireReceiver: options => database.runtime.acquireReceiver({ ...options, admit(request, signal) {
                 const result = options.admit!(request, signal);
-                if (request.headers.authorization === 'Bearer candidate-A' && ++preflights === requests) preflightsArrived.resolve();
+                if (request.headers.authorization === 'Bearer overlapping-unknown' && ++overlapping === requests) overlappingArrived.resolve();
                 return result;
             } }),
         };
-        const collector = await startTelemetryCollector({ port: 0, runtime, subscribeAssignmentsChanged: () => () => {},
+        const collector = await startTelemetryCollector({ port: 0, runtime,
+            subscribeAssignmentsChanged: refresh => { notify = refresh; return () => {}; },
             readAssignments: async () => {
                 reads++;
                 const snapshot = assignments;
                 if (reads === 2) {
-                    staleReadStarted.resolve();
-                    await releaseStaleRead.promise;
+                    missReadStarted.resolve();
+                    await releaseMissRead.promise;
                 }
                 return snapshot;
             },
@@ -112,20 +114,76 @@ describe('production collector assignment lifecycle', () => {
         try {
             expect((await send('token-A')).status).toBe(200);
             expect(reads).toBe(1);
-            const junk = send('junk');
-            await staleReadStarted.promise;
-            assignments = [serving, { environmentId: 'A', tokenHash: hash('candidate-A') }];
-            const concurrent = Promise.all(Array.from({ length: requests }, () => send('candidate-A')));
-            await preflightsArrived.promise;
-            releaseStaleRead.resolve();
-            expect((await junk).status).toBe(401);
-            expect((await concurrent).map(response => response.status)).toEqual(Array(requests).fill(200));
-            expect(reads - 2).toBe(1);
+            // Overlapping concurrent unknown bearers coalesce into 1 single-flight read (not 2).
+            const firstMiss = send('junk');
+            await missReadStarted.promise;
+            const concurrent = Promise.all(Array.from({ length: requests }, () => send('overlapping-unknown')));
+            await overlappingArrived.promise;
+            releaseMissRead.resolve();
+            expect((await firstMiss).status).toBe(401);
+            expect((await concurrent).map(response => response.status)).toEqual(Array(requests).fill(401));
+            expect(reads).toBe(2);
+            // Sequential unknown bearers in the same changeEpoch trigger 0 additional Home reads.
             for (let index = 0; index < requests; index++) {
                 expect((await send(`unknown-${index}`)).status).toBe(401);
             }
-            expect(reads - 3).toBe(requests);
-        } finally { releaseStaleRead.resolve(); await collector.stop(); database.close(); }
+            expect(reads).toBe(2);
+            // A subscribeAssignmentsChanged event advances changeEpoch, reconciles, and resets the miss fence.
+            assignments = [serving, { environmentId: 'A', tokenHash: hash('candidate-A') }];
+            await notify?.();
+            expect(reads).toBe(3);
+            expect((await send('candidate-A')).status).toBe(200);
+            expect(reads).toBe(3);
+            // In the new epoch, at most 1 miss read runs, then subsequent misses are fenced again.
+            expect((await send('unknown-after-change-0')).status).toBe(401);
+            expect(reads).toBe(4);
+            for (let index = 1; index < requests; index++) {
+                expect((await send(`unknown-after-change-${index}`)).status).toBe(401);
+            }
+            expect(reads).toBe(4);
+        } finally { releaseMissRead.resolve(); await collector.stop(); database.close(); }
+    });
+
+    it('reopens the miss fence when a change event arrives while a miss read is in flight', async () => {
+        const database = await fixture();
+        const missReadStarted = Promise.withResolvers<void>();
+        const releaseMissRead = Promise.withResolvers<void>();
+        const serving = { environmentId: 'A', tokenHash: hash('token-A') };
+        let assignments: readonly TelemetryAssignment[] = [serving];
+        let notify: (() => Promise<void>) | undefined;
+        let reads = 0;
+        const collector = await startTelemetryCollector({ port: 0, runtime: database.runtime,
+            subscribeAssignmentsChanged: refresh => { notify = refresh; return () => {}; },
+            readAssignments: async () => {
+                reads++;
+                const snapshot = assignments;
+                if (reads === 2) {
+                    missReadStarted.resolve();
+                    await releaseMissRead.promise;
+                }
+                return snapshot;
+            },
+        });
+        const send = (token: string) => fetch(`${collector.endpoint()}/v1/traces`, {
+            method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: '{}',
+        });
+        try {
+            expect(reads).toBe(1);
+            const staleMiss = send('junk');
+            await missReadStarted.promise;
+            assignments = [serving, { environmentId: 'A', tokenHash: hash('candidate-A') }];
+            const changeHandled = notify?.();
+            releaseMissRead.resolve();
+            expect((await staleMiss).status).toBe(401);
+            await changeHandled;
+            expect(reads).toBe(3);
+            expect((await send('candidate-A')).status).toBe(200);
+            // Because changeEpoch advanced while the earlier miss read was in flight,
+            // the new epoch still allows a single miss read for a pre-push candidate.
+            assignments = [serving, { environmentId: 'A', tokenHash: hash('candidate-A') }, { environmentId: 'A', tokenHash: hash('candidate-B') }];
+            expect((await send('candidate-B')).status).toBe(200);
+            expect(reads).toBe(4);
+        } finally { releaseMissRead.resolve(); await collector.stop(); database.close(); }
     });
 
     it('refuses a miss when the assignment read fails and recovers on a later request', async () => {
