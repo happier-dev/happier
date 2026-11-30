@@ -358,16 +358,22 @@ Supply `mark` when the option has its own visual identity, such as a platform
 logo. Keep the option's name in `title` so readers can identify it without the mark.
 
 ```tsx
-<SelectionTiles
-  variant="card"
-  accessibilityLabel="Build location"
-  options={[
-    { id: 'machine', title: 'Your machine', subtitle: 'Build with Docker', icon: 'server-outline' },
-    { id: 'hosted', title: 'Hosted build', subtitle: 'Build on the hosting platform', mark: hostedBuildLogo },
-  ]}
-  value={buildLocation}
-  onChange={setBuildLocation}
-/>
+function BuildLocationPicker({ hostedBuildLogo }: { hostedBuildLogo: React.ReactNode }) {
+  const [location, setLocation] = React.useState<'machine' | 'hosted'>('machine');
+
+  return (
+    <SelectionTiles
+      variant="card"
+      accessibilityLabel="Build location"
+      options={[
+        { id: 'machine', title: 'Your machine', subtitle: 'Build with Docker', icon: 'desktop' },
+        { id: 'hosted', title: 'Hosted build', subtitle: 'Build on the hosting platform', mark: hostedBuildLogo },
+      ]}
+      value={location}
+      onChange={setLocation}
+    />
+  );
+}
 ```
 
 Action tiles run the chosen operation; they have no selected value. In a page
