@@ -3,12 +3,12 @@ title: Gemini
 description: Configure Gemini in Happier, including model selection and ACP-backed behavior.
 ---
 
-Happier integrates Gemini through the local Gemini CLI/runtime and ACP-compatible messaging.
+Run **Google Gemini CLI** through Happier, connect a Gemini API key or Google account, and configure Gemini model selection across your machines.
 
 ## Requirements
 
 - Gemini CLI installed on your machine.
-- CLI available on `PATH` (or set `HAPPIER_GEMINI_PATH` if needed).
+- Binary available on `PATH` (or set `HAPPIER_GEMINI_PATH` if needed).
 
 ## Install Gemini
 
@@ -19,7 +19,7 @@ hstack providers install gemini
 gemini --version
 ```
 
-Or install manually:
+Or install manually, then restart Happier:
 
 ```bash
 npm install -g @google/gemini-cli
@@ -28,19 +28,22 @@ gemini --version
 
 ## Local authentication in Happier
 
-Gemini supports machine-local auth management in:
+Gemini does not offer a native terminal login in Happier. In released 0.2, **Settings → Agents → Gemini → Authentication** offers **Check now**. Its local checks look for Gemini or Vertex AI environment variables, Gemini config, and supported Google ADC files.
 
-- **Settings → Agents → Gemini**
-
-From there you can:
-
-- check Gemini’s local auth state on the selected machine
-- open Gemini’s native CLI auth flow directly inside Happier
-- refresh the auth state with **Check now**
-
-Happier can detect Gemini auth from environment variables, local Gemini auth/config files, and supported Google ADC files.
+In 0.3 development, open **Settings → Agents → Gemini → Machines** and expand the target machine. Happier can recognize configured Gemini environment variables as a setup hint. To verify the credentials, try Gemini on that machine or start a test Session. For Happier-managed credentials, use Connected services.
 
 For the shared user guide, see [Agent authentication](/agents/provider-authentication).
+
+## Authentication (connected services)
+
+Manage Gemini credentials across machines through Happier connected services (`gemini`):
+
+- **App:** **Settings → Connected services → Gemini**
+- **CLI:** `happier connect gemini`
+
+The released 0.2 Google OAuth flow exchanges the code on the server and returns an encrypted bundle. Paste the redirect URL on web or native, or use the in-app browser on native.
+
+For Gemini coding Sessions in 0.3 development, use a Gemini API key or service-account credential. See [Gemini connected services](/accounts/connected-services#gemini) for the supported credentials and the self-hosted OAuth configuration.
 
 ## Start Gemini with Happier
 
@@ -48,67 +51,31 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 happier gemini
 ```
 
-## Authentication (connected services)
-
-Gemini auth is managed through Happier connected services (`gemini`):
-
-- Settings → Connected services → Gemini
-- Or CLI: `happier connect gemini`
-
-For paste/redirect flows, Happier exchanges the OAuth code on the server and returns an encrypted bundle to the client (no Gemini OAuth secrets are bundled into the app UI).
-
-Supported UI methods:
-
-- paste redirect URL
-- in-app browser on native
-
-On web, Happier uses the paste flow.
-
-If you are self-hosting and need to override OAuth client settings, see:
-
-- [Connected services](/accounts/connected-services)
-
 ## Model selection
+
+Model selection is capability-driven and can be set from CLI start options or the app session input settings (when exposed for the current runtime).
+
+For cross-Agent model behavior, live model lists, and favorites, see [Agent and model selection](/agents/model-and-engine-selection).
 
 ### Provider connections in development
 
-The 0.3 development integration can bind a Gemini Session to a compatible
-[Provider connection](/agents/provider-integrations). The connection supplies the endpoint,
-API key, and selected model for that Session. Gemini CLI uses the Gemini API
-protocol, so an endpoint offering only OpenAI Chat Completions or Responses is
-incompatible. See the [Gemini CLI configuration reference](https://geminicli.com/docs/reference/configuration/)
-for its native endpoint and authentication options.
+In unreleased 0.3 development source, you can bind a Gemini Session to a compatible [Provider connection](/agents/provider-integrations) that supplies the endpoint, API key, and selected model:
 
-The standard **Add custom provider** presets do not yet offer the Gemini
-protocol. Use an installed Provider contribution that declares Gemini, or the
-`providers.connections.create_custom` Action with a Gemini endpoint template,
-an `x-goog-api-key` raw header credential transport, and a manual model entry.
-Selecting an OpenAI preset does not convert the endpoint's protocol.
+- **Gemini API protocol required.** Gemini CLI uses the Gemini API protocol, so an endpoint offering only OpenAI Chat Completions or Responses is incompatible. The standard **Add custom provider** presets do not yet offer the Gemini protocol; use a Provider plugin that declares Gemini support or add a custom Gemini connection configured with an `x-goog-api-key` header and a manual model entry. Selecting an OpenAI preset does not convert the protocol.
+- **Launch and credential behavior.** Changing a Provider binding requires restarting the Session. Happier passes the API key in the child process environment without writing it to shared Gemini configuration, and suppresses native Google Connected Account authentication for that bound Session. An API key is required.
+- **Native config and model limits.** The Session uses a private copy of Gemini's user settings with API-key auth selected. Native system policy is not replaced — conflicting or unreadable auth policy, or a bound no-tools Session whose system settings cannot be preserved, is refused before launch. System settings path overrides must be fully qualified (a drive or UNC path on Windows). Experimental dynamic model configuration and custom model configs are not supported with a Provider binding, and Gemini's reserved aliases (`auto`, `pro`, `flash`, `flash-lite`, `auto-gemini-2.5`, `auto-gemini-3`, `none`) or rollout-remapped model IDs are refused rather than silently changing the Provider's model.
 
-Changing a Provider binding requires restarting the Session. Happier passes the
-API key in the child process environment and does not write it to shared Gemini
-configuration. Native Google Connected Account authentication is suppressed for
-the bound Session. This adapter currently requires an API key.
-
-The Session uses a private copy of Gemini's User settings with API-key auth
-selected. Native System policy is not replaced: conflicting or unreadable auth
-policy is refused before launch. A bound no-tools Session is also refused when
-its native System settings cannot be preserved by Gemini's launch mechanism.
-Native System settings path overrides must be fully qualified (a drive or UNC
-path on Windows). Native experimental
-dynamic model configuration and nonempty `modelConfigs` are not supported with
-a Provider binding. Gemini's reserved aliases (`auto`, `pro`, `flash`,
-`flash-lite`, `auto-gemini-2.5`, `auto-gemini-3`, `none`) and known rollout-remapped
-model IDs are refused instead of silently changing the Provider's model.
-
-Model selection is capability-driven and can be set from:
-
-- CLI start options
-- App session input settings (when exposed for the current runtime)
-
-For cross-Agent model behavior, live model lists, and favorites, see [Model and engine selection](/agents/model-and-engine-selection).
+See the [Gemini CLI configuration reference](https://geminicli.com/docs/reference/configuration/) for Gemini's native endpoint and authentication options.
 
 ## Troubleshooting
 
-- If Gemini is not detected, verify CLI installation and restart Happier.
-- If needed, point to binary explicitly with `HAPPIER_GEMINI_PATH`.
+- **Gemini is not detected:** verify `gemini --version` works, restart Happier, or set `HAPPIER_GEMINI_PATH` to the executable path.
+- **Not authenticated:** set `GEMINI_API_KEY` (or `GOOGLE_API_KEY`) in the daemon's environment and try Gemini again on that machine, or add a supported credential in **Settings → Connected services → Gemini**. In 0.2 you can refresh local status with **Check now**.
+
+## Related
+
+- [Agent authentication](/agents/provider-authentication)
+- [Connected services](/accounts/connected-services)
+- [Agent and model selection](/agents/model-and-engine-selection)
+- [Provider integrations](/agents/provider-integrations)
+- [Agent capabilities](/agents/capabilities)

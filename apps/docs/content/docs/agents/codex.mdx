@@ -3,7 +3,7 @@ title: Codex
 description: Configure Codex in Happier, including the default App Server backend, installables, local control, and resume behavior.
 ---
 
-This page documents how Happier integrates with **Codex** and what Codex-specific behavior matters for day-to-day usage.
+Run **OpenAI Codex** from the Happier app or your terminal using the default App Server runtime, share live control between the app and Codex TUI, and resume inactive sessions reliably.
 
 ## Install Codex
 
@@ -23,11 +23,7 @@ codex --version
 
 ## Local authentication in Happier
 
-Codex supports machine-local auth management in:
-
-- **Settings → Agents → Codex**
-
-From there you can:
+Codex supports machine-local auth management in **Settings → Agents → Codex**. From there you can:
 
 - see whether Codex is logged in on the selected machine
 - see whether Happier detected CLI login or `OPENAI_API_KEY`
@@ -38,14 +34,12 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 
 ## Authentication (subscriptions and API keys)
 
-Codex can authenticate through Happier connected services:
+Codex can also authenticate through Happier connected services:
 
 - **OpenAI Codex subscription** (`openai-codex`): OAuth via device code, paste redirect URL, or in-app browser on native
 - **OpenAI API key** (`openai`): manual key entry
 
-In the app:
-
-- Settings → Connected services → OpenAI (Codex)
+In the app, open **Settings → Connected services → OpenAI (Codex)**.
 
 In the CLI:
 
@@ -66,163 +60,60 @@ Notes:
 - If you connect multiple profiles, you can choose which one to use when starting a new session.
 - On web, Happier uses device or paste flows. Embedded OAuth is native-only.
 
-Codex-connected-service selection can also affect **session browsing** and the **Resume ID** picker. See:
-
-- [Browse and import Agent sessions](/sessions/browse-and-import-sessions)
-- [Resume an Agent session (Resume ID)](/sessions/resume-provider-sessions)
-
-## Session handoff
-
-Codex supports Happier session handoff as an **experimental** capability.
-
-What that means in practice:
-
-- the handoff action can move the same Happier session id to another machine
-- Codex continuity can work across machines when the destination is ready
-- the feature is less mature than Claude or OpenCode handoff
-
-Practical guidance:
-
-- prefer Claude or OpenCode when you want the most stable cross-machine handoff today
-- keep Codex authenticated and ready on the destination machine
-- use connected services when possible to reduce machine-local auth friction
-
-See:
-
-- [Session handoff](/sessions/session-handoff)
-- [Connected services](/accounts/connected-services)
+Codex connected-service selection can also affect **session browsing** and the **Resume ID** picker. See [Browse and import Agent sessions](/sessions/browse-and-import-sessions) and [Resume an Agent session](/sessions/resume-provider-sessions).
 
 ## Backends and local control
 
-Happier can run Codex using different backends depending on what’s available and what features you enable:
+Happier can run Codex using different runtimes depending on what is available and what you configure:
 
-- **Codex App Server (default)**: the recommended and default path for normal Codex sessions in Happier. It supports the app-first workflow, local/remote switching, and vendor resume when the session metadata is available.
-- **Codex ACP**: still available as an explicit fallback when you switch Codex to ACP mode.
-- **Codex MCP**: still available for fresh sessions, but plain MCP is not the default or normal vendor-resume path in current Happier builds.
-- **Local-control**: Happier can switch a session into a “local control” mode that mirrors Codex activity (useful when moving control from the app back to your terminal).
+- **Codex App Server (default)**: the recommended and default path for normal Codex sessions in Happier. It supports the app-first workflow, shared local/remote control, and vendor resume when session metadata is available.
+- **Codex ACP**: available as an explicit fallback when you switch Codex to ACP mode.
+- **Codex MCP**: available for fresh sessions, but plain MCP is not the default or normal vendor-resume path in current Happier builds.
 
 Important Codex behavior:
 
-- Happier defaults Codex to **App Server**
-- old `mcp_resume` behavior is gone
-- if App Server is unavailable for a **new** session, the default Codex launch fails instead of silently falling back; choose ACP or MCP explicitly if you want a different backend
-- local/remote switching and normal Codex resume work on the default App Server path
+- Happier defaults Codex to **App Server**; legacy MCP resume behavior has been removed.
+- If App Server is unavailable for a **new** session, the default Codex launch fails instead of silently falling back; choose ACP or MCP explicitly if you want another runtime.
+- Local/remote switching and normal Codex resume work on the default App Server path.
+- If you manually switch Codex to plain `mcp` in settings, new sessions can still run, but vendor resume is unavailable.
 
-If you manually switch Codex to plain `mcp` in settings, new sessions can still run, but vendor resume is not available on that plain MCP path.
+Codex model availability depends on the active Codex runtime, installed version, and account state. The new-session agent and model picker shows currently available Codex models, model-specific options such as reasoning effort, and favorite Codex model shortcuts when those models are available.
 
-With the App Server backend, Codex uses shared local control with Codex CLI 0.131.0 or newer on macOS and Linux. Happier and the Codex TUI connect to the same running app-server thread, so the app remains writable and can continue handling approvals while the TUI is attached. If a turn is already active, the normal Happier input flow waits before starting the next app turn.
+In 0.3 development, a new Codex session using the CLI default can show a warning if the model configured for the selected folder is missing from the live model picker. The warning uses discovery that completed while the setup screen was open. Choose **Back** to select a listed model or **Continue** to launch with the CLI settings.
 
-This shared-control flow starts with a Happier session. If you started a thread directly in Codex CLI, Happier cannot join its running app-server by resuming that thread in a separate process: Codex keeps one active writer for the thread. To use both interfaces for a new session, start it in Happier and run `happier attach` on the same machine.
+In unreleased 0.3 development, an explicitly selected custom upstream, including Muse through a Provider gateway, disables inherited ChatGPT Apps for that Codex Session. This keeps unrelated App tool definitions out of its context and can reduce input-token usage. Your native OpenAI route keeps its existing Apps behavior, and configured Session MCP tools follow their normal policy. This does not establish vendor prompt-cache behavior or a fixed token saving.
 
-Earlier Codex CLI versions and Windows can still run App Server sessions remotely, but shared terminal attachment is unavailable. ACP sessions do not expose local attachment.
-
-Codex model availability depends on the active Codex backend, installed runtime, and account state. The new-session engine picker can show the currently available Codex models, model-specific options such as reasoning effort, and favorite Codex model shortcuts when those models are available for the selected backend.
-
-In unreleased 0.3 development, an explicitly selected custom upstream, including
-Muse through a Provider gateway, disables inherited ChatGPT Apps for that Codex
-Session. This keeps unrelated App tool definitions out of its context and can
-reduce input-token usage. Your native OpenAI route keeps its existing Apps
-behavior; configured Session MCP tools still follow their normal policy. This
-does not establish vendor prompt-cache behavior or a fixed token saving.
-
-For the full model guide, see:
-
-- [Model and engine selection](/agents/model-and-engine-selection)
-
-For the full user-facing MCP guide in Happier, see:
-
-- [MCP servers](/extending/mcp-servers)
-
-## Interrupting a turn and stopping a session
-
-With the App Server backend, **Stop run** in the main session composer requests interruption of the active Codex turn and keeps the session available for your next message.
-
-Codex manages shell commands separately from the turn. A command can remain running after interruption, even when you interrupt before its first tool response. This behavior is present in Codex CLI 0.163.0-alpha.10.2: its [native command lifecycle](https://github.com/openai/codex/blob/4ebc485ca321243727539187169425fcf972f2c4/codex-rs/core/src/unified_exec/process_manager.rs#L605-L656) retains the process before waiting for output. The session returning to **online** indicates that the agent is no longer working on that turn; it does not confirm that every command has exited.
-
-To stop the whole Happier session, open its action menu and choose **Stop session**. This uses the session shutdown path instead of turn interruption. Session history remains available, and you can resume when the session supports it. For the CLI equivalent, see [CLI sessions](/apps/cli-sessions).
-
-If a particular command must stop, verify its exit on the machine running it. Detached processes or work submitted to another service may need separate termination. Neither control undoes effects a command has already completed.
-
-## Codex ACP installables behavior
-
-Codex ACP depends on a machine-local **Codex ACP** installable.
-
-Happier exposes that in:
-
-- **Machine details → Installables**
-
-This matters for two reasons:
-
-- **cold start performance** — a preinstalled Codex ACP binary avoids first-run install/setup delay
-- **ACP-mode reliability** — if you explicitly choose ACP, keeping Codex ACP installed avoids install-time waits and missing-capability errors
-
-### Default behavior
-
-For the managed Codex ACP installable, Happier defaults to:
-
-- **Auto-install when needed**: on
-- **Auto-update**: auto
-
-If you select the Codex ACP backend for a new session and Codex ACP is missing, Happier can install it in the background so that later sessions on that machine start more reliably and with less startup overhead.
-
-### Important distinction: new sessions vs resume
-
-For a **new** Codex session:
-
-- Happier can install Codex ACP in the background when policy allows it
-- later ACP sessions on that machine benefit from having the installable ready ahead of time
-
-For **resume in ACP mode**:
-
-- Codex ACP must already be available
-- Happier does not silently replace resume with a fresh session
-
-If you want predictable Codex resume while using ACP on a machine, keep Codex ACP installed there and leave automatic updates enabled unless you have a specific reason not to. If you stay on the default App Server path, this ACP installable is not required for normal resume.
-
-Full guide: [Installables](/extending/installables).
-
-## Compaction
-
-The unreleased 0.3 App Server integration adds manual `/compact` and optional
-**Compact while idle** in Codex's Agent settings. Idle compaction is off by
-default, with a default minimum conversation size of 180,000 tokens. You can
-change that minimum and the **Cache window**; changes apply to newly started
-Sessions.
-
-**Automatic** uses a cache lifetime reported for that Session. Codex may report
-the 30-minute lifetime only for GPT-5.6 or later on a route whose cache behavior
-has been positively verified. A model name, subscription login, or cache-hit
-counter alone does not establish that lifetime. Without a detected lifetime,
-choose a cache window to use an available request clock. A chosen window also
-replaces a detected lifetime; it does not establish what the provider retains.
-
-Idle compaction appears as one quiet conversation row without marking the
-Session unread, moving it up the list, showing it as working, or sending a push.
-Before/after sizes appear only when the Agent supplies measured counts; Codex
-does not currently supply that pair. Cache behavior can change with the route,
-model, or conversation prefix, so compaction does not guarantee savings.
-
-These additions describe development work, not a released Happier capability.
-The ACP backend does not inherit the App Server compaction controls.
+For models and MCP configuration, see [Agent and model selection](/agents/model-and-engine-selection) and [MCP servers](/extending/mcp-servers).
 
 ## Start in Happier, continue in the terminal
 
 Codex supports Happier’s attach flow for app-started sessions:
 
-- start the session from the Happier app,
-- let it run remotely in the background on your machine,
-- later run `happier attach <session-id>` from a terminal on that same machine,
-- switch into local control when you want to use Codex’s terminal UI directly.
+1. Start a Codex session from the Happier app and let it run remotely in the background on your machine.
+2. Later, run `happier attach <session-id>` from a terminal on that same machine.
+3. Use Codex’s terminal UI directly alongside the app, or detach and continue from Happier alone.
 
-You can later switch back to remote control and keep using the same session from Happier.
+With the App Server runtime, Codex uses **shared local control** on macOS and Linux with Codex CLI 0.131.0 or newer. Happier and the Codex TUI connect to the same running app-server thread over Codex’s native local socket, so the app stays writable and continues handling approvals while the TUI is attached. If a turn is already active, Happier waits before starting the next app turn.
 
-Local control starts from the terminal. Use `happier attach <session-id>` on the owning machine.
+Limits on shared local control:
 
-App messages and approvals stay available while the Codex TUI is attached. Both clients use the same running App Server thread.
+- Start the session in Happier first. If you started a thread directly in Codex CLI, Happier cannot join its running app-server by resuming that thread in a separate process because Codex keeps one active writer per thread.
+- Earlier Codex CLI versions and Windows can still run App Server sessions remotely, but shared terminal attachment is unavailable.
+- ACP sessions do not expose local attachment.
 
-The shared App Server path uses Codex’s native local socket attach on macOS and Linux. It does not require a terminal host. Selecting Herdr (or another supported host) for a new session starts the Codex TUI there automatically against that same App Server thread; selecting no host leaves the server-backed session headless until you attach. This terminal presentation shipped in stable Happier CLI 0.2.16 and remains available in the 0.3 development line.
+The shared App Server path does not require a terminal host. Selecting Herdr (or another supported host) for a new session starts the Codex TUI there automatically against that same App Server thread; selecting no host leaves the session headless until you attach. This terminal presentation shipped in stable Happier CLI 0.2.16 and remains available in the 0.3 development line.
 
-For the end-to-end workflow, see [Features → Attach to a running session](/sessions/attach-to-session).
+For the end-to-end workflow, see [Attach to a running session](/sessions/attach-to-session).
+
+## Interrupting a turn and stopping a session
+
+With the App Server runtime, **Stop run** in the main session composer requests interruption of the active Codex turn and keeps the session available for your next message.
+
+Codex manages shell commands separately from the turn. A command can remain running after interruption, even when you interrupt before its first tool response (observed in Codex CLI 0.163.0-alpha.10.2, where Codex retains the spawned process before waiting for output). The session returning to **online** indicates that the agent is no longer working on that turn; it does not confirm that every command has exited.
+
+To stop the whole Happier session, open its action menu and choose **Stop session**. This uses the session shutdown path instead of turn interruption. Session history remains available, and you can resume when the session supports it. For the CLI equivalent, see [CLI sessions](/apps/cli-sessions).
+
+If a particular command must stop, verify its exit on the machine running it. Detached processes or work submitted to another service may need separate termination. Neither control undoes effects a command has already completed.
 
 ## Resume inactive Codex sessions
 
@@ -231,61 +122,95 @@ Codex resume in Happier normally uses the default App Server path. ACP resume st
 An inactive Codex session can be resumed when:
 
 - the session has valid Codex resume metadata
-- the current backend/machine combination supports resume for that session (App Server by default, or ACP when explicitly selected)
+- the current runtime and machine support resume for that session (App Server by default, or ACP when explicitly selected)
 - any required machine dependency for the selected resume path is already installed
 
 From the CLI, use:
 
 ```bash
 happier resume
-```
-
-or:
-
-```bash
+# or
 happier resume <session-id>
 ```
 
-From the app/web UI, inactive Codex sessions are resumable only when those same checks pass.
+From the app or web UI, inactive Codex sessions are resumable only when those same checks pass. Resume is strict: Happier does not silently replace a failed Codex resume with a fresh session.
 
-Resume is strict: Happier does not silently replace a failed Codex resume with a fresh Codex session.
+## Session handoff
+
+Codex supports Happier session handoff as an **experimental** capability. The handoff action can move the same Happier session id to another machine when the destination is ready, though it is less mature than Claude or OpenCode handoff.
+
+Practical guidance:
+
+- Prefer Claude or OpenCode when you want the most stable cross-machine handoff today.
+- Keep Codex authenticated and ready on the destination machine.
+- Use connected services when possible to reduce machine-local auth friction.
+
+See [Session handoff](/sessions/session-handoff) and [Connected services](/accounts/connected-services).
+
+## Codex ACP installables behavior
+
+Codex ACP depends on a machine-local **Codex ACP** installable, managed under **Machine details → Installables**. Preinstalling it avoids first-run setup delay and missing-capability errors when you explicitly choose ACP mode.
+
+By default, Happier enables **Auto-install when needed** and **Auto-update** (auto) for Codex ACP:
+
+- **New Codex ACP sessions:** Happier can install Codex ACP in the background when policy allows it.
+- **Resuming in ACP mode:** Codex ACP must already be installed; Happier does not silently replace resume with a fresh session.
+
+If you stay on the default App Server path, this ACP installable is not required for normal resume. For full details, see [Installables](/extending/installables).
 
 ## Permissions and modes
 
-Happier uses an **Agent-agnostic permission intent** (`read_only`, `default`, `auto`, `yolo`) and applies it to Codex in the best available way.
+Happier uses an **Agent-agnostic permission intent** (**Read-only**, **Default**, **Auto**, **YOLO**) and applies it to Codex in the best available way.
 
-For the full user guide (CLI flags, UI picker, defaults, apply timing), see:
-
-- [Permissions](/sessions/permissions)
-- [Session modes](/sessions/session-modes)
+For CLI flags, UI pickers, defaults, and apply timing, see [Permissions](/sessions/permissions) and [Session modes](/sessions/session-modes).
 
 ### What permission modes mean in Codex
 
-Codex enforcement is a combination of:
-- **Happier tool-approval gating** (what Happier will auto-approve vs deny vs prompt for), and
-- **Agent-native sandbox/policy** (what the Codex runtime enforces internally).
+Codex enforcement combines **Happier tool-approval gating** (what Happier auto-approves, denies, or prompts for) with **Agent-native sandbox and policy** (what the Codex runtime enforces internally):
 
-Important notes:
-
-- Read-only is enforced by Happier by **denying write-like actions** (edits/patches/exec) when Happier is the approver.
-- In 0.3 development, Codex App Server Read-only uses a native read-only sandbox unless the native sandbox is off. With the sandbox off, command and write requests go through Happier’s approval owner. This also applies to read-only ceilings imposed by a source Session, workflow or channel sender. Happier reapplies the policy when starting or resuming a Session and before each prompt.
-- Auto and YOLO select the closest supported automatic approval policy for the active Codex backend.
-- Codex backends may have sandbox policies that are **fixed at session start**. Changing permission mode mid-session can still update Happier’s approval behavior, but it may not change Codex’s internal sandbox until you start a new Codex session.
+- **Read-only** is enforced by Happier by denying write-like actions (edits, patches, exec) when Happier is the approver.
+- In 0.3 development, Codex App Server Read-only uses a native read-only sandbox unless the native sandbox is off. With the sandbox off, command and write requests go through Happier’s approval owner. This also applies to read-only ceilings imposed by a source Session, workflow, or channel sender. Happier reapplies the policy when starting or resuming a Session and before each prompt.
+- **Auto** and **YOLO** select the closest supported automatic approval policy for the active Codex runtime.
+- Codex runtimes may have sandbox policies **fixed at session start**. Changing permission mode mid-session updates Happier’s approval behavior, but may not change Codex’s internal sandbox until you start a new session.
 
 ### Plan mode
 
-Plan is a **session mode**, not a normal permission mode.
+Plan is a **session mode**, not a normal permission mode. It is shown only when the current Codex runtime and session advertise a compatible session mode; otherwise Happier hides the Mode control.
 
-It is shown only when the current Codex backend/session advertises a compatible session mode.
+### Switching and permission persistence
 
-If plan is not supported for the current session, Happier simply does not show the Mode control for that session/backend.
+When you change permission mode, it is stored canonically in **session metadata** and follows you across devices and local ↔ remote switches. If you choose **Apply timing: next prompt**, the selection applies to the next message you send and becomes session-wide after that message is committed.
 
-## Switching and permission persistence
+## Compaction (unreleased 0.3 development)
 
-When you change permission mode:
-- it is stored canonically in **session metadata**, and
-- it follows you when you open the same session on another device or switch local ↔ remote.
+The unreleased 0.3 App Server integration adds manual `/compact` and optional **Compact while idle** in Codex's Agent settings. Idle compaction is off by default, with a default minimum conversation size of 180,000 tokens. You can change that minimum and the **Cache window**; changes apply to newly started Sessions. The ACP runtime does not inherit these App Server compaction controls.
 
-If you choose **Apply timing: next prompt** in the app:
-- the selection applies to the next message you send (as message metadata), and
-- it becomes session-wide only after that message is committed.
+**Automatic** uses a cache lifetime reported for that Session. Codex may report the 30-minute lifetime only for GPT-5.6 or later on a route whose cache behavior has been positively verified; a model name, subscription login, or cache-hit counter alone does not establish that lifetime. Without a detected lifetime, choose a cache window to use an available request clock. A chosen window replaces a detected lifetime, but does not establish what the model provider retains.
+
+Idle compaction appears as one quiet conversation row without marking the Session unread, moving it up the list, showing it as working, or sending a push. Before/after sizes appear only when the Agent supplies measured counts; Codex does not currently supply that pair. Cache behavior can change with the route, model, or conversation prefix, so compaction does not guarantee savings.
+
+## Troubleshooting
+
+### “Codex not found” or App Server fails to start
+
+Verify `codex --version` works on the target machine, then restart Happier. If App Server is unavailable and you need to start a new session, switch Codex to ACP or MCP explicitly in **Settings → Agents → Codex**.
+
+### `happier attach` cannot join a Codex CLI session
+
+Shared local control only works for sessions started in Happier with Codex CLI 0.131.0 or newer on macOS or Linux. Start the session in Happier first, then attach from your terminal with `happier attach <session-id>`.
+
+### Resume fails in ACP mode
+
+Open **Machine details → Installables** and confirm **Codex ACP** is installed on the target machine. For normal resume without the ACP installable, keep Codex on the default App Server runtime.
+
+## Related
+
+- [Attach to a running session](/sessions/attach-to-session)
+- [Permissions](/sessions/permissions)
+- [Session modes](/sessions/session-modes)
+- [Agent and model selection](/agents/model-and-engine-selection)
+- [Agent authentication](/agents/provider-authentication)
+- [Connected services](/accounts/connected-services)
+- [Session handoff](/sessions/session-handoff)
+- [Installables](/extending/installables)
+- [MCP servers](/extending/mcp-servers)

@@ -3,52 +3,52 @@ title: Feature matrix
 description: User-facing feature coverage across clients and runtimes.
 ---
 
-This page summarizes the main user-facing capabilities currently surfaced in Happier.
+Check which Happier features are stable, experimental, capability-driven, or in development, and where each capability runs across the app, web, CLI, and daemon.
 
 Status legend:
 
 - **Stable**: intended for regular use
 - **Experimental**: available, still being hardened
-- **Capability-driven**: depends on backend/provider support
-- **Development only**: present in the current development source, not in released builds
+- **Capability-driven**: depends on agent and runtime support
+- **Development only**: present in current 0.3 development source, not in released builds
 
 ## Core capabilities
 
 | Capability | Status | Where it works | Notes |
 | --- | --- | --- | --- |
 | Multi-server profiles + switching | Stable | App, Web, CLI | Accounts and runtime state are scoped per server. |
-| Session sharing + collaboration | Development only | App, Web | Direct sharing and public links are the released sharing workflow. Team/Group access, responsibility, and the shared collaboration surface are gated in the current 0.3 development channel. |
-| Session read/unread state | Development only | App, Web, Mobile app | Released clients have unread and Mark as unread/read actions. Per-Account read state for shared Sessions is in the current development path and still needs upgrade and loaded-client validation. |
-| Happier sessions + resume | Stable | App, Web, CLI | Resume inactive Happier-managed sessions when the provider/backend supports vendor resume for that session. |
+| Session sharing + collaboration | Development only | App, Web | Direct sharing and public links are the released sharing workflow. Team/Group access, responsibility, and the shared collaboration surface are gated in the 0.3 development channel. |
+| Session read/unread state | Development only | App, Web, Mobile app | Released clients have unread and Mark as unread/read actions. Per-Account read state for shared Sessions is in the 0.3 development channel. |
+| Happier sessions + resume | Stable | App, Web, CLI | Resume inactive Happier-managed sessions when the agent supports vendor resume for that session. |
 | New session shortcuts | Stable | App, Web, Mobile app | Start a new session from a project or Session info while reusing the relevant session setup; existing composer draft content is preserved while launch selections are replaced. |
 | Session handoff between machines | Capability-driven | App, Web | Move a live session to another machine while keeping the same session id. Claude and OpenCode are supported; Codex is experimental. |
-| Continue with another Agent | Development only | App, Web | Replace the Agent running a session without leaving it: same session id and transcript, a transition divider, and a bounded context recap for the new Agent. Server feature `sessions.agentSwitching`, enabled by default. Not yet in released builds. |
-| Direct provider sessions | Experimental | App, Web | Browse provider-native sessions, open them directly, and optionally sync them into Happier. |
+| Continue with another Agent | Development only | App, Web | Replace the Agent running a session while keeping its ID and transcript, with a transition divider and a context recap for the new Agent. On by default in 0.3 development. Self-hosters can turn it off in the [Home feature settings](/self-hosting/feature-env). |
+| Direct agent sessions | Capability-driven | App, Web | Browse supported agent-native sessions, open them directly, and optionally sync them into Happier. |
 | Mobile session cockpit | Stable | Mobile app, mobile web | Default phone session layout with bottom tabs for agent chat, Files, Git, open details tabs, and Terminal when available. |
-| Embedded terminal | Experimental | App, Web, Mobile app | Session-owned terminal dockable to bottom/sidebar/details; requires a connected daemon and reachable machine. |
+| Embedded terminal | Experimental | App, Web, Mobile app | Session-owned terminal dockable to bottom, sidebar, or details; requires a connected daemon and reachable machine. |
 | Pending queue | Stable | App, Web, CLI runtime | Queue, reorder, edit, remove, and send-now workflows. |
-| In-flight steering while busy | Capability-driven | App, Web, CLI runtime | When supported by backend/runtime, messages can steer an active turn instead of waiting in queue. |
+| In-flight steering while busy | Capability-driven | App, Web, CLI runtime | When supported by the agent runtime, messages can steer an active turn instead of waiting in queue. |
 | Git/file manager | Stable | App, Web, Mobile app | Browse/search files, upload/download, rename/delete, open previews/editors, inspect metadata, open markdown file links, initialize Git repositories, and review changed files from the session UI. |
 | Git write operations | Experimental | App, Web, Mobile app | Stage/unstage/commit/pull/push/revert plus selected-for-commit, branch publish/switch/stash, branch checkout recovery, and commit-message-generation workflows behind the Git operations feature toggle. |
-| SCM hosting providers | Capability-driven | App, Web, daemon | Detect GitHub/GitLab/Bitbucket remotes, publish local repositories to GitHub where enabled, and open/reuse/checkout PRs or MRs where provider auth is available. |
+| SCM hosting providers | Capability-driven | App, Web, daemon | Detect GitHub/GitLab/Bitbucket remotes, publish local repositories to GitHub where enabled, and open/reuse/checkout PRs or MRs where SCM provider auth is available. |
 | Turn/session/selected changed-file scopes | Capability-driven | App, Web, Mobile app | Git changed-files scope dropdown can show repository changes, latest-turn changes, session-attributed changes, and selected-for-commit files when data is available. |
 | Review comments | Experimental | App, Web | Add line-specific comments to file/diff lines, select which comments are sent, reuse saved workspace comments in new sessions, and jump back to commented files from the transcript. |
-| Tool timeline normalization | Stable | App, Web, CLI runtime | Provider tools are normalized to canonical UI tool types. |
-| Subagent timeline visibility | Capability-driven | App, Web | When providers expose subagents, Happier shows their activity in-session. |
-| Tool detail controls (title/summary/full) | Stable | App, Web | Configure default/per-tool timeline detail levels. |
-| Compact while idle | Development only | App, Web, CLI runtime | Per Agent in Settings → Agents → Session defaults: compacts long conversations shortly before the prompt cache expires, with an optional minimum conversation size and cache window. Shows one quiet transcript row; never marks the session unread or sends a notification. Offered by Agents that declare it ([Agent capabilities](/agents/capabilities#compacting-while-idle)). |
-| Turn-level change summaries | Capability-driven | App, Web | Per-turn summary and diff rendering quality depends on provider/runtime payloads. |
-| Permission modes | Capability-driven | App, Web, CLI | Effective behavior varies by provider/backend capabilities. |
-| Model/mode selection + favorites | Capability-driven | App, Web, CLI | Model lists can be dynamic or static; favorites are available from the new-session engine picker. |
-| Connected services | Stable | App, Web, CLI, daemon | Connect provider subscriptions, API keys, and source-control tokens where enabled, then reuse them across supported backends, sessions, and source-control workflows. |
-| Connected-services auth picker | Stable | App, Web | New-session auth picker shows only backend-compatible connected services and profiles. |
-| Connected-services quotas | Capability-driven | App, Web, daemon | Quota badges and profile detail meters currently exist for `openai-codex`, `claude-subscription`, and `gemini`. |
+| Tool timeline normalization | Stable | App, Web, CLI runtime | Agent tools are normalized to canonical UI tool types. |
+| Subagent timeline visibility | Capability-driven | App, Web | When agents expose subagents, Happier shows their activity in-session. |
+| Tool detail controls (title/summary/full) | Stable | App, Web | Configure default and per-tool timeline detail levels. |
+| Compact while idle | Development only | App, Web, CLI runtime | Open the selected Agent's **Session defaults** under **Settings → Agents**. Compacts long conversations shortly before the prompt cache expires, with an optional minimum conversation size and cache window. Shows one quiet transcript row without marking the session unread or sending a notification. Offered by Agents that declare it ([Agent capabilities](/agents/capabilities#compacting-while-idle)). |
+| Turn-level change summaries | Capability-driven | App, Web | Per-turn summary and diff rendering quality depends on agent runtime payloads. |
+| Permission modes | Capability-driven | App, Web, CLI | Effective behavior varies by agent capabilities. |
+| Model/mode selection + favorites | Capability-driven | App, Web, CLI | Model lists can be dynamic or static; favorites are available from the new-session agent and model picker. |
+| Connected services | Stable | App, Web, CLI, daemon | Connect account subscriptions, API keys, and source-control tokens where enabled, then reuse them across supported agents, sessions, and source-control workflows. |
+| Connected-services auth picker | Stable | App, Web | New-session auth picker shows only agent-compatible connected services and profiles. |
+| Connected-services quotas | Capability-driven | App, Web, daemon | Quota badges and profile detail meters exist for `openai-codex`, `claude-subscription`, and `gemini`. |
 | Local memory search | Experimental | App, Web, daemon | Opt-in machine-local transcript search with light/deep indexing, backfill controls, and optional embeddings reranking. |
 | Pets | Experimental | App, Web, Desktop app, daemon | Optional pet companions with built-in pets, Codex-compatible imports, desktop activity overlay integration, per-device size, and server-side feature controls. |
-| ACP backends | Experimental | App, Web, CLI runtime | Add arbitrary ACP-compatible CLIs through Custom ACP and use each configured backend as a first-class backend choice. |
+| ACP backends | Experimental | App, Web, CLI runtime | Add arbitrary ACP-compatible CLIs through Custom ACP and use each configured backend as a first-class agent choice. |
 | Installables | Stable | App, Web, daemon | Manage machine-local tools such as Codex ACP and optional source-control CLIs with per-machine install/update policy. |
-| Server feature flags | Stable | App, Web, Server | Server can disable features (for example social/voice/bug reports) and clients adapt UI accordingly. |
-| Notification routing to session/server | Stable | App, Web | Notification taps route to the correct session/server; mobile also supports permission `Allow` / `Deny` and action-request `Answer` buttons with safe server-aware routing. |
+| Server feature flags | Stable | App, Web, Server | Server can disable features (for example social, voice, or bug reports) and clients adapt UI accordingly. |
+| Notification routing to session/server | Stable | App, Web | Notification taps route to the correct session and server; mobile also supports permission `Allow` / `Deny` and action-request `Answer` buttons with server-aware routing. |
 | In-app bug reports + diagnostics | Stable | App | Submit issue reports with optional diagnostics; server can disable upload/report UI. |
 | Voice: Happier Voice | Capability-driven | App, Web | Managed realtime ElevenLabs voice; requires server voice config and feature enablement. |
 | Voice: BYO ElevenLabs | Stable | App, Web | Uses your own ElevenLabs account/API key, supports voice previews, and can provision/update a Happier-compatible ElevenLabs agent. |
@@ -57,37 +57,16 @@ Status legend:
 
 ## Agent availability
 
-Every Agent with a documentation page, in the order the docs navigation lists them.
+For the complete, generated list of shipped coding agents and what each one supports (session modes, resuming, handoff, session listing, forking, and idle compaction), see [Agent capabilities](/agents/capabilities).
 
-| Agent | Docs page |
-| --- | --- |
-| Claude | [/agents/claude](/agents/claude) |
-| Codex | [/agents/codex](/agents/codex) |
-| Cursor | [/agents/cursor](/agents/cursor) |
-| OpenCode | [/agents/opencode](/agents/opencode) |
-| Gemini | [/agents/gemini](/agents/gemini) |
-| Devin | [/agents/devin](/agents/devin) |
-| FX | [/agents/fx](/agents/fx) |
-| Factory Droid | [/agents/droid](/agents/droid) |
-| Grok | [/agents/grok](/agents/grok) |
-| GitHub Copilot | [/agents/copilot](/agents/copilot) |
-| Qwen | [/agents/qwen](/agents/qwen) |
-| Kimi Code | [/agents/kimi](/agents/kimi) |
-| Augment (Auggie) | [/agents/augment](/agents/augment) |
-| Kilo | [/agents/kilo](/agents/kilo) |
-| Kiro | [/agents/kiro](/agents/kiro) |
-| Pi | [/agents/pi](/agents/pi) |
-| Antigravity | [/agents/antigravity](/agents/antigravity) |
-| Oh My Pi | [/agents/oh-my-pi](/agents/oh-my-pi) |
-| CodeRabbit | [/agents/coderabbit](/agents/coderabbit) |
-| DeepSec | [/agents/deepsec](/agents/deepsec) |
-| Custom ACP | [/agents/custom-acp](/agents/custom-acp) |
+For setup guides for individual agents, see the [Agents overview](/agents).
 
-## Related guides
+## Related
 
+- [Agent capabilities](/agents/capabilities)
 - [Permissions](/sessions/permissions)
 - [ACP backends](/agents/acp-backends)
-- [Model and engine selection](/agents/model-and-engine-selection)
+- [Agent and model selection](/agents/model-and-engine-selection)
 - [New session shortcuts](/sessions/new-session-shortcuts)
 - [Session handoff](/sessions/session-handoff)
 - [Session read and unread state](/organize/session-read-state)

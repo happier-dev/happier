@@ -3,98 +3,7 @@ title: Claude
 description: Configure Claude in Happier, including the unified terminal runtime, Agent SDK remote mode, partial streaming, and /rewind.
 ---
 
-This page documents how Happier integrates with **Claude Code** and what Claude-specific settings do.
-
-## Modes: local vs remote
-
-Happier supports two ways of running Claude:
-
-- **Local mode**: you run **Claude Code’s own TUI** directly in your terminal.
-- **Remote mode**: you drive Claude from the **Happier UI**, but Claude still runs **locally on your machine** (Happier spawns the `claude` process in the background).
-
-Remote mode currently has **three implementations**:
-
-| Runtime | Default | What it is |
-| --- | --- | --- |
-| **Unified terminal** | Off | Happier hosts **Claude Code’s own TUI** in a terminal session and types prompts into its composer, so the app and the terminal share one Claude Code run. See [Claude unified terminal](/sessions/claude-unified-terminal). |
-| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, publishes capabilities, and can enable file checkpointing. |
-| **Legacy remote** | Fallback | Our older “SDK-like” shim that spawns `claude` with a streaming output format and uses a hook-forwarding workaround for session info. |
-
-Selection order is: unified terminal when it is enabled, otherwise Agent SDK, otherwise legacy. Happier makes that choice when the provider session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than the one already running.
-
-Note that the unified terminal runtime is a **remote** mode, not local mode: Happier drives it from the app. What is different is that there is a real Claude Code TUI to attach to, and you can type in it. Happier reads the composer before every write so an app message never lands on top of what you are typing.
-
-## Start in Happier, continue in the terminal
-
-Claude supports Happier’s attach flow for app-started sessions:
-
-- start a Claude session from the Happier app,
-- let Happier run it remotely on your machine,
-- later reattach with `happier attach <session-id>`,
-- switch into local mode when you want to use Claude Code’s native terminal UI directly.
-
-You can later switch back to remote mode and continue from the Happier app without starting a new session.
-
-Local control is started from the terminal. Use `happier attach <session-id>` on the machine that owns the session.
-
-If you send a message from the app while Claude is locally controlled, Happier stores it in the pending queue first. When Claude is idle, Happier can switch back to remote control and process the queued message. If Claude is still working in the terminal, Happier waits until the local turn finishes or stops before switching, so the app message does not interrupt the current Claude turn.
-
-On macOS and Linux, the selected terminal host can be tmux, zellij, or Herdr. Herdr support shipped in stable Happier CLI 0.2.16 and remains available in the 0.3 development line: starting `happier claude` inside Herdr reuses the current pane. On Windows, use Happier’s Windows remote session mode (`Windows Terminal`, `Console`, or `Hidden`).
-
-For the full workflow, see [Features → Attach to a running session](/sessions/attach-to-session).
-
-## Permissions and modes
-
-Happier uses:
-
-- an **Agent-agnostic permission intent** (`read_only`, `default`, `auto`, `yolo`)
-- a separate Claude **session mode** surface (including **Plan**)
-
-For the full user guide (CLI flags, UI picker, defaults, and apply timing), see:
-
-- [Permissions](/sessions/permissions)
-- [Session modes](/sessions/session-modes)
-- [Model and engine selection](/agents/model-and-engine-selection)
-
-### Claude plan mode
-
-In current Happier builds, **Plan** is shown under **Mode**, not under the normal permission picker.
-
-That matters because:
-
-- **Mode = Plan** changes Claude’s behavior for the current session
-- **permission mode** still controls how approvals are handled
-
-Plan mode does **not** bypass approvals by itself. Claude can still ask for permission while the session is in plan mode.
-
-### Exiting plan mode
-
-When Claude finishes planning, Happier surfaces **Exit Plan Mode** as a user-action request.
-
-Common choices are:
-
-- **Approve Plan**
-- **Request changes**
-- **Approve Plan (Accept Edits)**
-- **Approve Plan (Bypass All Permissions)**
-
-Those choices affect what happens **after** Claude leaves plan mode:
-
-- **Approve Plan** returns to normal build mode
-- **Accept Edits** returns to build mode with an edit-friendly permission posture
-- **Bypass All Permissions** returns to build mode with a YOLO-style permission posture
-
-If you request changes, Claude stays in plan mode and revises the plan instead of starting execution.
-
-### Local ↔ remote switching
-
-Permission intent is normalized into compatible **session metadata**, so it follows the session when you:
-- open the same session on another device, or
-- switch between **local** and **remote** mode.
-
-Some permission behavior is implemented by Happier (tool approval gating) and can update immediately; other behavior depends on Claude’s own session flags and may only take effect when Claude is launched/resumed.
-
-When local permission bridge is enabled, Claude permission prompts can still be forwarded into Happier while the terminal owns the session. Message sending is separate from permission approval: app messages sent during exclusive local control still go through the pending queue and are delivered only after Happier can safely resume remote processing.
+Run **Claude Code** from the Happier app or your terminal, switch between local and remote control, and configure Claude-specific features such as the unified terminal runtime, Agent Teams, and `/rewind`.
 
 ## Install Claude Code
 
@@ -105,11 +14,11 @@ Use Anthropic’s official setup guide:
 - https://docs.anthropic.com/en/docs/claude-code/getting-started
 - https://docs.anthropic.com/en/docs/claude-code/overview
 
-Anthropic currently supports both install paths. Prefer the native installer flow in their docs, and use npm (`npm install -g @anthropic-ai/claude-code`) when that better fits your environment.
+Anthropic supports both install paths. Prefer the native installer flow in their docs, and use npm (`npm install -g @anthropic-ai/claude-code`) when that better fits your environment.
 
 ### Install via hstack (best-effort)
 
-If you use hstack, you can run its legacy-named `providers` installer (uses the upstream native installer by default):
+If you use hstack, you can run its legacy-named `providers` installer (which uses the upstream native installer by default):
 
 ```bash
 hstack providers install claude
@@ -118,13 +27,9 @@ claude --version
 
 ## Local authentication in Happier
 
-Claude also supports **machine-local Agent authentication** directly in Agent settings.
+Claude supports **machine-local Agent authentication** directly in Agent settings.
 
-Open:
-
-- **Settings → Agents → Claude**
-
-From there you can:
+Open **Settings → Agents → Claude**. From there you can:
 
 - check whether Claude is logged in on the selected machine
 - see whether Happier detected CLI login, `ANTHROPIC_API_KEY`, or `ANTHROPIC_AUTH_TOKEN`
@@ -137,16 +42,14 @@ For the shared user guide, see [Agent authentication](/agents/provider-authentic
 
 ## Authentication (connected services)
 
-Claude can authenticate through Happier connected services:
+Claude can also authenticate through Happier connected services:
 
 - `claude-subscription`: Claude subscription credentials
   - **Setup-token** (recommended default): generate on any machine with Claude Code installed via `claude setup-token`, then paste into Happier
-  - OAuth: available through paste redirect flows everywhere and in-app browser on native
+  - **OAuth**: available through paste redirect flows everywhere and in-app browser on native
 - `anthropic`: Anthropic API key (Anthropic Console)
 
-In the app:
-
-- Settings → Connected services → Claude
+In the app, open **Settings → Connected services → Claude**.
 
 In the CLI:
 
@@ -161,247 +64,194 @@ happier connect claude --api-key
 happier connect claude --oauth
 ```
 
-For more details (service ids, security model, and env overrides), see:
-
-- [Connected services](/accounts/connected-services)
-
 Practical guidance:
 
 - Prefer setup-token when you want the most stable Claude subscription credential across machines.
-- Use OAuth when the user does not already have Claude Code installed / logged in.
-- In the new-session auth picker, Claude-compatible backends will show only the Claude-related connected-service options they actually support.
+- Use OAuth when you do not already have Claude Code installed or logged in.
+- In the new-session auth picker, Claude-compatible agents show only the Claude-related connected-service options they actually support.
 
-## Local session retention (development source)
+For service ids, security model, and environment overrides, see [Connected services](/accounts/connected-services).
 
-In the unreleased 0.3 development source, open **Settings → Agents → Claude**
-and choose a local session retention period. You can keep existing settings,
-restore Claude's default, choose 365 days or 36,500 days (100 years), or enter a
-positive whole number of days. The app asks for confirmation before a change
-that could shorten retention.
+## Modes: local vs remote
 
-This account preference applies to the user-level Claude settings on connected
-machines, including native Claude and Connected Services profiles. Online
-daemons apply changes when they receive them; newly paired or offline machines
-apply the current preference when they connect. Profile creation and credential
-refresh preserve the selected period. Existing Claude processes may pick up a
-settings change later; the status confirms the configured file value, not a
-completed cleanup or an effective policy inside every running process.
+Happier supports two ways of running Claude:
 
-**Keep existing settings** stops Happier managing retention and leaves previous
-edits in place. **Claude default** removes the user-level retention override.
-According to [Claude's settings reference](https://code.claude.com/docs/en/settings-reference#cleanupperioddays),
-the default is 30 days. Changing retention cannot restore deleted history.
-The 100-year option is finite.
+- **Local mode**: you run **Claude Code’s own TUI** directly in your terminal.
+- **Remote mode**: you drive Claude from the **Happier UI**, while Claude still runs **locally on your machine** (Happier spawns the `claude` process in the background).
 
-Expand a machine's status to see native and profile results. Offline results are
-last confirmed values; a pending preference is not shown as applied. Older
-daemons must be updated to apply and report this setting. File errors are shown
-without replacing malformed settings.
+Remote mode has **three runtimes**:
 
-Explicit launch settings, project settings and organization policy can override
-these user-level settings.
-Happier warns when it detects a local managed retention declaration, but it does
-not evaluate Claude's remote or MDM policy precedence. For the effective source,
-check `/status` inside Claude Code. The setting also affects standalone Claude
-that uses the same configuration directory. It does not change retention of
-Happier's stored transcript.
+| Runtime | Default | What it is |
+| --- | --- | --- |
+| **Unified terminal** | Off | Happier hosts **Claude Code’s own TUI** in a terminal session and types prompts into its composer, so the app and the terminal share one Claude Code run. See [Claude unified terminal](/sessions/claude-unified-terminal). |
+| **Agent SDK remote** | On | Happier runs the Claude Code CLI through its native Agent SDK JSON stream integration, publishes capabilities, and can enable file checkpointing. |
+| **Legacy remote** | Fallback | Happier’s older streaming shim that spawns `claude` with a streaming output format and uses hook forwarding for session info. |
 
+Selection order is: unified terminal when enabled, otherwise Agent SDK, otherwise legacy. Happier chooses the runtime when the Claude session starts and keeps it for the life of that session, so changing the setting affects the next Claude session you start rather than one already running.
+
+The unified terminal runtime is a **remote** mode, not local mode: Happier drives it from the app, while still giving you a real Claude Code TUI to attach to and type in. Happier reads the composer before every write so an app message never lands on top of what you are typing.
+
+## Start in Happier, continue in the terminal
+
+Claude supports Happier’s attach flow for app-started sessions:
+
+1. Start a Claude session from the Happier app and let Happier run it remotely on your machine.
+2. Later, reattach from a terminal on that same machine with `happier attach <session-id>`.
+3. Switch into local mode when you want to use Claude Code’s native terminal UI directly.
+
+You can switch back to remote mode and continue from the Happier app without starting a new session.
+
+If you send a message from the app while Claude is locally controlled, Happier stores it in the pending queue first. When Claude is idle, Happier can switch back to remote control and process the queued message. If Claude is still working in the terminal, Happier waits until the local turn finishes or stops before switching, so the app message does not interrupt the current Claude turn.
+
+On macOS and Linux, the selected terminal host can be tmux, zellij, or Herdr. Herdr support shipped in stable Happier CLI 0.2.16 and remains available in the 0.3 development line: starting `happier claude` inside Herdr reuses the current pane. On Windows, use Happier’s Windows remote session mode (`Windows Terminal`, `Console`, or `Hidden`).
+
+For the full workflow, see [Attach to a running session](/sessions/attach-to-session).
+
+## Permissions and modes
+
+Happier uses:
+
+- an **Agent-agnostic permission intent** (**Read-only**, **Default**, **Auto**, **YOLO**)
+- a separate Claude **session mode** surface (including **Plan**)
+
+For CLI flags, UI pickers, defaults, and apply timing, see [Permissions](/sessions/permissions), [Session modes](/sessions/session-modes), and [Agent and model selection](/agents/model-and-engine-selection).
+
+### Claude plan mode
+
+In current Happier builds, **Plan** is shown under **Mode**, not under the normal permission picker:
+
+- **Mode = Plan** changes Claude’s behavior for the current session.
+- **Permission mode** still controls how approvals are handled.
+
+Plan mode does **not** bypass approvals by itself. Claude can still ask for permission while the session is in plan mode.
+
+### Exiting plan mode
+
+When Claude finishes planning, Happier surfaces **Exit Plan Mode** as a user-action request. Common choices are:
+
+- **Approve Plan** — returns to normal build mode
+- **Request changes** — keeps Claude in plan mode to revise the plan
+- **Approve Plan (Accept Edits)** — returns to build mode with an edit-friendly permission posture
+- **Approve Plan (Bypass All Permissions)** — returns to build mode with a YOLO permission posture
+
+### Local ↔ remote switching
+
+Permission intent is normalized into compatible **session metadata**, so it follows the session when you open it on another device or switch between **local** and **remote** mode.
+
+Some permission behavior is implemented by Happier (tool approval gating) and can update immediately; other behavior depends on Claude’s own session flags and may only take effect when Claude is launched or resumed.
+
+When the local permission bridge is enabled, Claude permission prompts can still be forwarded into Happier while the terminal owns the session. Message sending is separate from permission approval: app messages sent during exclusive local control still go through the pending queue and are delivered only after Happier can safely resume remote processing.
 
 ## Session handoff
 
-Claude supports Happier session handoff between machines.
+Claude supports Happier session handoff between machines, so you can start a Claude session on one machine, hand off the same session id to another machine, continue there, and hand it back later if needed.
 
-That means you can:
+- Machine-local Claude login still matters for native Claude CLI workflows.
+- Connected services make cross-machine continuity easier because the credential is account-managed rather than machine-local only.
+- Claude is one of the Agents that supports direct-session handoff.
 
-- start a Claude session on one machine
-- hand off the same Happier session id to another machine
-- continue that session there
-- hand it back later if needed
-
-Important notes:
-
-- machine-local Claude login still matters for native Claude CLI workflows
-- connected services can make cross-machine continuity easier because the credential is account-managed instead of machine-local only
-- direct-session handoff support is Agent-dependent, and Claude is one of the supported Agents
-
-See:
-
-- [Session handoff](/sessions/session-handoff)
-- [Connected services](/accounts/connected-services)
+See [Session handoff](/sessions/session-handoff) and [Connected services](/accounts/connected-services).
 
 ## Where to configure Claude in Happier
 
-In the app:
+Open **Settings → Agents → Claude**. In 0.3 development, look for **Claude Agent SDK (remote mode)**, **Claude unified terminal**, and **Claude Code experiments** in the agent's settings.
 
-1. **Settings**
-2. **Agents**
-3. **Claude (remote)**
+Most settings below affect **Claude remote mode only**. **Discover models dynamically** affects the model picker for both Connected Services and the native Claude Code login. **Experimental: local permission bridge** affects **local mode**.
 
-Most settings below affect **Claude remote mode only**.
-**Discover models dynamically** affects the model picker for both Connected Services and the native Claude Code login. **Experimental: local permission bridge** affects **local mode**.
-
-In 0.3 development, native discovery also supports an `apiKeyHelper` in your enabled user Claude settings and the gateway configured by `ANTHROPIC_BASE_URL`. Happier executes that helper as a shell command on the machine running Claude, in the selected workspace directory. If it fails, the picker shows the built-in catalog and a failed refresh without substituting another account's credentials. Project and managed settings helpers do not run during model discovery. A saved Claude.ai login is used only with the default Anthropic endpoint. Invalid JSON, a non-object user settings root, or a non-string helper setting is skipped, matching Claude's noninteractive behavior.
+In 0.3 development, native discovery also supports an `apiKeyHelper` in your enabled user Claude settings and the gateway configured by `ANTHROPIC_BASE_URL`. Happier runs that helper as a shell command on the machine running Claude, in the selected workspace directory. If it fails, the picker shows the built-in catalog and a failed refresh without substituting another account's credentials. Project and managed settings helpers do not run during model discovery. A saved Claude.ai login is used only with the default Anthropic endpoint. Invalid JSON, a non-object user settings root, or a non-string helper setting is skipped, matching Claude's noninteractive behavior.
 
 If Claude Code saves your Claude Cloud gateway sign-in in `.credentials.json`, Happier asks that gateway for the models available to your account. The request requires the certificate Claude Code saved at sign-in. If the gateway sign-in expires or the server changes its certificate, sign in again in Claude Code to refresh access. Until then the picker shows the built-in catalog with a refresh error.
 
 ## Settings reference (Claude remote)
 
+These are the control labels in 0.3 development.
+
 | Setting | Default | What it does |
 | --- | --- | --- |
 | **Discover models dynamically** | On | Asks Anthropic which models are available to the selected Connected Service or native Claude Code login. Turn it off to use Happier's built-in Claude catalog without reading those credentials or making the catalog request. |
-| **Use unified terminal runtime** | Off | Runs Claude Code’s own TUI in a terminal session and drives it from the app. Takes precedence over the Agent SDK runner. See [Claude unified terminal](/sessions/claude-unified-terminal). |
+| **Use unified terminal mode** | Off | Runs Claude Code’s own TUI in a terminal session and drives it from the app. Takes precedence over the Agent SDK runner. See [Claude unified terminal](/sessions/claude-unified-terminal). |
 | **Terminal host** | Auto | Unified terminal only. **Auto** uses `tmux` when available, otherwise Happier’s bundled zellij. You can also force **tmux**, **zellij**, or **Herdr**. An already-active supported terminal host is reused. |
 | **Large-session resume** | Ask every time | Unified terminal only. How Happier answers Claude’s question about resuming a large session: ask, resume from summary, or resume the full session. |
 | **Workspace trust** | Ask every time | Unified terminal only. How Happier answers Claude’s workspace trust question: ask, always trust Happier workspaces, or always reject them. |
-| **Use Agent SDK fallback** | On | Enables Happier's Agent SDK remote runner when the unified terminal runtime is off. When this is off too, Happier uses the legacy remote runner. |
+| **Use Agent SDK (remote)** | On | Enables Happier's Agent SDK remote runner when the unified terminal runtime is off. When this is off too, Happier uses the legacy remote runner. |
 | **Setting sources** | User + Project | Controls what Claude settings get loaded: **Project only** loads repo config (for example `CLAUDE.md`); **User + Project** includes user-global config too (including user-defined MCP servers); **None** ignores both for maximum determinism. |
-| **Force-enable Agent Teams (experimental)** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Happier does not force-disable and Claude uses its own defaults. |
-| **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve/deny from the app UI instead of only in the terminal. |
+| **Force-enable Agent Teams** | Off | When enabled, Happier force-enables Claude Code experimental Agent Teams for all Claude starts (local + remote). When off, Claude uses its own defaults. |
+| **Experimental: local permission bridge** | On | In local mode, forwards Claude permission prompts into Happier so you can approve or deny from the app UI instead of only in the terminal. |
 | **File checkpointing + /rewind** | Off | Enables file checkpoint capture and the `/rewind` command (remote Agent SDK only). Adds overhead. |
 | **Max thinking tokens** | Default | Sets an upper bound on Claude’s internal thinking budget (remote Agent SDK only). |
-| **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items/lists in its output. |
+| **Disable TODOs** | Off | Adds a remote-mode system instruction that asks Claude not to create TODO items or lists in its output. |
 | **Strict MCP server config** | Off | Fails the remote start if any MCP server config is invalid (instead of trying to continue). |
 | **Advanced options (JSON)** | Empty | Power-user overrides for a limited allowlist of Agent SDK query options (remote Agent SDK only). Invalid JSON is ignored with a user-visible warning. |
 
-For the full user-facing MCP guide in Happier, see:
+For MCP server configuration across agents, see [MCP servers](/extending/mcp-servers).
 
-- [MCP servers](/extending/mcp-servers)
+### Advanced options (JSON) allowlist
 
-## Idle compaction (unreleased 0.3 development)
+The advanced JSON field is intentionally restricted so it cannot break Happier’s control plane (hooks, permissions, session handling). Currently allowlisted keys:
 
-New Claude Sessions default to idle compaction above a 200,000-token minimum.
-Unified terminal uses Claude Code's native idle behavior and honors the enabled
-and minimum-size preferences. Claude Code applies its own minimum clamp. The SDK
-runner uses Happier's Session scheduler; its cache-window override replaces a
-detected lifetime, or supplies one when a live request clock is available.
-Without that clock, an override cannot schedule idle work. Changes apply to new
-Sessions.
+- `plugins`, `betas`, `maxBudgetUsd`, `sandbox`, `additionalDirectories`, `permissionPromptToolName`, `tools`, `systemPrompt`, `debug`, `debugFile`, `stderr`
 
-Idle compaction keeps the same native conversation and adds one quiet compaction
-row, with before/after token counts when Claude supplies both. It does not create
-a user prompt or a foreground turn, unread activity, or a ready notification.
-The next prompt continues the compacted conversation. **Large-session resume**
-still controls Claude's separate unified-terminal resume question; SDK idle
-compaction has no resume-return dialog.
+All other keys are ignored.
+
+In unreleased 0.3 SDK-driven Sessions and detached Runs, Happier keeps permission prompts on its host callback. `permissionPromptToolName` cannot redirect those approvals; a custom native prompt tool applies only when no host callback is installed.
 
 ## Environment variables
 
-Happier does not have a Claude-specific “env var” CLI flag. To set environment variables for Claude:
+In 0.3 development, the remote Agent SDK inherits a limited machine environment. Happier forwards variables set explicitly for the Session or through its Launch Profile.
 
-- **Local mode**: export env vars in your shell before running `happier` (Claude inherits them).
-- **Remote mode (from the app UI)**: set env vars on the profile/session in the UI (Happier forwards them to the spawned Claude process).
+For local Claude sessions, export the variables in your shell before running `happier`. For daemon-launched sessions, set custom variables in the session’s Launch Profile or pass them explicitly when creating the session from the [CLI](/apps/cli-sessions):
 
-Remote Agent SDK mode uses a filtered environment by default, but **explicit** GUI/profile env vars (and connected-services auth env vars) are forwarded to the Claude subprocess so workflows like GitHub integration can work without leaking the full parent `process.env`.
+```bash
+happier session create --agent claude --env PLAYWRIGHT_BROWSERS_PATH=/path/to/browser-cache
+```
 
-Set `HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED=0` in the Happier CLI/daemon environment for a machine-local model-discovery kill switch. The environment variable cannot turn discovery back on when **Discover models dynamically** is off.
+Use a path on the machine where Claude runs. In unreleased 0.3 builds, you can set the browser cache once in the daemon environment for same-user local sessions. See [Shared tool caches](/apps/daemon#shared-tool-caches).
 
-## Claude Code session history (development source)
-
-The development source adds **Show sessions in Claude Code** under Claude settings. It is off by default. Turn it on before starting a new session to set `CLAUDE_CODE_ENTRYPOINT=happier` on Happier Claude launches, including Agent SDK sessions, native unified-terminal sessions, and execution runs. Off leaves the provider runtime’s default attribution in place.
-
-Claude Code’s VS Code extension 2.1.296 excludes sessions attributed to `sdk-ts`, `sdk-py`, or `sdk-cli`. Happier attribution avoids that exclusion; it does not turn an SDK session into an interactive terminal session. Claude Code 2.1.283 and 2.1.296 rewrite `cli` to `sdk-cli` on noninteractive launches, so the setting uses `happier` instead. This is an internal Anthropic environment variable: changing it also affects SDK client attribution, some question formatting and built-in agent availability. Future Claude Code versions may behave differently. It is not a billing or usage-limit setting.
-
-Claude Code must still use the same configuration directory and project directory as Happier. The setting does not rewrite existing transcripts or remove other history filters, such as Claude-native daemon session kinds. Existing hidden sessions can still be resumed by ID with `claude --resume <session-id>`. Availability in a released Happier build depends on that build including this setting.
+Set `HAPPIER_CLAUDE_DYNAMIC_MODEL_PROBE_ENABLED=0` in the Happier CLI or daemon environment for a machine-local model-discovery kill switch. The environment variable cannot turn discovery back on when **Discover models dynamically** is off.
 
 ## Agent Teams (Claude swarms) in Happier
 
 When Agent Teams are enabled in Claude, Happier can:
 
 - **Force-enable Agent Teams** for all Claude starts (local + remote) via the **Force-enable Agent Teams (experimental)** setting.
-- **Route user messages** from the main session composer to:
-  - a specific **team member** (1:1), or
-  - a **team broadcast** (team-wide).
+- **Route user messages** from the main session composer to a specific **team member** (1:1) or a **team broadcast** (team-wide).
 - Surface Claude teammates as first-class rows in the session **Agents** tab, where you can reopen their transcript, launch more teammates into an existing team, and terminate them when needed.
-- Reopen teammate work from both the **Agents** sidebar and the original **transcript/tool entry**.
+- Reopen teammate work from both the **Agents** sidebar and the original **transcript or tool entry**.
 
-For the complete user-facing guide to the Agents sidebar, Subagents, details-pane behavior, and Claude team workflows, see:
-
-- [Agents & subagents](/extending/subagents)
-- [Participant routing & live run messaging](/accounts/participant-routing)
+For the full Agents sidebar and team workflow guide, see [Agents & subagents](/extending/subagents) and [Participant routing & live run messaging](/accounts/participant-routing).
 
 ### Routing UI (recipient chip)
 
-When a Claude session has an active team, the session composer shows a **“To:” recipient chip**. Use it to:
+When a Claude session has an active team, the session composer shows a **“To:” recipient chip**. Use it to send to the **Lead** (default), pick a specific teammate, or pick **Broadcast**.
 
-- send to the **Lead** (default),
-- pick a specific teammate, or
-- pick **Broadcast**.
-
-Routed messages are stored as an Agent-agnostic structured message kind (`participant_message.v1`) so Happier can render them as a distinct card in the transcript (instead of looking like a normal bubble).
-
-The important user-visible rule is:
-
-- Happier shows the message you typed,
-- Happier does **not** show Claude’s internal prompt rewrite for the routing step.
+Routed messages are stored as structured participant messages so Happier renders them as a distinct card in the transcript instead of a normal bubble. Happier shows the message you typed and does **not** show Claude’s internal prompt rewrite for the routing step.
 
 ### View-aware default recipient
 
 When you open a focused tool transcript view:
 
-- `Task` transcripts that contain a teammate spawn event can auto-select that teammate as the recipient (if you haven’t manually picked a different recipient).
-- `SubAgentRun` transcripts auto-select the running execution run as the recipient (while it is running).
+- `Task` transcripts that contain a teammate spawn event auto-select that teammate as the recipient (unless you manually pick another).
+- Subagent execution run transcripts auto-select the running execution run as the recipient while it is running.
 
-If you manually pick a different recipient on that screen, your manual choice wins until you leave/reopen the screen.
+If you manually pick a different recipient on that screen, your manual choice wins until you leave and reopen the screen.
 
 ### Teammate lifecycle in the recipient picker
 
-The recipient picker follows the active Claude team roster.
+The recipient picker follows the active Claude team roster: active teammates and **Broadcast** remain available while the team exists, and terminated teammates are removed from the list.
 
-That means:
+### Limitation: attachments and review comments
 
-- active teammates remain available as recipients,
-- **Broadcast** remains available while the team exists,
-- terminated teammates are removed from the active recipient list.
-
-### Current limitation: attachments and review comments
-
-Routed messages currently do **not** support:
-
-- attachments, or
-- review comment drafts.
-
-Send those as regular lead messages instead.
-
-Regular non-routed session messages do support Happier attachments.
-
-See: [Attachments & image previews](/apps/attachments)
+Routed messages do **not** currently support attachments or review comment drafts. Send those as regular lead messages instead. Regular non-routed session messages support [Attachments & image previews](/apps/attachments).
 
 ## Local permission bridge (experimental)
 
 When **Experimental: local permission bridge** is enabled:
 
 - You can keep using Claude’s local TUI in your terminal.
-- Permission prompts are also available in Happier’s UI, so approvals can be done from the app.
+- Permission prompts are also forwarded to Happier’s UI so you can approve or deny from the app.
 - If the bridge is unavailable, Claude falls back to its normal permission prompt behavior in the terminal.
 
-This is intended to improve local-mode usability when you want to keep session control in the app while still using Claude’s local runtime.
-
-**Apply timing:** This is a user-level setting that syncs with your account settings. It’s picked up when a local Claude session starts. If you change it while a local session is already running, restart that session (or send any message from the app) for the change to take effect.
-
-### Advanced options (JSON): allowlist
-
-The advanced JSON field is intentionally restricted so it can’t break Happier’s control plane (hooks, permissions, session handling).
-
-Currently allowlisted keys:
-
-- `plugins`
-- `betas`
-- `maxBudgetUsd`
-- `sandbox`
-- `additionalDirectories`
-- `permissionPromptToolName`
-- `tools`
-- `systemPrompt`
-- `debug`
-- `debugFile`
-- `stderr`
-
-All other keys are ignored.
-
-In unreleased 0.3 SDK-driven Sessions and detached Runs, Happier keeps permission
-prompts on its host callback. `permissionPromptToolName` cannot redirect those
-approvals. A custom native prompt tool applies only when no host callback is
-installed.
+**Apply timing:** This is an account setting picked up when a local Claude session starts. If you change it while a local session is already running, restart that session (or send a message from the app) for the change to take effect.
 
 ## File checkpointing and `/rewind`
 
@@ -411,13 +261,40 @@ When **File checkpointing + /rewind** is enabled, Happier captures checkpoint ID
 - `/rewind <checkpoint-id> --confirm` rewinds files to a specific checkpoint.
 - `/rewind --confirm` rewinds files to the most recent captured checkpoint.
 
-Important notes:
+Important limits:
 
-- **Agent SDK rewind is filesystem-only.** It does not delete or rewrite the conversation.
-- This is different from Claude Code’s interactive `/rewind` command in the TUI, which can rewind conversation context and/or files. Happier remote uses the Agent SDK rewind behavior.
+- **Agent SDK rewind is filesystem-only.** It does not delete or rewrite the conversation (unlike Claude Code’s interactive `/rewind` in the TUI, which can rewind conversation context, files, or both).
 - `/rewind` requires explicit confirmation because it can discard local file edits.
-- Checkpointing is **remote Agent SDK only** and may be slower because it captures/streams checkpoint information.
-- If you try to `/rewind` without checkpointing enabled (or before a checkpoint is captured), Happier will report that no checkpoint is available.
+- Checkpointing is **remote Agent SDK only** and adds overhead while capturing checkpoint state.
+- Running `/rewind` without checkpointing enabled (or before a checkpoint is captured) reports that no checkpoint is available.
+
+## Local session retention (development source)
+
+In unreleased 0.3 development source, open **Settings → Agents → Claude** and choose a local session retention period. You can keep existing settings, restore Claude's default, choose 365 days or 36,500 days (100 years), or enter a positive whole number of days. The app asks for confirmation before a change that could shorten retention.
+
+This account preference applies to user-level Claude settings on connected machines, including native Claude and Connected Services profiles. Online daemons apply changes when they receive them; newly paired or offline machines apply the current preference when they connect. Profile creation and credential refresh preserve the selected period. Existing Claude processes may pick up a settings change later; the status confirms the configured file value, not a completed cleanup or an effective policy inside every running process.
+
+**Keep existing settings** stops Happier from managing retention and leaves previous edits in place. **Claude default** removes the user-level retention override. According to [Claude's settings reference](https://code.claude.com/docs/en/settings-reference#cleanupperioddays), the default is 30 days. Changing retention cannot restore deleted history, and the 100-year option is finite.
+
+Expand a machine's status to see native and profile results. Offline results are last confirmed values; a pending preference is not shown as applied. Older daemons must be updated to apply and report this setting. File errors are shown without replacing malformed settings.
+
+Explicit launch settings, project settings, and organization policy can override these user-level settings. Happier warns when it detects a local managed retention declaration, but does not evaluate Claude's remote or MDM policy precedence; check `/status` inside Claude Code for the effective source. The setting also affects standalone Claude using the same configuration directory, and does not change retention of Happier's stored transcript.
+
+## Idle compaction (unreleased 0.3 development)
+
+New Claude Sessions default to idle compaction above a 200,000-token minimum. Unified terminal uses Claude Code's native idle behavior and honors the enabled and minimum-size preferences (Claude Code applies its own minimum clamp). The SDK runner uses Happier's Session scheduler; its cache-window override replaces a detected lifetime or supplies one when a live request clock is available. Without that clock, an override cannot schedule idle work. Changes apply to new Sessions.
+
+Idle compaction keeps the same native conversation and adds one quiet compaction row, with before/after token counts when Claude supplies both. It does not create a user prompt or foreground turn, unread activity, or a ready notification. The next prompt continues the compacted conversation. **Large-session resume** still controls Claude's separate unified-terminal resume question; SDK idle compaction has no resume-return dialog.
+
+## Claude Code session history (development source)
+
+**Show sessions in Claude Code** is on by default in the 0.3 development source. New Agent SDK, native unified-terminal, and execution-run launches use `CLAUDE_CODE_ENTRYPOINT=happier`. Turn the switch off before launching Claude to use Claude’s default attribution.
+
+Claude Code’s VS Code extension 2.1.296 excludes sessions attributed to `sdk-ts`, `sdk-py`, or `sdk-cli`. Happier uses the `happier` label to avoid that filter and retains the original session mode. Claude Code 2.1.283 and 2.1.296 rewrite `cli` to `sdk-cli` on noninteractive launches. The entrypoint is an internal Anthropic environment variable that also affects SDK client attribution, some question formatting, and built-in agent availability, so behavior can vary by Claude Code version.
+
+Anthropic controls subscription metering, and the effect of custom entrypoint labels on quota consumption is undocumented (see [Anthropic’s Claude Agent SDK subscription guidance](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan)).
+
+Claude Code must still use the same configuration directory and project directory as Happier. The setting does not rewrite existing transcripts or remove other history filters, such as Claude-native daemon session kinds. Existing hidden sessions can still be resumed by ID with `claude --resume <session-id>`.
 
 ## Troubleshooting
 
@@ -427,10 +304,20 @@ Make sure Claude Code is installed on your machine, then restart Happier.
 
 ### “Not authenticated”
 
-Log into Claude Code using its normal login flow, then retry.
-
-You can do that either in your terminal or directly from the Claude Agent settings page in Happier.
+Log into Claude Code using its normal login flow, then retry. You can do that in your terminal or directly from **Settings → Agents → Claude** in Happier.
 
 ### Settings changes don’t seem to apply
 
-Some remote settings can be applied dynamically, but others require a remote runner restart. If in doubt, stop and restart the remote session after changing settings.
+Some remote settings apply dynamically, while others require a remote runner restart. If in doubt, stop and restart the remote session after changing settings.
+
+## Related
+
+- [Claude unified terminal](/sessions/claude-unified-terminal)
+- [Attach to a running session](/sessions/attach-to-session)
+- [Permissions](/sessions/permissions)
+- [Session modes](/sessions/session-modes)
+- [Agent and model selection](/agents/model-and-engine-selection)
+- [Agent authentication](/agents/provider-authentication)
+- [Connected services](/accounts/connected-services)
+- [Session handoff](/sessions/session-handoff)
+- [MCP servers](/extending/mcp-servers)

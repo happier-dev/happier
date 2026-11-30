@@ -3,31 +3,34 @@ title: Profiles
 description: Use Agent profiles to reuse environment variables, secret bindings, and session-launch defaults across the app and CLI.
 ---
 
-Agent profiles let you save a **named session-launch configuration** and reuse it whenever you start a session.
+Save reusable session-launch configurations—environment variables, required secret bindings, and per-Agent defaults—and apply them consistently across the Happier app, daemon, and CLI.
 
 Use profiles when you want to:
 
-- configure an Agent to use a different model-provider endpoint or auth scheme
+- configure an Agent to use a specific model-provider endpoint or auth scheme
 - reuse the same environment variables across multiple sessions
-- bind required secrets once and avoid re-entering them
-- keep the app UI, daemon, and CLI using the **same account-synced profile definitions**
-- target either built-in Agents or configured **Custom ACP** Agents with the same profile model
+- bind required secrets once instead of re-entering them
+- share the same account-synced profile definitions across the app UI, daemon, and CLI
+- target built-in Agents or configured **Custom ACP** backends with the same profile model
 
 Examples:
 
 - run Claude against **DeepSeek** or **Z.AI**
 - run Codex against **OpenAI API keys** or **Azure OpenAI**
 - run Gemini with an **API key** or **Vertex AI**
-- create a custom “Work Codex” or “Staging Claude” profile with your own env vars
+- create a custom “Work Codex” or “Staging Claude” profile with your own environment variables
 
-## Delete saved profiles
+## Enable profiles
 
-In **unreleased 0.3 development source**, the Settings launch-profile list lets
-you select several saved custom profiles and choose **Delete** in its selection
-bar. Confirm the selected count before deletion. Built-in profiles cannot be
-deleted. Failed deletions remain visible with their individual reasons.
-Use **x** or **Space** on a focused row, **Shift+Arrow** to extend the selection,
-**Cmd/Ctrl+A** to select eligible rows, and **Escape** to clear selection.
+Profiles are opt-in in the app UI:
+
+1. Open **Settings → Features**
+2. Turn on **Launch profiles**
+3. Open **Settings → Launch profiles**
+
+Those are the 0.3 development labels. In released 0.2, turn on **AI Profiles** under **Features**, then open **Settings → Profiles**. The rest of this guide refers to the settings page as **Launch profiles**.
+
+When **Launch profiles** is off, an ordinary new Session uses the machine environment and does not restore a previously used Profile. In unreleased 0.3 development source, a Profile explicitly supplied by a configured action still applies, and that action's composer lets you choose or change its Profile without changing the general setting.
 
 ## What a profile contains
 
@@ -36,118 +39,72 @@ A profile can include:
 - **environment variables** to inject at session start
 - **requirements** for variables that must exist before the session starts
 - **saved secret bindings** for required secrets
-- **compatibility** with one or more Agent choices, including configured ACP Agents
+- **compatibility** with one or more Agent choices, including configured ACP backends
 - **default per-Agent startup preferences**, such as permission and transcript-storage defaults where supported
 
-Profiles are applied **only when starting a new session**.
-They are **fixed per session** after launch. If you want a different profile, start a new session.
+Profiles are applied **only when starting a new session** and stay **fixed per session** after launch. Start a new session to use a different profile.
 
-In the **unreleased 0.3 Project setup implementation**, a selected Profile's
-secret bindings override Project defaults; an explicit launch binding overrides
-both. A declared secret must use your selected secret reference, even if a local
-environment file contains the same name. Integrated validation of this flow is
-still in progress.
+In unreleased 0.3 development source:
 
-In **unreleased 0.3 development source**, use **Preferred agent** to choose the
-Agent a profile supplies when a start has no explicit Agent choice. Select
-**Choose when starting** to clear it, including when only one compatible Agent is
-available. A preference for an Agent hidden on the current client survives
-unrelated edits; making that Agent incompatible clears the preference.
-
-Imported 0.2 profile defaults are preserved in this preferred-Agent model.
-If a default conflicts with the Agent of a selected migration model, resolve
-the migration review before retrying; both original choices remain available.
-
-In **0.3 development source**, a Profile can also carry [skill seeds](/extending/skills#existing-library-and-profile-seeds).
-They add skills at the Session level when a Session starts with that Profile,
-without introducing a Profile level in Where-it's-on rules. Legacy Profile skill
-attachments migrate once. Use **Skills this Profile adds** in the development
-Profile editor to add or remove a library skill, then save the Profile. These
-controls describe unreleased development behavior.
+- **Preferred agent:** choose the Agent a profile supplies when a launch has no explicit Agent choice, or select **Choose when starting** to clear it (even when only one compatible Agent is available). A preference for an Agent hidden on the current client survives unrelated edits; making that Agent incompatible clears it. Imported 0.2 profile defaults carry into this model.
+- **Secret binding precedence:** a selected Profile's secret bindings override Project defaults, and an explicit launch binding overrides both. A declared secret uses your selected secret reference even if a local environment file defines the same variable name.
+- **Skill seeds:** a Profile can attach [skill seeds](/extending/skills#existing-library-and-profile-seeds) under **Skills this Profile adds** to add library skills at the Session level when a Session starts with that Profile. Legacy Profile skill attachments migrate once.
 
 ## Built-in vs custom profiles
 
-Happier ships with built-in profiles for common setups, plus your own custom profiles.
+Happier ships with built-in profiles for common setups, plus your own custom profiles:
 
-Built-in examples include:
-
-- **Anthropic (Default)**, **Codex (Default)**, **Gemini (Default)** for CLI-login-based setups
+- **Anthropic (Default)**, **Codex (Default)**, **Gemini (Default)** for CLI-login setups
 - **DeepSeek (Reasoner)** and **Z.AI (GLM-4.6)** for Claude-compatible routing
 - **OpenAI (GPT-5)** and **Azure OpenAI** for Codex
 - **Gemini (API key)** and **Gemini (Vertex AI)**
 
-You can also create custom profiles for your own endpoints, models, and environment variables.
-
-Note: editing a built-in profile in the UI creates a **custom copy**. The built-in stays unchanged.
-
-## Enable profiles
-
-Profiles are opt-in in the app UI.
-
-1. Open **Settings → Features**
-2. Turn on **Profiles**
-3. Open **Settings → Profiles**
-
-If Profiles is turned off, an ordinary new Session uses the machine environment
-and does not restore an implicitly remembered Profile. In **unreleased 0.3
-development source**, a Profile explicitly supplied by a configured action is
-still applied. That action’s composer also lets you choose or change its Profile
-without changing the general Profiles preference.
+Editing a built-in profile in the UI creates a **custom copy** and leaves the built-in unchanged.
 
 ## Create a profile in the app
 
-1. Open **Settings → Profiles**
+1. Open **Settings → Launch profiles**
 2. Click **Add Profile**
 3. Give the profile a clear name
 4. Choose which Agents it should be compatible with
 5. Add the environment variables Happier should inject when the session starts
-6. On each variable's card, turn on **Required** to block session creation when the variable is missing. Turn on **Use secret vault** for credentials you want to resolve through saved secrets; this also makes the variable required.
+6. On each variable's card, turn on **Required** to block session creation when the variable is missing, or turn on **Use secret vault** to resolve credentials through saved secrets (which also marks the variable required)
 7. Save the profile
 
 Recommended pattern:
 
-- put provider selection, base URLs, and model ids directly in the profile
-- mark API keys/tokens as **required secrets**
+- put model-provider selection, base URLs, and model ids directly in the profile
+- mark API keys and tokens as **required secrets**
 - use saved secrets for credentials you want to reuse across devices
+
+## Delete saved profiles (unreleased 0.3 development)
+
+In unreleased 0.3 development source, the list in **Settings → Launch profiles** lets you select multiple custom profiles and choose **Delete** in the selection bar, confirming the count before deletion. Built-in profiles cannot be deleted, and failed deletions remain visible with their individual reasons.
+
+Keyboard shortcuts in the list: **x** or **Space** toggles the focused row, **Shift+Arrow** extends the selection, **Cmd/Ctrl+A** selects eligible rows, and **Escape** clears the selection.
 
 ## Use profiles in the app UI
 
-When Profiles is enabled:
+When launch profiles are enabled:
 
 1. Start a new session from the app
 2. Choose the Agent you want to run
 3. Pick a profile
 4. Complete any missing requirements if Happier asks
 
-For UI-started or remote-started sessions, Happier can satisfy required secrets from:
+For UI-started or remote-started sessions, Happier satisfies required secrets from:
 
 - the **machine environment** on the daemon host
 - a **saved secret** bound to that profile
 - a **session-only secret** entered at start time
 
-If a required config variable is missing on the target machine, the app blocks the start instead of launching a broken session.
+If a required config variable is missing on the target machine, the app blocks the start instead of launching a broken session. After launch, the chosen profile appears in **Session Info → AI Profile**. Configured ACP backends participate in this flow just like built-in Agents.
 
-After the session starts, the chosen profile is shown in **Session Info → AI Profile**.
-
-Configured ACP Agents participate in this flow the same way built-in Agents do.
-If a profile is intended for one specific Agent, Happier preserves that
-relationship directly.
-
-In **unreleased 0.3 development source**, a composer opened from a configured
-action offers **Save as this action’s default**. It saves your current action
-name, instructions, Profile, computer/folder, checkout and launch mode for that
-action. The action copies the selected instructions and Profile, leaving the
-originals unchanged. Later saves update the action’s copies. If you reuse one of
-those copies elsewhere, its later edits apply there too. A choice that cannot
-be reused, such as a computer still being
-acquired, shows an explanation. Choose a reusable computer/folder and a
-compatible checkout before saving again.
-If saving fails, check the action’s copies before retrying: its instructions or
-Profile may have been saved even when its name and launch mode were not.
+In unreleased 0.3 development source, a composer opened from a configured action offers **Save as this action’s default**, saving the action name, instructions, Profile, computer/folder, checkout, and launch mode. The action copies the selected instructions and Profile so the originals stay unchanged; later saves update the action's copies. A target that cannot be reused (such as a computer still being acquired) explains what to change before saving. If saving fails partway, check the action's copies before retrying.
 
 ## Use profiles in the CLI
 
-The CLI reads the same account settings as the app, so the same saved custom profiles are available there after login.
+The CLI reads the same account settings as the app, so saved custom profiles are available after login.
 
 ### List available profiles
 
@@ -156,15 +113,10 @@ happier profiles list
 happier profile list
 ```
 
-For scripting:
+For scripting or a fresh settings fetch:
 
 ```bash
 happier profiles list --json
-```
-
-If you want to force a fresh settings fetch:
-
-```bash
 happier profiles list --refresh-settings
 ```
 
@@ -182,21 +134,15 @@ happier codex --profile "Work Codex"
 happier gemini --profile gemini-vertex
 ```
 
-In **unreleased 0.3 development source**, bare `happier --profile <profile>`
-uses the profile's preferred Agent, including configured ACP and installed
-plugin Agents. Custom profiles are resolved after sign-in when needed.
-`happier session create --launch-profile <profile>` without `--backend` uses
-the same preference; scripted creation requires an existing login.
-An explicit Agent command or `--backend` takes precedence. Use
-`--refresh-settings` to select and apply the profile from refreshed settings.
+In unreleased 0.3 development source, bare `happier --profile <profile>` (and `happier session create --launch-profile <profile>` without `--backend`) uses the profile's preferred Agent, including configured ACP and installed plugin Agents. An explicit Agent command or `--backend` takes precedence. Use `--refresh-settings` to select and apply the profile from refreshed settings.
 
 Profile lookup rules:
 
 - exact **profile id** match wins first
 - otherwise Happier matches by **case-insensitive name**
-- if more than one profile has the same name, Happier asks you to use the id
+- if multiple profiles share the same name, Happier asks you to use the id
 
-The CLI does **not** auto-apply your last-used profile. Use `--profile` explicitly.
+The CLI does **not** auto-apply your last-used profile. Pass `--profile` explicitly.
 
 ### How CLI secret resolution works
 
@@ -206,218 +152,100 @@ When a profile requires secrets, the CLI resolves them in this order:
 2. saved secret binding from your Happier settings
 3. interactive prompt in a TTY session
 
-If the CLI is running non-interactively and a required secret is still missing, it fails with guidance instead of starting a broken session.
-
-Required config environment variables must already exist in the shell environment for local CLI starts.
-
-## Share a launch profile in 0.3 development
-
-In **unreleased 0.3 development source**, open a saved profile's menu in
-**Settings → Profiles** and choose **Share…**. Save or discard pending edits
-first. Happier publishes its saved definition as a launch-profile document,
-then opens the same document share sheet used for roles and workflows.
-Choose people, Teams or Groups and the access level your own grant permits.
-Publishing alone does not grant another person access.
-
-The private profile record now references that shared definition. Private
-prompt attachments and your Saved Secret bindings stay private; sharing the
-definition does not publish them. A recipient still needs a compatible Agent
-and their own usable startup configuration. Granted profiles appear in profile
-choices and in **Shared with you** in Settings. A shared profile you favorite
-appears in **Favorites** instead.
-
-Published profiles contain requirements and variable names, never environment
-values. Publication refuses **any nonempty environment value**, including a
-value marked as ordinary configuration, with `profile_contains_secret_values`.
-Remove inline values and satisfy the requirements from machine configuration
-or authorized Saved Secrets before retrying. Existing shared documents can
-carry Saved Secret references, but a reference never shares the secret itself.
-
-**Send a copy** in the share sheet exports the opened profile document as
-JSON. It is independent of live sharing and does not copy private attachments,
-private bindings or credentials. Review the file before sending it; later
-edits are not synchronized to a copy. A pending publication approval is not a
-completed publication: finish approval and reopen **Share…** after execution.
-
-### The same sharing tasks through Actions
-
-`launch_profiles.publish` publishes a saved profile by `profileId` and returns
-its `artifactId`. Grant management uses `artifact.access.grants.list`, `.set`
-and `.remove`, with the document's normal owner/admin authority and Action
-approval. Profile setup uses the `profiles.*` family; reading/exporting the
-published definition uses `artifact.read`. File export itself is a client
-effect, so CLI and agent callers use their authorized file tools after the
-read. See the [host Action reference](/plugins/api/host-actions) for exact
-fields and surfaces, and [Roles](/agents/roles) for role sharing.
-
-## Saved secrets and bindings
-
-### Bind a saved secret on iOS
-
-In **unreleased 0.3 development source**, **Add Variable** uses the same full editor as an existing variable, so you can configure its saved secret before adding it to the profile draft.
-
-1. Save the credential in **Settings → Secrets**, or create it from the picker below.
-2. Open **Settings → Profiles** and add or edit a profile.
-3. Under **Environment Variables**, tap **Add Variable** and enter the variable name (for example, `OPENAI_API_KEY`).
-4. Turn on **Use secret vault**. This also turns on **Required** and replaces the value input with a **Default secret** picker.
-5. Tap **Default secret** and select or create a saved secret. The card shows the secret's name rather than its value.
-6. Tap **Save** to add the configured variable, then save the profile. When editing a built-in profile, save it as a custom copy with a distinct name.
-7. Start a new session, select the daemon machine and this profile, and review the secret selection before starting.
-
-Canceling **Add Variable** discards its variable configuration and binding. A secret created in the picker remains saved in **Settings → Secrets**.
-
-These controls are also used by the Android and web profile editors. **Hide value in UI** only masks a value; use **Use secret vault** to bind a saved secret without storing its value in the profile. Changing a binding affects future starts, not sessions that are already running.
-
-On builds where **Add Variable** only shows **Name** and **Value**, enter the name, leave the value empty, and save the variable first. Then configure **Use secret vault** and **Default secret** on its card before saving the profile. If those controls are still missing, include your app version and release channel when reporting it. Do not paste the credential into the profile value, an issue, or a session message.
-
-Profiles work best with saved secrets:
-
-- save a secret once in the app
-- bind it to a profile’s required env var
-- reuse that binding from both the app and CLI
-
-This is especially useful for:
-
-- `OPENAI_API_KEY`
-- `DEEPSEEK_AUTH_TOKEN`
-- `GEMINI_API_KEY`
-- other provider tokens you do not want to type repeatedly
-
-See also:
-
-- [Connected services](/accounts/connected-services)
-- [Provider integrations](/agents/provider-integrations)
-
-### Link a personal secret to 1Password (development)
-
-In **unreleased 0.3 development source**, a personal Saved Secret can point to
-a 1Password field instead of keeping a copied value in Happier. The 1Password
-source must be installed and available on the Machine that will use it. The
-editor offers sources from the Account's available plugin declarations.
-
-In **Settings → Secrets**, add a personal secret, choose **1Password** under
-**Stored in**, and enter its **Account** and **Field reference**
-(`op://Vault/Item/field`). The Machine executing the Action reads that field
-through its local 1Password CLI setup. Opening the secret list or creating the
-link does not read the value. A later operation reads it again, so a rotated
-value is used on the next acquisition.
-
-Linked references can be shared through Saved Secret sharing in **unreleased 0.3
-development source**. Choose shared storage to enter a reference and select its
-audience. Native vault browsing and new-item creation initially create personal
-secrets; share those afterward through **Manage access**. Sharing exposes the vault account, field reference and any
-vault, item or field names to recipients. Each recipient needs their own native
-1Password access on the executing Machine; Happier does not fall back to the
-sharer's or Machine owner's vault identity. A read on a shared Machine requires
-**Manage** access. For unattended use, link an inline
-Saved Secret containing the service-account token to the 1Password plugin's
-**Service account token** setting. The token must be stored in Happier rather
-than linked back to a vault. If a read needs an unlock or sign-in, repair the
-1Password setup on the executing Machine and retry the request.
-
-### Credentials requested by Actions (development)
-
-An agent can ask to create a Saved Secret using its name and kind. Enter the
-value in the masked approval input, then approve. The agent receives the Saved
-Secret's id so it can use the credential in settings that accept
-Saved Secrets. Keep the value out of the Session message. This is available in
-**unreleased 0.3 development source**.
-
-An Action with a missing required secret input can ask you for it in the
-Session/Inbox request detail in **unreleased 0.3 development source**. This also
-works for plugin Actions that declare secret inputs. Review what will run, then
-make a choice for each requested field:
-
-- **Once:** type a masked value for this request only.
-- **Use a Saved Secret:** select an authorized saved credential instead.
-- **Save for next time:** turn this on for a typed value and give it a name.
-  It starts off and saves only after the Action succeeds.
-
-Choose **Approve** to continue, **Dismiss** to close the request without
-answering it, or **Deny** to refuse it. Enter the credential in this request,
-not in chat or the Agent's tool arguments. The private continuation supplies it
-to the consuming Action; the requesting Agent receives the result, not the value.
-
-Running the Action and saving the value have separate outcomes. If saving fails
-after success, do not run the Action again just to save it. If saving cannot be
-confirmed, inspect Saved Secrets first. If execution cannot be confirmed, check
-what the Action changes before making a new request; Happier does not replay it
-automatically.
-
-### Confidential browser entry (development)
-
-The 0.3 development approval flow can request a credential for an exact Browser
-field. Review the purpose, site, and target in the existing request detail. Choose
-an authorized Saved Secret or enter a masked one-time value; do not put the value
-in chat or an Agent's tool arguments. Native computer entry remains unavailable
-until its field and confidentiality checks are qualified.
-
-On a shared Machine, this development continuation cannot yet use a Saved Secret
-from an Account other than the Machine custodian's. One-time entry also refuses
-when the deciding Account and custodian have different encryption modes.
-
-“Save for next time” starts off. Turn it on to retain the one-time value as a
-Saved Secret; its name is filled from the site and can be edited. Entry and
-saving have separate outcomes: entry alone does not mean saved, and a save failure
-must not repeat entry. If saving cannot be confirmed, inspect Saved Secrets before
-trying to save again.
-
-Submitting the form requires a separate choice showing the reviewed control and
-consequence. Unconfirmed entry is not retried and does not submit. A confirmed
-entry can still have an unconfirmed submit; inspect the page before another action.
-This flow does not isolate a credential from an Agent with shell access as the same
-operating-system user, or isolate the page's authenticated account authority.
+If the CLI runs non-interactively and a required secret is still missing, it fails with guidance instead of starting a broken session. Required config environment variables must already exist in the shell environment for local CLI starts.
 
 ## Practical examples
 
-### Example: Claude via DeepSeek
+### Claude via DeepSeek
 
-Use the built-in **DeepSeek (Reasoner)** profile when you want Claude sessions to run through DeepSeek’s Anthropic-compatible endpoint.
+Use the built-in **DeepSeek (Reasoner)** profile to route Claude sessions through DeepSeek’s Anthropic-compatible endpoint:
 
-- App UI: start a Claude session and choose **DeepSeek (Reasoner)**
-- CLI: `happier claude --profile deepseek`
+- **App UI:** start a Claude session and choose **DeepSeek (Reasoner)**
+- **CLI:** `happier claude --profile deepseek`
 
-Happier will apply the required auth token and the Claude-compatible env mapping for you.
+### Codex via OpenAI API key
 
-### Example: Codex via OpenAI API key
+Use **OpenAI (GPT-5)** when you want Codex to use an OpenAI API key instead of a machine login:
 
-Use **OpenAI (GPT-5)** when you want Codex to use an OpenAI API key instead of a machine login.
+- **App UI:** start a Codex session and choose **OpenAI (GPT-5)**
+- **CLI:** `happier codex --profile openai`
 
-- App UI: start a Codex session and choose **OpenAI (GPT-5)**
-- CLI: `happier codex --profile openai`
+### Custom work profile
 
-### Example: custom work profile
+Create a custom profile such as **Work Codex** when you want a fixed endpoint, fixed model, reusable token binding, and a clear label in session history and Session Info.
 
-Create a custom profile such as **Work Codex** when you want:
+### Profile for a Custom ACP backend
 
-- a fixed endpoint
-- a fixed model
-- a reusable token binding
-- a clear label in session history and Session Info
+Create a profile compatible only with a specific Custom ACP backend (such as **Review Bot**) when you want backend-specific endpoints, environment setup, permission defaults, or transcript-storage defaults without showing that profile for unrelated Agents.
 
-### Example: profile for a Custom ACP Agent
+## Share a launch profile in 0.3 development
 
-If you have a custom ACP Agent such as **Review Bot**, you can create a profile
-that is compatible only with that Agent.
+In unreleased 0.3 development source, open a saved profile's menu in **Settings → Launch profiles** and choose **Share…** (save or discard pending edits first). Happier publishes its saved definition as a launch-profile document and opens the same share sheet used for roles and workflows so you can choose people, Teams, or Groups and access levels. Publishing alone does not grant access.
 
-This is useful when you want:
+- Private prompt attachments and your Saved Secret bindings stay private; recipients still need a compatible Agent and their own startup configuration.
+- Granted profiles appear in profile choices and in **Shared with you** in Settings (or **Favorites** if you star them).
+- Published profiles contain requirements and variable names, never environment values. Publication refuses any nonempty inline environment value; remove inline values and satisfy requirements from machine configuration or Saved Secrets before retrying.
+- **Send a copy** exports the profile document as JSON without private attachments, bindings, or credentials; later edits do not sync to exported copies. If publication requires approval, complete approval and reopen **Share…** afterward.
+- For programmatic publishing and grant management, see the [host Action reference](/plugins/api/host-actions) and [Roles](/agents/roles).
 
-- an Agent-specific endpoint or env setup
-- an Agent-specific permission default
-- an Agent-specific transcript-storage default
-- a profile that should not appear for unrelated Agents
+## Saved secrets and bindings
+
+Profiles work best with saved secrets: save a credential once in **Settings → Secrets**, bind it to a profile's required variable (such as `OPENAI_API_KEY`, `DEEPSEEK_AUTH_TOKEN`, or `GEMINI_API_KEY`), and reuse that binding from both the app and CLI.
+
+### Bind a saved secret on iOS, Android, and web
+
+In unreleased 0.3 development source, **Add Variable** uses the same full editor as an existing variable so you can bind a saved secret before adding the variable to the draft:
+
+1. Save the credential in **Settings → Secrets** (or create it from the picker below).
+2. Open **Settings → Launch profiles** and add or edit a profile.
+3. Under **Environment Variables**, tap **Add Variable** and enter the variable name (for example, `OPENAI_API_KEY`).
+4. Turn on **Use secret vault**. This also turns on **Required** and replaces the value input with a **Default secret** picker.
+5. Tap **Default secret** and select or create a saved secret. The card shows the secret's name rather than its value.
+6. Tap **Save** to add the variable, then save the profile (editing a built-in profile saves a custom copy).
+7. Start a new session, select the daemon machine and profile, and review the secret selection before starting.
+
+Canceling **Add Variable** discards the variable configuration, while any secret created in the picker stays in **Settings → Secrets**. **Hide value in UI** only masks a literal value; use **Use secret vault** to bind a saved secret without storing its value in the profile. Changing a binding affects future starts only.
+
+On older builds where **Add Variable** shows only **Name** and **Value**, save the variable with an empty value first, then enable **Use secret vault** and choose **Default secret** on its card before saving the profile. Do not paste credentials into profile values, issues, or session messages.
+
+### Link a personal secret to 1Password (development)
+
+In unreleased 0.3 development source, a personal Saved Secret can reference a 1Password field instead of copying the value into Happier (requires the 1Password CLI and plugin on the executing Machine):
+
+1. Open **Settings → Secrets** and add a personal secret.
+2. Under **Stored in**, choose **1Password** and enter its **Account** and **Field reference** (`op://Vault/Item/field`).
+
+Opening the secret list or creating the link does not read the value; the executing Machine reads the field on each operation so rotated values are picked up automatically.
+
+Linked references can also be shared through Saved Secret sharing (sharing exposes the vault account, field reference, and vault/item/field names). Each recipient needs their own 1Password access on the executing Machine; Happier never falls back to the sharer's or Machine owner's vault identity. Reading on a shared Machine requires **Manage** access. For unattended use, link an inline Saved Secret containing the service-account token to the 1Password plugin's **Service account token** setting.
+
+### Credentials requested by Actions (development)
+
+In unreleased 0.3 development source, an agent or plugin Action that needs a secret can prompt you in the Session or Inbox request detail instead of asking in chat:
+
+- **Once:** enter a masked value for this request only.
+- **Use a Saved Secret:** choose an authorized saved credential.
+- **Save for next time:** optionally save a typed value under a name (starts off and saves only after the Action succeeds).
+
+Choose **Approve**, **Dismiss**, or **Deny**. The credential goes directly to the consuming Action; the requesting Agent receives the result, not the secret value. Execution and saving have separate outcomes—if saving fails after a successful Action, inspect **Settings → Secrets** rather than re-running the Action.
+
+An agent can also request a new private Saved Secret by name and kind. Enter its value in the masked approval field. The agent receives a reference it can reuse.
+
+### Confidential browser entry (development)
+
+In unreleased 0.3 development source, the approval flow can also request a credential for a specific Browser field after showing the purpose, site, and target. Choose an authorized Saved Secret or enter a masked one-time value (never paste credentials into chat or tool arguments). Native computer entry is not yet available.
+
+If you save the value, the name defaults to the site and you can edit it. If submission is unconfirmed, inspect the page before trying again.
+
+- On a shared Machine, this continuation currently uses only Saved Secrets owned by the Machine custodian, and one-time entry is refused when the deciding Account and custodian use different encryption modes.
+- **Save for next time** starts off; entry and saving have separate outcomes, and form submission requires a separate confirmation step. Unconfirmed entry is not retried and does not submit.
+- This flow does not isolate a credential from an Agent with shell access as the same OS user, or isolate the page's authenticated account authority.
 
 ## Troubleshooting
 
 ### “My profile does not appear in the CLI”
 
-Check:
-
-- you are logged in with `happier auth login`
-- the profile exists in **Settings → Profiles**
-- the profile is saved in the same Happier account/server you are targeting
-
-Use:
+Check that you are logged in with `happier auth login`, the profile exists in **Launch profiles**, and you are targeting the same Happier account and server. Then refresh settings:
 
 ```bash
 happier profiles list --refresh-settings
@@ -425,23 +253,18 @@ happier profiles list --refresh-settings
 
 ### “The CLI says a secret is missing”
 
-Either:
-
-- export the required env var in your shell
-- bind a saved secret to the profile in the app
-- rerun the command in an interactive terminal so Happier can prompt for it
+Either export the required environment variable in your shell, bind a saved secret to the profile in the app, or rerun the command in an interactive terminal so Happier can prompt for it.
 
 ### “The app says a profile is not ready”
 
-That usually means one of these is missing on the selected machine:
+Open the profile in **Launch profiles** to check for a missing required secret, config environment variable, or CLI login on the selected machine.
 
-- a required secret
-- a required config env var
-- a required CLI login for a machine-login-based profile
+If an imported default conflicts with the favorite model's Agent, review the migration and choose which Agent to use before retrying.
 
-Open the profile in **Settings → Profiles** to review its requirements.
+## Related
 
-## Related guides
-
-- [Custom ACP Agents](/agents/acp-backends)
-- [Provider authentication](/agents/provider-authentication)
+- [ACP backends](/agents/acp-backends)
+- [Agent authentication](/agents/provider-authentication)
+- [Connected services](/accounts/connected-services)
+- [Provider integrations](/agents/provider-integrations)
+- [Agent and model selection](/agents/model-and-engine-selection)
