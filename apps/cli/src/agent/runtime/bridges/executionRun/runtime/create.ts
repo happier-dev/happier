@@ -155,6 +155,7 @@ type LazyExecutionRunRuntimeShellConfig = Parameters<typeof createLazyExecutionR
 
 function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
@@ -562,6 +563,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
                 ...(opts.resolveProjectSetupOperation ? { resolveProjectSetupOperation: opts.resolveProjectSetupOperation } : {}),
                 cwd: opts.cwd,
                 scope: opts.scope,
+                nativeProcessOwner: opts.nativeProcessOwner,
                 ...(opts.machineId ? { machineId: opts.machineId } : {}),
                 runId: opts.runId,
                 ...(opts.controllerOccurrenceId ? { controllerOccurrenceId: opts.controllerOccurrenceId } : {}),
@@ -733,6 +735,7 @@ function createEngineExecutionRunRuntimeShellConfig(opts: Readonly<{
 
 export function createExecutionRunRuntime(opts: Readonly<{
     nativeSandbox?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionConfigurationSnapshot['nativeSandbox'];
+    nativeProcessOwner?: CreateCliExecutionRunBackendParams['nativeProcessOwner'];
     onToolNormalizationSource?: CreateCliExecutionRunBackendParams['onToolNormalizationSource'];
     functionTools?: CreateCliExecutionRunBackendParams['functionTools'];
     workflowActionContext?: CreateCliExecutionRunBackendParams['workflowActionContext'];
@@ -816,6 +819,7 @@ export function createExecutionRunRuntime(opts: Readonly<{
         : resolvedBackendTarget?.canonical;
     const runtimeShellConfig = createEngineExecutionRunRuntimeShellConfig({
             nativeSandbox: opts.nativeSandbox,
+            nativeProcessOwner: opts.nativeProcessOwner,
             ...(opts.functionTools ? { functionTools: opts.functionTools } : {}),
                 ...(opts.onToolNormalizationSource ? { onToolNormalizationSource: opts.onToolNormalizationSource } : {}),
             ...(opts.workflowActionContext ? { workflowActionContext: opts.workflowActionContext } : {}),

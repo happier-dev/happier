@@ -147,6 +147,9 @@ export type ExecutionRunBackendController = {
 
 export type ExecutionRunVoiceAgentController = {
   kind: 'voice_agent';
+  /** Shares physical custody across this detached occurrence's chat, commit and replacement runtimes. */
+  nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
+  ownedProcessStop?: ExecutionRunBackendController['ownedProcessStop'];
   /** The same resume preparation owner as backend Runs. */
   resumeMaterialization?: Readonly<{ isCurrent(): boolean }>;
   profileCatalog?: ExecutionRunProfileContributionCatalog;

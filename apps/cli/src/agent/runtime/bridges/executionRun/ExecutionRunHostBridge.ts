@@ -110,6 +110,7 @@ import { applyReviewWalkthroughAction, applyReviewExplainFindingsAction } from '
 import { finishExecutionRun } from './finishExecutionRun';
 import { shouldWakeParentForExecutionRunUpdate } from './executionRunWorkerUpdate';
 import { isExecutionRunControllerCurrent, settleExecutionRunController } from './settleExecutionRunController';
+import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 import {
   createExecutionRunOccurrenceWitnessRegistry,
   projectExecutionRunInputTurns,
@@ -1539,6 +1540,17 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       (typeof runScope === 'string' && runScope.trim().length > 0)
       || (runScope === undefined && opts.start?.intent === 'voice_agent')
     ) ? 'session_owned' as const : 'detached' as const;
+    // A detached Voice occurrence can replace its chat runtime and open a separate
+    // commit runtime. The Run owns all of their processes until each settles.
+    const nativeProcessOwner = (() => {
+      if (scope !== 'detached' || run?.intent !== 'voice_agent') return undefined;
+      const controller = this.controllers.get(run.runId);
+      if (controller?.kind !== 'voice_agent' || controller.cancelled
+        || controller.controllerOccurrenceId !== opts.controllerOccurrenceId) {
+        throw createExecutionRunCodedError('execution_run_not_allowed', 'Voice Agent Run occurrence is no longer current');
+      }
+      return controller.nativeProcessOwner ??= createNativeProcessCustodyForHost();
+    })();
     const parentSessionStateTarget = scope === 'session_owned' ? this.parentSessionStateTarget : null;
     const happierSessionId = scope === 'session_owned'
       ? (typeof runScope === 'string' && runScope.trim().length > 0
@@ -1594,6 +1606,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       ...(opts.projectSetupOperation ? { projectSetupOperation: opts.projectSetupOperation } : {}),
       cwd: opts.cwd ?? opts.start?.cwd ?? this.cwd,
       scope,
+      nativeProcessOwner,
       runId: opts.runId,
       ...(opts.runId ? { readApprovalProfileSelection: () => {
         const run = this.runs.get(opts.runId!);

@@ -2,11 +2,55 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { ExecutionRunController } from '@/agent/executionRuns/controllers/types';
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
+import { createNativeProcessCustodyForHost } from '@/plugins/runtime/invocation/services/exec';
 
 import { stopExecutionRun } from './executionRunStop';
 import type { ExecutionRunState } from './executionRunTypes';
 
 describe('stopExecutionRun permission cleanup', () => {
+  it('verifies every Agent process in a detached Voice Run before Stop succeeds', async () => {
+    const runId = 'run-voice-process-stop';
+    const chat = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    const terminal = Promise.withResolvers<void>();
+    const nativeProcessOwner = createNativeProcessCustodyForHost();
+    const stopChat = vi.fn(() => chat.promise);
+    const stopCommit = vi.fn(() => commit.promise);
+    nativeProcessOwner.retain({ dispose: stopChat, waitForSettlement: () => chat.promise });
+    nativeProcessOwner.retain({ dispose: stopCommit, waitForSettlement: () => commit.promise });
+    const run = { runId, sessionId: null, status: 'running' } as ExecutionRunState;
+    const runs = new Map([[runId, run]]);
+    const controllers = new Map<string, ExecutionRunController>([[runId, {
+      kind: 'voice_agent', voiceAgentId: runId, nativeProcessOwner, resolveTerminal: terminal.resolve,
+    } as ExecutionRunController]]);
+    const voiceAgentManager = new VoiceAgentManager({
+      createRuntime: () => { throw new Error('Native process custody is the boundary under test'); },
+    });
+    const stopping = stopExecutionRun({
+      runId, runs, controllers, voiceAgentManager, getNowMs: () => 2,
+      finishRun: async () => { runs.set(runId, { ...run, status: 'cancelled' }); },
+    });
+    try {
+      let returned = false;
+      void stopping.then(() => { returned = true; });
+      await terminal.promise;
+      await Promise.resolve();
+      chat.resolve();
+      await Promise.resolve();
+      expect(stopChat).toHaveBeenCalledOnce();
+      expect(stopCommit).toHaveBeenCalledOnce();
+      expect(returned).toBe(false);
+      expect(() => nativeProcessOwner.assertOpen()).toThrow();
+      commit.resolve();
+      await expect(stopping).resolves.toEqual({ ok: true, status: 'cancelled' });
+    } finally {
+      chat.resolve();
+      commit.resolve();
+      await stopping;
+      await voiceAgentManager.dispose();
+    }
+  });
+
   it('joins owned Agent exit across Stop calls and keeps a refused exit retryable', async () => {
     const runId = 'run-process-stop';
     const exit = Promise.withResolvers<void>();

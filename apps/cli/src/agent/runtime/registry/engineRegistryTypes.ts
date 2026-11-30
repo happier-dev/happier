@@ -213,6 +213,7 @@ export type ExecutionRunProjectLaunchContext = ExecutionRunProjectLaunchPorts & 
 
 export type CreateCliExecutionRunBackendParams = Readonly<{
     functionTools?: AgentSessionOpenRequest['functionTools'];
+    nativeProcessOwner?: ReturnType<typeof import('@/plugins/runtime/invocation/services/exec').createNativeProcessCustodyForHost>;
     /** Host-only actual transport publication; never an Agent SDK request field. */
     onToolNormalizationSource?: (source: import('@happier-dev/protocol/tools/v2/meta').ToolNormalizationSourceV3) => void;
     /** Current Run attachment, captured once by each new Action admission. */

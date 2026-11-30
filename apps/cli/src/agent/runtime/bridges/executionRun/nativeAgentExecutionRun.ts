@@ -1069,7 +1069,8 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
     let inputTurnOrdinal = 0;
     let activeInputTurn: Readonly<{ turnId: string; inputIds: readonly [string] }> | null = null;
     let conversationTurnSettlement: Promise<void> | null = null;
-    const processOwner = params.options.scope === 'detached' ? createNativeProcessCustodyForHost() : null;
+    const processOwner = params.options.scope === 'detached'
+        ? params.options.nativeProcessOwner ?? createNativeProcessCustodyForHost() : null;
     const runtimeEventListeners = new Set<(event: ExecutionRunHostRuntimeEvent) => void>();
     let turnSettled = false;
     let resolveTerminal!: () => void;

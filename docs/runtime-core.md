@@ -5354,7 +5354,8 @@ In 0.3 development source, a successful detached Run Stop confirms exit of the
 Agent processes owned by that Run. On Windows, process supervision terminates
 and verifies the auxiliary holder's Job. If process exit cannot be confirmed,
 Stop returns `execution_run_stop_unavailable`. The caller can retry cleanup
-while the owning host still retains the Run controller.
+while the owning host still retains the Run controller. A detached Voice Run
+shares that custody across its chat, commit and replacement Agents.
 
 Native child termination also reaches the Run terminal owner through the existing
 `runtime-ended` event, including between turns of a retained conversation. The

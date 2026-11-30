@@ -17,8 +17,9 @@ export function requestExecutionRunOwnedProcessStop(args: Readonly<{
   controllers: Map<string, ExecutionRunController>;
 }>): Promise<void> | undefined {
   const { runId, controller, controllers } = args;
-  if (controller.kind !== 'backend') return;
-  const stop = controller.backend.stopOwnedProcesses;
+  const stop = controller.kind === 'backend'
+    ? controller.backend.stopOwnedProcesses
+    : controller.nativeProcessOwner?.custody.requestStop;
   if (!stop) return;
   const owner = controller.ownedProcessStop ??= createProcessTreeStopper(async () => {
     await controller.terminalMarkerWritePromise?.catch(() => undefined);
