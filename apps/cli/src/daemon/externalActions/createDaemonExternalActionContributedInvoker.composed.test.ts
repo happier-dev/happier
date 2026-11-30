@@ -30,7 +30,10 @@ import { resolveActionSessionTargets } from '@happier-dev/protocol/actions/execu
 import { createExternalActionRuntime } from './externalActionRuntime.testkit';
 import { unexpectedProjectNativeAdapterResolution } from "@/plugins/testkit/unexpectedProjectNativeAdapterResolution";
 import { unexpectedCaptureSourceResolution } from "@/plugins/testkit/unexpectedCaptureSourceResolution";
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createLocalScmRepositoryFixture } from '@/testkit/scm/scmBackendContractFixtures';
 import { logger } from '@/ui/logger';
 import axios from 'axios';
 import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requesterCurrentness';
@@ -642,10 +645,22 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   it.each(['custodian', 'nested-custodian', 'foreign', 'agent', 'cloned', 'cloned-child'] as const)(
     'preserves replay requester custody through a reviewed Plugin Action source read (%s)', async scenario => {
       const environment = createDeploymentEnvironmentDetailV1();
-      const sourceIntent = createDeploymentReceiptDetailV1().content.sourceIntent;
-      if (sourceIntent.kind !== 'repository') throw new Error('Repository source fixture required');
+      const sourceFixture = createDeploymentReceiptDetailV1().content.sourceIntent;
+      if (sourceFixture.kind !== 'repository') throw new Error('Repository source fixture required');
       const accountId = scenario === 'foreign' ? 'member' : 'owner';
       const sourceAllowed = scenario === 'custodian' || scenario === 'nested-custodian';
+      const checkout = sourceAllowed
+        ? createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'reviewed-action-checkout-' })
+        : undefined;
+      if (checkout) {
+        onTestFinished(() => rm(checkout.rootPath, { recursive: true, force: true }));
+        const scm = await createAdmittedPluginRuntimeFixture({
+          controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.scm.backend.git'] },
+        });
+        onTestFinished(() => scm.dispose());
+      }
+      const sourceIntent = checkout ? { ...sourceFixture, sha: checkout.headCommit } : sourceFixture;
+      const rootPath = checkout?.rootPath ?? '/source-checkout';
       const installationKeyPair = tweetnacl.sign.keyPair();
       const target = { kind: 'machine' as const, machineId: 'machine-local' };
       const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'replayed-root', binding: {
@@ -668,7 +683,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       const authorization = scenario === 'cloned'
         ? Object.defineProperties({ ...retained }, Object.getOwnPropertyDescriptors(retained)) : retained;
       const rows = mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({ id: 'workspace', serverId: 'server-external',
-        machineId: target.machineId, rootPath: '/source-checkout', createdAtMs: 1,
+        machineId: target.machineId, rootPath, createdAtMs: 1,
         source: { sourceId: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision } })]);
       const sourceReads = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: ProjectSourcesReadOutputV1Schema.parse({ ok: true,
         canManage: true, source: { id: sourceIntent.projectSourceId, revision: sourceIntent.sourceRevision, name: 'App', audience: [],
@@ -688,7 +703,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
             try { return requester.identity; } finally { await requester.dispose(); }
           },
         } });
-        expect(selected.workspace?.rootPath).toBe('/source-checkout');
+        expect(selected).toMatchObject({ workspace: { rootPath }, sourceIntent: { sha: sourceIntent.sha } });
         acquiredSource = true;
       }, undefined, undefined, seed => { invocationContext = seed.approvalContext; }, undefined, 'safe', undefined,
       { surfaces: ['cli', 'plugin'] });
