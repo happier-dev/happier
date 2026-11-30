@@ -764,10 +764,14 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         ...(waive ? { approvalWaivedSurfaces: { 'acme.account/actions/inspect': ['agent'] } } : {}),
       }) }) });
     const controller = new AbortController();
-    const source = createSharedBotContributedContext('session');
+    const attribution: ActionExecutorContext['actionRequestAttributionV1'] = requester === 'absent' ? undefined : {
+      requestRef: 'account-request', requester: requester === 'bob' ? { serverId: 'server-external', accountId: 'bob' } : null,
+      persona: { serverId: 'server-external', sessionId: 'bot-session' }, origin: null,
+    };
+    const source = createSharedBotContributedContext('session', undefined, attribution);
     let effects = 0;
     const runtime = createExternalActionRuntime('session', 'acme.account', () => { effects += 1; },
-      undefined, () => null, undefined, undefined, 'writesRemote', undefined, { surfaces: ['agent'], executionTarget: 'account' });
+      undefined, undefined, undefined, undefined, 'writesRemote', undefined, { surfaces: ['agent'], executionTarget: 'account' });
     const row: { request: TargetActionApprovalRequestV1 | null } = { request: null };
     let notifyCreated!: () => void;
     const created = new Promise<void>(resolve => { notifyCreated = resolve; });
@@ -781,7 +785,10 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     // The Account source's Home read: the census admitted this release, so it
     // runs again only when a person's approval wait crossed a later boundary.
     const revalidateAccountExecution = vi.fn(async () => !retiredDuringApproval);
-    const lease: PluginRuntimeRegistryLease = { registry: { ...runtime, revalidateAccountExecution }, source: 'committed', durableRevision: 1, release: async () => {} };
+    // This Account-only host holds the live request and has no Machine placement producer.
+    const { resolveCurrentPluginApprovalReplayPlacement: _placement, ...accountRuntime } = runtime;
+    const lease: PluginRuntimeRegistryLease = { registry: { ...accountRuntime, revalidateAccountExecution },
+      source: 'committed', durableRevision: 1, release: async () => {} };
     const list = createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: () => lease });
     const invoke = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => lease,
       requestCurrentIntent: createTargetActionCurrentIntentAdapter({
@@ -791,9 +798,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const actionInput = { action: { pluginId: 'acme.account', localId: 'inspect' }, input: {} };
     const pending = createExternalActionExecutor(invoke, list).execute('action.invoke', actionInput, {
       ...source.context, signal: controller.signal,
-      ...(requester === 'absent' ? {} : { actionRequestAttributionV1: { requestRef: 'account-request',
-        requester: requester === 'bob' ? { serverId: 'server-external', accountId: 'bob' } : null,
-        persona: { serverId: 'server-external', sessionId: 'bot-session' }, origin: null } }),
+      ...(attribution ? { actionRequestAttributionV1: attribution } : {}),
     });
     try {
       const first = await Promise.race([created.then(() => ({ created: true as const })),
