@@ -2447,6 +2447,49 @@ describe('Automation attention through real HTTP and the shared Run store', () =
         expect(hook.getCurrent().rows).toEqual([]); expect(storage.getState().workflowRunsById['foreign-late']).toBeUndefined();
     });
 
+    it('G1 budget: ignores automation-source-status and automation-settings wakes on automationAttention (3 → 0 extra) while still refreshing on real Run wakes', async () => {
+        const { planSyncActionsFromChanges, plannedChangesAffectAutomationRuns } = await import('@/sync/runtime/orchestration/changesPlanner');
+        const { buildAutomationRunSummaryChangeEntityIdV1 } = await import('@happier-dev/protocol/changes');
+        const failed = createAutomationRunFixture({ id: 'run-initial', state: 'failed' });
+        home.answer(serverId, '/v3/automations/runs', { body: { runs: [failed], nextCursor: null } });
+        const hook = await renderHook(() => useWorkflowRunWindow('automationAttention'));
+        await waitLoaded(hook);
+        const attentionReads = () => home.requests.filter(request => request.path.startsWith('/v3/automations/runs?'));
+        expect(attentionReads()).toHaveLength(1);
+
+        // 3 equal-input source-status / settings wakes must trigger 0 extra GET /v3/automations/runs calls.
+        for (const [index, entityId] of ['automation-source-status', 'automation-source-status', 'automation-settings'].entries()) {
+            const planned = planSyncActionsFromChanges([{ kind: 'automation', entityId, cursor: index + 1, changedAt: index + 1 }]);
+            await act(async () => {
+                publishHomeAccountChange(serverId, [entityId], {
+                    feedPageConsumed: true,
+                    changeKinds: ['automation'],
+                    automationRunsAffect: plannedChangesAffectAutomationRuns(planned),
+                });
+            });
+        }
+        // Also verify a raw socket wake without pre-classified automationRunsAffect stays inert for automation-source-status.
+        await act(async () => {
+            publishHomeAccountChange(serverId, ['automation-source-status'], { changeKinds: ['automation'] });
+        });
+        expect(attentionReads()).toHaveLength(1);
+
+        // A real Automation Run change still refreshes fresh immediately.
+        const secondFailed = createAutomationRunFixture({ id: 'run-fresh', state: 'failed' });
+        home.answer(serverId, '/v3/automations/runs', { body: { runs: [secondFailed, failed], nextCursor: null } });
+        const runEntityId = buildAutomationRunSummaryChangeEntityIdV1(secondFailed.automationId, secondFailed.id);
+        const realPlanned = planSyncActionsFromChanges([{ kind: 'automation', entityId: runEntityId, cursor: 10, changedAt: 10 }]);
+        await act(async () => {
+            publishHomeAccountChange(serverId, [runEntityId], {
+                feedPageConsumed: true,
+                changeKinds: ['automation'],
+                automationRunsAffect: plannedChangesAffectAutomationRuns(realPlanned),
+            });
+        });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toEqual(['run-fresh', 'run-initial']));
+        expect(attentionReads()).toHaveLength(2);
+    });
+
     it('NDP-07a: reuses activeDefinitionLibrary for scoped definitionIds without duplicate workflow.definition.list calls', async () => {
         const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
         await saved(definitionId, 'First workflow');

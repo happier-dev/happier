@@ -589,6 +589,7 @@ import {
     schedulePushTokenReconciliation,
 } from './engine/account/syncAccount';
 import { buildUpdatedMachineFromSocketUpdate, fetchAndApplyMachines, type MachineDataKeyCacheEntry } from './engine/machines/syncMachines';
+import { createCapturedServerReadTransport } from './runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
 import { fetchAndApplyAutomationRuns, fetchAndApplyAutomations, type AutomationRefreshOptions } from './engine/automations/syncAutomations';
 import { createPendingQueueRequest } from './engine/pending/createPendingQueueRequest';
 import { markAutomationDefinitionContentUnavailable } from './domains/automations/automationDefinitionProjection';
@@ -616,6 +617,7 @@ import {
     plannedChangesAffectWorkflowTriggers,
     plannedChangesAffectWorkflowDefinitions,
     plannedChangesAffectWorkflowPluginSources,
+    plannedChangesAffectAutomationRuns,
     plannedWorkflowDefinitionAutomationIds,
     plannedChangesAffectUsageQuery,
     plannedChangesAffectUsageAccounting,
@@ -1608,6 +1610,13 @@ class Sync {
     private automationsReadForCredentials: AuthCredentials | null = null;
     // Stronger demand survives status-only arrivals, awaits and the queue's retry.
     private automationRunRefreshPending = false;
+    // Highest socket-observed automation cursor requested and applied, so a paired
+    // /v2/changes page for the same cursor does not issue a duplicate GET /v3/automations.
+    private automationRefreshRequestedCursor = 0;
+    private automationFullRefreshRequestedCursor = 0;
+    private automationSummariesAppliedCursor = 0;
+    private automationRunsAppliedCursor = 0;
+    private automationInFlightIncludesRuns = false;
     // Traversal identity is only an in-process write fence. The store owns the
     // corresponding acceptance check; this owner keeps the token alongside
     // each in-flight reader so an older response cannot overwrite it later.
@@ -2437,9 +2446,29 @@ class Sync {
         if (!target) {
             throw new Error('Applied Home transport is not ready');
         }
+        const request = this.createAppliedTransportRequest(target);
+        const readTransport = this.createAppliedReadTransport(target)
+            ?? (this.credentials && !this.embedSessionScope ? createCapturedServerReadTransport({
+                serverId: target.serverId,
+                credentials: this.credentials,
+                prepared: {
+                    endpointUrl: target.serverUrl,
+                    ...(target.runtimeOrigin ? { runtimeOrigin: target.runtimeOrigin } : {}),
+                    ...(target.carrier ? { carrier: target.carrier } : {}),
+                    ...(target.homeCarrier !== undefined ? { homeCarrier: target.homeCarrier } : {}),
+                    generation: target.generation,
+                    request: async (path, init, options, consumeResponse) => {
+                        const response = await request(path, init, options);
+                        return consumeResponse ? await consumeResponse(response) : response as never;
+                    },
+                },
+            }) : undefined);
+        const accountLifetime = captureActiveServerAccountScopeLifetime();
         return {
-            request: this.createAppliedTransportRequest(target),
+            request,
             serverId: target.serverId,
+            ...(readTransport ? { readTransport } : {}),
+            ...(accountLifetime ? { accountLifetime } : {}),
         };
     }
 
@@ -3627,6 +3656,11 @@ class Sync {
         this.automationRunTraversalTokensByAutomationId.clear();
         this.automationsReadForCredentials = null;
         this.automationRunRefreshPending = false;
+        this.automationRefreshRequestedCursor = 0;
+        this.automationFullRefreshRequestedCursor = 0;
+        this.automationSummariesAppliedCursor = 0;
+        this.automationRunsAppliedCursor = 0;
+        this.automationInFlightIncludesRuns = false;
         this.changesCatchUpQueuedAfterResume = null;
         this.postSubscriptionChangesCatchUpPending = false;
         this.sessionDraftSyncEnabled = false;
@@ -9349,8 +9383,15 @@ class Sync {
             || this.automationsSync.hasPendingWork();
     }
 
-    private requestAutomationsRefresh(options?: AutomationRefreshOptions, coalesced = false): void {
+    private requestAutomationsRefresh(options?: AutomationRefreshOptions, coalesced = false, cursor?: number): void {
         if (!this.automationCatalogRequested()) return;
+        const effectiveCursor = typeof cursor === 'number' && Number.isFinite(cursor) && cursor > 0 ? cursor : options?.maxCursor;
+        if (typeof effectiveCursor === 'number' && effectiveCursor > 0) {
+            this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, effectiveCursor);
+            if (!options?.summariesOnly) {
+                this.automationFullRefreshRequestedCursor = Math.max(this.automationFullRefreshRequestedCursor, effectiveCursor);
+            }
+        }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
         // A Run wake during a summary-only HTTP read requires the existing trailing
         // pass; coalescing it into that weaker read would silently lose freshness.
@@ -9359,6 +9400,12 @@ class Sync {
     }
 
     private refreshAutomationsAndAwait(options?: AutomationRefreshOptions, signal?: AbortSignal): Promise<void> {
+        if (typeof options?.maxCursor === 'number' && options.maxCursor > 0) {
+            this.automationRefreshRequestedCursor = Math.max(this.automationRefreshRequestedCursor, options.maxCursor);
+            if (!options?.summariesOnly) {
+                this.automationFullRefreshRequestedCursor = Math.max(this.automationFullRefreshRequestedCursor, options.maxCursor);
+            }
+        }
         if (!options?.summariesOnly) this.automationRunRefreshPending = true;
         return this.automationsSync.invalidateAndAwait({ signal });
     }
@@ -10451,6 +10498,9 @@ class Sync {
         const shouldContinue = this.createAppliedTransportScopeGuard(target);
         const refreshRuns = this.automationRunRefreshPending;
         this.automationRunRefreshPending = false;
+        const targetCursor = this.automationRefreshRequestedCursor;
+        const targetFullCursor = refreshRuns ? this.automationFullRefreshRequestedCursor : 0;
+        this.automationInFlightIncludesRuns = refreshRuns;
         const historyLifetime = captureActiveServerAccountScopeLifetime();
         const backfillLifetime = historyLifetime && this.managedTargetBackfillLifetime !== historyLifetime ? historyLifetime : null;
         if (backfillLifetime) this.managedTargetBackfillLifetime = backfillLifetime;
@@ -10484,10 +10534,20 @@ class Sync {
                     storage.getState().refreshAutomationRunsWindow(automationId, runs, nextCursor),
             });
             this.automationDefinitionTraversalToken = result.traversalToken;
-            if (shouldContinue()) this.automationsReadForCredentials = catalogApplied ? credentials : null;
+            if (shouldContinue()) {
+                this.automationsReadForCredentials = catalogApplied ? credentials : null;
+                if (catalogApplied && targetCursor > 0) {
+                    this.automationSummariesAppliedCursor = Math.max(this.automationSummariesAppliedCursor, targetCursor);
+                    if (refreshRuns && targetFullCursor > 0) {
+                        this.automationRunsAppliedCursor = Math.max(this.automationRunsAppliedCursor, targetFullCursor);
+                    }
+                }
+            }
         } catch (error) {
             if (refreshRuns && shouldContinue()) this.automationRunRefreshPending = true;
             throw error;
+        } finally {
+            this.automationInFlightIncludesRuns = false;
         }
     }
 
@@ -14056,6 +14116,7 @@ class Sync {
                                     workflowTriggersAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowTriggers(publishedPlan),
                                     workflowDefinitionsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowDefinitions(publishedPlan),
                                     workflowPluginSourcesAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectWorkflowPluginSources(publishedPlan),
+                                    automationRunsAffect: materialization?.workflowRunsMaterialized ? false : plannedChangesAffectAutomationRuns(publishedPlan),
                                     ...(materialization?.workflowRunsMaterialized ? {} : { workflowDefinitionAutomationIds: plannedWorkflowDefinitionAutomationIds(publishedPlan) }),
                                     machineResourcesAffect: plannedChangesAffectMachineResources(publishedPlan),
                                     teamSharedResourcesAffect: plannedChangesAffectTeamSharedResources(publishedPlan),
@@ -14116,7 +14177,23 @@ class Sync {
                             friends: () => invalidateForResume(this.friendsSync),
                             feed: () => invalidateForResume(this.feedSync),
                             automations: async options => {
-                                if (this.automationCatalogRequested()) await this.refreshAutomationsAndAwait(options, opts.signal);
+                                if (!this.automationCatalogRequested()) return;
+                                const maxCursor = options?.maxCursor;
+                                const needsRuns = !options?.summariesOnly
+                                    && readAutomationRunHistoryDemand(captureActiveServerAccountScopeLifetime()).length > 0;
+                                const isCovered = (cursor: number) =>
+                                    this.automationSummariesAppliedCursor >= cursor
+                                    && (!needsRuns || this.automationRunsAppliedCursor >= cursor);
+                                if (typeof maxCursor === 'number' && maxCursor > 0) {
+                                    if (isCovered(maxCursor)) return;
+                                    if (this.automationsSync.hasPendingWork()
+                                        && this.automationRefreshRequestedCursor >= maxCursor
+                                        && (!needsRuns || this.automationFullRefreshRequestedCursor >= maxCursor || this.automationInFlightIncludesRuns)) {
+                                        await this.automationsSync.awaitQueue();
+                                        if (isCovered(maxCursor)) return;
+                                    }
+                                }
+                                await this.refreshAutomationsAndAwait(options, opts.signal);
                             },
                             pets: () => this.fetchAccountPets(),
                             savedSecretResources: () => {
@@ -14498,8 +14575,8 @@ class Sync {
             },
             invalidateFriends: () => this.friendsSync.invalidate(),
             invalidateFeed: () => this.feedSync.invalidate(),
-            invalidateAutomations: options => this.requestAutomationsRefresh(options),
-            invalidateAutomationsCoalesced: options => this.requestAutomationsRefresh(options, true),
+            invalidateAutomations: options => this.requestAutomationsRefresh(options, false, parsedUpdate?.seq),
+            invalidateAutomationsCoalesced: options => this.requestAutomationsRefresh(options, true, parsedUpdate?.seq),
             invalidateTodos: () => this.todosSync.invalidate(),
             onTaskLifecycleEvent: (sessionId, event) => this.applySessionThinkingFromTaskLifecycle(sessionId, event),
             log,

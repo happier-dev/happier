@@ -278,7 +278,11 @@ export async function applyPlannedChangeActions(params: {
         // Unknown, mixed and ordinary Automation ids retain the full recovery read.
         const summariesOnly = automationChanges.length > 0
             && automationChanges.every(change => change.entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID);
-        tasks.push(() => params.invalidate.automations?.(summariesOnly ? { summariesOnly: true } : undefined) ?? Promise.resolve());
+        const maxCursor = automationChanges.reduce((max, change) => Math.max(max, change.cursor), 0);
+        const options: AutomationRefreshOptions | undefined = summariesOnly || maxCursor > 0
+            ? { ...(summariesOnly ? { summariesOnly: true as const } : {}), ...(maxCursor > 0 ? { maxCursor } : {}) }
+            : undefined;
+        tasks.push(() => params.invalidate.automations?.(options) ?? Promise.resolve());
     }
     if (planned.invalidate.pets) {
         tasks.push(async () => {

@@ -8,6 +8,7 @@ import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments
 import { readDeploymentReceiptCompletionWakeV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import {
     ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1,
+    AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID,
     isAutomationDefinitionChangeV1,
     ChangeKindSchema,
     HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1,
@@ -1160,6 +1161,22 @@ export function planSessionReadinessWake(changeKinds: readonly string[] | undefi
 }
 
 export { AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID } from '@happier-dev/protocol/changes';
+
+/** Automation account settings writes never create, update or delete Runs. */
+export const AUTOMATION_SETTINGS_CHANGE_ENTITY_ID = 'automation-settings';
+
+export function isAutomationNonRunChangeEntityId(entityId: string): boolean {
+    return entityId === AUTOMATION_SOURCE_STATUS_CHANGE_ENTITY_ID
+        || entityId === AUTOMATION_SETTINGS_CHANGE_ENTITY_ID;
+}
+
+/** Source-status and Automation settings writes never change Run windows (attention or latest). */
+export function plannedChangesAffectAutomationRuns(planned: PlannedChangeActions): boolean {
+    if (planned.unsupportedChanges.length > 0) return true;
+    return planned.changes.some(change =>
+        change.kind === 'automation' && !isAutomationNonRunChangeEntityId(change.entityId),
+    );
+}
 
 /**
  * Private trigger projections consume definitions, their sources and access, never Machine liveness or Run receipts.

@@ -211,9 +211,9 @@ function automationSummary() {
     });
 }
 
-function emitAutomationUpdate(body: ApiUpdateContainer['body'], socket = homeSocket) {
+function emitAutomationUpdate(body: ApiUpdateContainer['body'], socket = homeSocket, seq?: number) {
     expect(socket?.listenersAny().length).toBeGreaterThan(0);
-    const update = { id: `automation-${++updateSequence}`, seq: updateSequence, createdAt: 4, body };
+    const update = { id: `automation-${++updateSequence}`, seq: seq ?? updateSequence, createdAt: 4, body };
     for (const listener of socket!.listenersAny()) listener('update', update);
 }
 
@@ -527,6 +527,70 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         await drainAutomationQueue();
         expect(storage.getState().workflowRunsById[workflowRunStoreKey(runSummary.id)]?.automation?.revision).toBe(3);
         expect(requests.filter(request => request.path === runPath())).toHaveLength(2);
+    });
+
+    it('G1 budget: deduplicates paired socket + /v2/changes automation wakes at the same cursor and coalesces concurrent equal-input reads while preserving fresh invalidations', async () => {
+        const { listAutomationDefinitions } = await import('@/sync/api/automations/apiAutomations');
+        const { listAutomationDefinitionRuns } = await import('@/sync/api/automations/apiAutomationRuns');
+        const summary = automationSummary();
+        answer('/v3/automations', { automations: [summary], nextCursor: null });
+        await sync.refreshAutomations();
+        requests.length = 0;
+
+        // Paired socket + /v2/changes at the exact same cursor must issue 1 GET /v3/automations, not 2.
+        answer('/v3/automations', { automations: [{ ...summary, name: 'Cursor 11 status', updatedAt: 11 }], nextCursor: null });
+        answer('/v2/changes', { changes: [{ cursor: 11, kind: 'automation', entityId: 'automation-source-status', changedAt: 11 }], nextCursor: 11 });
+        emitAutomationUpdate({ t: 'automation-source-status-updated' }, homeSocket, 11);
+        await vi.waitFor(() => expect(storage.getState().automations[summary.id]?.name).toBe('Cursor 11 status'));
+        await drainAutomationQueue();
+        emitAutomationUpdate({ t: 'account-change', changeKinds: ['automation'], entityIds: ['automation-source-status'] }, homeSocket, 11);
+        await vi.waitFor(() => expect(requests.some(request => request.path === '/v2/changes')).toBe(true));
+        await drainAutomationQueue();
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(1);
+
+        // A genuinely newer cursor via /v2/changes still fetches fresh.
+        answer('/v3/automations', { automations: [{ ...summary, name: 'Cursor 12 status', updatedAt: 12 }], nextCursor: null });
+        answer('/v2/changes', { changes: [{ cursor: 12, kind: 'automation', entityId: 'automation-source-status', changedAt: 12 }], nextCursor: 12 });
+        emitAutomationUpdate({ t: 'account-change', changeKinds: ['automation'], entityIds: ['automation-source-status'] }, homeSocket, 12);
+        await vi.waitFor(() => expect(storage.getState().automations[summary.id]?.name).toBe('Cursor 12 status'));
+        await drainAutomationQueue();
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(2);
+
+        // 5 concurrent equal-input GET /v3/automations through Sync's applied request context collapse 5 → 1.
+        requests.length = 0;
+        const appliedContext = (Reflect.get(sync, 'createAppliedAutomationRequestContext') as () => import('@/sync/api/automations/apiAutomations').AutomationRequestContext).call(sync);
+        const credentials = Reflect.get(sync, 'credentials') as import('@/auth/storage/tokenStorage').AuthCredentials;
+        const pendingList = hold('/v3/automations');
+        const fiveReads = Promise.all(Array.from({ length: 5 }, () => listAutomationDefinitions(credentials, { limit: 100 }, appliedContext)));
+        await pendingList.started;
+        pendingList.release({ automations: [summary], nextCursor: null });
+        const fiveResults = await fiveReads;
+        expect(fiveResults).toHaveLength(5);
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(1);
+
+        // Distinct input and post-settlement reads still fetch fresh (zero TTL cache).
+        answer('/v3/automations', { automations: [summary], nextCursor: null });
+        await listAutomationDefinitions(credentials, { limit: 50 }, appliedContext);
+        await listAutomationDefinitions(credentials, { limit: 100 }, appliedContext);
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(3);
+
+        // 3 concurrent equal-input GET /v3/automations/runs through Sync's applied request context collapse 3 → 1.
+        requests.length = 0;
+        const pendingRuns = hold('/v3/automations/runs');
+        const threeRunReads = Promise.all(Array.from({ length: 3 }, () => listAutomationDefinitionRuns({
+            credentials, limit: 20, attention: 'required', requestContext: appliedContext,
+        })));
+        await pendingRuns.started;
+        pendingRuns.release({ runs: [runSummary], nextCursor: null });
+        const threeRunResults = await threeRunReads;
+        expect(threeRunResults).toHaveLength(3);
+        expect(requests.filter(request => request.path === '/v3/automations/runs')).toHaveLength(1);
+
+        // Distinct input and post-settlement reads still fetch fresh.
+        answer('/v3/automations/runs', { runs: [runSummary], nextCursor: null });
+        await listAutomationDefinitionRuns({ credentials, limit: 10, attention: 'required', requestContext: appliedContext });
+        await listAutomationDefinitionRuns({ credentials, limit: 20, attention: 'required', requestContext: appliedContext });
+        expect(requests.filter(request => request.path === '/v3/automations/runs')).toHaveLength(3);
     });
 
     it('retires synchronously before advancing generation and never waits for consumer cleanup', () => {

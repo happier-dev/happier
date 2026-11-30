@@ -40,6 +40,7 @@ import {
     plannedChangesAffectWorkflowTriggers,
     plannedChangesAffectWorkflowDefinitions,
     plannedChangesAffectWorkflowPluginSources,
+    plannedChangesAffectAutomationRuns,
     plannedWorkflowDefinitionAutomationIds,
     plannedSessionReadinessChanges,
     plannedSessionFollowSourceIds,
@@ -160,6 +161,8 @@ export type HomeAccountChangeEvent = Readonly<{
     workflowDefinitionsAffect?: boolean;
     /** Machine-contributed Workflow sources; true whenever saved definitions are affected, and for Machine rows. */
     workflowPluginSourcesAffect?: boolean;
+    /** False when the canonical planner proves no Automation Run window (attention or latest) can change. */
+    automationRunsAffect?: boolean;
     /** Exact saved-definition candidates; the definition owner decides Artifact membership. */
     changedWorkflowDefinitionIds?: readonly string[];
     /** Present when Automation rows are the only saved-definition change: the rows showing them re-read. */
@@ -596,6 +599,8 @@ export function publishHomeAccountChangeForRouting(
         ?? (routingPlan ? plannedChangesAffectWorkflowDefinitions(routingPlan) : undefined);
     const workflowPluginSourcesAffect = details?.workflowPluginSourcesAffect
         ?? (routingPlan ? plannedChangesAffectWorkflowPluginSources(routingPlan) : undefined);
+    const automationRunsAffect = details?.automationRunsAffect
+        ?? (routingPlan ? plannedChangesAffectAutomationRuns(routingPlan) : undefined);
     const workflowDefinitionAutomationIds = details?.workflowDefinitionsAffect !== undefined ? details.workflowDefinitionAutomationIds
         : routingPlan ? plannedWorkflowDefinitionAutomationIds(routingPlan) : undefined;
     // Explicit record routing is produced only when no unknown Account fact
@@ -701,6 +706,7 @@ export function publishHomeAccountChangeForRouting(
         // Saved definitions carry their plugin sources; a Machine row can change only the sources.
         workflowPluginSourcesAffect: definitionsAffect || (!disclosureOnly && !artifactChangeAwaitingFeed
             && (workflowPluginSourcesAffect ?? accountChangeKindsAffectWorkflowPluginSources(changeKinds))),
+        ...(!coarse && automationRunsAffect !== undefined ? { automationRunsAffect } : {}),
         ...(definitionsAffect && !coarse && details?.source !== 'connected' && details?.source !== 'snapshot'
             && workflowDefinitionAutomationIds?.length
             ? { workflowDefinitionAutomationIds: Object.freeze([...new Set(workflowDefinitionAutomationIds)]) } : {}),

@@ -99,7 +99,11 @@ export async function readAutomationDefinitionDisplaysByIds(
 }
 
 /** Only a proven source-status change can omit the presented Run-window refresh. */
-export type AutomationRefreshOptions = Readonly<{ summariesOnly: true }>;
+export type AutomationRefreshOptions = Readonly<{
+    summariesOnly?: true;
+    /** Highest AccountChange cursor this refresh must cover. */
+    maxCursor?: number;
+}>;
 
 export async function fetchAndApplyAutomations(params: {
     credentials: AuthCredentials | null | undefined;

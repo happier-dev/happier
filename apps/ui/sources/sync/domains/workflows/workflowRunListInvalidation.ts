@@ -2,15 +2,17 @@ import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/acti
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { buildAutomationRunSummaryChangeEntityIdV1, isAccountCurrentnessEntityIdV1, TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, type WorkflowRunChangeHintV1 } from '@happier-dev/protocol/changes';
 import { workflowDefinitionArtifactSharingAdapterV1 } from '@happier-dev/protocol/artifacts/artifactSharingV1';
-import { homeAccountChangeAffectsArtifactKinds } from '@/sync/runtime/orchestration/changesPlanner';
+import { homeAccountChangeAffectsArtifactKinds, isAutomationNonRunChangeEntityId } from '@/sync/runtime/orchestration/changesPlanner';
 import {
     subscribeHomeAccountChange,
     type HomeAccountChangeEvent,
 } from '@/sync/runtime/orchestration/homeAccountChange';
 
 function accountChangeAffectsWorkflowRunList(event: HomeAccountChangeEvent, runId?: string, source: 'workflow' | 'automation' = 'workflow'): boolean {
+    if (source === 'automation' && event.automationRunsAffect === false) return false;
     return event.entityIds === undefined
-        || (source === 'automation' && event.changeKinds?.includes('automation') === true)
+        || (source === 'automation' && event.changeKinds?.includes('automation') === true
+            && !(event.entityIds.length > 0 && event.entityIds.every(isAutomationNonRunChangeEntityId)))
         || event.entityIds.some((entityId) => runId === undefined
             ? entityId.startsWith(source === 'automation' ? 'automation:' : 'workflow-run:')
             : entityId === `workflow-run:${runId}`);
