@@ -108,7 +108,7 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         ?? DEFAULT_ACTIVITY_SURFACE_TIMING.homeWidget.staleAfterMs;
     const defaultTarget = resolvePrimaryActivitySurfaceTarget(policy, primary?.sessionId ?? null, primary?.serverId);
     const items = buildActivitySurfaceItemViewModels({ selectedCandidates: slots.selectedCandidates, policy,
-        resolveItemPrivacyMode: params.resolveItemPrivacyMode });
+        resolveItemPrivacyMode: params.resolveItemPrivacyMode, showPreviewText: policy.widgets.showPreviewText });
     const primaryItem = slots.selectedCandidates[0]?.kind === 'item' ? items[0] : undefined;
 
     return {

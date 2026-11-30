@@ -1,7 +1,9 @@
+import { countLiveActivityContentBytes, encodeHappierFocusLiveActivityContent } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { describe, expect, it } from 'vitest';
 
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import { buildActivitySurfaceViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
@@ -44,6 +46,41 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 describe('buildLiveActivitySnapshots', () => {
+    it.each(['workflow', 'review', 'triage'] as const)('applies the Session ceiling to %s titles and secondary text', (glyph) => {
+        const nowMs = 1_762_000_000_000;
+        const scope = { serverId: 'home', accountId: 'account' };
+        const summary = createWorkflowRunSummaryFixture({ id: 'run' });
+        const workflow = buildWorkflowActivityItem({ id: summary.id, updatedAt: nowMs, summary, metadata: null }, scope)!;
+        const privateTitle = `${glyph} title`;
+        const safeDetail = "😀\"\\\n".repeat(4096);
+        const item = { ...workflow, glyph, title: privateTitle, subtitle: safeDetail };
+        const session = createSessionFixture({
+            id: 'session', serverId: scope.serverId, active: true,
+            metadata: { path: '/workspace', host: 'machine', summary: { text: privateTitle, updatedAt: nowMs } },
+        });
+        const sessionCandidate = buildSessionActivityAttention({ session, nowMs });
+        // The runtime's device policy falls back to status only. The candidate's exact Home
+        // admission supplies the effective ceiling, including when it permits more.
+        const { liveActivityPolicy: policy } = resolveIosActivitySurfacePolicies({ localSettings: {} });
+        expect(policy.privacyMode).toBe('status_only');
+        for (const ceiling of ['status_only', 'title_only', 'include_preview'] as const) {
+            const resolveCandidatePrivacyMode = () => ceiling;
+            const sessionCard = buildActivitySurfaceViewModel({ candidate: sessionCandidate, policy,
+                resolveCandidatePrivacyMode, showMachinePath: false, showPreviewText: true, isPrimary: true, liveActivity: {} });
+            const [snapshot] = buildLiveActivitySnapshots({
+                sessions: [], includeItems: true, nowMs, policy,
+                overview: buildActivityOverviewFromCandidates([], [item]), resolveItemPrivacyMode: resolveCandidatePrivacyMode,
+            });
+            expect(snapshot?.title === privateTitle).toBe(sessionCard.title === privateTitle);
+            if (ceiling === 'include_preview') {
+                expect(snapshot?.subtitle).toMatch(/^😀/);
+                expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(snapshot))).toBeLessThanOrEqual(4096);
+            } else {
+                expect(snapshot?.subtitle).toBeNull();
+            }
+        }
+    });
+
     it('keeps an owner timestamp and known Workflow counts in locked item state', () => {
         const nowMs = 1_762_000_000_000;
         const sinceMs = nowMs - 90_000;
@@ -84,7 +121,7 @@ describe('buildLiveActivitySnapshots', () => {
         });
         const item = buildWorkflowActivityItem({ id: summary.id, updatedAt: 950, summary, metadata: null },
             { serverId: 'private-home', accountId: 'private-account' })!;
-        const policy = resolveActivitySurfacePolicy({ activityLiveActivitiesEnabled: true });
+        const policy = resolveActivitySurfacePolicy({ activityLiveActivitiesEnabled: true, activitySurfacePrivacyMode: 'status_only' });
         const snapshots = buildLiveActivitySnapshots({ sessions: [], includeItems: true, nowMs: 1_000,
             policy: { ...policy, liveActivities: { ...policy.liveActivities, enabled: true, strategy: 'dynamic_primary' } },
             overview: buildActivityOverviewFromCandidates([], [item]),

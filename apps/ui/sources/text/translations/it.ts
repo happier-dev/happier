@@ -6556,6 +6556,14 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "Elementi della tacca sul desktop",
+        visibleItems: "Elementi visibili",
+        session: "Sessioni",
+        workflow: "Esecuzioni dei flussi di lavoro",
+        review: "Revisioni",
+        triage: "Triage",
+      },
       title: "Superfici attività",
       footer:
         "Controlla Live Activities, Dynamic Island e widget su questo dispositivo.",

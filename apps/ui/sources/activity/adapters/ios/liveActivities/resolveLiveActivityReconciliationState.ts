@@ -1,5 +1,5 @@
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
-import type { ActivitySurfaceCandidatePrivacyModeResolver } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import type { ActivitySurfaceCandidatePrivacyModeResolver, ActivitySurfaceItemPrivacyModeResolver } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { normalizeSessionAddress, type ActivityInstanceAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
@@ -28,6 +28,7 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
     staleAfterMs?: number;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: ActivitySurfaceItemPrivacyModeResolver;
     readPendingAction?: Parameters<typeof buildLiveActivitySnapshots>[0]['readPendingAction'];
 }>): LiveActivityReconciliationState {
     const nowMs = params.nowMs ?? Date.now();
@@ -47,6 +48,7 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
         staleAfterMs: params.staleAfterMs,
         nowMs,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
+        resolveItemPrivacyMode: params.resolveItemPrivacyMode,
         readPendingAction: params.readPendingAction,
     });
     const primary = snapshots[0];

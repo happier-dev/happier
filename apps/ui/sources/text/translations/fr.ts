@@ -6192,6 +6192,14 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "Éléments de l’encoche du bureau",
+        visibleItems: "Éléments visibles",
+        session: "Sessions",
+        workflow: "Exécutions de workflows",
+        review: "Revues",
+        triage: "Tri",
+      },
       title: 'Surfaces d’activité',
       footer: 'Contrôle les Live Activities, la Dynamic Island et les widgets sur cet appareil.',
       enabledSubtitle: 'Activer les surfaces de session consultables d’un coup d’œil sur cet appareil',

@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 
 import { createSessionAccessFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
 import { buildSessionListRenderableFromSession } from '@/sync/domains/session/listing/sessionListRenderable';
@@ -373,6 +375,38 @@ describe('resolveActivitySurfaceDeliveryAdmission', () => {
         expect(admission.candidates.length).toBe(3);
         for (const candidate of admission.candidates) {
             expect(admission.privacyModeFor(candidate)).toBe('status_only');
+        }
+    });
+});
+
+describe('Activity surface kind visibility', () => {
+    const overview = buildActivityOverviewFromSource({ source: createTwoHomeSource(), nowMs: +NOW });
+    it('admits all kinds by default and suppresses a kind on its configured surface and Home only', () => {
+        const items = [HOME_A, HOME_B].flatMap(serverId => {
+            const summary = createWorkflowRunSummaryFixture({ id: 'run' });
+            const workflow = buildWorkflowActivityItem({ id: summary.id, updatedAt: +NOW, summary, metadata: null },
+                AUDIENCE_SCOPES.get(serverId)!)!;
+            return [workflow, ...(['review', 'triage'] as const).map(glyph => ({
+                ...workflow, glyph, activityInstanceKey: `${workflow.activityInstanceKey}/${glyph}`,
+            }))];
+        });
+        const admit = (surface: Parameters<typeof admitActivitySurface>[0]['surface'], settings: Record<string, unknown>) =>
+            resolveActivitySurfaceDeliveryAdmission({
+                candidates: overview.candidates, items, surface, localSettings: LOCAL_SETTINGS, now: NOW,
+                resolveAccountSettings: createResolver({ [HOME_A]: settings, [HOME_B]: {} }),
+            });
+        const settings = { activityLiveActivityHiddenKinds: ['session', 'workflow'],
+            activityHomeWidgetHiddenKinds: ['review'], activityDesktopNotchHiddenKinds: ['triage'] };
+        for (const [surface, hidden] of [
+            ['live_activity', 'workflow'], ['home_widget', 'review'], ['desktop_overlay', 'triage'],
+        ] as const) {
+            const baseline = admit(surface, {});
+            expect(baseline.items).toEqual(items);
+            expect(baseline.candidates).toEqual(overview.candidates);
+            const filtered = admit(surface, settings);
+            expect(filtered.items).toEqual(items.filter(item => item.scope.serverId !== HOME_A || item.glyph !== hidden));
+            expect(filtered.candidates).toEqual(overview.candidates.filter(candidate =>
+                surface !== 'live_activity' || candidate.serverId !== HOME_A));
         }
     });
 });

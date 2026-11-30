@@ -24,7 +24,7 @@ import {
     resolveActivitySurfaceDeliveryAdmission,
 } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { resolveStricterActivitySurfacePrivacyMode } from '@/activity/delivery/resolveActivityAttentionDeliveryPlan';
-import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { DESKTOP_ACTIVITY_DELIVERY_SETTING_KEYS, useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { buildDesktopActivityOverlayModel } from '@/activity/adapters/desktop/presentation/buildDesktopActivityOverlayModel';
 import {
@@ -392,7 +392,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
         [source],
     );
     const deliveryScopes = useActivityDeliveryScopes(source.audienceScopes, unfilteredOverview.items, source.accountDeliveryMutesByServerId);
-    const resolveAccountSettings = useExactHomeAccountSettings(deliveryScopes);
+    const resolveAccountSettings = useExactHomeAccountSettings(deliveryScopes, DESKTOP_ACTIVITY_DELIVERY_SETTING_KEYS);
     // The overlay is an Account-policy delivery channel like any other: each exact
     // Home decides whether its Sessions appear here and how much they may say. The
     // device visibility preference below remains an additional device-global gate.
@@ -449,6 +449,10 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
         },
         [activityPolicy.privacyMode, deliveryAdmission, pinnedAdmission],
     );
+    const resolveItemPrivacyMode = React.useCallback((item: ActivityAttentionItem) => {
+        const homePrivacyMode = deliveryAdmission.privacyModeFor(item);
+        return homePrivacyMode ? resolveStricterActivitySurfacePrivacyMode(homePrivacyMode, activityPolicy.privacyMode) : null;
+    }, [activityPolicy.privacyMode, deliveryAdmission]);
     const pinnedHidden = pinnedCandidate ? resolveCandidatePrivacyMode(pinnedCandidate) === 'status_only' : false;
     // A child effect may still hold the previous slice during a retarget/privacy change.
     // Consume the already-decided privacy mode before any content crosses the bridge.
@@ -478,7 +482,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
             activityPolicy,
             desktopPolicy,
             resolveCandidatePrivacyMode,
-            resolveItemPrivacyMode: deliveryAdmission.privacyModeFor,
+            resolveItemPrivacyMode,
             bots,
             conversation,
             pinnedCandidate: visiblePinnedCandidate,
@@ -491,7 +495,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
                 : null,
             previousPrimaryChangedAtMs: previousPrimaryRef.current.changedAtMs,
         }),
-        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, deliveryAdmission, source, sourceOverview, bots, conversation, visiblePinnedCandidate, machineDisplaysByServerId],
+        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, resolveItemPrivacyMode, source, sourceOverview, bots, conversation, visiblePinnedCandidate, machineDisplaysByServerId],
     );
     const snapshotPrimarySessionId = snapshot.primary?.sessionId ?? null;
     const snapshotPrimaryServerId = snapshot.primary?.serverId ?? null;

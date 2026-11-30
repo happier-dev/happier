@@ -31,7 +31,7 @@ import {
 } from '@/activity/source/buildActivityOverviewFromSource';
 import { useActivityOverviewWithItems, type MountedActivityOverviewOptions } from '@/activity/source/useActivityOverview';
 import { resolveActivitySurfaceDeliveryAdmission } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
-import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { IOS_ACTIVITY_DELIVERY_SETTING_KEYS, useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
 import { useActivityDeliveryScopes } from '@/activity/delivery/useActivityDeliveryScopes';
 import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX, resolveActivityItemOpenRoute } from '@/activity/actions/resolveActivityItemOpenRoute';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
@@ -597,7 +597,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     const sourceOverview = overview;
     const { liveActivityPolicy, widgetPolicy } = policies;
     const audienceScopes = useActivityDeliveryScopes(sessionAudienceScopes, sourceOverview.items, accountDeliveryMutesByServerId);
-    const resolveAccountSettings = useExactHomeAccountSettings(audienceScopes);
+    const resolveAccountSettings = useExactHomeAccountSettings(audienceScopes, IOS_ACTIVITY_DELIVERY_SETTING_KEYS);
 
     // Each candidate is admitted and privacy-projected by its own Home's Account
     // delivery plan before any surface selects or presents it. A Home whose exact
@@ -674,6 +674,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             overview: liveActivityOverview,
             policy: liveActivityPolicy,
             resolveCandidatePrivacyMode: liveActivityAdmission.privacyModeFor,
+            resolveItemPrivacyMode: liveActivityAdmission.privacyModeFor,
             currentPreferredPrimaryAddress: preferredLiveActivityPrimaryAddressRef.current,
             previousPrimaryAddress: previousLiveActivityPrimaryAddressRef.current,
             previousPrimaryItemKey: previousLiveActivityPrimaryItemKeyRef.current,

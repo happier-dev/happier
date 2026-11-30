@@ -20,6 +20,7 @@ export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
             settings: {
                 tapTarget: {},
                 privacy: {},
+                desktopNotchItems: {},
             },
         },
         liveActivities: {
@@ -27,6 +28,7 @@ export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
             host: settingsHosts.ios,
             settings: {
                 liveActivitiesEnabled: {},
+                liveActivityItems: {},
                 strategy: {},
                 presentation: {},
                 maxConcurrent: {},
@@ -41,6 +43,7 @@ export const NOTIFICATIONS_SETTINGS = defineSettingsPage({
             host: settingsHosts.ios,
             settings: {
                 widgetsEnabled: {},
+                homeWidgetItems: {},
                 widgetsMode: {},
                 widgetsPreviewText: {},
                 machinePath: {},

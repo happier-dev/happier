@@ -6505,6 +6505,14 @@ const enSettingsNotifications = {
       'This device supports session activity alerts. Delivery also depends on OS notification permission.',
   },
   activitySurfaces: {
+    visibility: {
+      desktopNotch: "Desktop notch items",
+      visibleItems: "Visible items",
+      session: "Sessions",
+      workflow: "Workflow Runs",
+      review: "Reviews",
+      triage: "Triage",
+    },
     title: 'Activity surfaces',
     footer:
       'Controls Live Activities, Dynamic Island, and widgets on this device.',

@@ -698,6 +698,19 @@ export function accountCatalogDefinition<TSchema extends z.core.$ZodType>(schema
     };
 }
 
+export const ACTIVITY_SURFACE_ITEM_KINDS = ['session', 'workflow', 'review', 'triage'] as const;
+export type ActivitySurfaceItemKind = typeof ACTIVITY_SURFACE_ITEM_KINDS[number];
+
+export const ACTIVITY_SURFACE_HIDDEN_KIND_KEYS = {
+    desktop_overlay: 'activityDesktopNotchHiddenKinds',
+    live_activity: 'activityLiveActivityHiddenKinds',
+    home_widget: 'activityHomeWidgetHiddenKinds',
+} as const;
+
+const ActivitySurfaceHiddenKindsSchema = lazyZodSchema(() =>
+    z.array(z.enum(ACTIVITY_SURFACE_ITEM_KINDS)).check(z.maxLength(ACTIVITY_SURFACE_ITEM_KINDS.length)));
+const activitySurfaceHiddenKinds = accountPreference(ActivitySurfaceHiddenKindsSchema, [], 'activity surface visibility');
+
 const LEGACY_COMPATIBILITY = Object.freeze({
   provenance: 'Pre-PEP Account Settings root retained while its named domain destination is not activated.',
   removalCondition: 'Remove only after the named domain activates its approved SET-08 transfer.',
@@ -2330,6 +2343,9 @@ const ACCOUNT_SETTING_CANDIDATES = {
             liveActivityRemoteMode: value.liveActivityRemoteUpdates.preferredMode,
         }),
     }),
+    [ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.desktop_overlay]: activitySurfaceHiddenKinds,
+    [ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.live_activity]: activitySurfaceHiddenKinds,
+    [ACTIVITY_SURFACE_HIDDEN_KIND_KEYS.home_widget]: activitySurfaceHiddenKinds,
     peerMediationPreferencesV1: withAccountSettingAnalytics(accountCatalogDefinition(z._default(z.catch(PeerMediationPreferencesV1Schema, DEFAULT_PEER_MEDIATION_PREFERENCES_V1), DEFAULT_PEER_MEDIATION_PREFERENCES_V1), DEFAULT_PEER_MEDIATION_PREFERENCES_V1, { semanticDomain: 'peer mediation', classification: 'policy', maximumSerializedValueBytes: 32 * 1024 }), {
         trackCurrentState: true,
         trackChanges: true,

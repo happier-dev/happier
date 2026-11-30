@@ -1,3 +1,4 @@
+import { resolveActivitySurfaceHiddenKinds } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { isSessionActivityCandidate, type ActivityAttentionItem, type ActivitySurfaceCandidate, type SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
@@ -154,6 +155,10 @@ export function resolveActivitySurfaceDeliveryAdmission(params: Readonly<{
             continue;
         }
         const accountSettings = params.resolveAccountSettings(serverId);
+        if (accountSettings && resolveActivitySurfaceHiddenKinds(accountSettings, params.surface).includes(item?.glyph ?? 'session')) {
+            fingerprintEntries.push(JSON.stringify([key, false]));
+            continue;
+        }
         const plan = accountSettings
             ? resolveActivityAttentionDeliveryPlan({
                 accountSettings,

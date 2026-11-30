@@ -5213,6 +5213,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         mutePhoneWhenComputerFocusedTitle: "電腦視窗取得焦點時靜音手機通知",
         mutePhoneWhenComputerFocusedSubtitle: "任一電腦上的 Happier 視窗取得焦點時，不傳送就緒和請求推播通知。所有電腦視窗都失去焦點後恢復通知。",
         activitySurfaces: {
+          visibility: {
+            desktopNotch: "桌面瀏海顯示內容",
+            visibleItems: "顯示內容",
+            session: "工作階段",
+            workflow: "工作流程執行",
+            review: "審查",
+            triage: "問題分流",
+          },
             items: {
                 stepProgress: ({ current, total }: { current: number; total: number }) => `第 ${current} 步，共 ${total} 步`,
                 reviewStep: "審核步驟",

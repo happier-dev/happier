@@ -1,3 +1,4 @@
+import { projectActivityItemPreview } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
@@ -102,6 +103,9 @@ export function resolvePrimaryActivitySurfaceTarget(
  * delivery plan supply it here; the policy value remains the fallback for
  * callers with no Home-qualified plan.
  */
+export type ActivitySurfaceItemPrivacyModeResolver =
+    (item: ActivityAttentionItem) => ActivitySurfacePolicy['privacyMode'] | null | undefined;
+
 export type ActivitySurfaceCandidatePrivacyModeResolver =
     (candidate: SessionActivityAttention) => ActivitySurfacePolicy['privacyMode'] | null | undefined;
 
@@ -129,6 +133,7 @@ export type ActivitySurfaceItemViewModel = Readonly<{
     key: string;
     interactionTarget: string;
     subjectKind: ActivityAttentionItem['subject']['kind'];
+    privacyMode: ActivitySurfacePolicy['privacyMode'];
     glyph: ActivityAttentionItem['glyph'];
     template: ActivityAttentionItem['template'];
     workStatus: ActivityAttentionItem['workStatus'];
@@ -165,8 +170,8 @@ function resolveActivityItemOpenLabel(glyph: ActivityAttentionItem['glyph']): st
 
 type BuildActivitySurfaceItemViewModelParams = Readonly<{
     candidate: ActivityAttentionItem;
-    policy: ActivitySurfacePolicy;
     privacyMode: ActivitySurfacePolicy['privacyMode'];
+    showPreviewText?: boolean;
 }>;
 
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams): ActivitySurfaceItemViewModel;
@@ -182,8 +187,9 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
     widget?: true;
 })): ActivitySurfaceItemViewModel | (ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
     if ('privacyMode' in params) {
-        const { candidate, privacyMode, policy } = params;
-        const effective = restrictAttentionPreviewBehavior(privacyMode, policy.privacyMode);
+        const { candidate, privacyMode, showPreviewText } = params;
+        const effective = restrictAttentionPreviewBehavior(privacyMode, showPreviewText === false ? 'title_only' : 'include_preview');
+        const display = projectActivityItemPreview(candidate, effective);
         const includesDetails = effective === 'include_preview';
         const key = candidate.activityInstanceKey;
         const template = includesDetails ? candidate.template : 'status';
@@ -194,8 +200,9 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
             glyph: candidate.glyph,
             template,
             workStatus: candidate.workStatus,
-            title: effective === 'status_only' ? candidate.workStatus.word : candidate.title,
-            subtitle: includesDetails ? candidate.subtitle : null,
+            privacyMode: effective,
+            title: display.title ?? candidate.workStatus.word,
+            subtitle: display.subtitle,
             ...(template === 'progress' && candidate.progress ? {
                 progress: candidate.progress,
                 progressLabel: formatActivityItemStep(candidate.progress),
@@ -314,7 +321,8 @@ export function buildActivitySurfaceViewModels(params: Readonly<{
 export function buildActivitySurfaceItemViewModels(params: Readonly<{
     selectedCandidates: readonly ActivitySurfaceCandidate[];
     policy: ActivitySurfacePolicy;
-    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePolicy['privacyMode'] | null;
+    resolveItemPrivacyMode?: ActivitySurfaceItemPrivacyModeResolver;
+    showPreviewText?: boolean;
 }>): readonly ActivitySurfaceItemViewModel[] {
     let sessionsBefore = 0;
     return params.selectedCandidates.flatMap((candidate) => {
@@ -323,8 +331,9 @@ export function buildActivitySurfaceItemViewModels(params: Readonly<{
             return [];
         }
         return [{
-            ...buildActivitySurfaceViewModel({ candidate, policy: params.policy,
-                privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.policy.privacyMode }),
+            ...buildActivitySurfaceViewModel({ candidate,
+                privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.policy.privacyMode,
+                showPreviewText: params.showPreviewText }),
             sessionsBefore,
         }];
     });

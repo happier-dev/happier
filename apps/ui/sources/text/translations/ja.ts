@@ -6689,6 +6689,14 @@ localTailscale: {
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "デスクトップノッチの項目",
+        visibleItems: "表示する項目",
+        session: "セッション",
+        workflow: "ワークフロー実行",
+        review: "レビュー",
+        triage: "トリアージ",
+      },
       title: "アクティビティ表示",
       footer: "このデバイスの Live Activities、Dynamic Island、ウィジェットを制御します。",
       enabledSubtitle: "このデバイスでセッション表示を有効化",

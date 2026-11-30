@@ -6086,6 +6086,14 @@ export const ru: TranslationStructure = {
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "Элементы в вырезе рабочего стола",
+        visibleItems: "Видимые элементы",
+        session: "Сессии",
+        workflow: "Запуски рабочих процессов",
+        review: "Проверки",
+        triage: "Триаж",
+      },
       title: 'Поверхности активности',
       footer: 'Управляет Live Activities, Dynamic Island и виджетами на этом устройстве.',
       enabledSubtitle: 'Включить видимые поверхности сессий на этом устройстве',

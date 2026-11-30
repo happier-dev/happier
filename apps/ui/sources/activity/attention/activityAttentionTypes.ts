@@ -1,3 +1,4 @@
+import type { ActivitySurfaceItemKind } from '@happier-dev/protocol/account/settings/accountSettings';
 import type {
     SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type {
@@ -68,7 +69,7 @@ export type SessionActivityAttention = Readonly<{
 }>;
 
 /** What kind of work an item is, for the glyph each surface draws in the identity slot. */
-export type ActivityItemGlyph = 'workflow' | 'review' | 'triage';
+export type ActivityItemGlyph = Exclude<ActivitySurfaceItemKind, 'session'>;
 
 export type ActivityAttentionItem = Readonly<{
     kind: 'item';

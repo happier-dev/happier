@@ -8,6 +8,7 @@ import {
     buildActivitySurfaceViewModel,
     type ActivitySurfaceCandidatePrivacyModeResolver,
     type ActivitySurfaceItemViewModel,
+    type ActivitySurfaceItemPrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { LiveActivityPendingAction, LiveActivitySessionFacts } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
@@ -72,6 +73,7 @@ type BuildLiveActivitySnapshotsParams = Readonly<{
     previousPrimaryChangedAtMs?: number | null;
     dwellMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: ActivitySurfaceItemPrivacyModeResolver;
     readPendingAction?: (candidate: SessionActivityAttention, requestId: string) => LiveActivityPendingAction | null;
 }>;
 
@@ -100,9 +102,11 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
     });
     return slots.selectedCandidates.flatMap<LiveActivityPresentationSnapshot>((candidate, index) => {
         if (candidate.kind === 'item') {
-            // The same native props are readable on the Lock Screen. Only owner timing,
-            // numeric progress and the opaque local token accompany the status.
-            const card = buildActivitySurfaceViewModel({ candidate, policy: params.policy, privacyMode: 'status_only' });
+            const card = buildActivitySurfaceViewModel({
+                candidate,
+                privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.policy.privacyMode,
+                showPreviewText: params.policy.liveActivities.showPreviewText,
+            });
             const budget = resolveLiveActivityUpdateBudget({
                 attentionState: candidate.attentionState, runtimeVisibility: 'foreground_unlocked',
             });
@@ -115,7 +119,8 @@ export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsPar
                     ...(candidate.sinceMs !== undefined && { sinceMs: candidate.sinceMs }),
                     ...(candidate.progress && { progress: candidate.progress }),
                 },
-                title: '', subtitle: null, previewText: null, statusText: card.workStatus.word,
+                title: card.privacyMode === 'status_only' ? '' : card.title,
+                subtitle: card.subtitle, previewText: null, statusText: card.workStatus.word,
                 attentionState: candidate.attentionState, presentationTemplate: budget.template,
                 apnsPriority: budget.apnsPriority, relevanceScore: resolveLiveActivityRelevanceScore(candidate.attentionState),
                 work: { bucket: card.workStatus.bucket, tone: card.workStatus.tone },

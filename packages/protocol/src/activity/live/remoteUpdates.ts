@@ -195,6 +195,17 @@ export type LocalActivityItemDescriptor = Readonly<{
   progress?: Readonly<{ completed: number; total: number }>;
 }>;
 
+/** Only the two presentation fields owned by the item source can enter a work-item preview. */
+export function projectActivityItemPreview(
+  item: Readonly<{ title: string; subtitle: string | null }>,
+  ceiling: AttentionPreviewBehavior,
+): Readonly<{ title: string | null; subtitle: string | null }> {
+  return {
+    title: ceiling === 'status_only' ? null : item.title,
+    subtitle: ceiling === 'include_preview' ? item.subtitle : null,
+  };
+}
+
 /** Local ActivityKit state uses the same encoder and size budget as Session state. */
 export function projectLocalActivityItemContent<T extends Readonly<{
   item: LocalActivityItemDescriptor;

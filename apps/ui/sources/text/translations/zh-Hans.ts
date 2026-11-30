@@ -6089,6 +6089,14 @@ export const zhHans: TranslationStructure = {
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "桌面刘海显示内容",
+        visibleItems: "显示内容",
+        session: "会话",
+        workflow: "工作流运行",
+        review: "审查",
+        triage: "问题分流",
+      },
       title: "活动表面",
       footer: "控制此设备上的 Live Activities、Dynamic Island 和小组件。",
       enabledSubtitle: "在此设备上启用可快速浏览的会话表面",

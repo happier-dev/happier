@@ -6,9 +6,19 @@ import {
   encodeHappierFocusLiveActivityContent,
   HappierFocusLiveActivityContentStateV1Schema,
   LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
+  projectActivityItemPreview,
   projectHappierFocusLiveActivityContent,
   projectLocalActivityItemContent,
 } from './remoteUpdates.js';
+
+it.each(['workflow', 'review', 'triage'])('projects only %s display fields through each ceiling', (kind) => {
+  const title = `${kind} title`;
+  const subtitle = `${kind} secondary line`;
+  const item = { title, subtitle, body: 'PRIVATE-BODY', code: 'PRIVATE-CODE', secret: 'PRIVATE-SECRET' };
+  expect(projectActivityItemPreview(item, 'status_only')).toEqual({ title: null, subtitle: null });
+  expect(projectActivityItemPreview(item, 'title_only')).toEqual({ title, subtitle: null });
+  expect(projectActivityItemPreview(item, 'include_preview')).toEqual({ title, subtitle });
+});
 
 it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {
   const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);

@@ -6364,6 +6364,14 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "Elementos de la muesca de escritorio",
+        visibleItems: "Elementos visibles",
+        session: "Sesiones",
+        workflow: "Ejecuciones de flujos de trabajo",
+        review: "Revisiones",
+        triage: "Triaje",
+      },
       title: 'Superficies de actividad',
       footer: 'Controla Live Activities, Dynamic Island y widgets en este dispositivo.',
       enabledSubtitle: 'Activa las superficies de sesión visibles en este dispositivo',

@@ -1,3 +1,13 @@
+import { ACTIVITY_SURFACE_HIDDEN_KIND_KEYS, type AccountSettings, type ActivitySurfaceItemKind } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { ActivityAttentionSurface } from '@/activity/delivery/activityAttentionDeliveryPlanTypes';
+
+export function resolveActivitySurfaceHiddenKinds(
+    accountSettings: Partial<AccountSettings>,
+    surface: ActivityAttentionSurface,
+): readonly ActivitySurfaceItemKind[] {
+    return accountSettings[ACTIVITY_SURFACE_HIDDEN_KIND_KEYS[surface]] ?? [];
+}
+
 export type ActivitySurfaceMode = 'focused' | 'attention' | 'running';
 export type WidgetSurfaceMode = 'summary' | 'attention' | 'running';
 export type ActivitySurfaceTapTarget = 'open_session' | 'open_sessions';

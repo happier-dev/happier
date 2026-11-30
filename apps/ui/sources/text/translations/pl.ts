@@ -6207,6 +6207,14 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     },
 
     activitySurfaces: {
+      visibility: {
+        desktopNotch: "Elementy we wcięciu na pulpicie",
+        visibleItems: "Widoczne elementy",
+        session: "Sesje",
+        workflow: "Uruchomienia przepływów pracy",
+        review: "Przeglądy",
+        triage: "Triage",
+      },
       title: 'Powierzchnie aktywności',
       footer: 'Steruje Live Activities, Dynamic Island i widgetami na tym urządzeniu.',
       enabledSubtitle: 'Włącz widoczne powierzchnie sesji na tym urządzeniu',
