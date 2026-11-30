@@ -388,6 +388,38 @@ it('renders the hydration state once per page: no render for pending or for an e
     } finally { release.resolve(); await hook.unmount(); }
 });
 
+it('reads a dismissed notice again only when the exact detail requests its evicted body', async () => {
+    const home = await account.restore({ machines: [] });
+    const scope = storage.getState().settingsScope!;
+    const dismissed = createAccountNoticeArtifactFixture({ ownerAccountId: scope.accountId, access: 'owner',
+        publicAudience: 'none', header: { status: 'dismissed' } });
+    const boundary = createArtifactStoreBoundary({ ownerAccountId: () => scope.accountId, encryptionMode: 'plain' });
+    boundary.replaceStoredRow(createPlainArtifactHttpFixture(dismissed, scope.accountId));
+    const requests: unknown[] = [];
+    account.home.answer(home.serverId, 'POST /v1/artifacts/read', { select: async input => {
+        requests.push(input);
+        const response = await boundary.handle('/v1/artifacts/read', { method: 'POST', body: JSON.stringify(input) });
+        if (!response) throw new Error('Expected Artifact read boundary');
+        return { body: await response.json() };
+    } });
+    await act(async () => {
+        storage.setState({ isDataReady: true, profileScope: scope });
+        storage.getState().addArtifact(dismissed);
+        storage.getState().evictArtifactContent([dismissed.id]);
+    });
+    const hook = await renderHook((includeDismissedNotices: boolean) => {
+        const row = storage(state => state.artifacts[dismissed.id]);
+        return useInboxArtifactBodyHydration(row ? [row] : [], scope.serverId, scope.accountId, false, { includeDismissedNotices });
+    }, { initialProps: false });
+    try {
+        expect(hook.getCurrent().pending).toBe(false);
+        expect(requests).toEqual([]);
+        await hook.rerender(true);
+        await vi.waitFor(() => expect(storage.getState().artifacts[dismissed.id]?.body).toBe(dismissed.body));
+        expect(requests).toEqual([expect.objectContaining({ artifactIds: [dismissed.id] })]);
+    } finally { await hook.unmount(); }
+});
+
 // 10,500 is the observed cold-drain census (P03-INBOX2 lp4.json, 2026-11-02).
 it.each([2000, 10_500])('applies an inventory page without re-sorting %i retained Inbox entries', async (retainedCount) => {
     await account.restore({ machines: [] });

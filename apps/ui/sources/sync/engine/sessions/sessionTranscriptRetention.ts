@@ -1,7 +1,7 @@
 /**
- * Bounded transcript retention: evicts hydrated `sessionMessages` transcripts that no
- * mounted surface or live consumer needs anymore, keeping app memory bounded by the
- * working set instead of by every session ever opened.
+ * Retention for hydrated UI content. Each source has its own working set and shares the
+ * transcript policy and sweep timer. Session transcripts supply their existing mount and
+ * live-consumption facts. Other sources can register mount-lifetime demand directly.
  *
  * Eligibility (ALL must hold before a transcript may be evicted):
  *  1. No mounted transcript consumer — SessionView anywhere in the nav stack (including
@@ -13,8 +13,8 @@
  *     `sessionLastViewed`; protected sessions do not consume keep slots).
  *  4. Idle for at least `graceMs` since last view / last protection release.
  *
- * Triggering is event-driven (consumer release, session becoming visible) — never a
- * polling interval. Sweeps are debounced; grace-deferred candidates schedule ONE
+ * Consumer release, Session visibility and changes to hydrated membership trigger
+ * debounced sweeps. Grace-deferred candidates schedule one
  * coalesced follow-up timer so memory is freed even when the user simply walks away.
  *
  * Eviction itself is delegated to the injected `evictSessionTranscript`, whose canonical
@@ -89,9 +89,21 @@ function readFiniteTimestamp(value: unknown): number {
     return typeof value === 'number' && Number.isFinite(value) ? value : 0;
 }
 
-export type SessionTranscriptRetentionController = Readonly<{
-    /** Coalesced, debounced eviction sweep request. Safe to call at any frequency. */
+type HydratedContentSource = Readonly<{
+    readHydratedIds: () => Iterable<string>;
+    evict: (ids: readonly string[]) => void;
+}>;
+
+export type HydratedContentRetention = Readonly<{
+    retain: (ids: readonly string[]) => () => void;
     scheduleSweep: () => void;
+    reset: () => void;
+}>;
+
+export type SessionTranscriptRetentionController = Readonly<{
+    /** Coalesced, debounced transcript eviction sweep request. */
+    scheduleSweep: () => void;
+    registerSource: (source: HydratedContentSource) => HydratedContentRetention;
     dispose: () => void;
 }>;
 
@@ -103,85 +115,131 @@ export function createSessionTranscriptRetentionController(deps: Readonly<{
     tuning: SessionTranscriptRetentionTuning;
     now?: () => number;
 }>): SessionTranscriptRetentionController {
-    const now = deps.now ?? Date.now;
-    const idleSinceAtBySessionId = new Map<string, number>();
-    let pendingTimer: ReturnType<typeof setTimeout> | null = null;
-    let pendingTimerDueAtMs: number | null = null;
+    const now = deps.now ?? (() => Date.now());
+    const sources: Array<{ dueAt: number; sweep: (nowMs: number) => void; clear: () => void }> = [];
+    let pendingTimer: ReturnType<typeof setTimeout> | undefined;
+    let pendingDueAt = Infinity;
     let disposed = false;
 
-    const clearPendingTimer = () => {
-        if (pendingTimer !== null) {
-            clearTimeout(pendingTimer);
-            pendingTimer = null;
-            pendingTimerDueAtMs = null;
-        }
-    };
-
-    const schedule = (delayMs: number) => {
+    const armTimer = () => {
         if (disposed) return;
-        const dueAtMs = now() + Math.max(0, delayMs);
-        if (pendingTimer !== null && pendingTimerDueAtMs !== null && pendingTimerDueAtMs <= dueAtMs) {
-            // A sooner (or equal) sweep is already pending; coalesce into it.
-            return;
-        }
-        clearPendingTimer();
-        pendingTimerDueAtMs = dueAtMs;
-        pendingTimer = setTimeout(() => {
-            pendingTimer = null;
-            pendingTimerDueAtMs = null;
-            sweep();
-        }, Math.max(0, delayMs));
+        const dueAt = Math.min(...sources.map(source => source.dueAt));
+        if (dueAt === pendingDueAt) return;
+        if (pendingTimer !== undefined) clearTimeout(pendingTimer);
+        pendingDueAt = dueAt;
+        pendingTimer = dueAt === Infinity ? undefined : setTimeout(() => {
+            pendingTimer = undefined;
+            pendingDueAt = Infinity;
+            const nowMs = now();
+            for (const source of sources) {
+                if (source.dueAt > nowMs) continue;
+                source.dueAt = Infinity;
+                source.sweep(nowMs);
+            }
+            armTimer();
+        }, Math.max(0, dueAt - now()));
     };
 
-    const sweep = () => {
-        if (disposed) return;
-        const nowMs = now();
-        const hydratedSessionIds = deps.readHydratedSessionIds();
-        const protectedSessionIds = deps.readProtectedSessionIds();
-        const lastViewedAtBySessionId = deps.readLastViewedAtBySessionId();
+    const registerSource = (content: HydratedContentSource, transcript?: Readonly<{
+        readProtectedIds: () => ReadonlySet<string>;
+        readLastViewedAtById: () => Readonly<Record<string, number>>;
+    }>): HydratedContentRetention => {
+        const idleSince = new Map<string, number>();
+        const lastViewed = new Map<string, number>();
+        const holds = new Map<string, Set<symbol>>();
+        const source = {
+            dueAt: Infinity,
+            clear() {
+                source.dueAt = Infinity;
+                idleSince.clear();
+                lastViewed.clear();
+                holds.clear();
+            },
+            sweep(nowMs: number) {
+                const hydrated = new Set(content.readHydratedIds());
+                const protectedIds = transcript?.readProtectedIds() ?? new Set(holds.keys());
+                for (const id of idleSince.keys()) {
+                    if (!hydrated.has(id) || protectedIds.has(id)) idleSince.delete(id);
+                }
+                for (const id of lastViewed.keys()) {
+                    if (!hydrated.has(id) && !protectedIds.has(id)) lastViewed.delete(id);
+                }
+                for (const id of hydrated) {
+                    if (!protectedIds.has(id) && !idleSince.has(id)) idleSince.set(id, nowMs);
+                }
+                const plan = planSessionTranscriptEviction({
+                    hydratedSessionIds: [...hydrated],
+                    protectedSessionIds: protectedIds,
+                    lastViewedAtBySessionId: transcript?.readLastViewedAtById() ?? Object.fromEntries(lastViewed),
+                    idleSinceAtBySessionId: idleSince,
+                    nowMs,
+                    recentKeepCount: deps.tuning.recentKeepCount,
+                    graceMs: deps.tuning.graceMs,
+                });
+                if (plan.nextSweepDelayMs !== null) {
+                    source.dueAt = nowMs + Math.max(plan.nextSweepDelayMs, deps.tuning.sweepDebounceMs);
+                }
+                for (const id of plan.evictSessionIds) {
+                    idleSince.delete(id);
+                    lastViewed.delete(id);
+                }
+                if (plan.evictSessionIds.length > 0) content.evict(plan.evictSessionIds);
+            },
+        };
+        sources.push(source);
 
-        // Maintain grace anchors: stamp newly-unprotected hydrated sessions, and drop
-        // stamps for sessions that are protected again or no longer hydrated (so the
-        // next release starts a fresh grace window).
-        const hydratedSet = new Set(hydratedSessionIds);
-        for (const sessionId of idleSinceAtBySessionId.keys()) {
-            if (!hydratedSet.has(sessionId) || protectedSessionIds.has(sessionId)) {
-                idleSinceAtBySessionId.delete(sessionId);
-            }
-        }
-        for (const sessionId of hydratedSessionIds) {
-            if (protectedSessionIds.has(sessionId)) continue;
-            if (!idleSinceAtBySessionId.has(sessionId)) {
-                idleSinceAtBySessionId.set(sessionId, nowMs);
-            }
-        }
+        const scheduleSweep = () => {
+            if (disposed) return;
+            source.dueAt = Math.min(source.dueAt, now() + deps.tuning.sweepDebounceMs);
+            armTimer();
+        };
 
-        const plan = planSessionTranscriptEviction({
-            hydratedSessionIds,
-            protectedSessionIds,
-            lastViewedAtBySessionId,
-            idleSinceAtBySessionId,
-            nowMs,
-            recentKeepCount: deps.tuning.recentKeepCount,
-            graceMs: deps.tuning.graceMs,
-        });
-
-        for (const sessionId of plan.evictSessionIds) {
-            idleSinceAtBySessionId.delete(sessionId);
-            deps.evictSessionTranscript(sessionId);
-        }
-
-        if (plan.nextSweepDelayMs !== null) {
-            schedule(Math.max(plan.nextSweepDelayMs, deps.tuning.sweepDebounceMs));
-        }
+        return {
+            scheduleSweep,
+            retain(ids) {
+                const consumer = Symbol();
+                const uniqueIds = new Set(ids);
+                const viewedAt = now();
+                for (const id of uniqueIds) {
+                    const readers = holds.get(id) ?? new Set<symbol>();
+                    readers.add(consumer);
+                    holds.set(id, readers);
+                    lastViewed.set(id, viewedAt);
+                    idleSince.delete(id);
+                }
+                return () => {
+                    let released = false;
+                    for (const id of uniqueIds) {
+                        const readers = holds.get(id);
+                        if (!readers?.delete(consumer) || readers.size !== 0) continue;
+                        holds.delete(id);
+                        released = true;
+                    }
+                    if (released) scheduleSweep();
+                };
+            },
+            reset() {
+                source.clear();
+                armTimer();
+            },
+        };
     };
+
+    const transcript = registerSource({
+        readHydratedIds: deps.readHydratedSessionIds,
+        evict: ids => { for (const id of ids) deps.evictSessionTranscript(id); },
+    }, {
+        readProtectedIds: deps.readProtectedSessionIds,
+        readLastViewedAtById: deps.readLastViewedAtBySessionId,
+    });
 
     return {
-        scheduleSweep: () => schedule(deps.tuning.sweepDebounceMs),
-        dispose: () => {
+        scheduleSweep: transcript.scheduleSweep,
+        registerSource: content => registerSource(content),
+        dispose() {
             disposed = true;
-            clearPendingTimer();
-            idleSinceAtBySessionId.clear();
+            if (pendingTimer !== undefined) clearTimeout(pendingTimer);
+            for (const source of sources) source.clear();
         },
     };
 }

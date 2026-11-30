@@ -719,6 +719,7 @@ import type { SessionTranscriptLoadIssue } from './store/domains/transcriptLoadi
 import { fetchUserMessageHistoryPage, type FetchUserMessageHistoryPageResult } from './engine/sessions/fetchUserMessageHistoryPage';
 import {
     createSessionTranscriptRetentionController,
+    type HydratedContentRetention,
     type SessionTranscriptRetentionController,
 } from './engine/sessions/sessionTranscriptRetention';
 import { socketTranscriptStreamSegmentAssembler } from './engine/socket/socketTranscriptStreamSegmentAssembler';
@@ -1541,6 +1542,14 @@ class Sync {
       private sessionViewportHydratedStorageKey: string | null = null;
       private deferredForwardLoadingSessions = new Set<string>();
       private sessionTranscriptRetention!: SessionTranscriptRetentionController;
+      private artifactBodyRetention!: HydratedContentRetention;
+
+      static retainArtifactBodies(sync: Sync, ids: readonly string[], lifetime: ServerAccountScopeLifetime): (() => void) | undefined {
+          if (!lifetime.isCurrent()) return;
+          const release = sync.artifactBodyRetention.retain(ids);
+          const retirement = lifetime.onRetire(release);
+          return () => { retirement.dispose(); release(); };
+      }
       private sessionDataKeys = new Map<string, Uint8Array>(); // Store session data encryption keys internally
       private sessionDataKeyEnvelopes = new Map<string, string>(); // Track wrapped DEK envelopes so unchanged keys can be reused safely
       private machineDataKeys = new Map<string, MachineDataKeyCacheEntry>(); // Unwrapped machine data keys + the envelope each came from, so an unchanged envelope is never re-opened
@@ -1776,6 +1785,11 @@ class Sync {
                 sweepDebounceMs: this.syncTuning.sessionTranscriptRetentionSweepDebounceMs,
             },
         });
+        this.artifactBodyRetention = this.sessionTranscriptRetention.registerSource({
+            readHydratedIds: () => storage.getState().artifactRetainedContentIds,
+            evict: ids => storage.getState().evictArtifactContent(ids),
+        });
+        storage.subscribe(() => this.artifactBodyRetention.scheduleSweep(), { artifactRetainedContentIds: true });
         subscribeSessionTranscriptConsumerReleases(() => {
             this.sessionTranscriptRetention.scheduleSweep();
         });
@@ -3629,6 +3643,7 @@ class Sync {
         this.pluginAvailabilityProjectionHydrator.reset();
         clearPluginAccountAvailabilityProjection();
         retireActiveServerAccountScopeLifetime();
+        this.artifactBodyRetention.reset();
         // Retire only the Home being reset: a finite operation captured for another
         // explicit Home must not be torn down by a focus switch.
         invalidateAccountEncryptionModeCache({
@@ -3795,6 +3810,7 @@ class Sync {
             sessionMessagesHistoryStartLoaded: {},
             sessionPending: {},
             artifacts: {},
+            artifactRetainedContentIds: new Set<string>(),
             artifactApprovalArtifactsBySessionId: {},
             artifactInventoryIndex: new Map(),
             artifactApprovalArtifactsByDiscussionId: {},
@@ -15692,4 +15708,7 @@ async function syncInit(credentials: AuthCredentials, restore: boolean, target?:
     }
 }
 
-registerSyncRuntime({ sync, syncCreate, syncHydrateLocalState, syncRestore, syncSwitchServer });
+registerSyncRuntime({
+    sync, syncCreate, syncHydrateLocalState, syncRestore, syncSwitchServer,
+    retainArtifactBodies: (ids, lifetime) => Sync.retainArtifactBodies(sync, ids, lifetime),
+});

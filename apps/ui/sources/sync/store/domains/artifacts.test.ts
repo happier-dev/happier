@@ -662,6 +662,28 @@ describe('createArtifactsDomain', () => {
         expect(openApprovals()).toEqual([]);
     });
 
+    it('does not list a rejected open approval after evicting its body or refreshing its exact head', () => {
+        const store = createHarness();
+        const approval = ApprovalRequestV1Schema.parse({
+            v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+            createdBy: { surface: 'agent', sessionId: 's1' }, requestedSurface: 'agent',
+            actionId: 'session.list', actionArgs: {}, summary: 'List sessions',
+        });
+        const header = buildApprovalRequestArtifactHeaderV1(approval);
+        const head: DecryptedArtifact = { ...artifact(1), header, rawHeader: header, ownerAccountId: 'owner',
+            access: 'owner', storageMode: 'plain', body: undefined, bodyVersion: 1 };
+        expect(head.isDecrypted).toBe(true);
+        store.getState().addArtifact({ ...head, body: 'invalid approval payload' });
+        expect(store.getState().artifactListedOpenApprovals[head.id]).toBeUndefined();
+        store.getState().evictArtifactContent([head.id]);
+        expect(store.getState().artifacts[head.id]?.body).toBeUndefined();
+        expect(store.getState().artifactListedOpenApprovals[head.id]).toBeUndefined();
+        store.getState().applyArtifacts([head]);
+        expect(store.getState().artifactListedOpenApprovals[head.id]).toBeUndefined();
+        store.getState().updateArtifact({ ...head, body: JSON.stringify(approval) });
+        expect(store.getState().artifactListedOpenApprovals[head.id]).toBeDefined();
+    });
+
     it('does not reopen a settled approval when an earlier header or body read arrives late', () => {
         const store = createHarness();
         const open = ApprovalRequestV1Schema.parse({ v: 1, status: 'open', createdAtMs: 1, updatedAtMs: 1,

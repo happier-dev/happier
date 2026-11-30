@@ -108,6 +108,8 @@ export interface DecryptedArtifactBase {
     draft?: boolean;      // Optional draft flag - hides artifact from visible list when true
     body?: ArtifactBodyV1 | null;  // Only loaded when viewing full artifact
     provenance?: ArtifactRevisionProvenanceV1;
+    /** The exact open-approval revision failed body admission before the body was evicted. */
+    evictedOpenApprovalAdmission?: 'unreadable' | 'superseded_header_facts';
     headerVersion: number;
     bodyVersion?: number;
     storedSizeBytes?: number;

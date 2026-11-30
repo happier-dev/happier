@@ -14,7 +14,7 @@ import { ApprovalInlineDecisionBar, ApprovalInlineFields, useInlineApprovalDecis
 import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { readApprovalArtifactTitleInput, useApprovalRequestTitle } from '@/components/approvals/approvalRequestTitle';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
-import { useArtifact, useSessionDisplayNameProjections } from '@/sync/store/hooks';
+import { useArtifact, useOpenApprovalArtifactBodyDemand, useSessionDisplayNameProjections } from '@/sync/store/hooks';
 import { useDiscussionSessionLabelProjection } from './discussionSessionLabel';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { t } from '@/text';
@@ -35,6 +35,7 @@ export const DiscussionWaitingApprovalCard = React.memo(function DiscussionWaiti
   fallback?: React.ReactElement;
 }>) {
   const artifact = useArtifact(props.approvalId);
+  useOpenApprovalArtifactBodyDemand(artifact, props.serverId);
   const parsed = React.useMemo(
     () => (artifact && typeof artifact.body === 'string'
       ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null),

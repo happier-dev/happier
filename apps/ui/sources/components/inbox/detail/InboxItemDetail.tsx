@@ -35,7 +35,7 @@ import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { AccountNoticeRecoveryChoices } from '@/components/inbox/cards/AccountNoticeRecoveryChoices';
 import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
-import { useMachineDisplayNamesById } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useArtifact, useInboxArtifactBodyHydration, useMachineDisplayNamesById } from '@/sync/store/hooks';
 import {
   readNoticeInvestigationSubject,
   type BoundHealthNoticeInvestigation, type NoticeInvestigationSubject,
@@ -181,6 +181,11 @@ function WorkflowDetailAdapter(props: DetailBodyProps) {
  */
 function NoticeDetailAdapter(props: DetailBodyProps) {
   const model = useOptionalInboxModel();
+  const scope = useActiveServerAccountScope(props.focus.serverId);
+  const artifact = useArtifact(scope ? props.focus.id : '');
+  // An exact link can reopen a dismissed notice after its body leaves the open Inbox working set.
+  const dismissed = React.useMemo(() => artifact?.header?.status === 'dismissed' ? [artifact] : [], [artifact]);
+  const body = useInboxArtifactBodyHydration(dismissed, scope?.serverId, scope?.accountId, false, { includeDismissedNotices: true });
   const entry = model?.accountNotices.find(candidate => candidate.artifact.id === props.focus.id);
   const investigation = React.useMemo(() => entry && model && model.noticeInvestigation.isEligible(entry)
     ? bindNoticeInvestigation(model.noticeInvestigation, entry) : null, [model?.noticeInvestigation, entry]);
@@ -189,7 +194,7 @@ function NoticeDetailAdapter(props: DetailBodyProps) {
   const ownPage = resolveInboxNoticeOwnPageRoute(entry?.header
     ?? model?.openUsageNotices.find(candidate => candidate.artifact.id === props.focus.id)?.header, props.focus.serverId);
   // Its page is this Inbox item: while the notices load, wait; a notice that is gone says so.
-  if (!entry || !model) return model?.isLoading ? <PaneLoadingFallback /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
+  if (!entry || !model) return model?.isLoading || body.pending ? <PaneLoadingFallback /> : <SurfaceStateCard kind="unavailable" title={t('common.unavailable')} />;
   const routeKey = createInboxItemRoute(props.focus).params.item;
   const item = model.items.find(candidate => createInboxItemRoute(candidate.focus).params.item === routeKey);
   // A failing service or an open provider alert is evidence: Investigate hands it to configured Triage.

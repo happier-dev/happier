@@ -20,6 +20,7 @@ import type { Encryption } from '@/sync/encryption/encryption';
 import type { Artifact, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { decryptArtifactWithBody } from '@/sync/engine/artifacts/syncArtifacts';
 import { sync } from '@/sync/sync';
+import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import type { CodeEditorProps } from '@/components/ui/code/editor/codeEditorTypes';
@@ -164,6 +165,72 @@ async function setup(kind: 'image' | 'html' | 'file' | 'document', delayBlob?: P
 }
 
 describe('Artifact composed view reads', () => {
+    it('bounds the bodies of 50 closed Artifacts and reads an evicted body only on reopen', async () => {
+        const ids = Array.from({ length: 50 }, (_, index) => `retention-doc-${String(index).padStart(2, '0')}`);
+        const body = (id: string) => `Document text for ${id}`;
+        const retained = 'retention-mounted';
+        const home = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
+        for (const id of [...ids, retained]) home.replaceStoredRow(createPlainArtifactHttpFixture({
+            id, title: id, isDecrypted: true, header: { title: id, kind: 'markdown' }, body: body(id),
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+        }, 'owner'));
+        const { served } = await setup('document', undefined, false, request => home.handle(request.path, {
+            method: request.method,
+            ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }),
+        }) ?? undefined, true);
+        getStorage().setState({ profileScope: { serverId: served.homes.owner!.id, accountId: 'owner' } });
+        expect(captureActiveServerAccountScopeLifetime()?.isCurrent()).toBe(true);
+        const tuning = loadSyncTuning();
+        const loaded = () => Object.values(getStorage().getState().artifacts).filter(row => row.body !== undefined);
+        const bodyReads = () => served.requests.filter(request => request.method === 'GET'
+            && /^\/v1\/artifacts\/retention-(doc-\d+|mounted)$/.test(request.path));
+        vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+        const open = async (id: string) => {
+            const view = await renderScreen(<OpenView id={id} />);
+            await vi.waitFor(() => expect(getStorage().getState().artifacts[id]?.body).toBe(body(id)));
+            return view;
+        };
+        const mounted = await open(retained);
+        try {
+            for (const id of ids) {
+                const view = await open(id);
+                await view.unmount();
+                await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+            }
+            expect(loaded()).toHaveLength(51);
+            expect(bodyReads()).toHaveLength(51);
+
+            await act(async () => {
+                // The first sweep observes release, and a coalesced final sweep may run one debounce later.
+                await vi.advanceTimersByTimeAsync(tuning.sessionTranscriptRetentionGraceMs
+                    + 2 * tuning.sessionTranscriptRetentionSweepDebounceMs);
+            });
+
+            expect(loaded().map(row => row.id).sort()).toEqual([
+                ...ids.slice(ids.length - tuning.sessionTranscriptRetentionRecentKeepCount), retained,
+            ].sort());
+            expect(Object.keys(getStorage().getState().artifacts)).toHaveLength(51);
+            expect(getStorage().getState().artifacts[ids[0]!]).toMatchObject({
+                title: ids[0], access: 'owner', headerVersion: 1, bodyVersion: 1,
+            });
+            expect(getStorage().getState().artifacts[ids[0]!]?.body).toBeUndefined();
+            expect(bodyReads()).toHaveLength(51);
+
+            const reopened = await open(ids[0]!);
+            try {
+                expect(bodyReads()).toHaveLength(52);
+            } finally {
+                await reopened.unmount();
+            }
+        } finally {
+            await mounted.unmount();
+            // Drain this fixture's retention work before returning the controller to the real clock.
+            getStorage().setState(initialState, true);
+            await vi.advanceTimersByTimeAsync(tuning.sessionTranscriptRetentionSweepDebounceMs);
+            vi.useRealTimers();
+        }
+    }, 30_000);
+
     it.each([false, true])('keeps a cold Artifact refusal in Technical details (edit=%s)', async edit => {
         await setup('document', undefined, false, request => request.path === '/v1/artifacts/document'
             ? Response.json({ error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' }, { status: 503 }) : undefined, true);

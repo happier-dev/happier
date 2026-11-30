@@ -89,7 +89,9 @@ function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
     const idleAfterFirstPaint = useIdleAfterFirstPaint();
     const bodiesDue = presented && (idleAfterFirstPaint || rowDemand > 0 || presenting);
     const bodiesDeferred = presented && !bodiesDue && Object.keys(incomplete).length > 0;
-    const bodies = useInboxArtifactBodyHydration(bodiesDue ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId, presenting);
+    // An admitted notice still certifies the count. Approval bodies follow presenting demand.
+    const bodies = useInboxArtifactBodyHydration(bodiesDue ? incomplete : NO_ARTIFACTS, scope?.serverId, scope?.accountId,
+        presenting, { retainedRows: bodiesDue ? items.artifacts : NO_ARTIFACTS });
     const phase: InboxArtifactSource['phase'] = inventory.failed || bodies.failed ? 'failed'
         // The badge's count is certified past its 99+ limit by the leading census window.
         : windowSatisfied && !bodies.pending && !bodiesDeferred ? 'current'

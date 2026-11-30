@@ -36,7 +36,8 @@ export type InboxArtifactEntry = Readonly<{
 
 /** The header index says open; the body (once read) must still agree before the row is presented. */
 function isIndexedOpenApproval(artifact: DecryptedArtifact): boolean {
-    return artifact.isDecrypted && artifact.body === undefined && artifact.header?.approvalStatus === 'open'
+    return artifact.isDecrypted && artifact.body === undefined && !artifact.evictedOpenApprovalAdmission
+        && artifact.header?.approvalStatus === 'open'
         && approvalKinds.includes(artifact.header.kind ?? '');
 }
 
@@ -266,13 +267,15 @@ type InboxArtifactHydrationRequest = Readonly<{
  */
 export function listInboxArtifactBodyHydrationRequests(artifacts: readonly DecryptedArtifact[],
     serverId: string | null | undefined, accountId: string | null | undefined,
-    options: Readonly<{ approvalBodies: boolean }> = { approvalBodies: true }): readonly InboxArtifactHydrationRequest[] {
+    options: Readonly<{ approvalBodies: boolean; includeHydrated?: boolean; includeDismissedNotices?: boolean }> = { approvalBodies: true }): readonly InboxArtifactHydrationRequest[] {
     const byId = new Map(artifacts.map(artifact => [artifact.id, artifact]));
-    const requests = new Map(options.approvalBodies ? listOpenApprovalInboxArtifactHydrationRequests(artifacts, serverId)
+    const requests = new Map(options.approvalBodies ? listOpenApprovalInboxArtifactHydrationRequests(artifacts, serverId, options.includeHydrated)
         .map(request => [request.artifactId, request]) : []);
     if (serverId && accountId) for (const artifact of artifacts) {
-        if (artifact.draft || !artifact.isDecrypted || artifact.body !== undefined
-            || !noticeKinds.includes(artifact.header?.kind ?? '') || artifact.header?.status !== 'open'
+        const status = artifact.header?.status;
+        if (artifact.draft || !artifact.isDecrypted || (!options.includeHydrated && artifact.body !== undefined)
+            || !noticeKinds.includes(artifact.header?.kind ?? '')
+            || (status !== 'open' && !(options.includeDismissedNotices && status === 'dismissed'))
             || artifact.ownerAccountId !== accountId || artifact.access !== 'owner' || artifact.publicAudience !== 'none') continue;
         requests.set(artifact.id, { artifactId: artifact.id, serverId });
     }

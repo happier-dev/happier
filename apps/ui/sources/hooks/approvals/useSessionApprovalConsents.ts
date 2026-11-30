@@ -8,7 +8,7 @@ import {
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { sync } from '@/sync/sync';
-import { useAccountSettingsScope } from '@/sync/store/hooks';
+import { useAccountSettingsScope, useRetainArtifactBodies } from '@/sync/store/hooks';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -112,6 +112,7 @@ export function useSessionApprovalConsents(
       ? selectSessionApprovalConsentsArtifact(state, sessionId)
       : undefined,
   );
+  useRetainArtifactBodies(artifact ? [artifact.id] : [], serverId);
   const needsBody = artifact !== undefined && artifact.body === undefined;
   React.useEffect(() => {
     if (needsBody && serverId && artifact)

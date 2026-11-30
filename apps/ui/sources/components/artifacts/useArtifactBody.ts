@@ -5,7 +5,7 @@ import { isAddressedArtifactReadAllowedV1 } from '@happier-dev/protocol/artifact
 
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { storage, useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
-import { sync } from '@/sync/sync';
+import { sync, retainArtifactBodies } from '@/sync/sync';
 import type { ArtifactViewRead } from '@/sync/engine/artifacts/syncArtifacts';
 
 export type ArtifactBodyState = 'ready' | 'loading' | 'missing' | 'failed';
@@ -17,6 +17,10 @@ export function useArtifactBody(artifactId: string, artifact: DecryptedArtifact 
     state: ArtifactBodyState; result: ArtifactViewRead | null; failure?: unknown; retry: () => void;
 }> {
     const lifetime = useActiveServerAccountScopeLifetime();
+    const retentionId = artifactId && (artifact !== null || options?.readMissing !== false) ? artifactId : null;
+    React.useEffect(() => {
+        if (retentionId && lifetime) return retainArtifactBodies([retentionId], lifetime);
+    }, [retentionId, lifetime]);
     // Opening an exact reference must not depend on Account inventory hydration.
     // Inactive consumers (for example an unmounted widget scope) explicitly opt out.
     const needsBody = artifact === null ? options?.readMissing !== false : artifact.isDecrypted !== false && artifact.body === undefined;

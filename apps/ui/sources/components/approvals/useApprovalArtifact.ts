@@ -3,7 +3,7 @@ import * as React from 'react';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import type { ArtifactAccessGrantsListResponseV1 } from '@happier-dev/protocol/artifacts/artifactAccessV1';
 import { useArtifact } from '@/sync/domains/state/storage';
-import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { useActiveServerAccountScope, useRetainArtifactBodies } from '@/sync/store/hooks';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -142,6 +142,7 @@ export function useApprovalArtifact(input: Readonly<{
     // the active Home merely because it has no local profile id.
     const localMatches = scopeMatches && !unresolvedServer
         && resolution.kind === 'bound' && areServerAccountScopesEqual(activeScope, resolution.scope);
+    useRetainArtifactBodies(artifactId && localMatches && observing ? [artifactId] : [], serverId);
     const [loaded, setLoaded] = React.useState<Readonly<{
         artifactId: string;
         serverId: string | null;

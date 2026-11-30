@@ -10,7 +10,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { StoreGet, StoreSet } from './_shared';
 import type { ServerAccountScope } from '../../domains/scope/serverAccountScope';
 import { reconcileFailedApprovalDismissals, retireFailedApprovalDismissals } from '../../domains/state/failedApprovalUiState';
-import { readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact,
+import { readApprovalArtifactHeaderSessionIds, readDiscussionRequesterApprovalFact, readOpenApprovalInboxAdmission,
   readWorkflowPublicationApprovalRunId } from '../../domains/artifacts/approvalArtifactAdmission';
 import { projectArtifactInventoryIndex, selectArtifactInventoryRows, type ArtifactInventoryIndex } from './artifactInventoryIndex';
 import { projectWidgetAreaLayoutPublications, type WidgetAreaLayoutPublications } from './widgetAreaLayoutPublications';
@@ -86,9 +86,11 @@ function retainOpenedContent(previous: DecryptedArtifact | undefined, incoming: 
   // Known grant changes still invalidate all retained content above.
   const retainProvenance = incoming.access === previous.access && incoming.ownerAccountId === previous.ownerAccountId
     && !Object.hasOwn(incoming, 'provenance') && Object.hasOwn(previous, 'provenance');
-  if (!retainBody && !retainProvenance) return incoming;
+  const retainAdmission = incoming.body === undefined && previous.evictedOpenApprovalAdmission !== undefined;
+  if (!retainBody && !retainProvenance && !retainAdmission) return incoming;
   return { ...incoming, ...(retainBody ? { body: previous.body } : {}),
-    ...(retainProvenance ? { provenance: previous.provenance } : {}) };
+    ...(retainProvenance ? { provenance: previous.provenance } : {}),
+    ...(retainAdmission ? { evictedOpenApprovalAdmission: previous.evictedOpenApprovalAdmission } : {}) };
 }
 
 function reconcileArtifacts(
@@ -161,6 +163,7 @@ function approvalArtifactCandidate(artifact: DecryptedArtifact | undefined): Dec
 /** Publish narrow inventory inputs at the same ingress as the admitted Artifact rows. */
 function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<string, DecryptedArtifact>, changedIds: Iterable<string>) {
   let revisions = state.artifactSkillRevisions;
+  let retainedContentIds: Set<string> | undefined;
   let unreadyCount = state.artifactInventoryUnreadyCount;
   let browserLoaded = state.artifactBrowserLoaded;
   let workflowApprovals = state.artifactWorkflowPublicationArtifactsByRunId;
@@ -181,6 +184,11 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
   const removedDiscussionGroups = new Set<string>();
   for (const id of changedIds) {
     const artifact = artifacts[id];
+    const hasContent = Boolean(artifact && !artifact.draft && (artifact.body !== undefined || artifact.provenance !== undefined));
+    if (hasContent !== state.artifactRetainedContentIds.has(id)) {
+      retainedContentIds ??= new Set(state.artifactRetainedContentIds);
+      if (hasContent) retainedContentIds.add(id); else retainedContentIds.delete(id);
+    }
     const beforeApproval = approvalArtifactCandidate(state.artifacts[id]);
     const approval = approvalArtifactCandidate(artifact);
     if (approval || beforeApproval) {
@@ -270,6 +278,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
     for (const key of removedGroups) if (Object.keys(groups[key]!).length === 0) delete groups[key];
   }
   return { artifactSkillRevisions: revisions, artifactInventoryUnreadyCount: unreadyCount, artifactBrowserLoaded: browserLoaded,
+    artifactRetainedContentIds: retainedContentIds ?? state.artifactRetainedContentIds,
     artifactInventoryIndex: projectArtifactInventoryIndex(state.artifactInventoryIndex, state.artifacts, artifacts, changedIds),
     artifactWidgetAreaLayoutPublications: projectWidgetAreaLayoutPublications(state.artifactWidgetAreaLayoutPublications, state.artifacts, artifacts, changedIds),
     artifactApprovalArtifactsBySessionId: sessionApprovals,
@@ -285,6 +294,7 @@ function projectArtifactInventory(state: ArtifactsDomain, artifacts: Record<stri
 
 export type ArtifactsDomain = {
   artifacts: Record<string, DecryptedArtifact>;
+  artifactRetainedContentIds: ReadonlySet<string>;
   /** Changed-id query membership; selected refreshes never enumerate the retained Account map. */
   artifactInventoryIndex: ArtifactInventoryIndex;
   artifactWidgetAreaLayoutPublications: WidgetAreaLayoutPublications;
@@ -333,6 +343,7 @@ export type ArtifactsDomain = {
     inventorySelection?: ArtifactInventorySelection, publication?: ArtifactInventoryPublication) => void;
   addArtifact: (artifact: DecryptedArtifact) => void;
   updateArtifact: (artifact: DecryptedArtifact) => void;
+  evictArtifactContent: (ids: readonly string[]) => void;
   deleteArtifact: (artifactId: string, reason?: 'deleted' | 'unavailable') => void;
 };
 
@@ -345,6 +356,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
 }): ArtifactsDomain {
   return {
     artifacts: {},
+    artifactRetainedContentIds: new Set<string>(),
     artifactInventoryIndex: new Map(),
     artifactWidgetAreaLayoutPublications: { byArtifactId: new Map(), bySurface: new Map() },
     artifactApprovalArtifactsBySessionId: {},
@@ -466,6 +478,26 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           artifactsStorageRevision: state.artifactsStorageRevision + Number(updated.storageChanged),
         };
       }),
+    evictArtifactContent: ids =>
+      set(state => {
+        const evicted = ids.filter(id => state.artifactRetainedContentIds.has(id));
+        if (evicted.length === 0) return state;
+        const artifacts = { ...state.artifacts };
+        for (const id of evicted) {
+          const artifact = artifacts[id];
+          if (!artifact) continue;
+          // Dropping private bytes cannot change a rejected approval into a provisional open entry.
+          let evictedOpenApprovalAdmission = artifact.evictedOpenApprovalAdmission;
+          if (artifact.body !== undefined && artifact.header?.approvalStatus === 'open' && approvalArtifactCandidate(artifact)) {
+            const approval = readOpenApprovalInboxAdmission(artifact);
+            evictedOpenApprovalAdmission = approval.disposition === 'unreadable' ? 'unreadable'
+              : approval.disposition === 'not_presented' ? approval.reason : undefined;
+          }
+          artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
+        }
+        return { artifacts, ...projectArtifactInventory(state, artifacts, evicted) };
+      }),
+
     deleteArtifact: (artifactId, reason = 'deleted') => {
       const current = get();
       retireFailedApprovalDismissals(current.profileScope, [artifactId]);

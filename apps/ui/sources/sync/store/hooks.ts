@@ -18,7 +18,7 @@ export {
 import { useAiLaunchProfiles } from './useAiLaunchProfiles';
 export { useSelectedThemeProfiles, useThemeProfileReferenceSelection } from './useThemeProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
-import { sync } from '@/sync/sync';
+import { sync, retainArtifactBodies } from '@/sync/sync';
 import type { PeripheralFeed } from '@/sync/engine/viewDemandSync';
 import { log } from '@/log';
 import type { AuthoringMemory } from './domains/authoringMemory';
@@ -3560,12 +3560,21 @@ export function useInboxArtifactBodyHydration(
   accountId: string | null | undefined,
   /** Approval bodies follow a presenting consumer; a count-only reader needs only notice bodies. */
   approvalBodies = true,
+  options?: Readonly<{ retainedRows?: typeof artifacts; includeDismissedNotices?: boolean }>,
 ): Readonly<{ pending: boolean; failed: boolean; retry: () => void }> {
+  const retainedRows = options?.retainedRows ?? artifacts;
+  const includeDismissedNotices = options?.includeDismissedNotices;
   const requests = React.useMemo(
     () => listInboxArtifactBodyHydrationRequests(Array.isArray(artifacts) ? artifacts : Object.values(artifacts), fallbackServerId, accountId,
-      { approvalBodies }),
-    [artifacts, fallbackServerId, accountId, approvalBodies],
+      { approvalBodies, includeDismissedNotices }),
+    [artifacts, fallbackServerId, accountId, approvalBodies, includeDismissedNotices],
   );
+  const retainedIds = React.useMemo(() => listInboxArtifactBodyHydrationRequests(
+    (Array.isArray(retainedRows) ? retainedRows : Object.values(retainedRows)).filter(row => row.body !== undefined),
+    fallbackServerId, accountId, { approvalBodies, includeHydrated: true, includeDismissedNotices },
+  ).filter(request => fallbackServerId && areServerProfileIdentifiersEquivalent(request.serverId, fallbackServerId))
+    .map(request => request.artifactId), [retainedRows, fallbackServerId, accountId, approvalBodies, includeDismissedNotices]);
+  useRetainArtifactBodies(retainedIds, fallbackServerId, accountId);
   const key = JSON.stringify(requests);
   const requestsRef = React.useRef(requests);
   requestsRef.current = requests;
@@ -3643,17 +3652,22 @@ export function useOpenApprovalArtifactsForSession(
  * A mounted approval row reads its own body (quick actions, requester, review). The Inbox list itself
  * groups and counts from header facts, so only rows a person can see read bodies.
  */
-export function useOpenApprovalArtifactBodyDemand(artifact: DecryptedArtifact | null | undefined): void {
+export function useOpenApprovalArtifactBodyDemand(
+  artifact: DecryptedArtifact | null | undefined,
+  requestedServerId?: string,
+): void {
   const serverId = getStorage()(state => state.isDataReady ? state.profileScope?.serverId ?? null : null);
-  const request = artifact ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId)[0] ?? null : null;
+  const request = artifact && (requestedServerId === undefined || areServerProfileIdentifiersEquivalent(serverId, requestedServerId)) ? listOpenApprovalInboxArtifactHydrationRequests([artifact], serverId, true)[0] ?? null : null;
   const requestServerId = request?.serverId ?? null;
   const artifactId = request?.artifactId ?? null;
+  const needsBody = artifact?.body === undefined;
+  useRetainArtifactBodies(artifactId ? [artifactId] : [], requestServerId);
   React.useEffect(() => {
-    if (!requestServerId || !artifactId) return;
+    if (!requestServerId || !artifactId || !needsBody) return;
     void sync.hydrateSessionApprovalArtifacts(requestServerId, [artifactId]).catch(error => {
       log.log(`Open approval hydration failed: ${error instanceof Error ? error.name : 'unknown'}`);
     });
-  }, [requestServerId, artifactId]);
+  }, [requestServerId, artifactId, needsBody]);
 }
 
 /** A mounted Session surface demands bodies only for its own open requests (the shell count reads headers). */
@@ -3663,9 +3677,11 @@ function useSessionOpenApprovalBodyDemand(target: SessionAddress | null | undefi
     ? state.artifactApprovalArtifactsBySessionId[sessionId] ?? EMPTY_ARTIFACT_ROWS : EMPTY_ARTIFACT_ROWS);
   const ready = getStorage()(state => state.isDataReady);
   const serverId = target?.serverId;
-  const missingKey = React.useMemo(() => serverId && ready
-    ? JSON.stringify(listOpenApprovalInboxArtifactHydrationRequests(Object.values(rows), serverId).map(request => request.artifactId).sort())
-    : '[]', [rows, serverId, ready]);
+  const demandedIds = React.useMemo(() => serverId && ready
+    ? listOpenApprovalInboxArtifactHydrationRequests(Object.values(rows), serverId, true).map(request => request.artifactId)
+    : [], [rows, serverId, ready]);
+  useRetainArtifactBodies(demandedIds, serverId);
+  const missingKey = JSON.stringify(demandedIds.filter(id => rows[id]?.body === undefined).sort());
   React.useEffect(() => {
     const missingIds: string[] = JSON.parse(missingKey);
     if (!serverId || missingIds.length === 0) return;
@@ -3722,10 +3738,12 @@ export function useTranscriptApprovalArtifactsForSession(
   const ready = getStorage()(state => state.isDataReady);
   const membership = getStorage()(state => state.ordinarySessionListMembershipByServerId);
   const sessionServerId = getStorage()(state => sessionId ? state.sessions[sessionId]?.serverId : undefined);
-  const missingIds = React.useMemo(() => serverId && sessionId && ready
+  const demandedIds = React.useMemo(() => serverId && sessionId && ready
     ? listApprovalArtifactIdsNeedingHydrationForSession(Object.values(artifacts), { serverId, sessionId },
-      listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), sessionId), actionIds) : [],
+      listSessionAddressesForSessionIdFromLocalState(getStorage().getState(), sessionId), actionIds, true) : [],
   [artifacts, serverId, sessionId, ready, membership, sessionServerId, profilesGeneration, actionIds]);
+  useRetainArtifactBodies(demandedIds, serverId);
+  const missingIds = React.useMemo(() => demandedIds.filter(id => artifacts[id]?.body === undefined), [demandedIds, artifacts]);
   React.useEffect(() => {
     if (!serverId || missingIds.length === 0) return;
     void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
@@ -3758,17 +3776,24 @@ export function useDiscussionRequesterApprovals(
     state.artifactApprovalArtifactsBySessionId[address.sessionId] ?? EMPTY_ARTIFACT_ROWS)));
   const membership = getStorage()(state => state.ordinarySessionListMembershipByServerId);
   const sessionHomes = getStorage()(useShallow(state => linkedSessions.map(address => state.sessions[address.sessionId]?.serverId)));
-  const missingIds = React.useMemo(() => {
-    if (!ready) return [];
-    const state = getStorage().getState();
-    const ids = new Set<string>();
-    const addresses: SessionAddress[] = JSON.parse(linkedSessionKey);
-    for (const [index, address] of addresses.entries()) {
-      for (const id of listApprovalArtifactIdsNeedingHydrationForSession(Object.values(linkedArtifacts[index]!), address,
-        listSessionAddressesForSessionIdFromLocalState(state, address.sessionId))) ids.add(id);
+  const { demandedIds, missingIds } = React.useMemo(() => {
+    const demanded = new Set<string>();
+    const missing = new Set<string>();
+    if (ready) {
+      const state = getStorage().getState();
+      const addresses: SessionAddress[] = JSON.parse(linkedSessionKey);
+      for (const [index, address] of addresses.entries()) {
+        const rows = linkedArtifacts[index]!;
+        for (const id of listApprovalArtifactIdsNeedingHydrationForSession(Object.values(rows), address,
+          listSessionAddressesForSessionIdFromLocalState(state, address.sessionId), undefined, true)) {
+          demanded.add(id);
+          if (rows[id]?.body === undefined) missing.add(id);
+        }
+      }
     }
-    return [...ids].sort();
+    return { demandedIds: [...demanded], missingIds: [...missing].sort() };
   }, [ready, linkedArtifacts, membership, sessionHomes, profilesGeneration, linkedSessionKey]);
+  useRetainArtifactBodies(demandedIds, serverId);
   React.useEffect(() => {
     if (!serverId || missingIds.length === 0) return;
     void sync.hydrateSessionApprovalArtifacts(serverId, missingIds).catch(error => {
@@ -4138,6 +4163,21 @@ export function useActiveServerAccountScopeLifetime(enabled = true): ActiveServe
   }, [enabled]);
   const read = React.useCallback(() => enabled ? captureActiveServerAccountScopeLifetime() : null, [enabled]);
   return React.useSyncExternalStore(subscribe, read, read);
+}
+
+/** Retain the active Home's bodies for a mounted consumer independently of hydration. */
+export function useRetainArtifactBodies(
+  ids: readonly string[],
+  serverId: string | null | undefined,
+  accountId?: string | null,
+): void {
+  const lifetime = useActiveServerAccountScopeLifetime(Boolean(serverId) && ids.length > 0);
+  const key = JSON.stringify([...new Set(ids)].sort());
+  React.useEffect(() => {
+    if (!lifetime || !areServerProfileIdentifiersEquivalent(lifetime.scope.serverId, serverId)
+      || (accountId != null && accountId !== lifetime.scope.accountId)) return;
+    return retainArtifactBodies(JSON.parse(key) as string[], lifetime);
+  }, [key, serverId, accountId, lifetime]);
 }
 
 /** Use the existing Account lifetime so mounted readers renew demand after restore or Home switch. */

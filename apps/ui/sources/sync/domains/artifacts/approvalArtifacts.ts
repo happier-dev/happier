@@ -159,10 +159,11 @@ export function listApprovalArtifactIdsNeedingHydrationForSession(
     target: SessionAddress,
     knownSessionAddresses: readonly SessionAddress[],
     actionIds?: readonly string[],
+    includeHydrated = false,
 ): string[] {
     return artifacts.filter(artifact => artifact.draft !== true && artifact.isDecrypted
         && (!actionIds || typeof artifact.header?.actionId === 'string' && actionIds.includes(artifact.header.actionId))
-        && artifact.header?.kind === 'approval_request.v1' && artifact.body === undefined
+        && artifact.header?.kind === 'approval_request.v1' && (includeHydrated || artifact.body === undefined)
         && readApprovalArtifactProjection(artifact)?.headerReferences.some(reference => referenceMatchesTarget(reference, target, knownSessionAddresses)))
         .map(artifact => artifact.id);
 }

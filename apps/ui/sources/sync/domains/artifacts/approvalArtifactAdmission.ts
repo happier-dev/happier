@@ -185,6 +185,9 @@ export function readOpenApprovalInboxAdmission(artifact: DecryptedArtifact): Ope
         || !Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind)) {
         return { disposition: 'unreadable' };
     }
+    if (artifact.body === undefined && artifact.evictedOpenApprovalAdmission === 'superseded_header_facts') {
+        return { disposition: 'not_presented', reason: 'superseded_header_facts' };
+    }
     const admitted = readAdmittedApprovalArtifactBody(artifact);
     if (admitted?.disposition === 'not_presented') return { disposition: 'not_presented', reason: 'superseded_header_facts' };
     return admitted?.parsed?.request.status === 'open'
@@ -214,6 +217,7 @@ export function readOpenApprovalDiscussionAttention(artifact: DecryptedArtifact)
     const header = artifact.header;
     if (artifact.draft === true || header?.approvalStatus !== 'open') return null;
     // A read body must still agree with the header that carries the facts.
+    if (artifact.evictedOpenApprovalAdmission && artifact.body === undefined) return null;
     if (typeof artifact.body === 'string' && !readOpenApprovalInboxArtifact(artifact)) return null;
     const facts = readApprovalArtifactHeaderListFactsV1(header);
     const serverId = readString(header.serverIdentityId) ?? readString(header.serverId);
@@ -274,6 +278,7 @@ export function readApprovalArtifactAutomationOrigin(artifact: Pick<DecryptedArt
 export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: OpenApprovalInboxEntry | null): ListedOpenApproval | null {
     const header = artifact.header;
     if (!admitted && !(artifact.isDecrypted && artifact.draft !== true && artifact.body === undefined
+        && !artifact.evictedOpenApprovalAdmission
         && header?.approvalStatus === 'open' && Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === header.kind))) return null;
     return { artifact, admitted,
         source: admitted?.source ?? { serverId: header!.serverId, serverIdentityId: header!.serverIdentityId, sessionId: readString(header!.sessionId) },
@@ -281,12 +286,13 @@ export function readListedOpenApproval(artifact: DecryptedArtifact, admitted: Op
 }
 
 /** The bound Home owns body reads; portable header identities supply only a legacy fallback. */
-export function listOpenApprovalInboxArtifactHydrationRequests(artifacts: Iterable<DecryptedArtifact>, fallbackServerId?: string | null):
+export function listOpenApprovalInboxArtifactHydrationRequests(artifacts: Iterable<DecryptedArtifact>, fallbackServerId?: string | null,
+    includeHydrated = false):
     readonly Readonly<{ artifactId: string; serverId: string }>[] {
     const requests = new Map<string, Readonly<{ artifactId: string; serverId: string }>>();
     const readString = (value: unknown) => typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
     for (const artifact of artifacts) {
-        if (artifact.draft === true || artifact.isDecrypted !== true || artifact.body !== undefined
+        if (artifact.draft === true || artifact.isDecrypted !== true || (!includeHydrated && artifact.body !== undefined)
             || !Object.values(APPROVAL_ARTIFACT_KINDS_V1).some(kind => kind === artifact.header?.kind)
             || artifact.header?.approvalStatus !== 'open') continue;
         const serverId = readString(fallbackServerId) ?? readString(artifact.header.serverIdentityId) ?? readString(artifact.header.serverId);
