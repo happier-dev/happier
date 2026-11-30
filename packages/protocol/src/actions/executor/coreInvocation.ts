@@ -48,6 +48,9 @@ export type PreparedCoreAdmission = Readonly<{
     memoryAdmissionAtExecution?: true;
     /** Exact host preparation retained across the person's review and dispatch. */
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
+    /** Workflow-step-local approved-operation read reused from prepare to dispatch; never crosses steps/replay. */
+    workflowApprovedOperationResolved?: true;
+    workflowApprovedOperation?: import('./types.js').ActionApprovedOperationAdmissionV1 | null;
     hostReviewedChildren?: import('./types.js').HostReviewedChildrenPlanV1;
     hostReviewedChildPolicies?: readonly import('./deploymentRoleChild.js').HostReviewedChildPolicyV1[];
     /** The child issuer already admitted this exact effect before prepared dispatch. */

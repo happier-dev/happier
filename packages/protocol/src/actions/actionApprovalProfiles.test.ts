@@ -433,3 +433,54 @@ it('carries a saved Workflow approval for the exact contributed effect through t
   expect(await executor.execute('action.invoke', input, context), 'explicit Require')
     .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
 });
+
+it('W3B-02b: reads approvedOperation once per step across prepare and dispatch for Workflow action.invoke and still enforces revocation on fresh steps', async () => {
+  const action = { pluginId: 'happier.scm.forge.github', localId: 'github/pull-request/preview-status' };
+  const qualifiedId = formatQualifiedPluginActionId(action);
+  const reviewedInput = { environmentId: 'preview-child', deploymentId: 'preview-deployment' };
+  const runId = 'preview-workflow-run';
+  const baseContext = { surface: 'agent' as const, authority: 'account_automation' as const,
+    actionCaller: { kind: 'workflowRun' as const, runId }, executionRunWorkflowRunId: runId,
+    runtimeAccountId: 'reviewer', serverId: 'home', actionRequestId: `${runId}/leaf-1/0` };
+  const reads: string[] = [];
+  let consented = true;
+  const executor = createActionExecutor({
+    readApprovedOperation: async request => {
+      reads.push(request.phase);
+      if (!consented || request.runId !== runId) return null;
+      const parent = { actionId: 'workflow.trigger.add', input: { actionApproval: 'automatic' } };
+      const child = { action, role: 'publish', input: reviewedInput };
+      const approvedBy = { accountId: 'reviewer' };
+      return { v: 1, parent, approvedBy, steps: [{ actionId: qualifiedId, input: reviewedInput }],
+        invokeReviewedChild: execute => invokeHostReviewedChildV1({ parent, child, approvedBy, context: request.context,
+          execute: (_operand, issued) => execute(issued) }) };
+    },
+    invokeContributedAction: async request => {
+      const approvedOperation = readHostReviewedChildOperationV1(request.context, qualifiedId, request.input);
+      const routing = resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: qualifiedId,
+        spec: getActionSpec('action.invoke'), context: request.context, settings: normalizeActionsSettingsV1(undefined),
+        defaultSafety: 'danger', defaultConfirmation: true, input: request.input, approvedOperation });
+      return routing.required
+        ? { ok: false, errorCode: 'action_interactive_review_required', error: 'Publish preview status?' }
+        : { ok: true, result: { kind: 'published' } };
+    },
+  });
+  const input = { action, input: reviewedInput };
+  const prepared = await executor.prepare('action.invoke', input, baseContext);
+  expect(prepared.kind).toBe('ready');
+  if (prepared.kind === 'ready') {
+    expect(await prepared.invocation.run()).toEqual({ ok: true, result: { kind: 'published' } });
+  }
+  expect(reads).toEqual(['prepare']);
+
+  reads.length = 0;
+  expect(await executor.execute('action.invoke', input, { ...baseContext, actionRequestId: `${runId}/leaf-2/0` }))
+    .toEqual({ ok: true, result: { kind: 'published' } });
+  expect(reads).toEqual(['prepare']);
+
+  reads.length = 0;
+  consented = false;
+  expect(await executor.execute('action.invoke', input, { ...baseContext, actionRequestId: `${runId}/leaf-3/0` }))
+    .toMatchObject({ ok: false, errorCode: 'action_interactive_review_required' });
+  expect(reads).toEqual(['prepare']);
+});

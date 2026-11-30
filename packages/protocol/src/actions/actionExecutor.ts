@@ -4179,23 +4179,34 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const workflowRunId = ctx.externalActionExecutionAuthorization?.binding.workflowActionOrigin?.runId
       ?? (ctx.actionCaller?.kind === 'workflowRun' && ctx.executionRunWorkflowRunId === ctx.actionCaller.runId
         ? ctx.actionCaller.runId : undefined);
-    // Preparation is not perpetual consent. Workflow dispatch re-reads the
-    // exact stored operation and current policy after the coordinator commits
-    // admitting; ordinary one-shot prepared Actions retain their existing path.
+    // Preparation is not perpetual consent, nor is one prepared step reused across
+    // steps or replay. Reusing the immutable prepare result for this same step's
+    // immediate dispatch preserves once-per-step authorization/revocation without re-reading.
+    const canReuseWorkflowStepApprovedOperation = Boolean(workflowRunId && options?.approvalReplay !== true
+      && existingAdmission?.workflowApprovedOperationResolved === true);
+    const retainedWorkflowApprovedOperation = canReuseWorkflowStepApprovedOperation
+      ? existingAdmission?.workflowApprovedOperation ?? null
+      : undefined;
     let baseApprovalRouting: ActionApprovalRoutingDecision = existingAdmission && !workflowRunId && !liveEnvironmentScope || hasSessionQuestionAnswerOrigin(actionId, ctx)
       ? { required: false, flow: 'deferred' as const, result: 'none' as const }
-      : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput));
+      : resolveBaseApprovalRouting(ctx, readHostReviewedChildOperationV1(ctx, actionId, admittedInput) ?? retainedWorkflowApprovedOperation);
     let invokeReviewedOperationChild: NonNullable<Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>>>['invokeReviewedChild'];
+    let workflowApprovedOperationResolved: true | undefined = canReuseWorkflowStepApprovedOperation ? true : undefined;
+    let workflowApprovedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = retainedWorkflowApprovedOperation ?? null;
     // The safe Action carrier cannot decide whether its contributed receiver
     // needs approval. Give a Workflow's exact stored consent to that receiver.
     const workflowContributedApproval = actionId === ACTION_INVOKE_ACTION_ID_V1 && workflowRunId !== undefined;
     if ((baseApprovalRouting.required || workflowContributedApproval) && !baseApprovalRouting.deciderRequirement
-      && !childrenPreparation.requiredByPolicy && deps.readApprovedOperation) {
+      && !childrenPreparation.requiredByPolicy && deps.readApprovedOperation && !canReuseWorkflowStepApprovedOperation) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {
         approvedOperation = await deps.readApprovedOperation({ ...(workflowRunId ? { runId: workflowRunId } : {}),
           actionId, input: admittedInput, semanticInput, context: ctx,
           phase: existingAdmission ? 'dispatch' : 'prepare' });
+        if (!ctx.signal?.aborted) {
+          workflowApprovedOperationResolved = workflowRunId ? true : undefined;
+          workflowApprovedOperation = workflowRunId ? approvedOperation : null;
+        }
       } catch {
         // Missing, revoked, unreadable or mode-inconsistent evidence follows
         // the ordinary approval hold, never a transported bypass.
@@ -4339,6 +4350,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(widgetSourceRead ? { widgetSurfaceRead: widgetSourceRead } : {}),
       ...(memoryAdmission && options?.dispatchImmediately ? { memoryAdmissionAtExecution: true as const } : {}),
       ...(deploymentReview === undefined ? {} : { deploymentReview }),
+      ...(workflowRunId && options?.approvalReplay !== true && workflowApprovedOperationResolved
+        ? { workflowApprovedOperationResolved: true as const, workflowApprovedOperation } : {}),
       ...(hostReviewedChildren ? { hostReviewedChildren } : {}),
       ...(observePendingOperation ? { observePendingOperation } : {}),
       ...(childPolicies ? { hostReviewedChildPolicies: childPolicies } : {}),
