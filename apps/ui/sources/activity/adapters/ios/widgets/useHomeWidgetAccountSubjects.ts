@@ -11,6 +11,7 @@ import { reviewStateLabel } from '@/components/reviews/list/reviewStateLabel';
 import { useReviewList } from '@/components/reviews/useReviewList';
 import { usagePageCostTrend } from '@/components/settings/usage/usageCostPresentation';
 import { useUsageWidgetBodyModel, useUsageWidgetResource } from '@/components/settings/usage/useUsageWidgetResource';
+import { projectUsagePlans } from '@/components/settings/usage/widgets/plans/usagePlansModel';
 import { buildUsageWidgetQueryPlan } from '@/components/settings/usage/widgets/usageWidgetBatch';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { getUsagePeriodDefinition } from '@/sync/api/account/usagePeriods';
@@ -20,9 +21,10 @@ import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope
 import { resolveUsageShownCalendarRange } from '@/sync/domains/usage/usageCalendarPresentation';
 import { t } from '@/text';
 
-import { projectHomeWidgetFleetData, projectHomeWidgetReviewQueueData } from './homeWidgetAccountData';
+import { projectHomeWidgetCumulativeCost, projectHomeWidgetFleetData, projectHomeWidgetQuota, projectHomeWidgetReviewQueueData } from './homeWidgetAccountData';
 import { homeWidgetListRowLimit, type HomeWidgetSubject } from './homeWidgetData';
 import { useHomeWidgetWorkflowSubjects } from './useHomeWidgetWorkflowSubjects';
+import { useHomeWidgetStatusSubjects } from './useHomeWidgetStatusSubjects';
 
 const periods = ['today', '30days'] as const;
 type Period = typeof periods[number];
@@ -30,6 +32,28 @@ const reviewQuery = { limit: homeWidgetListRowLimit };
 
 function usageId(scope: ServerAccountScope, period: Period): string {
     return activityItemInstanceKey(scope, JSON.stringify(['usage', 'spend', period]));
+}
+
+function limitsId(scope: ServerAccountScope): string {
+    return activityItemInstanceKey(scope, JSON.stringify(['usage', 'limits']));
+}
+
+function projectLimitsSubject(scope: ServerAccountScope,
+    model: ReturnType<typeof useUsageWidgetBodyModel>, now: number): HomeWidgetSubject {
+    const slice = model.slice;
+    const title = t('usage.widgets.usage_capacity');
+    const tightest = slice && projectUsagePlans(slice.quota, now, slice.pools, slice.sources).tightest;
+    const window = tightest?.window;
+    const meter = window && window.remainingFraction !== null
+        ? projectHomeWidgetQuota({ ...window, remainingFraction: window.remainingFraction }) : null;
+    return {
+        kind: 'usage', id: limitsId(scope), title, subtitle: '', source: '', glyph: 'chart.bar',
+        recency: tightest?.account.observedAtMs ?? 0, privacy: 'status_only', unit: { kind: 'percent' },
+        state: model.pending || model.freshness === 'stale' || tightest?.stale || tightest?.provisional
+            ? 'stale' : meter ? 'ok' : 'empty',
+        window: { start: meter?.data.meter.start ?? 0, end: meter?.data.meter.resetAt ?? 0, label: title },
+        ...(meter ?? { data: { template: 'figure', value: null } }),
+    };
 }
 
 function projectUsageSubject(scope: ServerAccountScope, period: Period,
@@ -40,25 +64,32 @@ function projectUsageSubject(scope: ServerAccountScope, period: Period,
     const cost = accounting && shownQuery && projectUsagePageCost(accounting, shownQuery.query.costBasis);
     const comparison = slice?.comparison;
     const compared = comparison?.accounting && cost?.selection
-        ? projectUsagePageCost(comparison.accounting, comparison.query.costBasis, cost.selection).amountUsd : null;
+        ? projectUsagePageCost(comparison.accounting, comparison.query.costBasis, cost.selection) : null;
     const points = cost ? usagePageCostTrend(cost, true) : [];
     const range = shownQuery && resolveUsageShownCalendarRange(shownQuery.query, accounting?.coverage,
         accounting, slice?.accountingObservationRange);
     const accountingSource = slice?.sources.find(source => source.source === 'accounting');
     const asOf = accountingSource?.asOfMs ?? 0;
+    const cumulative = period === '30days';
+    const line = cumulative ? projectHomeWidgetCumulativeCost(points) : [];
+    const prior = cumulative && compared ? projectHomeWidgetCumulativeCost(usagePageCostTrend(compared, true)) : [];
+    const hasValues = cumulative ? line.some(point => point.v !== null) : points.some(point => point.cost !== null);
     return {
         kind: 'usage', id: usageId(scope, period), title: `${t('usage.cost')} · ${label}`, subtitle: label, source: '',
         glyph: 'chart.bar', recency: asOf, privacy: 'status_only', sensitive: true,
         state: accountingSource?.status === 'error' ? 'unreachable'
             : model.pending || model.freshness === 'stale' || accountingSource?.status === 'stale' ? 'stale'
-                : !points.some(point => point.cost !== null) ? 'empty' : 'ok',
+                : hasValues ? 'ok' : 'empty',
         unit: { kind: 'currency', code: cost?.selection?.currency ?? 'USD' },
         window: { start: range?.startMs ?? 0, end: range?.endMs ?? 0, label },
-        data: {
+        ...(cumulative ? { lineTotals: { value: cost?.amountUsd ?? null, compare: compared?.amountUsd ?? null } } : {}),
+        data: cumulative ? {
+            template: 'line', shape: 'cumulative', points: line, compare: prior.length ? prior : undefined,
+        } : {
             template: 'bars', buckets: points.map(point => ({ t: point.timestamp * 1000, v: point.cost })),
             partial: points.some(point => point.partialCost),
             value: cost?.amountUsd ?? undefined,
-            ...(compared !== null ? { compare: { value: compared, label: '' } } : {}),
+            ...(compared?.amountUsd != null ? { compare: { value: compared.amountUsd, label: '' } } : {}),
         },
     };
 }
@@ -83,20 +114,37 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
         ? activityItemInstanceKey(scope, JSON.stringify(['reviews', 'queue'])) : null;
     const reviews = useReviewList(reviewQuery, { scope, enabled: reviewId !== null && pinned.has(`reviews:${reviewId}`) });
     const machines = useMachinePresenceMembership(scope?.serverId ?? null, scope ? binding : null);
-    const plan = React.useMemo(() => buildUsageWidgetQueryPlan(scope, new Map(scope ? periods.flatMap(period => {
-        const id = usageId(scope, period);
-        if (!pinned.has(`usage:${id}`)) return [];
-        const query = normalizeUsageQuery({
-            period: { relative: period }, granularity: getUsagePeriodDefinition(period).granularity,
-            metric: 'cost', timeZoneOffsetMinutes: -new Date().getTimezoneOffset(),
-            includeSeries: true, includeQuota: false, includeQuotaHistory: false, includeCoach: false,
-            includeTranscriptEvidence: false, includeSessionEvidence: false, includeWorkEvidence: false,
-        });
-        return [[period, { query, key: getUsageQueryKey(query) }] as const];
-    }) : [])), [scope, pinned]);
+    const statusSubjects = useHomeWidgetStatusSubjects(scope ? binding : null,
+        delivery?.previewBehavior ?? 'status_only', pinned);
+    const plan = React.useMemo(() => {
+        if (!scope) return buildUsageWidgetQueryPlan(null, new Map());
+        const registrations = new Map<string, Readonly<{ query: ReturnType<typeof normalizeUsageQuery>; key: string }>>();
+        for (const period of periods) {
+            const id = usageId(scope, period);
+            if (!pinned.has(`usage:${id}`)) continue;
+            const query = normalizeUsageQuery({
+                period: { relative: period }, granularity: getUsagePeriodDefinition(period).granularity,
+                metric: 'cost', timeZoneOffsetMinutes: -new Date().getTimezoneOffset(),
+                includeSeries: true, includeComparison: true, includeQuota: false, includeQuotaHistory: false,
+                includeCoach: false, includeTranscriptEvidence: false, includeSessionEvidence: false, includeWorkEvidence: false,
+            });
+            registrations.set(period, { query, key: getUsageQueryKey(query) });
+        }
+        if (pinned.has(`usage:${limitsId(scope)}`)) {
+            const query = normalizeUsageQuery({
+                period: { relative: 'today' }, granularity: getUsagePeriodDefinition('today').granularity,
+                metric: 'cost', includeAccounting: false, includeComparison: false, includeSeries: false,
+                includeQuota: true, includeQuotaHistory: true, includeCoach: false,
+                includeTranscriptEvidence: false, includeSessionEvidence: false, includeWorkEvidence: false,
+            });
+            registrations.set('limits', { query, key: getUsageQueryKey(query) });
+        }
+        return buildUsageWidgetQueryPlan(scope, registrations);
+    }, [scope, pinned]);
     const resource = useUsageWidgetResource({ credentials, enabled: scope !== null, plan });
     const today = useUsageWidgetBodyModel(resource, 'today');
     const month = useUsageWidgetBodyModel(resource, '30days');
+    const limits = useUsageWidgetBodyModel(resource, 'limits');
     return React.useMemo((): readonly HomeWidgetSubject[] => {
         if (!scope) return [];
         const counts = machines.counts;
@@ -104,8 +152,10 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
         const attention = reviewRows.find(item => item.needsYou.needsYou);
         return [
             ...workflows,
+            ...statusSubjects,
             projectUsageSubject(scope, 'today', today),
             projectUsageSubject(scope, '30days', month),
+            projectLimitsSubject(scope, limits, Date.now()),
             {
                 kind: 'status', id: activityItemInstanceKey(scope, JSON.stringify(['status', 'fleet'])),
                 title: t('settings.machines'), subtitle: '', source: '', glyph: 'waveform.path.ecg',
@@ -125,6 +175,6 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
             } satisfies HomeWidgetSubject] : []),
         ];
     }, [scope, today.slice, today.shownQuery, today.pending, today.freshness,
-        month.slice, month.shownQuery, month.pending, month.freshness, machines.counts,
-        reviewId, reviews.items, reviews.cursor, reviews.stale, reviews.status, workflows]);
+        month.slice, month.shownQuery, month.pending, month.freshness, limits.slice, limits.pending, limits.freshness, machines.counts,
+        reviewId, reviews.items, reviews.cursor, reviews.stale, reviews.status, workflows, statusSubjects]);
 }

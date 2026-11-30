@@ -90,6 +90,9 @@ export type HomeWidgetSubject = Readonly<{
     data: HomeWidgetTemplateData;
     needsYou?: Readonly<{ question?: string; since: number }>;
     sensitive?: boolean;
+    lineTotals?: Readonly<{ value: number | null; compare: number | null }>;
+    /** The source's forecast where it owns the pace. Null means the owner cannot project it. */
+    pace?: number | null;
     priorPeriods?: readonly number[];
 }>;
 
@@ -185,10 +188,12 @@ function projectUsualRange(priorPeriods: readonly number[]) {
 export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensitive: boolean) {
     const data = projectTemplate(subject.data);
     const { window, needsYou } = subject;
-    const value = data.template === 'meter' ? data.meter.used
+    const value = data.template === 'line' ? subject.lineTotals?.value
+        : data.template === 'meter' ? data.meter.used
         : data.template === 'figure' || data.template === 'bars' ? data.value : undefined;
-    const compare = data.template === 'figure' || data.template === 'bars' ? data.compare : undefined;
-    const absolute = value != null && compare ? finite(value - compare.value) : null;
+    const compare = data.template === 'line' ? subject.lineTotals?.compare
+        : data.template === 'figure' || data.template === 'bars' ? data.compare?.value : undefined;
+    const absolute = value != null && compare != null ? finite(value - compare) : null;
     const elapsed = subject.recency - window.start;
     const duration = window.end - window.start;
     const unit = subject.unit.kind === 'currency'
@@ -209,10 +214,11 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
         route: subject.id,
         needsYou: needsYou && { question: needsYou.question === undefined ? undefined : clip(needsYou.question, 60),
             since: numberOrZero(needsYou.since) },
-        delta: absolute !== null && compare ? {
-            absolute, percent: compare.value === 0 ? null : finite(100 * absolute / Math.abs(compare.value)),
+        delta: absolute !== null && compare != null ? {
+            absolute, percent: compare === 0 ? null : finite(100 * absolute / Math.abs(compare)),
         } : undefined,
-        pace: value != null && elapsed > 0 && elapsed < duration ? finite(value * (duration / elapsed)) ?? undefined : undefined,
+        pace: subject.pace !== undefined ? finite(subject.pace) ?? undefined
+            : value != null && elapsed > 0 && elapsed < duration ? finite(value * (duration / elapsed)) ?? undefined : undefined,
         usual: subject.priorPeriods && projectUsualRange(subject.priorPeriods),
         data,
     };

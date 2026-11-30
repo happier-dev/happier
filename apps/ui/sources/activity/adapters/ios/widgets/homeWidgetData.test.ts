@@ -3,7 +3,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { homeWidgetKinds, parseHomeWidgetConfigurations, projectHomeWidgetSnapshot,
     type HomeWidgetSubject, type HomeWidgetTemplateData } from './homeWidgetData';
 import { createHomeWidgetPublisher, type HomeWidgetStorage } from './homeWidgetPublisher';
-import { projectHomeWidgetFleetData, projectHomeWidgetReviewQueueData, projectHomeWidgetWorkflowTitle } from './homeWidgetAccountData';
+import { projectHomeWidgetCumulativeCost, projectHomeWidgetFleetData, projectHomeWidgetQuota,
+    projectHomeWidgetReviewQueueData, projectHomeWidgetStatus, projectHomeWidgetWorkflowTitle } from './homeWidgetAccountData';
 
 const figure: HomeWidgetSubject = {
     kind: 'usage', id: 'a'.repeat(64), title: 'Spend today', subtitle: 'Today', source: 'Usage',
@@ -36,6 +37,33 @@ describe('Home Screen widget data', () => {
     it('keeps private Workflow names out of the status-only picker and snapshots', () => {
         expect(projectHomeWidgetWorkflowTitle('status_only', 'Private release', 'Workflow')).toBe('Workflow');
         expect(projectHomeWidgetWorkflowTitle('title_only', 'Private release', 'Workflow')).toBe('Private release');
+    });
+
+    it('projects quota reset and uses the owner forecast only when supplied', () => {
+        const window = { remainingFraction: 0.75, resetAtMs: 200, windowDurationMs: 100, pace: null };
+        expect(projectHomeWidgetQuota(window)).toEqual({
+            data: { template: 'meter', meter: { used: 25, limit: 100, start: 100, resetAt: 200 } },
+            pace: null,
+        });
+        expect(projectHomeWidgetQuota({ ...window, pace: { projectedUsedFraction: 0.4 } }).pace).toBe(40);
+        expect(projectHomeWidgetQuota({ ...window, resetAtMs: null }).data.meter.resetAt).toBe(0);
+        const subject = { ...figure, ...projectHomeWidgetQuota(window), unit: { kind: 'percent' } as const };
+        expect(projectHomeWidgetSnapshot(subject, false).pace).toBeUndefined();
+    });
+
+    it('draws cumulative spend through witnessed buckets without inventing totals across a missing bucket', () => {
+        expect(projectHomeWidgetCumulativeCost([
+            { timestamp: 1, cost: 5 }, { timestamp: 2, cost: 0 }, { timestamp: 3, cost: null },
+            { timestamp: 4, cost: 10 },
+        ])).toEqual([{ t: 1000, v: 5 }, { t: 2000, v: 5 }, { t: 3000, v: null }, { t: 4000, v: null }]);
+        expect(projectHomeWidgetCumulativeCost([{ timestamp: 1, cost: 5, partialCost: true }])).toEqual([{ t: 1000, v: null }]);
+    });
+
+    it('shows failed status and preserves unobserved history cells without publishing addresses', () => {
+        expect(projectHomeWidgetStatus('down', 200, [
+            { dayStartAt: 100, tone: 'unobserved' }, { dayStartAt: 200, tone: 'down' },
+        ])).toEqual({ template: 'status', status: 'failed', detail: '', since: 200,
+            history: [{ t: 100, state: 'none' }, { t: 200, state: 'failed' }] });
     });
 
     it('rejects unsupported versions and conflicting configuration IDs', () => {
