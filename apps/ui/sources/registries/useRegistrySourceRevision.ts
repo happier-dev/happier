@@ -39,7 +39,7 @@ export function useRegistrySourceDescriptor(sourceId: string, enabled = true): R
     return React.useMemo(() => (JSON.parse(selection) as RegistrySourceDescriptorV1[])[0], [selection]);
 }
 
-function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly string[], kind?: RegistryKindV1, scope?: ServerAccountScope) {
+export function useRegistrySourceSelection(enabled: boolean, sourceIds?: readonly string[], kind?: RegistryKindV1, scope?: ServerAccountScope) {
     const presented = useLayoutPresentationActive();
     const active = enabled && presented;
     // A Machine still owing its registry sources may carry the only source of this kind (Deploy an app's starters),

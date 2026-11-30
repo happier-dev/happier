@@ -61,7 +61,9 @@ import { ScmComparisonScopePicker } from '@/components/sessions/files/comparison
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { useHappierInputPickerPort, type HappierInputPickerPort } from '@happier-dev/plugin-ui/presentation';
 import { normalizePluginUiProjection } from '@/sync/domains/plugins/ui/projection';
-import { ModalProvider } from '@/modal';
+import { Modal, ModalProvider } from '@/modal';
+import { showStoreAppPreparation } from '@/components/store/StoreAppPreparation';
+import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
 import { PluginPresentedExecutionOriginProjectionDemand } from '@/sync/domains/machines/administration/usePluginExecutionOriginProjectionDemand';
 import { isPluginMachineExecutionOriginCandidateSelectable } from '@/sync/domains/machines/administration/pluginExecutionOrigin';
 import {
@@ -103,20 +105,27 @@ afterEach(async () => {
 
 const storeKindSections = ['familiesById.storeKinds'] as const;
 
-it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'skills', 'services', 'workflow-row-details'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
+it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory', 'store-scoped-directory', 'starter', 'starter-warm', 'collector-preparation', 'skills', 'services', 'workflow-row-details'] as const)('shows Machine-installed contributions for a presented %s, with no closed or settled reads', async surface => {
     const accountId = 'presented-demand-account';
     const serverIdentityId = `srv_presented_demand_${surface}`;
     const starterSurface = surface === 'starter' || surface === 'starter-warm';
+    const collectorPreparation = surface === 'collector-preparation';
+    const registrySurface = starterSurface || collectorPreparation;
     const skillsSurface = surface === 'skills';
     const servicesSurface = surface === 'services';
     const workflowSurface = surface === 'workflow-row-details';
     const serviceManifest = servicesSurface ? PluginManifestV2Schema.parse(createServiceColumnSource().manifest) : null;
-    const machine = createMachineFixture({ id: 'presented-machine', activeAt: starterSurface || skillsSurface || servicesSurface || workflowSurface ? Date.now() : 0, storageMode: 'plain' });
+    const machine = createMachineFixture({
+        id: 'presented-machine',
+        activeAt: registrySurface || skillsSurface || servicesSurface || workflowSurface ? Date.now() : 0,
+        storageMode: 'plain',
+        ...(collectorPreparation ? { installationId: 'collector-guest-installation' } : {}),
+    });
     const row = createPlainMachineRowFixture({ id: machine.id, accountId, machine });
     const shippedManifest = PluginManifestV2Schema.parse(PLUGIN_MANIFEST);
-    const pluginId = starterSurface ? shippedManifest.id : serviceManifest?.id ?? 'acme.preview';
+    const pluginId = registrySurface ? shippedManifest.id : serviceManifest?.id ?? 'acme.preview';
     const pluginVersion = starterSurface ? shippedManifest.version : '1.0.0';
-    const registrySources = starterSurface ? (shippedManifest.contributes.registrySources ?? []).map(definition => ({
+    const registrySources = registrySurface ? (shippedManifest.contributes.registrySources ?? []).map(definition => ({
         ...projectPluginRegistrySourceDeclarationV1({ pluginId, pluginVersion: shippedManifest.version,
             definition }),
         occurrenceId: `${pluginId}#1`,
@@ -196,7 +205,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
                 enabled: true, source: { kind: 'localPath', locator: 'preview-install' }, occurrenceId: widget.occurrenceId,
                 executionOrigin, sourceCustody } },
             familiesById: {
-                ...(starterSurface ? { registrySources: { family: 'registrySources', entriesById: Object.fromEntries(registrySources.map((entry: { id: string }) => [entry.id, { ...entry, executionOrigin }])) } } : {}),
+                ...(registrySurface ? { registrySources: { family: 'registrySources', entriesById: Object.fromEntries(registrySources.map((entry: { id: string }) => [entry.id, { ...entry, executionOrigin }])) } } : {}),
                 storeKinds: { family: 'storeKinds', entriesById: { [storeKind.id]: storeKind } },
                 pluginUi: { family: 'pluginUi', entriesById: serviceEntries ?? { [widget.id]: widget, ...rowDetailsEntries } },
                 skills: { family: 'skills', entriesById: skillsSurface ? { [skillId]: {
@@ -245,15 +254,15 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
     let serviceInstalled = false;
     let serviceEnabled = false;
     const home = await serveAccountHomes({ homes: [{ key: 'home', serverUrl: `https://presented-${surface}.test`,
-        serverIdentityId, accountId, accountMode: 'plain', currentAccount: starterSurface || skillsSurface || servicesSurface || workflowSurface }], route: async request => {
+        serverIdentityId, accountId, accountMode: 'plain', currentAccount: registrySurface || skillsSurface || servicesSurface || workflowSurface }], route: async request => {
         if (workflowSurface && (request.path === '/v1/features' || request.path === '/v1/features/authenticated')) {
             return Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId } } }));
         }
-        if (starterSurface && request.path.startsWith('/v1/actions/')) {
+        if (registrySurface && request.path.startsWith('/v1/actions/')) {
             // The Home HTTP boundary keeps the real Action envelope and registry host.
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(request.body);
             const actionId = request.path.split('/')[3];
-            if (actionId !== 'registries.items.list' && actionId !== 'registries.items.read') throw new Error('Unexpected starter Action');
+            if (actionId !== 'registries.items.list' && actionId !== 'registries.items.read') throw new Error('Unexpected catalog Action');
             return Response.json(ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId, requestId: envelope.requestId,
                 execution: { ok: true, result: await registryHost.execute(actionId, envelope.input) } }));
         }
@@ -335,6 +344,7 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
         };
         function Presented({ visible }: Readonly<{ visible: boolean }>) {
             current = usePluginUiProjectionCurrentness({ ...target, load: false });
+            if (collectorPreparation) return <AppShellPluginUiProjectionProvider><ModalProvider>{null}</ModalProvider></AppShellPluginUiProjectionProvider>;
             if (starterSurface) return <AppShellPluginUiProjectionProvider>{visible ? <NewAppScreen onClose={() => {}} /> : null}</AppShellPluginUiProjectionProvider>;
             if (skillsSurface) return <AppShellPluginUiProjectionProvider>{visible ? <SkillsSettingsLayout /> : null}</AppShellPluginUiProjectionProvider>;
             if (servicesSurface) return <AppShellPluginUiProjectionProvider>{visible ? <AllDeploymentsView read={servicesRead}
@@ -472,6 +482,43 @@ it.each(['page', 'widget', 'store', 'store-directory', 'store-declared-directory
             await waitForHomeGovernance(() => expect(current?.phase).toBe('current'));
             expect(requests.length).toBeGreaterThan(0);
             expect(tree.tree.root.findAllByProps({ testID: storeKind.id })).toHaveLength(1);
+            return;
+        }
+        if (collectorPreparation) {
+            const source = registrySources.find(entry => entry.definition.kinds.includes('app'))!;
+            const selection = { sourceId: source.id, itemId: 'telemetry-collector' };
+            expect(await registryHost.execute('registries.items.read', { kind: 'app', ...selection })).toMatchObject({
+                item: { payload: { kind: 'app', state: 'ready' } },
+            });
+            expect(requests).toEqual([]);
+            let modalId: string | undefined;
+            try {
+                await act(async () => {
+                    modalId = showStoreAppPreparation({ selection, lifetime, projectSourceId: 'shop', name: 'Collector' });
+                });
+                const find = (testID: string) => tree!.tree.root.findAllByProps({ testID });
+                await waitForHomeGovernance(() => {
+                    const unavailable = find('store.app.prepare.listing-state').some(node => node.props.kind === 'unavailable');
+                    expect(unavailable, 'The daemon returned ready for this exact App, but Store preparation rendered Unavailable').toBe(false);
+                    expect(find('store.app.prepare.machine').length).toBeGreaterThan(0);
+                });
+                const loaded = readCachedDaemonMergedProjectionCacheEntry({ ...target, sections: REGISTRY_SOURCE_PROJECTION_SECTIONS })
+                    ?.deferredProjection?.loadedSections ?? [];
+                expect(loaded.filter(section => section.startsWith('familiesById.'))).toEqual([...REGISTRY_SOURCE_PROJECTION_SECTIONS]);
+                await act(async () => {
+                    Modal.hide(modalId!);
+                    modalId = showStoreAppPreparation({
+                        selection: { ...selection, sourceId: 'absent-source' }, lifetime, projectSourceId: 'shop', name: 'Collector',
+                    });
+                });
+                await waitForHomeGovernance(() => {
+                    expect(find('store.app.prepare.listing-state').some(node => node.props.diagnosticCode === 'invalid_source')).toBe(true);
+                    expect(JSON.stringify(tree!.tree.toJSON())).toContain(describeRegistrySourceFailure({ state: 'invalid_source' }));
+                    expect(find('store.app.prepare.machine')).toHaveLength(0);
+                });
+            } finally {
+                if (modalId) await act(async () => Modal.hide(modalId!));
+            }
             return;
         }
         if (starterSurface) {

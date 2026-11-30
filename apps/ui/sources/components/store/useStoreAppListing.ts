@@ -77,7 +77,7 @@ export function useStoreAppListing(input: Readonly<{
     const [correction, setCorrection] = React.useState<{ selectionKey: string; value: RegistryAppMappingV1; version: string } | null>(null);
     const appMappingCorrection = correction?.selectionKey === selectionKey ? correction.value : undefined;
     const read = useRegistryItem({ kind: 'app', sourceId: input.selection.sourceId,
-        itemId: input.selection.itemId, version: appMappingCorrection ? correction?.version : input.selection.version, ...(appMappingCorrection ? { appMappingCorrection } : {}) }, input.demand.presented, { installMachineId: input.installMachineId });
+        itemId: input.selection.itemId, version: appMappingCorrection ? correction?.version : input.selection.version, ...(appMappingCorrection ? { appMappingCorrection } : {}) }, input.demand.presented, { installMachineId: input.installMachineId, scope: input.lifetime.scope });
     const prepareCatalogApp = useCatalogAppPreparation(input.lifetime);
     // Equal choices on the same prepared review retry the latest attempt, including after a read refresh.
     // A new preparation or changed choices starts another attempt; nothing is persisted.

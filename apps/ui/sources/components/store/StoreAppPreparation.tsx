@@ -38,6 +38,9 @@ import { getMachineDisplayName, keepHyphenatedNameTogether } from '@/utils/sessi
 import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
 import { resolveMachinePickerPresence } from '@/sync/domains/machines/identity/resolveMachinePickerPresence';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
+import { PluginSurfaceProjectionDemand } from '@/components/plugins/surfaces/PluginSurfaceProjectionDemand';
+import { describeRegistrySourceFailure } from '@/registries/describeRegistrySourceStatus';
+import { REGISTRY_SOURCE_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 
 import type {
   StoreAppListingState,
@@ -98,10 +101,17 @@ function StoreAppPreparationModal(
   } : props.selection;
   const installMachineId = useStore(reviewState, state => state.machineId);
   const listing = useStoreAppListing({ selection, lifetime, demand: { presented: true }, installMachineId });
-  if (listing.kind === 'ready') return <StoreAppPreparationReview {...props} ready={listing} reviewState={reviewState} />;
-  return <SurfaceStateCard testID="store.app.prepare.listing-state" size="line"
-    kind={listing.kind === 'loading' ? 'loading' : 'unavailable'}
-    title={t(listing.kind === 'loading' ? 'status.loading' : 'common.unavailable')} />;
+  return <>
+    <PluginSurfaceProjectionDemand accountScope={lifetime.scope} presents="allInstallations"
+      sections={REGISTRY_SOURCE_PROJECTION_SECTIONS} />
+    {listing.kind === 'ready'
+      ? <StoreAppPreparationReview {...props} ready={listing} reviewState={reviewState} />
+      : listing.kind === 'loading'
+        ? <SurfaceStateCard testID="store.app.prepare.listing-state" size="line" kind="loading" title={t('status.loading')} />
+        : <SurfaceStateCard testID="store.app.prepare.listing-state" size="line" kind="unavailable" title={t('common.unavailable')}
+          reason={listing.status ? describeRegistrySourceFailure(listing.status) : undefined}
+          diagnosticCode={listing.status?.state} />}
+  </>;
 }
 
 /**
