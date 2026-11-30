@@ -229,6 +229,12 @@ describe('workflow progress v1', () => {
       expect(WorkflowRunSummaryV1Schema.parse({ ...summary, heldCount })).toMatchObject({ heldCount });
     }
     expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, heldCount: -1 }).success).toBe(false);
+    expect(WorkflowRunSummaryV1Schema.parse({
+      ...summary,
+      usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 },
+    }).usageSummary).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+    expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, usageSummary: { inputTokens: -1 } }).success).toBe(false);
+    expect(WorkflowRunSummaryV1Schema.safeParse({ ...summary, usageSummary: { inputTokens: 1, extra: true } }).success).toBe(false);
   });
   it('preserves the existing typed Run access denial at the Workflow failure boundary', () => {
     expect(WorkflowActionFailureV1Schema.safeParse({

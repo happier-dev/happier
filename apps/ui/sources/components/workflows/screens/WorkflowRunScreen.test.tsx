@@ -1503,6 +1503,30 @@ describe('WorkflowRunScreen', () => {
         expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true && !input.lifecycles)
             .map(([input]) => input.cursor ?? null)).toEqual([null, 'usage-tail']);
     });
+    it('W3U-02: displays pre-aggregated run.usageSummary on multi-page open with 0 extra usage-walk pages', async () => {
+        Object.assign(platformViewport, { width: 390, height: 900 });
+        const run = createWorkflowRunSummaryFixture({
+            state: 'succeeded',
+            workflowCustodyState: 'settled',
+            origin: { kind: 'direct' },
+            usageSummary: { inputTokens: 240, outputTokens: 60, costUsd: 0.12 },
+        });
+        const root = createWorkflowInvocationIndexFixture({ id: '33333333-3333-4333-8333-333333333333' });
+        const first = createWorkflowInvocationIndexFixture({ id: '88888888-8888-4888-8888-888888888888', runId: run.id, parentRecordId: root.id, sequence: '1', lifecycle: 'completed' });
+        const second = createWorkflowInvocationIndexFixture({ id: '99999999-9999-4999-8999-999999999999', runId: run.id, parentRecordId: root.id, sequence: '2', lifecycle: 'completed' });
+        await renderRunScreen({
+            run,
+            invocations: [root, first],
+            attentionInvocations: [],
+            historyNextCursor: 'usage-tail',
+            historyContinuation: async () => invocationPage([second]),
+        });
+        expect(detailActions.getRun).toHaveBeenCalledTimes(1);
+        expect(readContentProps()?.usageLabel).toContain('300');
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.includeContent === true && !input.lifecycles)
+            .map(([input]) => input.cursor ?? null)).toEqual([null]);
+        expect(storeState.state.workflowRunInvocationsByRunId[workflowRunStoreKey(run.id)]?.history.nextCursor).toBe('usage-tail');
+    });
     it('publishes paged occurrence timing for unselected rows through the shared fact owner', async () => {
         // A phone does not automatically open the terminal Run's final/last step.
         Object.assign(platformViewport, { width: 390, height: 900 });

@@ -2263,7 +2263,7 @@ describe('Workflow Run windows through real Account storage', () => {
         expect(home.requestsFor(route).at(-1)?.input).toMatchObject({ request: { automationId: 'habit', cursor: 'next' } });
     });
 
-    it.each(['all', 'active', 'attention', 'automationAttention'] as const)('renews %s demand and subsequent Home wakes after retirement', async windowId => {
+    it.each(['all', 'active', 'attention', 'automationAttention', 'automationLatest'] as const)('renews %s demand and subsequent Home wakes after retirement', async windowId => {
         home.answer(serverId, route, { body: await runPage([run('run-0')]) });
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [createAutomationRunFixture({ id: 'run-0', state: 'failed' })], nextCursor: null } });
         const hook = await renderHook(() => useWorkflowRunWindow(windowId)); await waitLoaded(hook);
@@ -2274,8 +2274,42 @@ describe('Workflow Run windows through real Account storage', () => {
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toContain('run-1'));
         home.answer(serverId, route, { body: await runPage([run('run-2')]) });
         home.answer(serverId, '/v3/automations/runs', { body: { runs: [createAutomationRunFixture({ id: 'run-2', state: 'failed' })], nextCursor: null } });
-        await act(async () => publishHomeAccountChange(serverId, [windowId === 'automationAttention' ? 'automation:automation-1' : 'workflow-run:run-2']));
+        await act(async () => publishHomeAccountChange(serverId, [
+            windowId === 'automationAttention' || windowId === 'automationLatest' ? 'automation:automation-1' : 'workflow-run:run-2',
+        ]));
         await waitForHomeGovernance(() => expect(hook.getCurrent().runIds).toContain('run-2'));
+    });
+
+    it('reopens automationLatest from the shared store with zero reads on clean return and refreshes after a Home wake while closed', async () => {
+        const latestRequests = () => home.requests.filter(request => request.path.startsWith('/v3/automations/runs?')).length;
+        const initial = createAutomationRunFixture({ id: 'latest-run-1', revision: 1, state: 'succeeded' });
+        home.answer(serverId, '/v3/automations/runs', { body: { runs: [initial], nextCursor: null } });
+        const first = await renderHook(() => useWorkflowRunWindow('automationLatest'));
+        await waitLoaded(first);
+        expect(first.getCurrent().runIds).toEqual([initial.id]);
+        await first.unmount();
+
+        const beforeReopen = latestRequests();
+        const reopened = await renderHook(() => useWorkflowRunWindow('automationLatest'));
+        await act(async () => {});
+        expect(reopened.getCurrent().status).toBe('loaded');
+        expect(reopened.getCurrent().runIds).toEqual([initial.id]);
+        expect(latestRequests() - beforeReopen).toBe(0);
+        await reopened.unmount();
+
+        const updated = createAutomationRunFixture({ id: 'latest-run-1', revision: initial.revision + 1, state: 'running' });
+        home.answer(serverId, '/v3/automations/runs', { body: { runs: [updated], nextCursor: null } });
+        await act(async () => publishHomeAccountChange(serverId, ['automation:automation-1'], { changeKinds: ['automation'] }));
+        expect(latestRequests() - beforeReopen).toBe(0);
+
+        const afterChange = await renderHook(() => useWorkflowRunWindow('automationLatest'));
+        await waitForHomeGovernance(() => expect(afterChange.getCurrent().rows.find(row => row.id === initial.id)?.automation?.revision).toBe(updated.revision));
+        expect(latestRequests() - beforeReopen).toBe(1);
+        await afterChange.unmount();
+
+        const beforeUnmountedWake = latestRequests();
+        await act(async () => publishHomeAccountChange(serverId, ['automation:automation-1'], { changeKinds: ['automation'] }));
+        expect(latestRequests() - beforeUnmountedWake).toBe(0);
     });
 
     it('reopens a fixed Run window from the shared store with zero reads and refreshes only a Run that changed while closed', async () => {

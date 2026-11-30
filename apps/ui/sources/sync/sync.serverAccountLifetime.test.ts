@@ -350,7 +350,7 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         expect(attempts).toBe(1);
     });
 
-    it('reopens the Home Latest Runs window freshly and releases its demand while hidden or unmounted', async () => {
+    it('reopens Home Latest Runs with zero reads when clean and refreshes once after hidden Account changes', async () => {
         const { AutomationsLatestRunsSection } = await import('@/components/automations/home/AutomationsLatestRunsSection');
         const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
         const { settingsDefaults } = await import('@/sync/domains/settings/settings');
@@ -368,19 +368,47 @@ describe('Sync Server/Account lifetime reset boundary', () => {
         await drainAutomationQueue();
         expect(requests.filter(request => request.path === latestPath)).toHaveLength(1);
         expect(requests.filter(request => request.path === runPath())).toHaveLength(0);
+
+        // Clean hide & return to Home reuses the shared Run store without re-fetching Latest Runs.
         await screen.update(widget(false));
         requests.length = 0;
-        emitRunUpdate();
-        await drainAutomationQueue();
-        expect(requests.filter(request => request.path === latestPath)).toHaveLength(0);
-        answer(latestPath, { runs: [{ ...runSummary, revision: 3, state: 'running', startedAt: 5, updatedAt: 5 }], nextCursor: null });
         await screen.update(widget(true));
         await drainAutomationQueue();
+        expect(requests.filter(request => request.path === latestPath)).toHaveLength(0);
+        expect(requests.filter(request => request.path === '/v3/automations')).toHaveLength(0);
+        expect(storage.getState().workflowRunsById[workflowRunStoreKey(runSummary.id)]?.automation?.revision).toBe(runSummary.revision);
+
+        // An automation AccountChange while hidden stays inert until Home becomes presented again.
+        await screen.update(widget(false));
+        requests.length = 0;
+        answer('/v2/changes', { changes: [{
+            cursor: 1,
+            kind: 'automation',
+            entityId: buildAutomationRunSummaryChangeEntityIdV1(summary.id, runSummary.id),
+            changedAt: 5,
+        }], nextCursor: 1 });
+        answer(latestPath, { runs: [{ ...runSummary, revision: 3, state: 'running', startedAt: 5, updatedAt: 5 }], nextCursor: null });
+        emitAutomationUpdate({ t: 'account-change' });
+        await vi.waitFor(() => expect(requests.some(request => request.path === '/v2/changes')).toBe(true));
+        await drainAutomationQueue();
+        expect(requests.filter(request => request.path === latestPath)).toHaveLength(0);
+
+        await screen.update(widget(true));
         await vi.waitFor(() => expect(storage.getState().workflowRunsById[workflowRunStoreKey(runSummary.id)]?.automation?.revision).toBe(3));
+        await drainAutomationQueue();
         expect(requests.filter(request => request.path === latestPath)).toHaveLength(1);
+
         await screen.unmount();
         requests.length = 0;
+        answer('/v2/changes', { changes: [{
+            cursor: 2,
+            kind: 'automation',
+            entityId: buildAutomationRunSummaryChangeEntityIdV1(summary.id, runSummary.id),
+            changedAt: 6,
+        }], nextCursor: 2 });
+        emitAutomationUpdate({ t: 'account-change' });
         emitRunUpdate();
+        await vi.waitFor(() => expect(requests.some(request => request.path === '/v2/changes')).toBe(true));
         await drainAutomationQueue();
         expect(requests.filter(request => request.path === latestPath)).toHaveLength(0);
     });

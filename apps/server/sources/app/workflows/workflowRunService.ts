@@ -4,7 +4,8 @@ import { canObserveLostWorkflowActionOperationV1 } from '@happier-dev/protocol/w
 import { WORKFLOW_RUN_WORKER_REPORT_STATES_V1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import { decodeKeysetCursorV1, encodeKeysetCursorV1, readKeysetCursorIdV1, readKeysetCursorTextV1 } from '@happier-dev/protocol/pagination/keysetCursorV1';
 import { measureExternalActionResultResponseEnvelopeUtf8BytesV1 } from '@happier-dev/protocol/actions/externalActionLimits';
-import { isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { createWorkflowRunUsageAccumulatorV1, isTerminalWorkflowInvocationLifecycleV1, projectWorkflowBigIntV1, WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1, type WorkflowInvocationLifecycleV1, type WorkflowRunOriginV1, type WorkflowRunSummaryV1, type WorkflowRunLastStartedSummaryV1, type WorkflowUsageV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { openWorkflowProgressStoredEnvelopeV1, parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunFailureDetailStoredEnvelopeOuterForModeV1,
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
@@ -1199,7 +1200,64 @@ function refuseExactPreExecutionFailure(
     });
 }
 
-export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string }>) {
+async function readPlainWorkflowRunUsageSummaryInTx(
+    tx: Tx,
+    params: Readonly<{ accountId: string; runId: string }>,
+): Promise<WorkflowUsageV1 | undefined> {
+    const usageAccumulator = createWorkflowRunUsageAccumulatorV1();
+    let pageAfterSequence: bigint | null = null;
+    let pageAfterId: string | null = null;
+    for (;;) {
+        const rows: ReadonlyArray<Readonly<{
+            id: string;
+            sequence: bigint;
+            parentRecordId: string | null;
+            memberOrdinal: bigint;
+            attempt: bigint;
+            contentEnvelope: string;
+        }>> = await tx.workflowRunInvocation.findMany({
+            where: {
+                runId: params.runId,
+                ...(pageAfterSequence !== null && pageAfterId
+                    ? { OR: [{ sequence: { gt: pageAfterSequence } }, { sequence: pageAfterSequence, id: { gt: pageAfterId } }] }
+                    : {}),
+            },
+            orderBy: [{ sequence: "asc" }, { id: "asc" }],
+            take: WORKFLOW_PAGE_DATABASE_BATCH_ROWS + 1,
+            select: { id: true, sequence: true, parentRecordId: true, memberOrdinal: true, attempt: true, contentEnvelope: true },
+        });
+        const candidates = rows.slice(0, WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
+        for (const row of candidates) {
+            const envelope = parseWorkflowStoredContentEnvelopeV1(row.contentEnvelope);
+            if (!envelope) return undefined;
+            const opened = openWorkflowProgressStoredEnvelopeV1({
+                mode: "plain",
+                binding: {
+                    v: 1,
+                    purpose: "invocation_progress",
+                    accountId: params.accountId,
+                    runId: params.runId,
+                    recordId: row.id,
+                    sequence: row.sequence.toString(),
+                    parentRecordId: row.parentRecordId,
+                    memberOrdinal: row.memberOrdinal.toString(),
+                    attempt: row.attempt.toString(),
+                },
+                envelope,
+            });
+            if (opened.kind !== "available") return undefined;
+            usageAccumulator.add(opened.content);
+        }
+        if (rows.length <= WORKFLOW_PAGE_DATABASE_BATCH_ROWS) break;
+        const last = candidates.at(-1);
+        if (!last) break;
+        pageAfterSequence = last.sequence;
+        pageAfterId = last.id;
+    }
+    return usageAccumulator.read();
+}
+
+export async function getWorkflowRun(params: Readonly<{ accountId: string; runId: string; includeUsage?: boolean }>) {
     return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId }, { ...workflowRunSelect, errorMessage: true }));
@@ -1215,7 +1273,11 @@ export async function getWorkflowRun(params: Readonly<{ accountId: string; runId
         if (checkpointEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: checkpointEnvelope, mode, binding: { v: 1, purpose: "checkpoint", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         if (resultEnvelope !== null) assertWorkflowStoredEnvelopeOuterForMode({ raw: resultEnvelope, mode, binding: { v: 1, purpose: "final_result", accountId: keyCensus.ownerAccountId, runId: params.runId } });
         const progress = await readWorkflowRunProjectionProgressInTx(tx, [row], "held");
-        const run = await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, progress.attentionIds);
+        const runBase = await projectRunInTx(tx, row as WorkflowRunProjectionRow, params.accountId, progress.attentionIds);
+        const usageSummary = params.includeUsage === true && mode === "plain" && row.workflowInvocations.length > 0
+            ? await readPlainWorkflowRunUsageSummaryInTx(tx, { accountId: keyCensus.ownerAccountId, runId: params.runId })
+            : undefined;
+        const run = usageSummary === undefined ? runBase : { ...runBase, usageSummary };
         return { run, managedCreationId: row.managedCreationId, acceptedEnvelope: row.workflowAcceptedSnapshotEnvelope, checkpointEnvelope, resultEnvelope, keyCensus,
             rootProgress: projectWorkflowInvocationProgress(progress.rootsByRunId.get(row.id), keyCensus),
             heldProgress: projectWorkflowHeldProgress(progress.heldByRunId.get(row.id), progress.approvalHoldsByRunId.get(row.id) ?? [], keyCensus) };

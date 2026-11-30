@@ -91,11 +91,18 @@ export function createWorkflowRunAccountStorage(params: Readonly<{
             try {
                 return await storage.execute(operation, options);
             } catch (error) {
-                if (operation.operation !== 'invocations.list' || operation.knownProgressRevisions === undefined
-                    || !(error instanceof AutomationApiError) || error.status !== 400 || error.code !== 'invalid-params') throw error;
-                // An older Home can read the same window with its original projection.
-                const { knownProgressRevisions: _known, ...legacy } = operation;
-                return storage.execute(legacy, options);
+                if (!(error instanceof AutomationApiError) || error.status !== 400 || error.code !== 'invalid-params') throw error;
+                if (operation.operation === 'invocations.list' && operation.knownProgressRevisions !== undefined) {
+                    // An older Home can read the same window with its original projection.
+                    const { knownProgressRevisions: _known, ...legacy } = operation;
+                    return storage.execute(legacy, options);
+                }
+                if (operation.operation === 'get' && operation.includeUsage !== undefined) {
+                    // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
+                    const { includeUsage: _includeUsage, ...legacy } = operation;
+                    return storage.execute(legacy, options);
+                }
+                throw error;
             }
         },
     };

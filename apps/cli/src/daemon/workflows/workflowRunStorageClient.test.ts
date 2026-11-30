@@ -387,4 +387,30 @@ describe('workflow Run storage client', () => {
       Authorization: 'Bearer concurrent-token',
     });
   });
+
+  it('retries exact get without includeUsage when an older Home returns 400 invalid-params and re-signs publisher proofs', async () => {
+    const createPublisherHeader = vi.fn(async ({ body }: { body: Record<string, unknown> }) =>
+      body.includeUsage === undefined ? 'signed-legacy' : 'signed-with-usage');
+    post.mockRejectedValueOnce({ response: { status: 400, data: { error: 'invalid-params' } } });
+    post.mockResolvedValueOnce({ data: { run: { id: 'run-1' } } });
+    const client = createWorkflowRunStorageClient({
+      token: 'token', machineId: 'machine-1', serverHttpBaseUrl: 'https://home.test', createPublisherHeader,
+    });
+    await expect(client.execute({ operation: 'get', runId: 'run-1', includeUsage: true }, { publisherMachineId: 'machine-1' }))
+      .resolves.toEqual({ run: { id: 'run-1' } });
+    expect(post.mock.calls.map(call => call[1])).toEqual([
+      { operation: 'get', runId: 'run-1', includeUsage: true, publisherMachineId: 'machine-1' },
+      { operation: 'get', runId: 'run-1', publisherMachineId: 'machine-1' },
+    ]);
+    expect(post.mock.calls.map(call => call[2]?.headers?.[PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1])).toEqual([
+      'signed-with-usage',
+      'signed-legacy',
+    ]);
+
+    post.mockClear();
+    post.mockRejectedValueOnce(Object.assign(new Error('invalid-params'), { response: { status: 400, data: { error: 'invalid-params' } } }));
+    await expect(client.execute({ operation: 'get', runId: 'run-1' }))
+      .rejects.toMatchObject({ response: { status: 400 } });
+    expect(post).toHaveBeenCalledTimes(1);
+  });
 });

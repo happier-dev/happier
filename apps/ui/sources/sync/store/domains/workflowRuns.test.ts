@@ -614,6 +614,18 @@ describe('workflow run body store', () => {
             sourceSavedBy: { ...sourceSavedBy } })])).toBe(controlled);
     });
 
+    it('learns usageSummary at equal revision, preserves it across lean control updates, and avoids churning identical copies', () => {
+        const run = summary({ id: 'run-usage', revision: 4 });
+        const usageSummary = { inputTokens: 120, outputTokens: 30, costUsd: 0.04 };
+        const initial = mergeWorkflowRunBodies({}, [workflowRunRowFromSummary(run)]);
+        const opened = mergeWorkflowRunBodies(initial, [workflowRunRowFromSummary({ ...run, usageSummary })]);
+        expect(opened['run-usage']?.summary?.usageSummary).toEqual(usageSummary);
+        const controlled = mergeWorkflowRunBodies(opened, [workflowRunRowFromSummary({ ...run, revision: 5 })]);
+        expect(controlled['run-usage']?.summary?.usageSummary).toEqual(usageSummary);
+        expect(mergeWorkflowRunBodies(controlled, [workflowRunRowFromSummary({ ...run, revision: 5,
+            usageSummary: { ...usageSummary } })])).toBe(controlled);
+    });
+
     it('orders authored progress by the existing root observation even when parent revision and time do not move', () => {
         const run = summary({ id: 'run-1', revision: 4 });
         const progress = (contentRevision: string, completed: number) => workflowRunRowFromSummary({

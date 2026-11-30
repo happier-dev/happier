@@ -2907,8 +2907,8 @@ describe('UI Workflow Action front door', () => {
                 .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
             await expect(executeCaptured({ actionId: 'workflow.run.cancel', input: { runId, expectedRevision: 1 }, context: { ...h.context, runtimeAccountId: 'other-account' } }))
                 .resolves.toMatchObject({ ok: false, errorCode: 'content_unavailable' });
-            // The exact read's first usage page leaves with it as opaque rows; nothing is opened.
-            expect(h.operations).toEqual(expect.arrayContaining([{ operation: 'get', runId }]));
+            // The exact read requests optional usage summary with no private rows opened.
+            expect(h.operations).toEqual(expect.arrayContaining([{ operation: 'get', runId, includeUsage: true }]));
             expect(h.operations.filter(operation => !isExactRunWave(operation))).toEqual([]);
         } finally { h.account.dispose(); }
     });
@@ -2929,8 +2929,8 @@ describe('UI Workflow Action front door', () => {
             // The authorized read supplies the Run owner's mode and opaque
             // envelopes. Locked material must prevent opening or returning them,
             // and must stop before recipient census/preparation or mutation.
-            // Its first usage page leaves with it as opaque rows and is never opened.
-            expect(h.operations).toEqual(expect.arrayContaining([{ operation: 'get', runId }]));
+            // Locked material prevents opening envelopes and stops before recipient preparation or mutation.
+            expect(h.operations).toEqual(expect.arrayContaining([{ operation: 'get', runId, includeUsage: true }]));
             expect(h.operations.filter(operation => !isExactRunWave(operation))).toEqual([]);
             const exactWave = h.operations.length;
             storage.setState({ settings, settingsScope });

@@ -11,9 +11,13 @@ import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serve
 
 // Public capability discovery and captured HTTP are network boundaries.
 const runtimeFetch = vi.hoisted(() => vi.fn());
-vi.mock('@/utils/system/runtimeFetch', () => ({ runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
+vi.mock('@/utils/system/runtimeFetch', () => {
+    // Named first so the getter's `this` is this object, not vi.mock's Partial<unknown> factory type.
+    const mocked = { runtimeFetch: (...args: unknown[]) => runtimeFetch(...args) ,
     get runtimeFetchManualResponse() { return this.runtimeFetch; },
-}));
+};
+    return mocked;
+});
 afterEach(() => { runtimeFetch.mockReset(); vi.restoreAllMocks(); });
 
 it('shares only admitted read bytes across invocation transports and leaves cancellation and writes independent', async () => {
@@ -82,6 +86,24 @@ it('reads the original invocation cursor on an older Home and propagates access 
     await expect(storage.execute(projected)).rejects.toMatchObject({ status: 403, code: 'run_access_denied' });
     expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))))
         .toEqual([projected, operation, projected]);
+});
+
+it('retries exact get without includeUsage on an older Home rejecting includeUsage with 400 invalid-params', async () => {
+    const runId = '11111111-1111-4111-8111-111111111111';
+    const legacy = { operation: 'get', runId };
+    const withUsage = { ...legacy, includeUsage: true };
+    const snapshot = { run: { id: runId } };
+    const request = vi.fn<ServerFetch>()
+        .mockImplementationOnce(async () => Response.json({ error: 'invalid-params' }, { status: 400 }))
+        .mockImplementationOnce(async () => Response.json(snapshot))
+        .mockImplementationOnce(async () => Response.json({ error: 'run_access_denied' }, { status: 403 }));
+    const storage = createWorkflowRunAccountStorage({ credentials: { token: 'token' },
+        serverId: 'captured-home', request, assertCurrent: () => {} });
+
+    await expect(storage.execute(withUsage)).resolves.toEqual(snapshot);
+    await expect(storage.execute(withUsage)).rejects.toMatchObject({ status: 403, code: 'run_access_denied' });
+    expect(request.mock.calls.map(([, init]) => JSON.parse(String(init?.body))))
+        .toEqual([withUsage, legacy, withUsage]);
 });
 
 it('witnesses a Run deletion only after issuing its captured HTTP request', async () => {

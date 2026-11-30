@@ -1033,10 +1033,15 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     throw createActionExecuteFailureError({ ok: false, errorCode: data.error, error: data.error,
       details: { code: data.error, ...opened.failureCause.diagnostic }, failureCause: opened.failureCause });
   };
-  const getSnapshot = async (runId: string, signal?: AbortSignal, publisherMachineId?: string) => {
+  const getSnapshot = async (
+    runId: string,
+    signal?: AbortSignal,
+    publisherMachineId?: string,
+    options?: Readonly<{ includeUsage?: boolean }>,
+  ) => {
     try {
       return parseSnapshot(await deps.storage.execute(
-        { operation: 'get', runId },
+        { operation: 'get', runId, ...(options?.includeUsage ? { includeUsage: true } : {}) },
         { ...(signal ? { signal } : {}), ...(publisherMachineId ? { publisherMachineId } : {}) },
       ));
     } catch (error) {
@@ -1055,8 +1060,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       commit: async input => WorkflowRunRecipientKeyEnvelopeCommitResponseV1Schema.parse(await deps.storage.execute({ operation: 'run-key.commit', ...input }, signal ? { signal } : {})),
       ...(signal ? { signal } : {}),
     });
-  const readAccepted = async (runId: string, signal?: AbortSignal, publisherMachineId?: string, suppliedSnapshot?: ReturnType<typeof parseSnapshot>) => {
-    const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId);
+  const readAccepted = async (
+    runId: string,
+    signal?: AbortSignal,
+    publisherMachineId?: string,
+    suppliedSnapshot?: ReturnType<typeof parseSnapshot>,
+    options?: Readonly<{ includeUsage?: boolean }>,
+  ) => {
+    const snapshot = suppliedSnapshot ?? await getSnapshot(runId, signal, publisherMachineId, options);
     const accountId = snapshot.keyCensus.ownerAccountId;
     const resolved = resolveWorkflowRunDataKeyV1({ encryption: await encryption(signal), census: snapshot.keyCensus });
     if (resolved.kind !== 'available') throw workflowError(resolved.reason);
@@ -2443,16 +2454,12 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       enc: WorkflowRunEncryptionV1;
     }>,
     signal?: AbortSignal,
-    // A first page the caller started alongside the exact Run read.
-    firstPage?: Promise<Readonly<Record<string, unknown>>>,
   ): Promise<WorkflowUsageV1 | undefined> => {
     let cursor: string | undefined;
     const usageAccumulator = createWorkflowRunUsageAccumulatorV1();
 
-    let pending = firstPage;
     do {
-      const page = pending ? await pending : await readRunInvocationProgressPage(runId, cursor, signal);
-      pending = undefined;
+      const page = await readRunInvocationProgressPage(runId, cursor, signal);
       // A row whose envelope is absent from the sidecar fails closed below.
       const sidecar = page.progressEnvelopesByInvocationId;
       const envelopesById: Readonly<Record<string, unknown>> = sidecar && typeof sidecar === 'object' && !Array.isArray(sidecar)
@@ -3464,13 +3471,14 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
       throw workflowError('continuation_unavailable');
     }
     if (args.actionId === 'workflow.run.get') {
-      // The first usage page depends on no fact of the exact Run read, so both
-      // leave in one storage wave. A resource-restricted caller reads no page
-      // until the retained Run passes its restriction.
-      const firstUsagePage = args.input.includeUsage === false || args.context.externalActionTarget !== undefined ? undefined
-        : readRunInvocationProgressPage(args.input.runId, undefined, args.context.signal);
-      firstUsagePage?.catch(() => undefined);
-      const { accountId, enc, snapshot, accepted } = await openAccepted(args.input.runId, args.context.signal);
+      const wantsUsage = args.input.includeUsage !== false;
+      const { accountId, enc, snapshot, accepted } = await openAccepted(
+        args.input.runId,
+        args.context.signal,
+        undefined,
+        undefined,
+        wantsUsage ? { includeUsage: true } : undefined,
+      );
       assertRunResourceRestriction(args.context, { machineId: accepted.machineId, project: accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
       let checkpoint = null;
       if (snapshot.checkpointEnvelope) {
@@ -3490,12 +3498,13 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         result = opened.content.result.value;
         finalOutputInvocationId = opened.content.producerInvocation.recordId;
       }
-      const usage = args.input.includeUsage === false ? undefined : await readRunUsage(
-        args.input.runId,
-        { accountId, enc },
-        args.context.signal,
-        firstUsagePage,
-      );
+      const usage = !wantsUsage
+        ? undefined
+        : snapshot.run.usageSummary !== undefined
+          ? snapshot.run.usageSummary
+          : args.context.workflowRunUsageMode === 'summary_only'
+            ? undefined
+            : await readRunUsage(args.input.runId, { accountId, enc }, args.context.signal);
       const { stepProgress, stepProgressCurrentness, startWaitReason } = openRootProgress(args.input.runId, snapshot.rootProgress, enc, accountId);
       const heldStep = snapshot.heldProgress === undefined ? undefined
         : projectHeldStep(snapshot.heldProgress, args.input.runId, accountId, enc, path => authoredStepContext(accepted, path));

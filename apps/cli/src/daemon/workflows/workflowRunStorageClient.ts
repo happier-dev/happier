@@ -37,6 +37,15 @@ export function readWorkflowRunStorageFailure(error: unknown): Readonly<{ failur
     message: `Workflow storage is temporarily unavailable (${failureCause.errorCode ?? 'storage_unavailable'}). Previously saved work is preserved; review the run before continuing.` };
 }
 
+function isInvalidParamsHttp400(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('response' in error)) return false;
+  const response = (error as { response?: { status?: unknown; data?: unknown } }).response;
+  if (!response || response.status !== 400) return false;
+  const data = response.data;
+  return typeof data === 'object' && data !== null && !Array.isArray(data)
+    && (data as Record<string, unknown>).error === 'invalid-params';
+}
+
 /** Thin transport to the server's opaque workflow Run storage owner. */
 export function createWorkflowRunStorageClient(params: Readonly<{
   token: string;
@@ -55,45 +64,53 @@ export function createWorkflowRunStorageClient(params: Readonly<{
       const baseUrl = readBaseUrl();
       const startedAtMs = Date.now();
       try {
-        const executorOperation = isWorkflowRunExecutorStorageOperationV1(operation.operation);
-        const publisherMachineId = options.publisherMachineId ?? (executorOperation ? params.machineId : undefined);
-        if (executorOperation && !publisherMachineId) {
-          throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
-        }
-        const body = { ...operation, ...(publisherMachineId ? { publisherMachineId } : {}) };
-        const [publisherHeader, authorizationHeaders] = await Promise.all([
-          publisherMachineId
-            ? createPublisherHeader({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
-            : null,
-          params.resolveAuthorizationHeaders
-            ? params.resolveAuthorizationHeaders({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
-            : { Authorization: `Bearer ${params.token}` },
-        ]);
-        if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-        const request = () => axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
-          headers: {
-            ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
-            ...authorizationHeaders,
-            'Content-Type': 'application/json',
-            ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
-          },
-          // The containing Action, worker or recovery lifetime owns cancellation;
-          // storage does not impose a shorter competing deadline.
-          timeout: 0,
-          ...(options.signal ? { signal: options.signal } : {}),
-        });
-        const response = await request().catch(async (error: unknown) => {
-          const ambiguous = typeof error !== 'object' || error === null
-            || (!(error as { response?: unknown }).response && (error as { code?: unknown }).code !== 'ERR_CANCELED');
-          if (![
-            'admit', 'accepted-snapshot.resolve', 'initialize', 'invocations.admit',
-            'invocations.recover',
-          ].includes(operation.operation) || !ambiguous) throw error;
-          // Direct Run admission, Automation accepted-snapshot attachment,
-          // initialization, and caller-bound row admission/recovery all have an exact
-          // lost-response rejoin contract. Reuse caller ids and sealed bytes
-          // verbatim; never resolve a mutable source again here.
-          return await request();
+        const sendOperation = async (currentOperation: WorkflowRunStorageOperation) => {
+          const executorOperation = isWorkflowRunExecutorStorageOperationV1(currentOperation.operation);
+          const publisherMachineId = options.publisherMachineId ?? (executorOperation ? params.machineId : undefined);
+          if (executorOperation && !publisherMachineId) {
+            throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
+          }
+          const body = { ...currentOperation, ...(publisherMachineId ? { publisherMachineId } : {}) };
+          const [publisherHeader, authorizationHeaders] = await Promise.all([
+            publisherMachineId
+              ? createPublisherHeader({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
+              : null,
+            params.resolveAuthorizationHeaders
+              ? params.resolveAuthorizationHeaders({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
+              : { Authorization: `Bearer ${params.token}` },
+          ]);
+          if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+          const request = () => axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
+            headers: {
+              ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+              ...authorizationHeaders,
+              'Content-Type': 'application/json',
+              ...(publisherHeader ? { [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: publisherHeader } : {}),
+            },
+            // The containing Action, worker or recovery lifetime owns cancellation;
+            // storage does not impose a shorter competing deadline.
+            timeout: 0,
+            ...(options.signal ? { signal: options.signal } : {}),
+          });
+          return await request().catch(async (error: unknown) => {
+            const ambiguous = typeof error !== 'object' || error === null
+              || (!(error as { response?: unknown }).response && (error as { code?: unknown }).code !== 'ERR_CANCELED');
+            if (![
+              'admit', 'accepted-snapshot.resolve', 'initialize', 'invocations.admit',
+              'invocations.recover',
+            ].includes(currentOperation.operation) || !ambiguous) throw error;
+            // Direct Run admission, Automation accepted-snapshot attachment,
+            // initialization, and caller-bound row admission/recovery all have an exact
+            // lost-response rejoin contract. Reuse caller ids and sealed bytes
+            // verbatim; never resolve a mutable source again here.
+            return await request();
+          });
+        };
+        const response = await sendOperation(operation).catch(async (error: unknown) => {
+          if (operation.operation !== 'get' || operation.includeUsage === undefined || !isInvalidParamsHttp400(error)) throw error;
+          // An older Home rejects the additive usage-summary flag on exact reads; retry without it.
+          const { includeUsage: _includeUsage, ...legacy } = operation;
+          return await sendOperation(legacy);
         });
         const follow = (() => {
           const data = response.data !== null && typeof response.data === 'object' && !Array.isArray(response.data)

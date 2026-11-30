@@ -5709,4 +5709,94 @@ describe('shared Account workflow run owner', () => {
     })).resolves.toMatchObject({ observation: 'terminal' });
     expect(counts).toEqual({ get: 1, list: 1, listWithEnvelopes: 1, invGet: 0, wait: 1 });
   });
+
+  it('W3U-02: consumes server usageSummary with 0 invocation-page reads, honors summary_only, and preserves client fallback when omitted', async () => {
+    const baseSnapshot = runSnapshot();
+    const page1Id = '77777777-7777-4777-8777-000000000001';
+    const page2Id = '77777777-7777-4777-8777-000000000002';
+    const progressRow = (id: string, sequence: string, ordinal: string, inputTokens: number) => {
+      const index = {
+        id, runId, sequence, parentRecordId: '00000000-0000-4000-8000-000000000001',
+        memberOrdinal: ordinal, attempt: '0', contentRevision: '1', lifecycle: 'completed' as const,
+        createdAt: baseSnapshot.run.createdAt, updatedAt: baseSnapshot.run.updatedAt,
+      };
+      const contentEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'invocation_progress', accountId: 'account-1', runId,
+          recordId: id, sequence, parentRecordId: index.parentRecordId, memberOrdinal: ordinal, attempt: '0' },
+        progress: {
+          kind: 'happier.workflow-progress.v1', invocationPath: { blockId: 'work', scope: [] },
+          blockKind: 'step', attempt: '0', logicalInvocationRecordId: id,
+          execution: { kind: 'detached_run', runId: 'exec-usage', localInputId: `in-${id}`, runtimeSelection: {} },
+          usage: { inputTokens, outputTokens: 10 },
+        },
+      }));
+      return { index, contentEnvelope };
+    };
+    const first = progressRow(page1Id, '1', '0', 100);
+    const second = progressRow(page2Id, '2', '1', 50);
+
+    const observedGetOps: Array<Record<string, unknown>> = [];
+    let invocationListCalls = 0;
+    let serveSummary = true;
+    const owner = createWorkflowAccountRunActionOwner(ownerDeps({
+      execute: async (operation) => {
+        if (operation.operation === 'get') {
+          observedGetOps.push({ ...operation });
+          return serveSummary
+            ? { ...baseSnapshot, run: { ...baseSnapshot.run, usageSummary: { inputTokens: 150, outputTokens: 20, costUsd: 0.25 } } }
+            : baseSnapshot;
+        }
+        if (operation.operation === 'invocations.list') {
+          invocationListCalls += 1;
+          const row = operation.cursor === 'page-2' ? second : first;
+          return {
+            invocations: [row.index],
+            parentRevision: baseSnapshot.run.revision,
+            keyCensus: baseSnapshot.keyCensus,
+            progressEnvelopesByInvocationId: { [row.index.id]: row.contentEnvelope },
+            ...(operation.cursor === 'page-2' ? {} : { nextCursor: 'page-2' }),
+          };
+        }
+        throw new Error(`unexpected_storage_operation:${operation.operation}`);
+      },
+    }));
+
+    // 1) Server-provided usageSummary avoids invocations.list completely.
+    const fromServer = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui' },
+    }));
+    expect(observedGetOps.at(-1)).toEqual({ operation: 'get', runId, includeUsage: true });
+    expect(invocationListCalls).toBe(0);
+    expect(fromServer.usage).toEqual({ inputTokens: 150, outputTokens: 20, costUsd: 0.25 });
+    expect(fromServer.run.usageSummary).toEqual({ inputTokens: 150, outputTokens: 20, costUsd: 0.25 });
+
+    // 2) Omitted usageSummary with summary_only (E2EE or older Home UI open) skips client multi-page drain.
+    serveSummary = false;
+    invocationListCalls = 0;
+    const summaryOnly = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId }, context: { surface: 'ui', workflowRunUsageMode: 'summary_only' },
+    }));
+    expect(observedGetOps.at(-1)).toEqual({ operation: 'get', runId, includeUsage: true });
+    expect(invocationListCalls).toBe(0);
+    expect(summaryOnly.usage).toBeUndefined();
+
+    // 3) Omitted usageSummary without summary_only preserves complete client pagination fallback.
+    const fallback = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId }, context: { surface: 'cli' },
+    }));
+    expect(observedGetOps.at(-1)).toEqual({ operation: 'get', runId, includeUsage: true });
+    expect(invocationListCalls).toBe(2);
+    expect(fallback.usage).toEqual({ inputTokens: 150, outputTokens: 20 });
+
+    // 4) Explicit includeUsage: false omits storage includeUsage and reads 0 invocation pages.
+    serveSummary = true;
+    invocationListCalls = 0;
+    const excluded = WorkflowRunGetResultV1Schema.parse(await owner.execute({
+      actionId: 'workflow.run.get', input: { runId, includeUsage: false }, context: { surface: 'cli' },
+    }));
+    expect(observedGetOps.at(-1)).toEqual({ operation: 'get', runId });
+    expect(invocationListCalls).toBe(0);
+    expect(excluded.usage).toBeUndefined();
+  });
 });

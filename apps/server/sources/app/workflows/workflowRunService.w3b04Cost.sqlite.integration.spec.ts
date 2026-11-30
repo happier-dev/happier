@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { randomUUID } from "node:crypto";
+import * as privacyKit from "privacy-kit";
 import tweetnacl from "tweetnacl";
 import {
     AutomationTriggerIdSchema,
@@ -7,7 +8,9 @@ import {
     deriveAutomationOccurrenceKeyV1,
     PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1,
     sealAutomationRunResultStoredEnvelopeV1,
+    sealEncryptedDataKeyEnvelopeV1,
     serializeAutomationRunExecutionRecipeV1,
+    signAccountContentKeyBindingV1,
 } from "@happier-dev/protocol";
 import {
     sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -17,6 +20,7 @@ import {
 } from "@happier-dev/protocol/workflows";
 
 import { db } from "@/storage/db";
+import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
@@ -51,10 +55,13 @@ async function measureSqliteOps<T>(fn: () => Promise<T>): Promise<{
     result: T;
     ops: ObservedRequest[];
     maxConcurrentInTx: number;
+    maxConcurrentWorkflowInvocationInTx: number;
 }> {
     const ops: ObservedRequest[] = [];
     const inFlightByTx = new Map<string, number>();
+    const inFlightInvocationsByTx = new Map<string, number>();
     let maxConcurrentInTx = 0;
+    let maxConcurrentWorkflowInvocationInTx = 0;
     const stop = observeSqliteRequests({
         before: (req) => {
             ops.push({ model: req.model, action: req.action, transactionId: req.transactionId });
@@ -62,18 +69,27 @@ async function measureSqliteOps<T>(fn: () => Promise<T>): Promise<{
                 const next = (inFlightByTx.get(req.transactionId) ?? 0) + 1;
                 inFlightByTx.set(req.transactionId, next);
                 if (next > maxConcurrentInTx) maxConcurrentInTx = next;
+                if (req.model === "WorkflowRunInvocation") {
+                    const nextInv = (inFlightInvocationsByTx.get(req.transactionId) ?? 0) + 1;
+                    inFlightInvocationsByTx.set(req.transactionId, nextInv);
+                    if (nextInv > maxConcurrentWorkflowInvocationInTx) maxConcurrentWorkflowInvocationInTx = nextInv;
+                }
             }
         },
         after: (req) => {
             if (req.transactionId) {
                 const current = inFlightByTx.get(req.transactionId) ?? 1;
                 inFlightByTx.set(req.transactionId, Math.max(0, current - 1));
+                if (req.model === "WorkflowRunInvocation") {
+                    const currentInv = inFlightInvocationsByTx.get(req.transactionId) ?? 1;
+                    inFlightInvocationsByTx.set(req.transactionId, Math.max(0, currentInv - 1));
+                }
             }
         },
     });
     try {
         const result = await fn();
-        return { result, ops, maxConcurrentInTx };
+        return { result, ops, maxConcurrentInTx, maxConcurrentWorkflowInvocationInTx };
     } finally {
         stop();
     }
@@ -576,6 +592,305 @@ describe("W3B-04 server review tx safety & query cost contracts (sqlite)", () =>
             const persistedConv = await db.automationRun.findUniqueOrThrow({ where: { id: convRunId } });
             expect(persistedConv.replyHandoffState).toBe("ready");
             expect(convMeasured.result.json().run.updatedAt).toBe(persistedConv.updatedAt.getTime());
+        });
+    });
+
+    it("W3U-02: pre-aggregates plain Run usageSummary on opt-in get across >128 invocations without Promise.all-in-tx, skips invocation scans when omitted, and never decrypts e2ee", async () => {
+        const plainAccount = await db.account.create({ data: { encryptionMode: "plain" } });
+        const machineId = `machine-${randomUUID()}`;
+        await createTrustedMachineInstallation({
+            accountId: plainAccount.id,
+            machineId,
+            installationId: `inst-${randomUUID()}`,
+            keyPair: tweetnacl.sign.keyPair(),
+        });
+        const plainWitness = deriveAutomationAccountCurrentnessWitness(
+            await db.account.findUniqueOrThrow({ where: { id: plainAccount.id }, select: automationAccountCurrentnessSelect }),
+        )!;
+        const acceptedSnapshot = await materializeWorkflowAcceptedSnapshotFixture({
+            definition: {
+                version: 1,
+                inputs: [],
+                defaults: { agentTarget: { kind: "agent", identity: { pluginId: "happier.agent.codex", localId: "codex" } } },
+                blocks: [{ kind: "step", id: "work", document: { text: "Work", references: [], attachments: [] }, input: [], result: { kind: "text" } }],
+            },
+            context: {
+                source: { kind: "inline" },
+                inputs: {},
+                machineId,
+                executionTarget: { kind: "session" },
+                workspaceTarget: { project: { machineId, directory: "/repo", checkoutRootPath: "/repo" } },
+                origin: { kind: "direct" },
+                authorization: { principal: { kind: "host" } },
+            },
+        });
+
+        // 1. Multi-batch plain Run (1 root without execution + 135 leaf invocations across 2 keyset batches of 128).
+        const plainRunId = randomUUID();
+        const plainRootId = randomUUID();
+        await admitWorkflowRun({
+            accountId: plainAccount.id,
+            runId: plainRunId,
+            origin: { kind: "direct" },
+            machineId,
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    mode: "plain",
+                    binding: { v: 1, purpose: "accepted_snapshot", accountId: plainAccount.id, runId: plainRunId },
+                    acceptedSnapshot,
+                }),
+            ),
+            accountCurrentness: plainWitness,
+        });
+        const claimedPlain = await claimAutomationRun({
+            accountId: plainAccount.id,
+            machineId,
+            leaseDurationMs: 60_000,
+            scope: "workflow",
+        });
+        expect(claimedPlain.run?.id).toBe(plainRunId);
+        const initPlain = await initializeWorkflowRunExecution({
+            accountId: plainAccount.id,
+            runId: plainRunId,
+            machineId,
+            parentAttempt: claimedPlain.run!.attempt,
+            expectedRevision: claimedPlain.run!.revision,
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowCheckpointStoredEnvelopeV1({
+                    mode: "plain",
+                    binding: { v: 1, purpose: "checkpoint", accountId: plainAccount.id, runId: plainRunId },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: plainRootId, nextSequence: "1", frontier: { nextBlockOrdinal: 0, paused: false } },
+                }),
+            ),
+            rootInvocation: {
+                id: plainRootId,
+                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                    sealWorkflowProgressStoredEnvelopeV1({
+                        mode: "plain",
+                        binding: { v: 1, purpose: "invocation_progress", accountId: plainAccount.id, runId: plainRunId, recordId: plainRootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+                        progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] }, blockKind: "root", attempt: "0", logicalInvocationRecordId: plainRootId },
+                    }),
+                ),
+            },
+            rootLifecycle: "running",
+            accountCurrentness: plainWitness,
+        });
+        const totalLeaves = 135;
+        await admitWorkflowInvocations({
+            accountId: plainAccount.id,
+            runId: plainRunId,
+            machineId,
+            parentAttempt: claimedPlain.run!.attempt,
+            expectedRevision: initPlain.run.revision,
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowCheckpointStoredEnvelopeV1({
+                    mode: "plain",
+                    binding: { v: 1, purpose: "checkpoint", accountId: plainAccount.id, runId: plainRunId },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: plainRootId, nextSequence: String(totalLeaves + 1), frontier: { nextBlockOrdinal: 0, paused: false } },
+                }),
+            ),
+            accountCurrentness: plainWitness,
+            invocations: Array.from({ length: totalLeaves }, (_, i) => {
+                const recordId = randomUUID();
+                const seq = i + 1;
+                return {
+                    id: recordId,
+                    sequence: BigInt(seq),
+                    parentRecordId: plainRootId,
+                    memberOrdinal: BigInt(i),
+                    lifecycle: "running" as const,
+                    contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                        sealWorkflowProgressStoredEnvelopeV1({
+                            mode: "plain",
+                            binding: { v: 1, purpose: "invocation_progress", accountId: plainAccount.id, runId: plainRunId, recordId, sequence: String(seq), parentRecordId: plainRootId, memberOrdinal: String(i), attempt: "0" },
+                            progress: {
+                                kind: "happier.workflow-progress.v1",
+                                invocationPath: { blockId: "work", scope: [] },
+                                blockKind: "step",
+                                attempt: "0",
+                                logicalInvocationRecordId: recordId,
+                                execution: { kind: "detached_run", runId: "exec-1", localInputId: `in-${seq}`, runtimeSelection: {} },
+                                usage: { inputTokens: 10, outputTokens: 2, costUsd: 0.01 },
+                            },
+                        }),
+                    ),
+                };
+            }),
+        });
+
+        type InjectedJsonResponse = { statusCode: number; body: string; json: () => any };
+        await withAuthenticatedTestApp((app) => automationRoutes(app), async (app) => {
+            const withoutUsage = await measureSqliteOps(async () =>
+                await app.inject({
+                    method: "POST",
+                    url: "/v3/automations/runs/workflow-storage",
+                    headers: { "x-test-user-id": plainAccount.id },
+                    payload: { operation: "get", runId: plainRunId },
+                }) as InjectedJsonResponse,
+            );
+            expect(withoutUsage.result.statusCode, withoutUsage.result.body).toBe(200);
+            expect(withoutUsage.result.json().run.usageSummary).toBeUndefined();
+            const baselineInvocationReads = countReads(withoutUsage.ops, "WorkflowRunInvocation");
+
+            const withUsage = await measureSqliteOps(async () =>
+                await app.inject({
+                    method: "POST",
+                    url: "/v3/automations/runs/workflow-storage",
+                    headers: { "x-test-user-id": plainAccount.id },
+                    payload: { operation: "get", runId: plainRunId, includeUsage: true },
+                }) as InjectedJsonResponse,
+            );
+            expect(withUsage.result.statusCode, withUsage.result.body).toBe(200);
+            expect(withUsage.result.json().run.usageSummary).toEqual({
+                inputTokens: 1350,
+                outputTokens: 270,
+                costUsd: expect.closeTo(1.35, 6),
+            });
+            // Pre-existing `projectKeysInTx` runs 2 concurrent queries in `withoutUsage` as well; our usage batches stay strictly serial.
+            expect(withUsage.maxConcurrentWorkflowInvocationInTx).toBeLessThanOrEqual(1);
+            expect(withUsage.maxConcurrentInTx).toBe(withoutUsage.maxConcurrentInTx);
+            // 136 total rows -> ceil(136/128) = 2 sequential keyset batch reads on top of the baseline projection reads.
+            expect(countReads(withUsage.ops, "WorkflowRunInvocation")).toBe(baselineInvocationReads + 2);
+        });
+
+        // 2. E2EE Run omits usageSummary and adds 0 WorkflowRunInvocation usage reads even when includeUsage: true.
+        const signing = tweetnacl.sign.keyPair();
+        const contentPublicKey = new Uint8Array(tweetnacl.box.keyPair().publicKey);
+        const e2eeAccount = await db.account.create({
+            data: {
+                encryptionMode: "e2ee",
+                publicKey: Buffer.from(signing.publicKey).toString("hex"),
+                contentPublicKey,
+                contentPublicKeySig: signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey }),
+            },
+        });
+        const e2eeMachineId = `machine-e2ee-${randomUUID()}`;
+        await createTrustedMachineInstallation({
+            accountId: e2eeAccount.id,
+            machineId: e2eeMachineId,
+            installationId: `inst-e2ee-${randomUUID()}`,
+            keyPair: tweetnacl.sign.keyPair(),
+        });
+        const e2eeWitness = deriveAutomationAccountCurrentnessWitness(
+            await db.account.findUniqueOrThrow({ where: { id: e2eeAccount.id }, select: automationAccountCurrentnessSelect }),
+        )!;
+        const readiness = deriveAccountRecipientEnvelopeReadinessFromRow(await db.account.findUniqueOrThrow({ where: { id: e2eeAccount.id } }));
+        if (readiness.status !== "available") throw new Error("Expected e2ee recipient readiness");
+        const runDataKey = new Uint8Array(32).fill(9);
+        const e2eeSeal = { mode: "e2ee" as const, runDataKey, randomBytes: (n: number) => new Uint8Array(n).fill(4) };
+        const e2eeRunId = randomUUID();
+        const e2eeRootId = randomUUID();
+        const e2eeStepId = randomUUID();
+        await admitWorkflowRun({
+            accountId: e2eeAccount.id,
+            runId: e2eeRunId,
+            origin: { kind: "direct" },
+            machineId: e2eeMachineId,
+            acceptedEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+                    ...e2eeSeal,
+                    binding: { v: 1, purpose: "accepted_snapshot", accountId: e2eeAccount.id, runId: e2eeRunId },
+                    acceptedSnapshot,
+                }),
+            ),
+            recipientKeyEnvelopes: [{
+                recipientAccountId: e2eeAccount.id,
+                recipientContentPublicKeyFingerprint: readiness.binding.contentPublicKeyFingerprint,
+                encryptedDataKey: privacyKit.encodeBase64(new Uint8Array(sealEncryptedDataKeyEnvelopeV1({
+                    dataKey: runDataKey,
+                    recipientPublicKey: readiness.binding.contentPublicKey,
+                    randomBytes: e2eeSeal.randomBytes,
+                }))),
+            }],
+            accountCurrentness: e2eeWitness,
+        });
+        const claimedE2ee = await claimAutomationRun({ accountId: e2eeAccount.id, machineId: e2eeMachineId, leaseDurationMs: 60_000, scope: "workflow" });
+        const initE2ee = await initializeWorkflowRunExecution({
+            accountId: e2eeAccount.id,
+            runId: e2eeRunId,
+            machineId: e2eeMachineId,
+            parentAttempt: claimedE2ee.run!.attempt,
+            expectedRevision: claimedE2ee.run!.revision,
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowCheckpointStoredEnvelopeV1({
+                    ...e2eeSeal,
+                    binding: { v: 1, purpose: "checkpoint", accountId: e2eeAccount.id, runId: e2eeRunId },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: e2eeRootId, nextSequence: "1", frontier: { nextBlockOrdinal: 0, paused: false } },
+                }),
+            ),
+            rootInvocation: {
+                id: e2eeRootId,
+                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                    sealWorkflowProgressStoredEnvelopeV1({
+                        ...e2eeSeal,
+                        binding: { v: 1, purpose: "invocation_progress", accountId: e2eeAccount.id, runId: e2eeRunId, recordId: e2eeRootId, sequence: "0", parentRecordId: null, memberOrdinal: "0", attempt: "0" },
+                        progress: { kind: "happier.workflow-progress.v1", invocationPath: { blockId: "$root", scope: [] }, blockKind: "root", attempt: "0", logicalInvocationRecordId: e2eeRootId },
+                    }),
+                ),
+            },
+            rootLifecycle: "running",
+            accountCurrentness: e2eeWitness,
+        });
+        await admitWorkflowInvocations({
+            accountId: e2eeAccount.id,
+            runId: e2eeRunId,
+            machineId: e2eeMachineId,
+            parentAttempt: claimedE2ee.run!.attempt,
+            expectedRevision: initE2ee.run.revision,
+            checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                sealWorkflowCheckpointStoredEnvelopeV1({
+                    ...e2eeSeal,
+                    binding: { v: 1, purpose: "checkpoint", accountId: e2eeAccount.id, runId: e2eeRunId },
+                    checkpoint: { kind: "happier.workflow-checkpoint.v1", rootRecordId: e2eeRootId, nextSequence: "2", frontier: { nextBlockOrdinal: 0, paused: false } },
+                }),
+            ),
+            accountCurrentness: e2eeWitness,
+            invocations: [{
+                id: e2eeStepId,
+                sequence: 1n,
+                parentRecordId: e2eeRootId,
+                memberOrdinal: 0n,
+                lifecycle: "running",
+                contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(
+                    sealWorkflowProgressStoredEnvelopeV1({
+                        ...e2eeSeal,
+                        binding: { v: 1, purpose: "invocation_progress", accountId: e2eeAccount.id, runId: e2eeRunId, recordId: e2eeStepId, sequence: "1", parentRecordId: e2eeRootId, memberOrdinal: "0", attempt: "0" },
+                        progress: {
+                            kind: "happier.workflow-progress.v1",
+                            invocationPath: { blockId: "work", scope: [] },
+                            blockKind: "step",
+                            attempt: "0",
+                            logicalInvocationRecordId: e2eeStepId,
+                            execution: { kind: "detached_run", runId: "exec-e2ee", localInputId: "in-e2ee", runtimeSelection: {} },
+                            usage: { inputTokens: 999, outputTokens: 111, costUsd: 9.99 },
+                        },
+                    }),
+                ),
+            }],
+        });
+
+        await withAuthenticatedTestApp((app) => automationRoutes(app), async (app) => {
+            const e2eeOmitted = await measureSqliteOps(async () =>
+                await app.inject({
+                    method: "POST",
+                    url: "/v3/automations/runs/workflow-storage",
+                    headers: { "x-test-user-id": e2eeAccount.id },
+                    payload: { operation: "get", runId: e2eeRunId },
+                }) as InjectedJsonResponse,
+            );
+            const e2eeWithUsage = await measureSqliteOps(async () =>
+                await app.inject({
+                    method: "POST",
+                    url: "/v3/automations/runs/workflow-storage",
+                    headers: { "x-test-user-id": e2eeAccount.id },
+                    payload: { operation: "get", runId: e2eeRunId, includeUsage: true },
+                }) as InjectedJsonResponse,
+            );
+            expect(e2eeWithUsage.result.statusCode, e2eeWithUsage.result.body).toBe(200);
+            expect(e2eeWithUsage.result.json().run.usageSummary).toBeUndefined();
+            expect(e2eeWithUsage.maxConcurrentWorkflowInvocationInTx).toBeLessThanOrEqual(1);
+            expect(e2eeWithUsage.maxConcurrentInTx).toBe(e2eeOmitted.maxConcurrentInTx);
+            expect(countReads(e2eeWithUsage.ops, "WorkflowRunInvocation")).toBe(countReads(e2eeOmitted.ops, "WorkflowRunInvocation"));
         });
     });
 });

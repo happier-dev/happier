@@ -739,12 +739,13 @@ function runWindowReader(windowId: WorkflowRunListWindowId, lifetime: ActiveServ
 }
 
 /**
- * The fixed windows (`all`, `active`, `attention`, `automationAttention`) keep observing their
- * Account's Run wakes for the reader's lifetime, so a reopen serves the shared Run store without a
- * read. Exact Run-set and contextual origin/destination windows stop observing with their last reader.
+ * The fixed windows (`all`, `active`, `attention`, `automationAttention`, `automationLatest`) keep
+ * observing their Account's Run wakes for the reader's lifetime, so a reopen serves the shared Run
+ * store without a read. Exact Run-set and contextual origin/destination windows stop observing with
+ * their last reader.
  */
 function observesWhileClosed(windowId: WorkflowRunListWindowId): boolean {
-    return windowId !== 'automationLatest' && !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
+    return !windowId.startsWith('exact:') && !windowId.startsWith('session-origin:') && !windowId.startsWith('session-destination:')
         && !windowId.startsWith('discussion-origin:');
 }
 
@@ -1002,7 +1003,7 @@ export type WorkflowRunWindow = Readonly<{
 }>;
 
 /**
- * One Run window (`all`, `active`, `attention`, `automationAttention`) while a surface shows it: its first
+ * One Run window (`all`, `active`, `attention`, `automationAttention`, `automationLatest`) while a surface shows it: its first
  * page on first demand in an Account lifetime and on the Account's Run-change wake, and its rows from
  * the shared Run store. A reopen keeps those rows and reads only the Runs that changed while closed.
  * Complete readers demand the whole relation through that owner's response-byte continuations.

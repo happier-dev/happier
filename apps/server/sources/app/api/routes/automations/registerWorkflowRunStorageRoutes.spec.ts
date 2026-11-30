@@ -221,6 +221,8 @@ describe("registerWorkflowRunStorageRoutes", () => {
         expect(bodySchema.body.safeParse(history).success).toBe(true);
         expect(bodySchema.body.safeParse({ ...history, progressEnvelopes: true }).success).toBe(true);
         expect(bodySchema.body.safeParse({ ...history, progressEnvelopes: false }).success).toBe(false);
+        expect(bodySchema.body.safeParse({ operation: "get", runId: "run-1", includeUsage: true }).success).toBe(true);
+        expect(bodySchema.body.safeParse({ operation: "get", runId: "run-1", includeUsage: false }).success).toBe(false);
     });
 
     it("rejects direct admission when the authenticated publisher is not the target Machine", async () => {

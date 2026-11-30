@@ -8,6 +8,7 @@ import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createAutomationDefinitionSummary } from '@/sync/domains/automations/automationDefinitionProjection';
 import type { AutomationDefinition, AutomationDefinitionRun } from '@/sync/domains/automations/automationTypes';
 import { storage } from '@/sync/domains/state/storageStore';
+import { resetWorkflowLibraryReadsForTests } from '@/components/workflows/library/workflowLibraryReads';
 import { t } from '@/text';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -188,13 +189,18 @@ beforeEach(() => {
         onRetire: () => ({ dispose: () => {} }),
     };
 });
-afterEach(async () => {
-    await standardCleanup();
-    vi.restoreAllMocks();
+function resetSectionStoreAndReaders() {
+    resetWorkflowLibraryReadsForTests();
     act(() => {
         storage.getState().applyAutomations([], null);
         storage.setState({ workflowRunsById: {}, workflowRunListWindows: {} });
     });
+}
+
+afterEach(async () => {
+    await standardCleanup();
+    vi.restoreAllMocks();
+    resetSectionStoreAndReaders();
     server.automations = [];
     server.runsByAutomationId = {};
     server.fail = false;
@@ -397,6 +403,7 @@ describe('Automations · Latest runs on Home', () => {
         // A Home card hugs what it shows (owner 2026-11-18): no reserved footprint for either card.
         expect(widgetRoom).toBeNull();
         await standardCleanup();
+        resetSectionStoreAndReaders();
         // No workflows yet: the scene and its action follow the same rule as the Small beside it.
         server.automations = [];
         const empty = await renderScreen(<AutomationsLatestRunsSection widgetPresentation={presentation} />);
@@ -404,6 +411,7 @@ describe('Automations · Latest runs on Home', () => {
         expect(empty.findByTestId('home-automations.empty')).toBeTruthy();
         expect(room(empty, 'home-automations')).toBe(widgetRoom);
         await standardCleanup();
+        resetSectionStoreAndReaders();
         serveTwoAutomations();
         const withRuns = await renderScreen(<AutomationsLatestRunsSection widgetPresentation={presentation} />);
         await flushHookEffects({ cycles: 4 });
@@ -423,6 +431,7 @@ describe('Automations · Latest runs on Home', () => {
         server.runsByAutomationId = { deps: [run('d1', 'deps', 1_000, 'failed')] };
         const oneRun = reservedHeight(await renderSection(), 'home-automations.run.d1');
         await standardCleanup();
+        resetSectionStoreAndReaders();
 
         serveTwoAutomations();
         const threeRuns = reservedHeight(await renderSection(), 'home-automations.run.t2');

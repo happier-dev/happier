@@ -79,18 +79,47 @@ describe('workflow Run detail Actions through Account HTTP and native RPC', () =
         expect(result.acceptedContext).toMatchObject({ source: { kind: 'inline' }, machineId: run.machineId, executionTarget: { kind: 'session' }, startedBy: 'user' });
         expect(result.callerAccess).toEqual({ canEdit: true });
         expect(result.definition.blocks).toHaveLength(500);
-        // The detail read and its first usage page leave in one wave, in either order.
+        // Omitted usageSummary falls back cleanly to client invocation-page usage aggregation.
         const inputs = home.requestsFor(route).map(request => request.input);
         expect(inputs).toHaveLength(2);
-        expect(inputs).toEqual(expect.arrayContaining([
-            { operation: 'get', runId: run.id },
+        expect(inputs).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
             expect.objectContaining({ operation: 'invocations.list', runId: run.id, progressEnvelopes: true }),
-        ]));
+        ]);
+
+        // Server-provided usageSummary avoids invocations.list completely.
+        const runWithSummary = { ...run, usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 } };
+        home.answer(serverId, route, { select: input => {
+            if (input && typeof input === 'object' && 'operation' in input && input.operation === 'get') {
+                return { body: { run: runWithSummary, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+            }
+            throw new Error(`Unexpected storage operation:${JSON.stringify(input)}`);
+        } });
+        const fromSummary = await actions.getRun(run.id);
+        expect(fromSummary.usage).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+        expect(fromSummary.run.usageSummary).toEqual({ inputTokens: 120, outputTokens: 30, costUsd: 0.04 });
+        const summaryStart = inputs.length;
+        expect(home.requestsFor(route).slice(summaryStart).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
+        ]);
+
+        // UI summary_only skips client invocation pagination when usageSummary is omitted (E2EE / older Home).
+        home.answer(serverId, route, { select: input => {
+            if (input && typeof input === 'object' && 'operation' in input && input.operation === 'get') {
+                return { body: { run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus } };
+            }
+            throw new Error(`Unexpected storage operation:${JSON.stringify(input)}`);
+        } });
+        const summaryOnly = await actions.getRun(run.id, undefined, undefined, { workflowRunUsageMode: 'summary_only' });
+        expect(summaryOnly.usage).toBeUndefined();
+        expect(home.requestsFor(route).slice(summaryStart + 1).map(request => request.input)).toEqual([
+            { operation: 'get', runId: run.id, includeUsage: true },
+        ]);
 
         const withoutUsage = await actions.getRun(run.id, undefined, { includeUsage: false });
         expect(withoutUsage.run).toMatchObject(run);
         expect(withoutUsage.usage).toBeUndefined();
-        expect(home.requestsFor(route).slice(inputs.length).map(request => request.input)).toEqual([
+        expect(home.requestsFor(route).slice(summaryStart + 2).map(request => request.input)).toEqual([
             { operation: 'get', runId: run.id },
         ]);
     });

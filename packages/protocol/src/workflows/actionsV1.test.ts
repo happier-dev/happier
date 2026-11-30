@@ -14,6 +14,7 @@ import {
   WorkflowRunOriginV1Schema,
   WorkflowActionFailureV1Schema,
   parseWorkflowRunStartActionResultReferenceV1,
+  projectWorkflowRunMembershipV1,
   validateWorkflowDefinition,
 } from './index.js';
 
@@ -372,6 +373,10 @@ describe('workflow Action contracts', () => {
         authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } },
       },
     }).success).toBe(false);
+    expect(projectWorkflowRunMembershipV1({
+      ...run,
+      usageSummary: { inputTokens: 120, outputTokens: 30, costUsd: 0.04 },
+    })).not.toHaveProperty('usageSummary');
   });
 
   it('keeps public Run summaries title-free while carrying private display metadata beside list rows', () => {

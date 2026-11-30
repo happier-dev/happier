@@ -811,6 +811,12 @@ export type ActionExecutorContext = Readonly<{
   /** Caller cancellation for execution and interception. */
   signal?: AbortSignal;
 
+  /**
+   * Host-only hint for `workflow.run.get`: consume server-provided `usageSummary` when
+   * present without launching client multi-page invocation usage walks on omission.
+   */
+  workflowRunUsageMode?: 'summary_only';
+
   /** Original receiving Machine custody, retained in-process through approval; never accepted from Action input. */
   machineAdmission?: import('../../rpc/socket.js').SocketRpcMachineAdmissionContextV1;
 

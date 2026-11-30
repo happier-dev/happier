@@ -254,6 +254,8 @@ export const WorkflowRunSummaryV1Schema = lazyZodSchema(() => z.strictObject({
   ]))),
   /** Server-indexed current review holds; omission means the operation did not read the count. */
   heldCount: z.optional(z.number().check(z.int(), z.nonnegative(), z.int())),
+  /** Pre-aggregated usage across invocations when server-readable (`plain` mode on `get`); omitted for E2EE or unread summaries. */
+  usageSummary: z.optional(WorkflowUsageV1Schema),
   /** Opened by the authorized list host; null is unreadable, omission is an operation that did not open it. */
   where: zMini.optional(zMini.nullable(WorkflowProjectTargetV1Schema)),
   /** Current server attention membership, combining the owner notice and genuine invocation holds. */

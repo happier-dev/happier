@@ -50,9 +50,14 @@ export function createWorkflowRunDetailActions(dependencies: Readonly<{
     }
 
     return {
-        getRun: (runId: string, signal?: AbortSignal, options?: Readonly<{ includeUsage: boolean }>) =>
+        getRun: (
+            runId: string,
+            signal?: AbortSignal,
+            options?: Readonly<{ includeUsage?: boolean }>,
+            context?: Omit<ActionExecutorContext, 'surface' | 'signal'>,
+        ) =>
             call('workflow.run.get', WorkflowRunGetRequestV1Schema.parse({ runId, ...options }),
-                value => WorkflowRunGetResultV1Schema.parse(value), signal),
+                value => WorkflowRunGetResultV1Schema.parse(value), signal, context),
         markFailureSeen: (input: Readonly<{ runId: string; revision: number; failedAt: string }>, signal?: AbortSignal) =>
             call('workflow.run.read_state.set', WorkflowRunReadStateSetRequestV1Schema.parse(input),
                 value => WorkflowRunReadStateSetResultV1Schema.parse(value), signal),

@@ -167,7 +167,7 @@ function publishWorkflowRunUsageFromLoadedPages(
     const key = workflowRunStoreKey(runId, scope);
     const row = store.workflowRunsById[key];
     const detail = row?.detail;
-    if (!detail || !isTerminalWorkflowRunState(detail.run.state) || detail.usage !== undefined) return;
+    if (!detail || !isTerminalWorkflowRunState(detail.run.state) || (detail.usage ?? detail.run.usageSummary) !== undefined) return;
     if (row.summary?.revision !== detail.run.revision) return;
     const invocationEntry = store.workflowRunInvocationsByRunId[key];
     const history = invocationEntry?.history;
@@ -498,7 +498,8 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     const acceptedContext = detail?.acceptedContext ?? null;
     const result = detail?.result;
     const finalOutputInvocationId = detail?.finalOutputInvocationId ?? null;
-    const usageLabel = detail?.usage === undefined ? null : formatWorkflowUsageLabel(detail.usage, {
+    const resolvedUsage = detail?.usage ?? detail?.run.usageSummary;
+    const usageLabel = resolvedUsage === undefined ? null : formatWorkflowUsageLabel(resolvedUsage, {
         tokens: t('usage.tokens'), input: t('usage.tokenMix.input'), output: t('usage.tokenMix.output'),
     });
     /** How many attention pages produced the loaded span; bounds the background refresh. */
@@ -796,7 +797,9 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     : isTerminalWorkflowRunState(refreshedSummary.state);
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
-                const exactRead = needsExactDetail ? workflowRunDetailActions.getRun(runId, controller.signal, { includeUsage: false }) : null;
+                const exactRead = needsExactDetail
+                    ? workflowRunDetailActions.getRun(runId, controller.signal, undefined, { workflowRunUsageMode: 'summary_only' })
+                    : null;
                 const needsAttentionQuery = (run: typeof refreshedSummary | null | undefined): boolean =>
                     Boolean(run && !isTerminalWorkflowRunState(run.state)
                         && (run.heldCount === undefined || run.heldCount > 0 || run.invocationAttentionRequired));
