@@ -62,7 +62,7 @@ import {
 } from '@/components/widgets/frame/widgetFrameMenu';
 import { useWidgetAreaFrame } from '@/components/widgets/frame/useWidgetFrameStyle';
 import { useWidgetFrameRename } from '@/components/widgets/frame/useWidgetFrameRename';
-import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
+import { WidgetFrameBodyCaptionContext, WidgetFrameBodyCaptionHeldContext, WidgetFrameBodyIdentityContext, WidgetFrameBodyMetaContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrameBodyActionsContext } from '@/components/widgets/frame/widgetFrameBodyActions';
 import { useWidgetBodyLastHeight } from '@/components/widgets/frame/widgetFrameBody';
 import { useWidgetDefinitionFlows } from '@/components/widgets/definitions/useWidgetDefinitionFlows';
@@ -823,6 +823,8 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
     );
     // The body may name what it shows; a followed group value still wins the source slot.
     const [bodyCaption, setBodyCaption] = React.useState<string | null>(null);
+    // A body that names nothing here releases the source line its definition holds (fix 19).
+    const [captionHeld, setCaptionHeld] = React.useState(true);
     const [bodyMeta, setBodyMeta] = React.useState<React.ReactNode>(null);
     // An unnamed widget may take its name and mark from its body ("CPU", not the generic "Metric"); a given name wins.
     const [bodyIdentity, setBodyIdentity] = React.useState<WidgetFrameBodyIdentity | null>(null);
@@ -972,6 +974,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 currentUiContextActive={currentUiEligible && !collapsed}>
             <View testID={`${testID}.bodyHeight`} onLayout={onBodyLayout} style={{ flexGrow: 1 }}>
             <WidgetFrameBodyCaptionContext.Provider value={setBodyCaption}>
+            <WidgetFrameBodyCaptionHeldContext.Provider value={setCaptionHeld}>
             <WidgetFrameBodyMetaContext.Provider value={setBodyMeta}>
             <WidgetFrameBodyIdentityContext.Provider value={setBodyIdentity}>
             <WidgetFrameBodyActionsContext.Provider value={setBodyActions}>
@@ -1003,6 +1006,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
             </WidgetFrameBodyActionsContext.Provider>
             </WidgetFrameBodyIdentityContext.Provider>
             </WidgetFrameBodyMetaContext.Provider>
+            </WidgetFrameBodyCaptionHeldContext.Provider>
             </WidgetFrameBodyCaptionContext.Provider>
             </View>
             </PluginSurfaceFocusEligibilityProvider>
@@ -1023,7 +1027,7 @@ const WidgetAreaItem = React.memo(function WidgetAreaItem(props: Omit<Placements
                 source={groupNamesFollowed
                     ? bodyCaption ?? undefined
                     : groupFollowSource ?? bodyCaption ?? bindingLabel ?? sourceName ?? undefined}
-                sourceHeld={widgetDefinitionNamesItsSource(instance.definition)}
+                sourceHeld={captionHeld && widgetDefinitionNamesItsSource(instance.definition)}
                 pageSection={pageSection}
                 meta={bodyMeta}
                 grouped={parent !== undefined}

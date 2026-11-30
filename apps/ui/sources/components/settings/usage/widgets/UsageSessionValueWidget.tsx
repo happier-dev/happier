@@ -65,9 +65,10 @@ export function UsageSessionValueWidget(props: UsageBodyProps) {
     props.query,
     props.serverId,
   );
-  // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing).
+  // On a Session's own page the hero already reads "This session": the frame adds no caption ("1 session" says nothing)
+  // and holds no line for one (fix 19).
   useWidgetFrameBodyCaption(
-    props.query.session !== null ? null
+    props.query.session !== null ? false
       : summary
         // Grouped in the app's language ("1,325 sessions", r230 #86); the copy owner takes the plural from the integer (J-B56).
         ? t('usage.board.work.valueCaption', { count: summary.sessions.length,

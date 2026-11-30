@@ -11,12 +11,33 @@ export const WidgetFrameBodyCaptionContext = React.createContext<
   ((caption: string | null) => void) | null
 >(null);
 
-export function useWidgetFrameBodyCaption(caption: string | null): void {
+/**
+ * Heard only by a host that holds its frame's source line before the body reads (WidgetArea's `sourceHeld`): a body
+ * that names nothing in this placement says so, and its frame stops reserving a line no caption will fill (fix 19).
+ */
+export const WidgetFrameBodyCaptionHeldContext = React.createContext<
+  ((held: boolean) => void) | null
+>(null);
+
+/**
+ * `null` while the body has nothing to name yet (its frame keeps the line it holds); `false` when it names nothing in
+ * this placement (a Session's own page already says "This session").
+ */
+export function useWidgetFrameBodyCaption(caption: string | null | false): void {
   const lend = React.useContext(WidgetFrameBodyCaptionContext);
+  const hold = React.useContext(WidgetFrameBodyCaptionHeldContext);
+  const named = caption === false ? null : caption;
   React.useEffect(() => {
-    lend?.(caption);
+    lend?.(named);
     return () => lend?.(null);
-  }, [caption, lend]);
+  }, [named, lend]);
+  const none = caption === false;
+  // Before paint, so the held line never shows under a card that has no caption.
+  React.useLayoutEffect(() => {
+    if (!none) return;
+    hold?.(false);
+    return () => hold?.(true);
+  }, [none, hold]);
 }
 
 /**

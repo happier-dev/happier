@@ -35,6 +35,7 @@ import {
   useUsagePluginTheme,
   type UsageBodyProps,
 } from './usageBodyKit';
+import { usageActiveDayBasis } from './usageChartHost';
 import { RecapStorySurface } from './recap/RecapStorySurface';
 import { openUsageRecapComposer } from './recap/UsageRecapComposer';
 import { formatIdentifierLabel } from '@/utils/format/usageNumbers';
@@ -162,11 +163,10 @@ function UsageRecapWidgetOriginal(props: UsageBodyProps): React.ReactElement {
       }),
     [viewModel, filters, shownQuery],
   );
-  useWidgetFrameBodyCaption(
-    t('usage.board.recap.captionPeriod', {
-      period: usagePeriodPhrase(props.query),
-    }),
-  );
+  // Its active days and streak count days with recorded usage (W2).
+  useWidgetFrameBodyCaption(`${t('usage.board.recap.captionPeriod', {
+    period: usagePeriodPhrase(props.query),
+  })} · ${usageActiveDayBasis('usage')}`);
 
   const openComposer = React.useCallback((invocation: CurrentUiContextCommandInvocation) => {
     openUsageRecapComposer({ query: shownQuery, serverId: props.serverId,

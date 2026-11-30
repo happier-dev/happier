@@ -22,6 +22,7 @@ import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness'
 import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { UsageRecapWidget } from './UsageRecapWidget';
+import { WidgetFrameBodyCaptionContext } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { Modal } from '@/modal';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { UsageBodyProps } from './usageBodyKit';
@@ -58,7 +59,8 @@ afterEach(async () => { standardCleanup(); retireActiveServerAccountScopeLifetim
   portal?.restore(); restoreFrames?.(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
 async function mount(denied = false, queryResponse?: () => Response | Promise<Response>, hasAccounting = true, requestedQuery = shownQuery,
-  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting = accounting, storySlice?: UsageQueryResultSlice) {
+  accountingStatus: 'available' | 'pending' | 'error' = 'available', shownAccounting = accounting, storySlice?: UsageQueryResultSlice,
+  lendCaption?: (caption: string | null) => void) {
   // Load the real lazy Action entry before a short assertion wait; no internal owner is mocked.
   await import('@/sync/ops/actions/defaultActionExecutor');
   home = await serveAccountHomes({ homes: [{ key: 'a', serverUrl: 'https://table-export.test', accountId: 'a' }],
@@ -73,9 +75,17 @@ async function mount(denied = false, queryResponse?: () => Response | Promise<Re
       shownQuery: { query: shownQuery, authority }, slice,
       pending: true, error: null, freshness: 'stale', updatingPreviousPeriod: true, refreshing: false, refresh: async () => {} };
   const props: UsageBodyProps = { id: 'usage_recap', serverId: server.id, testID: 'recap', query: requestedQuery, slice, model };
-  function Body() { commandReader = useOptionalCurrentUiContextReader(); return <UsageRecapWidget {...props} />; }
+  function Body() { commandReader = useOptionalCurrentUiContextReader();
+    return <WidgetFrameBodyCaptionContext.Provider value={lendCaption ?? null}><UsageRecapWidget {...props} /></WidgetFrameBodyCaptionContext.Provider>; }
   return await renderMountedCurrentUiContext(<Body />, { withModalProvider: storySlice !== undefined });
 }
+
+// Owner decision 2026-11-29 (W2): Recap's active days and streak count days with recorded usage, and its caption says so.
+it('names in its caption that its active days are days with recorded usage', async () => {
+  let caption: string | null = null;
+  await mount(false, undefined, true, shownQuery, 'available', accounting, undefined, next => { caption = next; });
+  expect(caption).toContain(t('usage.board.charts.activeBasis_usage'));
+});
 
 /** The exports live behind the widget's one overflow control. */
 async function pressExport(screen: Awaited<ReturnType<typeof mount>>, id: string) {

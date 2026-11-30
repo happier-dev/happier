@@ -35,7 +35,7 @@ import {
 import { useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import { UsageSkyStyleBody, UsageWeekTideStyleBody, UsageDaylightStyleBody } from './UsageChartStyleBodies';
 import { UsageCalendarArtStyleBody, isUsageCalendarArtStyle } from './UsagePlanetFamilyBodies';
-import { usageChartValuesLabels } from './usageChartHost';
+import { usageActiveDayBasis, usageChartValuesLabels } from './usageChartHost';
 
 /** One body per widget: its Style own-input picks the encoding of the same question. */
 export function UsageRhythmWidget(props: UsageBodyProps) {
@@ -69,12 +69,12 @@ function UsageRhythmWidgetOriginal(props: UsageBodyProps) {
     (view?.punchCard.total ?? 0) > 0 || (view?.hourRhythm.total ?? 0) > 0;
   const streak = view?.hero.longestStreakDays ?? 0;
   const pageNothingRecorded = useUsageWidgetPageNothingRecorded();
-  // The caption line always says something: the streak once there is one, otherwise the period (never a blank line).
-  useWidgetFrameBodyCaption(
+  // The caption line always says something: the streak once there is one, otherwise the period (never a blank line),
+  // then what an active day is here: a day with recorded usage (W2).
+  useWidgetFrameBodyCaption(`${
     view && streak > 0
       ? t('usage.board.howYouWork.longestStreak', { count: streak })
-      : usagePeriodPhrase(props.query),
-  );
+      : usagePeriodPhrase(props.query)} · ${usageActiveDayBasis('usage')}`);
   if (!view || !activity || (!hasCalendar && !hasRhythm)) {
     if (isUsageReadOutstanding(props.slice, ['accounting']))
       return <UsageBodyReading testID={`${props.testID}.loading`} />;

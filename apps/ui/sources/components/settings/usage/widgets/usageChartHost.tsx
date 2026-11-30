@@ -232,3 +232,13 @@ export function usageChartMetricName(metric: UsageChartMetric, tokensFromParts?:
   return [t(`usage.board.charts.metric_${metric}`), metric === 'tokens' && tokensFromParts
     ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
 }
+
+/**
+ * What a card counts as an active day ("Days with busy time"), said in its caption beside its day figures. Sky and
+ * Personal records count days with their chosen measure; Rhythm, Planet and Recap count days with recorded usage.
+ * Until one classifier serves them all (owner 2026-11-29, W2), the label makes their different counts read as deliberate.
+ */
+export function usageActiveDayBasis(basis: UsageChartMetric | 'usage', tokensFromParts?: boolean): string {
+  return [t(`usage.board.charts.activeBasis_${basis}`), basis === 'tokens' && tokensFromParts
+    ? t('usage.board.page.tokensFromParts') : null].filter(Boolean).join(' · ');
+}

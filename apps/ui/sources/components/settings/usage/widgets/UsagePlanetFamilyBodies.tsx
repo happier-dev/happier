@@ -15,7 +15,7 @@ import {
 import { t } from '@/text';
 import { usagePeriodPhrase, type UsageBodyProps } from './usageBodyKit';
 import { useWidgetFrameBodyCaption } from '@/components/widgets/frame/widgetFrameBodyCaption';
-import { useUsageChartHost } from './usageChartHost';
+import { usageActiveDayBasis, useUsageChartHost } from './usageChartHost';
 import {
   usageAtmosphereLabels,
   usageCalendarLabels,
@@ -104,7 +104,8 @@ export function UsageCalendarArtStyleBody(
   props: UsageBodyProps & Readonly<{ style: UsageCalendarArtStyle }>,
 ) {
   const styleName = t(CALENDAR_STYLE_NAME[props.style]);
-  useRhythmStyleName(styleName, usagePeriodPhrase(props.query));
+  // Its lit days and streaks count days with recorded usage, unlike Sky's measure (W2).
+  useRhythmStyleName(styleName, `${usagePeriodPhrase(props.query)} · ${usageActiveDayBasis('usage')}`);
   const host = useUsageChartHost(props.serverId);
   const models = usePlanetFamilyModels(props);
   if (!models) return <Pending {...props} />;

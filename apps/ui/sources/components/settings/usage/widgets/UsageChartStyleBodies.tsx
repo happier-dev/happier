@@ -19,7 +19,7 @@ import {
 } from './usageBodyKit';
 import { useUsageWidgetPageHasCoverageDetail, useUsageWidgetPageNothingRecorded } from './usageWidgetBatch';
 import {
-  formatUsageChartMetric, usageChartClock, usageChartDateLabels, usageChartMetricName, usageChartPercent, usageChartValuesLabels,
+  formatUsageChartMetric, usageActiveDayBasis, usageChartClock, usageChartDateLabels, usageChartMetricName, usageChartPercent, usageChartValuesLabels,
   usageChartWeekdays, useUsageChartHost, type UsageChartMetric,
 } from './usageChartHost';
 import {
@@ -111,7 +111,8 @@ export function UsageSkyStyleBody(props: UsageChartStyleBodyProps) {
   }, [model, host.agent]);
   const metricName = usageChartMetricName(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts);
   const ghost = useChartGhost(props.serverId);
-  useRhythmStyleName(t('usage.board.charts.inputSky'), metricName);
+  // The caption names the measure as the days the sky counts active ("Days with busy time"): its streaks count those (W2).
+  useRhythmStyleName(t('usage.board.charts.inputSky'), usageActiveDayBasis(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   if (calendar && (isMeasureUnrecorded(calendar.coverage, metric) || !model.days.some((day) => day.state !== 'unknown')))
     return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.metricNotRecordedTitle', { metric: metricName })} reason={t('usage.board.charts.metricNotRecordedHint')}
@@ -356,7 +357,7 @@ export function UsagePlanetBody(props: UsageChartStyleBodyProps) {
   const model = React.useMemo(() => {
     return calendar ? projectUsagePortraitModel(calendar, Date.now()) : null;
   }, [calendar]);
-  useWidgetFrameBodyCaption(usagePeriodPhrase(props.query));
+  useWidgetFrameBodyCaption(`${usagePeriodPhrase(props.query)} · ${usageActiveDayBasis('usage')}`);
   if (!model) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   return <View style={{ gap: 12 }} testID={`${props.testID}.planet`}>
     <UsagePlanetPortrait theme={host.theme} paint={host.paint} model={model} renderPlanet={host.renderPlanet} testID={`${props.testID}.planetChart`} label={t('usage.board.charts.planetA11y')}
@@ -415,8 +416,9 @@ export function UsageRunLengthBody(props: UsageChartStyleBodyProps) {
 
 export function UsageRecordsStyleBody(props: UsageChartStyleBodyProps) {
   const host = useUsageChartHost(props.serverId);
-  useStyleCaption(t('usage.board.charts.inputPersonalRecords'));
   const metric = resolveUsageChartMetric(props.query.metric, 'tokens');
+  // Its longest streak counts days with the records' measure, as Sky does (W2).
+  useStyleCaption(t('usage.board.charts.inputPersonalRecords'), usageActiveDayBasis(metric, props.slice.howYouWork?.agentCalendar?.periodSummary.totals.tokensFromParts));
   const facts = React.useMemo(() => projectUsageRecordFacts(props.slice, metric, Date.now()), [props.slice, metric]);
   if (!facts) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.needsDataTitle')} reason={t('usage.board.charts.needsCalendarReason')} />;
   const dates = usageChartDateLabels(props.query);

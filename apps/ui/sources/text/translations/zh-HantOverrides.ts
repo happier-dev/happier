@@ -14164,6 +14164,13 @@ settingsSession: {
             shippedCount: ({ count }: { count: string | number }) => `與代理程式工作連結的 ${count} 個已合併 PR`,
             shippedEmptyTitle: "這段期間未連結到已合併的 PR",
             noMergeDate: "沒有合併日期",
+            activeBasis_usage: "有使用記錄的日子",
+            activeBasis_tokens: "有 Token 的日子",
+            activeBasis_cost: "有費用的日子",
+            activeBasis_sessions: "有工作階段的日子",
+            activeBasis_busy: "有忙碌時間的日子",
+            activeBasis_steering: "有引導的日子",
+            activeBasis_peakParallel: "有代理程式工作的日子",
         }, work: {
             funnelMerged: "連結到已合併的 PR",
             workUnreadOtherSome: "部分工作階段無法讀取",
