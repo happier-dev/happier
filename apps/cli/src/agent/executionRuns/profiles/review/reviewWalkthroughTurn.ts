@@ -50,7 +50,8 @@ export async function prepareReviewWalkthroughTurn(params: Readonly<{
 /** The already captured single-review path never starts another native Run. */
 export async function prepareSavedReviewWalkthroughInput(start: ExecutionRunProfileStartParams,
   provenance: ScmDiffSummaryReviewProvenance, findingsContext: string) {
-  const { scmAnalysis: _previousAnalysis, ...input } = readScmDiffSummaryIntent(start.intentInput);
+  const input: Record<string, unknown> = { ...readScmDiffSummaryIntent(start.intentInput) };
+  delete input.scmAnalysis;
   const comparison = ScmComparisonSchema.parse(input.comparison);
   const saved = await readOrCreateSavedScmResult(start);
   if (saved.result.output.runId && saved.result.output.runId !== start.runId) {

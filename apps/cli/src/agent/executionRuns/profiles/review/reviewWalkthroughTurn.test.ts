@@ -25,7 +25,8 @@ describe('prepareReviewWalkthroughTurn', () => {
       const captured = await captureScmComparison({ cwd: fixture.rootPath, source: {
         kind: 'revisionRange', baseOid: fixture.headCommit, headOid: git('rev-parse', 'HEAD'),
       } });
-      comparisonId = captured.comparison.id;
+      const capturedComparisonId = captured.comparison.id;
+      comparisonId = capturedComparisonId;
       expect(captured.comparison.inventory.files.map(file => file.path).sort()).toEqual(['outside.ts', 'selected.ts']);
       const admitted = { ...captured.comparison, inventory: { ...captured.comparison.inventory,
         files: captured.comparison.inventory.files.filter(file => file.path === 'selected.ts') } };
@@ -34,7 +35,7 @@ describe('prepareReviewWalkthroughTurn', () => {
       const run: ExecutionRunState = {
         sessionId: null, runId: 'selected-review', callId: 'selected-call', sidechainId: 'selected-sidechain', depth: 0,
         intent: 'review', backendId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
-        instructions: 'Review the selected file.', intentInput: { cwd: fixture.rootPath, comparisonId, comparison: admitted },
+        instructions: 'Review the selected file.', intentInput: { cwd: fixture.rootPath, comparisonId: capturedComparisonId, comparison: admitted },
         permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
         status: 'succeeded', startedAtMs: 1, launch: { modelId: modelSelection.modelId, modelSelection, connectedServicesSelection: null },
       };
@@ -44,9 +45,9 @@ describe('prepareReviewWalkthroughTurn', () => {
         materializeEndpoints: hostScmComparisonShelf.materializeEndpoints, write: hostScmComparisonShelf.write, remove: hostScmComparisonShelf.remove,
         withStored: (scope, consume) => { comparisonReads++; return hostScmComparisonShelf.withStored(scope, consume); },
       }, () => prepareReviewWalkthroughTurn({ ...(loaded ? { capturedComparison: captured } : {}), start: buildExecutionRunProfileStartParams(run),
-        comparisonId, findingsContext: 'Explain the selected review findings.', provenance: {
+        comparisonId: capturedComparisonId, findingsContext: 'Explain the selected review findings.', provenance: {
           reviewedRuns: [{ runId: run.runId, callId: run.callId, backendId: run.backendId, status: run.status,
-            hasOutput: true, reviewOutcome: 'complete', comparisonId }],
+            hasOutput: true, reviewOutcome: 'complete', comparisonId: capturedComparisonId }],
           narrationMode: 'continued_review', comparisonFreshness: 'unchanged',
         } }));
       expect(comparisonReads).toBe(loaded ? 0 : 1);

@@ -317,7 +317,7 @@ export function createReviewRunCommentService(deps: Readonly<{
           if (result.status === 'rejected') throw result.reason;
           currentById.set(result.value.id, result.value);
         }
-        const requests = [];
+        const requests: ReturnType<typeof buildReviewTriageTransitionRequestV1>[] = [];
         for (const { finding, commentId } of targets) {
           const current = currentById.get(commentId!)!;
           requests.push(buildReviewTriageTransitionRequestV1({ comment: current, decision: finding.status,

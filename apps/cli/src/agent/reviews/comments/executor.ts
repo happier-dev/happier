@@ -376,9 +376,11 @@ export function createCliReviewCommentActionExecutorFromCredentials(
             const reviewId = typeof parsedInput.reviewId === 'string' ? parsedInput.reviewId : undefined;
             if ((parsedActionId === 'reviews.comments.get' || parsedActionId === 'reviews.comments.list') && !reviewId) {
                 const contexts = new Map<string | undefined, Promise<ReviewCommentTransportContextV1>>();
-                return executeReviewCommentTransportV1({ actionId: parsedActionId, input: parsedInput,
-                    randomBytes: params.randomBytes ?? ((length) => nodeRandomBytes(length)), request: requestTransport,
-                    resolveContext: async boundReviewId => {
+                const shared = {
+                    input: parsedInput,
+                    randomBytes: params.randomBytes ?? ((length: number) => nodeRandomBytes(length)),
+                    request: requestTransport,
+                    resolveContext: async (boundReviewId: string | undefined) => {
                         const existing = contexts.get(boundReviewId);
                         if (existing) return existing;
                         const pending = (async () => {
@@ -395,7 +397,10 @@ export function createCliReviewCommentActionExecutorFromCredentials(
                         contexts.set(boundReviewId, pending);
                         return pending;
                     },
-                });
+                };
+                return parsedActionId === 'reviews.comments.get'
+                    ? executeReviewCommentTransportV1({ actionId: 'reviews.comments.get', ...shared })
+                    : executeReviewCommentTransportV1({ actionId: 'reviews.comments.list', ...shared });
             }
             const resource = reviewId ? await readResource(reviewId, options) : undefined;
             const mode = resource?.mode ?? await readMode({ usage: 'identity', ...(options?.signal ? { signal: options.signal } : {}) });

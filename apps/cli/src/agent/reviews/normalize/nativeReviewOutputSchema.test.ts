@@ -10,12 +10,12 @@ import type { ExecutionRunProfileStartParams } from '../../executionRuns/profile
 it('builds native review schemas without changing the shared projection and retains native clawpatch findings', async () => {
   const shared = zodSchemaToJsonSchemaObject(ReviewModelOutputV1Schema, { target: 'draft-7' });
   const original = JSON.stringify(shared);
-  const start = {
+  const start: ExecutionRunProfileStartParams = {
     sessionId: null, runId: 'native-quality', callId: 'native-quality', sidechainId: 'native-quality',
     intent: 'review', backendId: 'clawpatch', backendTarget: { kind: 'builtInAgent', agentId: 'clawpatch' },
     instructions: 'Review', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
     ioMode: 'request_response', startedAtMs: 1,
-  } satisfies ExecutionRunProfileStartParams;
+  };
   const native = ReviewProfile.buildNativeOutputSchema!(start);
   expect(native).toMatchObject({ required: expect.arrayContaining(['quality']),
     properties: { quality: { anyOf: [expect.any(Object), { type: 'null' }] } } });

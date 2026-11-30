@@ -363,7 +363,7 @@ describe('createCliReviewCommentActionExecutorFromCredentials', () => {
                 if (id === 'prepare-stale' || (id === 'commit-stale' && count === 2)) {
                     throw createActionExecuteFailureError({ ok: false, errorCode: 'review_comment_permission_denied', error: 'Principal became stale',
                         requestId: `stale-${id}`, effectAttempted: false, details: { principalId: id },
-                        failureCause: { phase: 'review.comments.sign', errorCode: 'review_comment_permission_denied', httpStatus: 403 } });
+                        failureCause: { phase: 'review.comments.sign', errorClass: 'HttpStatusError', errorCode: 'review_comment_permission_denied', httpStatus: 403 } });
                 }
             },
         });

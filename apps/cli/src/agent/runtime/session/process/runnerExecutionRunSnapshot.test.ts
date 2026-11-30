@@ -77,7 +77,7 @@ describe('Runner pinned Execution Run snapshot', () => {
       const resolve = createRunnerExecutionRunSnapshotResolver({ sessionId });
       // The mixed-Agent control uses the same transport, authority and registry.
       for (const localId of ['codex', 'claude']) {
-        const resolution = await resolve(backendTarget, {
+        const resolution = await resolve({ kind: 'builtInAgent', agentId: 'claude' }, {
           kind: 'agent', identity: { pluginId: `happier.agent.${localId}`, localId },
         });
         expect(resolution.engineRegistry?.contributions.agents).toHaveLength(localId === 'claude' ? 1 : 2);

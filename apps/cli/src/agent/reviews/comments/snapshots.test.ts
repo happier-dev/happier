@@ -64,7 +64,7 @@ describe('resolveReviewCommentSnapshot', () => {
             const snapshots = await Promise.all([
                 resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'line', filePath: fixture.trackedPath, line: 1 } }),
                 resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'missing.txt' } }),
-                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'binary', filePath: 'binary.dat' } }),
+                resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'binary', filePath: 'binary.dat', sizeBytes: binary.length, sha256: createHash('sha256').update(binary).digest('hex') } }),
                 resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'line', filePath: 'binary.dat', line: 1 } }),
                 resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'invalid.txt' } }),
                 resolveSnapshot({ cwd: fixture.rootPath, comparison: captured, anchor: { kind: 'file', filePath: 'not-a-blob.txt' } }),
