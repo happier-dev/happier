@@ -749,10 +749,11 @@ export async function migrateArtifactAccountEncryptionInTx(params: Readonly<{
             await publishWorkflowActionIndexChangedInTx(params.tx, { workflowId: item.artifactId,
                 recipients, admittedAccountIds: audience, workflowRevision: item.expectedBodyVersion + 1 });
         } else {
-            for (const accountId of audience) {
-                if (accountId === params.accountId || notifiedRecipients.has(accountId)) continue;
-                await markAccountChanged(params.tx, { accountId, kind: "artifact", entityId: item.artifactId });
-            }
+            await markAccountsChanged(params.tx, {
+                accountIds: audience.filter(accountId => accountId !== params.accountId && !notifiedRecipients.has(accountId)),
+                kind: "artifact",
+                entityId: item.artifactId,
+            });
         }
         await markChanged(item.artifactId);
     }
