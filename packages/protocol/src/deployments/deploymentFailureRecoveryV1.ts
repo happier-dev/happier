@@ -61,6 +61,9 @@ function dockerSocketAccessRecovery(endpoint?: string) {
 }
 
 const recoveries = {
+    cloudflare_build_token_missing: recovery('Create a Workers Builds token in Cloudflare, then try again.', 'connectedAccounts', 'Check Cloudflare connection'),
+    cloudflare_build_token_choice_required: recovery('Choose a build token in More settings.', 'settings', 'Open settings'),
+    cloudflare_build_token_choice_unavailable: recovery('Choose an available build token in More settings.', 'settings', 'Open settings'),
     deployment_docker_socket_access_denied: dockerSocketAccessRecovery(),
     deployment_docker_daemon_unavailable: recovery('Docker did not answer on the executing Machine. Start Docker or review the Machine’s Docker connection before trying again.', 'machines', 'Review Docker on the Machine'),
     deployment_bind_address_unavailable: recovery('Docker could not bind a published port to its configured address. Check that the address exists on the serving Machine or correct the host address in Compose.', 'source', 'Review published address'),

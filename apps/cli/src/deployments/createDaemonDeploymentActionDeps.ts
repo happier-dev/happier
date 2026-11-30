@@ -176,7 +176,7 @@ import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/contro
 import { createContributedDeploymentTargetForHost, deploymentTeardownDetachPreview } from './targets/contributedDeploymentTargetForHost';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { prepareTargetLinkForHost, TargetLinkPreparationError } from './prepareTargetLinkForHost';
-import { prepareRuntimeTargetCreateForHost, createRuntimeTargetForHost, RuntimeTargetCreationCheckpointError } from './runtimeTargetCreateForHost';
+import { prepareRuntimeTargetCreateForHost, resolveRuntimeTargetCreateInputForHost, createRuntimeTargetForHost, RuntimeTargetCreationCheckpointError } from './runtimeTargetCreateForHost';
 import { DeploymentTargetLinkProvisionedResultV1Schema, type DeploymentTargetLinkProviderIntentInputV1, type DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentInvalidV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { createOwnServerDomainActions, createOwnServerDomainContentWriter,
@@ -1954,10 +1954,23 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!('providerCreate' in input.data)) return enrollment;
                 // The Environment's name is review display data: an unreadable name leaves it out of the review rather
                 // than becoming a second requirement for the create.
-                const [target, environment] = await Promise.all([readRuntimeLinkTarget(input.data.source),
+                const [target, environmentRead] = await Promise.all([readRuntimeLinkTarget(input.data.source),
                     targetHostReaders.readEnvironment({ environmentId: input.data.environmentId, context: request.context })
-                        .catch(() => { request.context.signal?.throwIfAborted(); return null; })]);
-                const creation = prepareRuntimeTargetCreateForHost(input.data, target,
+                        .then(environment => ({ ok: true as const, environment }), error => ({ ok: false as const, error }))]);
+                request.context.signal?.throwIfAborted();
+                const environment = environmentRead.ok ? environmentRead.environment : null;
+                const createInput = await resolveRuntimeTargetCreateInputForHost(input.data, target, {
+                    context: request.context, acquireRuntimeRegistryLease: host.acquirePluginRuntimeRegistryLease,
+                    executeSourceReadAction: host.executeSourceReadAction,
+                    async readRepository() {
+                        if (!environmentRead.ok) throw environmentRead.error;
+                        const source = await publicationSources.projectSourcesRead!({ serverId: host.serverId,
+                            sourceId: environmentRead.environment.environment.projectSourceId }, request.context);
+                        if (!source.ok) return refuse('errorCode' in source ? source : source.error);
+                        return source.source.repository;
+                    },
+                });
+                const creation = prepareRuntimeTargetCreateForHost(createInput, target,
                     environment ? { id: environment.environment.id, name: environment.content.name } : undefined);
                 return { ...creation, children: [...creation.children, ...(enrollment?.children ?? [])] };
             }
@@ -2252,7 +2265,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         }
                     }
                     if ('providerCreate' in intent) {
-                        const created = await createRuntimeTargetForHost(intent, target, context);
+                        const created = await createRuntimeTargetForHost(intent, context);
                         if (!created.ok) return created;
                         recovery = created.recovery;
                         intent = recovery;

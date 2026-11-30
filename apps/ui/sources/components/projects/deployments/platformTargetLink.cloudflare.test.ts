@@ -131,29 +131,27 @@ it('checks an existing Pages project from the sheet choices through the Pages in
   }
 });
 
-it('keeps the reviewed Workers Builds coordinates and localizes the Create consequence', async () => {
+it('passes the opaque Workers Builds choice and leaves GitHub coordinates to the host', async () => {
   const platform = cloudflarePlatform('workers');
   const scriptPath = 'providerEnvironment.selection.scriptName';
-  const tokenPath = 'providerEnvironment.selection.builds.buildTokenUuid';
+  const tokenPath = 'providerEnvironment.selection.builds.buildTokenChoice';
   const choices: Record<string, unknown> = {
     providerAccountId: 'cf-account', resourceName: 'example', sourceMethod: 'gitIntegration',
     productionBranch: 'release', [scriptPath]: 'example',
-    'providerEnvironment.selection.builds.repositoryId': '100',
-    'providerEnvironment.selection.builds.namespaceId': '101',
-    [tokenPath]: '42c231bf-fa21-41e4-94e8-5de1b555ba20',
+    [tokenPath]: 'a'.repeat(43),
   };
   const hints = { inputHints: { fields: [...platform.create?.fields ?? []] } };
   let values = seedInputByFieldHints(hints, {});
   for (const [path, value] of Object.entries(choices)) {
-    const effective = resolveEffectiveActionInputFields(hints, values, { includeHidden: true });
-    expect(disclosePlatformFields(effective, values).some(field => field.path === path)).toBe(true);
+    const effective = resolveEffectiveActionInputFields(hints, { ...values, repository }, { includeHidden: true });
+    expect(disclosePlatformFields(effective, values).map(field => field.path)).toContain(path);
     values = applyPlatformFieldPatch(effective, values, patchHappierActionInputPath(values, path, value)).values;
   }
   const draft = buildPlatformTargetDraft({ target: platform, ownerAccountId: 'owner', serverId: 'home',
     environment: {}, account, repository, values });
   expect(draft.providerEnvironment).toMatchObject({ kind: 'native', selection: { kind: 'script', scriptName: 'example',
-    builds: { repositoryId: '100', namespaceId: '101', buildTokenUuid: choices[tokenPath] } } });
-  const visible = disclosePlatformFields(resolveEffectiveActionInputFields(hints, values, { includeHidden: true }), values);
+    builds: { buildTokenChoice: choices[tokenPath] } } });
+  const visible = disclosePlatformFields(resolveEffectiveActionInputFields(hints, { ...values, repository }, { includeHidden: true }), values);
   const drawn = drawPlatformFields(visible, values, field => ({
     status: 'ready', options: field.path === scriptPath ? [{ value: 'example' }] : [],
   }), () => false);

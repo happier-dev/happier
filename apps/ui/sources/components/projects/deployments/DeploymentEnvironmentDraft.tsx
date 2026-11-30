@@ -1101,13 +1101,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     const delivery = deliveryMethods.length === 0 ? undefined
       : [pickedDelivery, defaultDelivery].find((method): method is DeploymentSourceMethodV1 => method != null && deliveryMethods.includes(method))
         ?? deliveryMethods[0];
-    const platformEditor = platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
+    const renderPlatformEditor = (renderSetup?: React.ComponentProps<typeof DeploymentPlatformTargetEditor>['renderSetup']) => platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
             <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${chosen?.id ?? ''}:${source?.revision ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
               lifetime={props.lifetime} actions={actions}
               {...(stepped ? { presentation: 'card' as const, ...(delivery ? { sourceMethod: delivery } : {}) } : {})}
               initialTargetKey={platformTarget.key} onPrepared={setPlatformProvider}
-              onWaitingForChange={stepped ? setPlatformWaitingFor : undefined}
+              onWaitingForChange={stepped ? setPlatformWaitingFor : undefined} renderSetup={renderSetup}
               onApproval={onApprovalRequested} onClose={props.onDiscard} />
           ) : null;
     const hostBlocks = <>
@@ -1360,7 +1360,7 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null}
     </>;
     const configureGroups = <>
-          {platformEditor}
+          {renderPlatformEditor()}
           {hostBlocks}
           {/* A one-service catalog app adds nothing here the summary doesn't say (its name is the Source): the section
               stands only when it carries the app's addresses (DESIGN-ACCEPT C6, lab catCfg). */}
@@ -1468,7 +1468,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               awayMachinesChoosable={false} onSelectMachine={(machine) => setMachineId(machine.id)} /> : null}
           </View>
     );
-    const placeCard = (
+    const renderPlaceCard = (platformEditor: React.ReactNode) => (
           <View key="place" testID="project-deployments.draft.map.place" style={styles.mapCard}>
             <DropdownMenu testID="project-deployments.draft.map.switcher" open={placeMenuOpen} onOpenChange={setPlaceMenuOpen}
               items={placeItems} selectedId={targetKey} matchTriggerWidth={false}
@@ -1487,19 +1487,19 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     // Wide: the two cards share a row (equal height) with the bridge at their centre. Phone: two stacked cards with the
     // bridge turned down between them (lab dt12p), never one shared sheet.
-    const setupMap = !(stepped && platformDefinitionAccepted) ? null : props.phone ? (
+    const renderSetupMap = (platformEditor: React.ReactNode) => !platformDefinitionAccepted ? null : props.phone ? (
       <View testID="project-deployments.draft.map">
         <ItemGroup>{codeCard}</ItemGroup>
         <View pointerEvents="none" style={styles.bridgeDown}>
           <Icon name="caret-down" size={ICON_SIZE.xs} color={theme.colors.text.secondary} />
         </View>
-        <ItemGroup>{placeCard}</ItemGroup>
+        <ItemGroup>{renderPlaceCard(platformEditor)}</ItemGroup>
       </View>
     ) : (
       <View style={styles.map}>
         <ItemGroup columns={2} testID="project-deployments.draft.map">
           {codeCard}
-          {placeCard}
+          {renderPlaceCard(platformEditor)}
         </ItemGroup>
         {/* The bridge between the two cards: a hairline and a small chevron in secondary ink, at the cards' centre. */}
         <View pointerEvents="none" style={styles.bridge}>
@@ -1511,6 +1511,42 @@ export const DeploymentEnvironmentDraft = React.memo(
       </View>
     );
 
+    const renderConfigure = (platformEditor: React.ReactNode, moreSettings: React.ReactNode) => (
+      <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
+        {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
+            the refusal; a Machine that stopped answering is said by its own notice. */}
+        {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
+        {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
+        {renderSetupMap(platformEditor)}
+        {hostBlocks}
+        {extraGroups}
+        {projectChoiceGroups}
+        {stepResult}
+        {platformNotice}
+        {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
+        {stepReview ? reviewFacts : null}
+        {moreOpen ? <>
+          <ItemGroup title={t('newApp.deploy.moreSettings')}>
+            <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
+              showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
+                accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
+                placeholder={t('projects.deployments.newEnvironment')} />} />
+            {retentionChoice}
+            {moreSettings}
+          </ItemGroup>
+          {deployerGroups}
+        </> : (
+          <ItemGroup>
+            <Item testID="project-deployments.draft.more" title={t('newApp.deploy.moreSettings')}
+              subtitle={[t(onPlatform ? 'newApp.deploy.morePlatformSettingsSummary' : 'newApp.deploy.moreSettingsSummary'),
+                // Under Git integration the Machine a platform is reached from is plumbing: named here, not a field.
+                onPlatform && platformTarget && chosen && !codeMachine && !placeMachine
+                  ? t('newApp.deploy.reachesFrom', { platform: platformTarget.title, machine: machineName(chosen.id) }) : null]
+                .filter(Boolean).join(' · ')} onPress={() => setMoreOpen(true)} />
+          </ItemGroup>
+        )}
+      </View>
+    );
     if (stepped) {
       // One instance for every step: a visited step stays mounted while another shows, so its choices (the platform
       // editor's resource, a typed document) are there when the person comes back.
@@ -1546,41 +1582,7 @@ export const DeploymentEnvironmentDraft = React.memo(
             </ItemGroup>
           ) : null}
           <View style={draftStep === 'where' ? null : styles.hiddenStep}>{stepWhere}</View>
-          {!configureVisited ? null : (
-            <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
-              {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
-                  the refusal; a Machine that stopped answering is said by its own notice. */}
-              {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
-              {/* Setup is the map (lab deploy-target-step-1129 dt9–dt12): what deploys, beside where it lands. */}
-              {setupMap}
-              {hostBlocks}
-              {extraGroups}
-              {projectChoiceGroups}
-              {stepResult}
-              {platformNotice}
-              {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
-              {stepReview ? reviewFacts : null}
-              {moreOpen ? <>
-                <ItemGroup title={t('newApp.deploy.moreSettings')}>
-                  <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
-                    showChevron={false} rightElement={<FieldTextInput testID="project-deployments.draft.nameField"
-                      accessibilityLabel={t('projects.deployments.name')} value={name} onChangeText={setName}
-                      placeholder={t('projects.deployments.newEnvironment')} />} />
-                  {retentionChoice}
-                </ItemGroup>
-                {deployerGroups}
-              </> : (
-                <ItemGroup>
-                  <Item testID="project-deployments.draft.more" title={t('newApp.deploy.moreSettings')}
-                    subtitle={[t(onPlatform ? 'newApp.deploy.morePlatformSettingsSummary' : 'newApp.deploy.moreSettingsSummary'),
-                      // Under Git integration the Machine a platform is reached from is plumbing: named here, not a field.
-                      onPlatform && platformTarget && chosen && !codeMachine && !placeMachine
-                        ? t('newApp.deploy.reachesFrom', { platform: platformTarget.title, machine: machineName(chosen.id) }) : null]
-                      .filter(Boolean).join(' · ')} onPress={() => setMoreOpen(true)} />
-                </ItemGroup>
-              )}
-            </View>
-          )}
+          {configureVisited ? renderPlatformEditor(renderConfigure) ?? renderConfigure(null, null) : null}
         </View>
       );
     }

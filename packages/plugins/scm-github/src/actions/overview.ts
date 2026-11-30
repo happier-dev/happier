@@ -10,7 +10,7 @@ import { githubRecord } from './mapping.js';
 import { GithubWorkflowShaV1Schema } from './identity.js';
 import { githubCiRepositoryUrl, GithubCiReadError, requestGithubCiJson } from './reads.js';
 import { resolveGithubWorkflowRefV1 } from './workflowInputs.js';
-import { GITHUB_OVERVIEW_TARGET_ACTION_ID, GithubOverviewTargetInputV1Schema, GithubOverviewTargetResultV1Schema } from './overviewContracts.js';
+import { GITHUB_OVERVIEW_TARGET_ACTION_ID, GithubOverviewRepositoryIdsV1Schema, GithubOverviewTargetInputV1Schema, GithubOverviewTargetResultV1Schema } from './overviewContracts.js';
 import { GITHUB_ACCOUNT_EXECUTION } from '../triage/readActions.js';
 
 /** Repository metadata names the default ref; the existing ref owner resolves its current commit. */
@@ -23,6 +23,10 @@ export async function readGithubOverviewTargetV1(client: GithubApiClientV1, repo
   }
   const branch = ref ?? readGithubRepositoryDefaultBranchV1(raw);
   if (!branch) throw new RangeError('Default branch is unavailable');
+  const owner = raw.owner;
+  const ids = GithubOverviewRepositoryIdsV1Schema.safeParse({ repositoryId: raw.id,
+    ownerId: owner && typeof owner === 'object' && 'id' in owner ? owner.id : undefined });
+  const target = { repository, branch, ...(ids.success ? { repositoryIds: ids.data } : {}) };
   if (branch.startsWith('refs/heads/')) {
     const name = branch.slice('refs/heads/'.length);
     if (!name) throw new RangeError('Branch name is unavailable');
@@ -31,10 +35,10 @@ export async function readGithubOverviewTargetV1(client: GithubApiClientV1, repo
     const raw = githubRecord(response.value);
     const sha = GithubWorkflowShaV1Schema.safeParse(githubRecord(raw.commit).sha);
     if (raw.name !== name || !sha.success) throw new RangeError('Invalid branch identity');
-    return { repository, branch, headSha: sha.data };
+    return { ...target, headSha: sha.data };
   }
   const headSha = await resolveGithubWorkflowRefV1(client, repository, branch);
-  return { repository, branch, headSha };
+  return { ...target, headSha };
 }
 
 export const GITHUB_OVERVIEW_TARGET_ACTIONS_V1 = {

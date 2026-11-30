@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { createStubGithubTransport, createTestGithubApiClient } from '../triage/testkit/githubTriage.test-support.js';
 import { GITHUB_OVERVIEW_TARGET_ACTIONS_V1, readGithubOverviewTargetV1 } from './overview.js';
-import { GITHUB_OVERVIEW_TARGET_ACTION_ID } from './overviewContracts.js';
+import { GITHUB_OVERVIEW_TARGET_ACTION_ID, GithubOverviewTargetResultV1Schema } from './overviewContracts.js';
 
 const repository = { kind: 'github', deployment: 'https://github.com', repository: 'octo-org/example-app' } as const;
 const headSha = 'a'.repeat(40);
@@ -20,17 +20,19 @@ describe('GitHub Overview default-branch target', () => {
     expect(transport.requests).toEqual([]);
   });
 
-  it('resolves the actual default branch through its exact ref, without a run, workflow or Contents read', async () => {
+  it('returns repository and owner IDs with the default branch from the same repository response', async () => {
     const transport = createStubGithubTransport({
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer test-only-placeholder' } },
       respond(request) {
       if (request.url === 'https://api.github.com/repos/octo-org/example-app') return { status: 200,
-        body: { full_name: 'octo-org/example-app', default_branch: 'release/current' } };
+        body: { id: 412, owner: { id: 287 }, full_name: 'octo-org/example-app', default_branch: 'release/current' } };
       if (request.url.endsWith('/commits/release%2Fcurrent')) return { status: 200, body: { sha: headSha } };
       return undefined;
     } });
-    expect(await GITHUB_OVERVIEW_TARGET_ACTIONS_V1[GITHUB_OVERVIEW_TARGET_ACTION_ID].run({ repository }, transport.context))
-      .toEqual({ kind: 'value', value: { repository, branch: 'release/current', headSha } });
+    const result = await GITHUB_OVERVIEW_TARGET_ACTIONS_V1[GITHUB_OVERVIEW_TARGET_ACTION_ID].run({ repository }, transport.context);
+    const parsed = GithubOverviewTargetResultV1Schema.parse(result);
+    expect(parsed).toEqual({ kind: 'value', value: { repository, branch: 'release/current', headSha,
+      repositoryIds: { repositoryId: 412, ownerId: 287 } } });
     expect(transport.requests.map(request => request.url)).toEqual([
       'https://api.github.com/repos/octo-org/example-app',
       'https://api.github.com/repos/octo-org/example-app/commits/release%2Fcurrent',
@@ -90,7 +92,7 @@ describe('GitHub Overview default-branch target', () => {
       nativeMaterialization: { kind: 'httpHeaders', headers: { Authorization: 'Bearer test-only-placeholder' } },
       respond(request) {
         if (request.url === 'https://api.github.com/repos/octo-org/example-app') return { status: 200,
-          body: { full_name: 'octo-org/example-app', default_branch: 'main' } };
+          body: { id: 412, owner: { id: 287 }, full_name: 'octo-org/example-app', default_branch: 'main' } };
         if (request.url.endsWith('/branches/release%2Fcurrent')) return { status: 200,
           body: { name: 'release/current', commit: { sha: headSha } } };
         return { status: 200, body: { sha: 'b'.repeat(40) } };
@@ -98,7 +100,8 @@ describe('GitHub Overview default-branch target', () => {
     });
     await expect(GITHUB_OVERVIEW_TARGET_ACTIONS_V1[GITHUB_OVERVIEW_TARGET_ACTION_ID].run(
       { repository, ref }, transport.context,
-    )).resolves.toEqual({ kind: 'value', value: { repository, branch: ref, headSha } });
+    )).resolves.toEqual({ kind: 'value', value: { repository, branch: ref, headSha,
+      repositoryIds: { repositoryId: 412, ownerId: 287 } } });
   });
 
   it.each([

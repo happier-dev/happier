@@ -237,6 +237,7 @@ export function DeploymentPlatformTargetEditor(
      * the rows stand bare inside it and Check closes them.
      */
     presentation?: 'section' | 'card';
+    renderSetup?: (content: React.ReactNode, moreSettings: React.ReactNode) => React.ReactNode;
     /**
      * Host-held delivery (Git integration or Upload): Deploy an app's Setup draws the choice on its "Your code" card
      * (lab dt11/dt12), so the editor neither draws nor asks for it and every draft it builds carries this method.
@@ -554,7 +555,8 @@ export function DeploymentPlatformTargetEditor(
   // Cloudflare account behind the sole connection, or the Worker just named on Create new (PAGE-ACCEPT-176 R8-D4, R10-D6).
   const mayPreselect = draft !== null && !connectionNeeded && busy === null && !reviewingCreate;
   const soleChoice = mayPreselect ? fields.reduce<Readonly<{ path: string; value: ActionFieldOption['value'] }> | null>((found, field) => {
-    if (found || !field.required || field.allowCustomValue || field.widget !== 'select') return found;
+    if (found || (!field.required && field.visibleWhenContextSlot !== 'moreSettings')
+      || field.allowCustomValue || field.widget !== 'select') return found;
     if (getValueAtPath(values, field.path) !== undefined || (cursors[field.path]?.length ?? 0) > 0) return found;
     const choices = options.state(field);
     if (choices.status !== 'ready' || choices.nextCursor !== undefined) return found;
@@ -837,7 +839,73 @@ export function DeploymentPlatformTargetEditor(
   }, [setChrome, footer]);
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
-  return (
+  const showFields = draft !== null && !connectionNeeded;
+  const primaryFields = props.renderSetup
+    ? visibleFields.filter(field => field.visibleWhenContextSlot !== 'moreSettings') : visibleFields;
+  const moreSettings = props.renderSetup && showFields
+    ? visibleFields.filter(field => field.visibleWhenContextSlot === 'moreSettings') : [];
+  function renderField(field: EffectiveActionInputField) {
+    const more = options.state(field).nextCursor !== undefined;
+    const back = (cursors[field.path]?.length ?? 0) > 0;
+    const newName = create && resourceField?.namePath === field.path;
+    const input = (
+      <ActionInputFields
+        fields={[field]}
+        input={values as Record<string, unknown>}
+        editable={busy === null && !reviewingCreate}
+        busy={busy !== null}
+        frame="none"
+        resolveFieldOptions={resolveOptions}
+        resolveChoiceAction={resolveChoiceAction}
+        presentMarkedOptions={props.presentation === 'card'}
+        resolveOptionsEmptyAction={field => resourceField?.existingPath !== field.path && field.required ? emptyChoiceLead : undefined}
+        resolveFieldTestID={(entry) => `project-deployments.platform.field:${entry.path}`}
+        onPatch={patch}
+      />
+    );
+    return (
+      <React.Fragment key={newName ? resourceField.existingPath : field.path}>
+        <Item
+          testID={`project-deployments.platform.row:${field.path}`}
+          title={resourceField && (newName || (!create && resourceField.existingPath === field.path))
+            ? resourceField.label : field.title ?? field.path}
+          showChevron={false}
+          accessoryLayout="adaptive"
+          rightElement={newName ? (
+            <View style={styles.createName}>
+              {input}
+              {getValueAtPath(values, field.path) ? <StatusPill
+                variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
+              /> : null}
+              <SectionActionButton title={t('projects.deployments.platformLink.modeExisting')}
+                disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
+            </View>
+          ) : input}
+        />
+        {more || back ? (
+          <View style={styles.paging}>
+            {back ? (
+              <SectionActionButton
+                testID={`project-deployments.platform.previous:${field.path}`}
+                title={t('projects.deployments.pagePrevious')}
+                icon="caret-left"
+                onPress={() => page(field, 'previous')}
+              />
+            ) : null}
+            {more ? (
+              <SectionActionButton
+                testID={`project-deployments.platform.next:${field.path}`}
+                title={t('projects.deployments.pageNext')}
+                icon="caret-right"
+                onPress={() => page(field, 'next')}
+              />
+            ) : null}
+          </View>
+        ) : null}
+      </React.Fragment>
+    );
+  }
+  const content = (
     <ListPresentationProvider value={embedded ? hostPresentation : 'page'} pageInsets={embedded ? hostInsets : 'contained'}>
       <View testID="project-deployments.platform" style={embedded ? styles.embedded : deploymentSheetStyles.body}>
         {props.onPrepared || !target ? null : <Text testID="project-deployments.platform.lead" style={deploymentSheetStyles.lead}>
@@ -974,70 +1042,7 @@ export function DeploymentPlatformTargetEditor(
                 testID="project-deployments.platform.sourceMethod"
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
-              {/* Each provider choice is a row of the same sheet: the row names it, the control draws no label. */}
-              {draft && !connectionNeeded
-                ? visibleFields.map((field) => {
-                    const more = options.state(field).nextCursor !== undefined;
-                    const back = (cursors[field.path]?.length ?? 0) > 0;
-                    const newName = create && resourceField?.namePath === field.path;
-                    const input = (
-                      <ActionInputFields
-                        fields={[field]}
-                        input={values as Record<string, unknown>}
-                        editable={busy === null && !reviewingCreate}
-                        busy={busy !== null}
-                        frame="none"
-                        resolveFieldOptions={resolveOptions}
-                        resolveChoiceAction={resolveChoiceAction}
-                        presentMarkedOptions={props.presentation === 'card'}
-                        resolveOptionsEmptyAction={field => resourceField?.existingPath !== field.path && field.required ? emptyChoiceLead : undefined}
-                        resolveFieldTestID={(entry) => `project-deployments.platform.field:${entry.path}`}
-                        onPatch={patch}
-                      />
-                    );
-                    return (
-                      <React.Fragment key={newName ? resourceField.existingPath : field.path}>
-                        <Item
-                          testID={`project-deployments.platform.row:${field.path}`}
-                          title={resourceField && (newName || (!create && resourceField.existingPath === field.path))
-                            ? resourceField.label : field.title ?? field.path}
-                          showChevron={false}
-                          accessoryLayout="adaptive"
-                          rightElement={newName ? (
-                            <View style={styles.createName}>
-                              {input}
-                              {getValueAtPath(values, field.path) ? <StatusPill
-                                variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
-                              /> : null}
-                              <SectionActionButton title={t('projects.deployments.platformLink.modeExisting')}
-                                disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
-                            </View>
-                          ) : input}
-                        />
-                        {more || back ? (
-                          <View style={styles.paging}>
-                            {back ? (
-                              <SectionActionButton
-                                testID={`project-deployments.platform.previous:${field.path}`}
-                                title={t('projects.deployments.pagePrevious')}
-                                icon="caret-left"
-                                onPress={() => page(field, 'previous')}
-                              />
-                            ) : null}
-                            {more ? (
-                              <SectionActionButton
-                                testID={`project-deployments.platform.next:${field.path}`}
-                                title={t('projects.deployments.pageNext')}
-                                icon="caret-right"
-                                onPress={() => page(field, 'next')}
-                              />
-                            ) : null}
-                          </View>
-                        ) : null}
-                      </React.Fragment>
-                    );
-                  })
-                : null}
+              {showFields ? primaryFields.map(renderField) : null}
               {draft && optionRefusal ? (
                 <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
                   size="line" kind="error"
@@ -1121,6 +1126,7 @@ export function DeploymentPlatformTargetEditor(
       </View>
     </ListPresentationProvider>
   );
+  return props.renderSetup ? props.renderSetup(content, moreSettings.map(renderField)) : content;
 }
 
 /**

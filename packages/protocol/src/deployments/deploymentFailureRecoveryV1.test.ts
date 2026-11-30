@@ -338,6 +338,11 @@ describe('deployment failure recovery', () => {
 });
 
 describe('deployment refusal recovery (a refused press: banner and platform sheet)', () => {
+    it('keeps the Workers Builds token creation remedy on a refused platform Create', () => {
+        const details = { remedy: 'Create a Workers Builds token in Cloudflare, then try again.' };
+        expect(readDeploymentRefusalRecoveryV1('cloudflare_build_token_missing', details)?.remedy).toBe(details.remedy);
+    });
+
     it('names the Source remedy and its route for a missing repository or source, even when the stored remedy is the generic fallback', () => {
         const stored = projectDeploymentFailureRecoveryV1({});
         for (const code of ['deployment_source_unavailable', 'repository_required'] as const) {

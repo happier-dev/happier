@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { createPluginHttpFixture, createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
+import { compilePluginJsonSchema, isValidPluginJsonSchemaValue } from '@happier-dev/plugin-sdk/manifest';
 import type { HttpRequest } from '@happier-dev/plugin-sdk/http';
 import * as entry from '../index.js';
 import { projectDeploymentReceiptInvestigationV1 } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
@@ -69,12 +70,18 @@ function workerConnection(kind: 'github' | 'gitlab') {
   return { repo_connection_uuid: repoConnectionUuid, provider_type: kind, provider_account_id: '101',
     provider_account_name: 'my-org', repo_id: '100', repo_name: 'my-repo' };
 }
-function workersGitInput(kind: 'github' | 'gitlab') {
+function workersGitInput(kind: 'github' | 'gitlab', withNativeCoordinates = false) {
   const draft = input(kind);
   return { ...draft, credentialPrincipal: { ...draft.credentialPrincipal,
     purpose: { ...draft.credentialPrincipal.purpose, consumer: { pluginId: entry.manifest.id, localId: 'workers-create' } } },
     providerEnvironment: { kind: 'native', selection: { kind: 'script', scriptName: 'my-project',
-      builds: { repositoryId: '100', namespaceId: '101', buildTokenUuid } } } };
+      builds: { repositoryId: '100', namespaceId: '101', ...(withNativeCoordinates ? { buildTokenUuid } : {}) } } } };
+}
+
+function buildsListFixture() {
+  return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true,
+    result: [{ build_token_name: 'Production', build_token_uuid: buildTokenUuid }], result_info: { page: 1, total_pages: 1 },
+  })) };
 }
 
 it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigger on its reviewed production branch', async kind => {
@@ -84,6 +91,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
       const path = new URL(request.url).pathname;
       const body: unknown = request.body === undefined ? undefined : JSON.parse(new TextDecoder().decode(request.body));
       calls.push({ path, method: request.method, body });
+      if (path.endsWith('/builds/tokens')) return buildsListFixture();
       const result = path.endsWith('/connections') ? workerConnection(kind)
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
@@ -97,6 +105,7 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
     expect(result).toMatchObject({ sourceMethod: 'gitIntegration', repositoryAccess: { status: 'ready', repository: draft.repository },
       providerIdentity: { providerResourceId: 'worker-tag' }, preparedNative: { projectName: 'my-project', triggerUuid } });
     expect(calls).toEqual([
+      { method: 'GET', path: '/client/v4/accounts/account/builds/tokens', body: undefined },
       { method: 'PUT', path: '/client/v4/accounts/account/builds/repos/connections',
         body: { provider_type: kind, provider_account_id: '101', provider_account_name: 'my-org', repo_id: '100', repo_name: 'my-repo' } },
       { method: 'POST', path: '/client/v4/accounts/account/workers/workers', body: expect.objectContaining({ name: 'my-project' }) },
@@ -106,6 +115,79 @@ it.each(['github', 'gitlab'] as const)('creates a Worker with a %s Builds trigge
           branch_includes: ['main'], branch_excludes: [], build_token_uuid: buildTokenUuid, deploy_command: 'npx wrangler deploy' }) },
     ]);
     expect(JSON.stringify(result)).not.toContain(buildTokenUuid);
+  } finally { await kit.dispose(); }
+});
+
+it('rejects native build-token coordinates at the Create boundary', () => {
+  const declaration = entry.manifest.contributes.actions?.find(action => action.id === 'workers-create');
+  if (!declaration?.inputSchema) throw new Error('Expected the Workers Create schema');
+  const validate = compilePluginJsonSchema(declaration.inputSchema);
+  expect(isValidPluginJsonSchemaValue(validate, workersGitInput('github', true))).toBe(false);
+});
+
+it.each(['one', 'many', 'none'] as const)('resolves %s available build tokens before any write', async scenario => {
+  const calls: string[] = [];
+  let usedExpectedToken = false;
+  const otherToken = crypto.randomUUID();
+  const rows = scenario === 'none' ? [] : [{ build_token_name: 'Production', build_token_uuid: buildTokenUuid },
+    ...(scenario === 'many' ? [{ build_token_name: 'Alternate', build_token_uuid: otherToken }] : [])];
+  const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
+    http: createPluginHttpFixture({ async request(request) {
+      const url = new URL(request.url);
+      calls.push(request.method ?? 'GET');
+      let result: unknown;
+      if (url.pathname.endsWith('/builds/tokens')) {
+        const page = Number(url.searchParams.get('page') ?? 1);
+        result = rows.slice(page - 1, page);
+        return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({
+          success: true, result, result_info: { page, total_pages: rows.length },
+        })) };
+      }
+      if (url.pathname.endsWith('/connections')) result = workerConnection('github');
+      if (url.pathname.endsWith('/workers/workers')) result = { id: 'worker-id', name: 'my-project' };
+      if (url.pathname.endsWith('/workers/scripts')) result = [{ id: 'my-project', tag: 'worker-tag' }];
+      if (url.pathname.endsWith('/builds/triggers')) {
+        const body = JSON.parse(new TextDecoder().decode(request.body));
+        usedExpectedToken = body.build_token_uuid === (scenario === 'many' ? otherToken : buildTokenUuid);
+        result = { trigger_uuid: triggerUuid, build_token_uuid: body.build_token_uuid };
+      }
+      return { status: 200, headers: {}, body: new TextEncoder().encode(JSON.stringify({ success: true, result })) };
+    } }),
+  } });
+  try {
+    const draft = workersGitInput('github');
+    const { buildTokenUuid: _explicit, ...identity } = draft.providerEnvironment.selection.builds;
+    const create = (choice?: JsonValue) => kit.invokeAction('workers-create', {
+      ...draft, providerEnvironment: { ...draft.providerEnvironment, selection: {
+        ...draft.providerEnvironment.selection, builds: { ...identity, ...(choice === undefined ? {} : { buildTokenChoice: choice }) },
+      } },
+    });
+    if (scenario === 'none') {
+      await expect(create()).rejects.toMatchObject({ code: 'cloudflare_build_token_missing',
+        details: { remedy: expect.stringContaining('Cloudflare') } });
+      await expect(create('a'.repeat(43))).rejects.toMatchObject({ code: 'cloudflare_build_token_missing' });
+      expect(calls).toEqual(['GET', 'GET']);
+      return;
+    }
+    let choice: JsonValue | undefined;
+    if (scenario === 'many') {
+      await expect(create()).rejects.toMatchObject({ code: 'cloudflare_build_token_choice_required' });
+      expect(calls).toEqual(['GET', 'GET']);
+      const result = await kit.invokeAction('target-options-read', { credentialRef,
+        credentialPrincipal: { ...draft.credentialPrincipal, purpose: { ...draft.credentialPrincipal.purpose, consumer: {
+          pluginId: entry.manifest.id, localId: 'target-options-read',
+        } } },
+        product: 'workers', providerAccountId: draft.providerAccountId,
+        fieldPath: 'providerEnvironment.selection.builds.buildTokenChoice', cursor: '2',
+      }) as { options: { value: JsonValue; label: string }[] };
+      expect(result.options.map(option => option.label)).toEqual(['Alternate']);
+      expect(JSON.stringify(result).includes(otherToken)).toBe(false);
+      choice = result.options[0]?.value;
+    }
+    const result = await create(choice);
+    expect(usedExpectedToken).toBe(true);
+    expect(result).toMatchObject({ preparedNative: { triggerUuid } });
+    expect(JSON.stringify(result).includes(buildTokenUuid) || JSON.stringify(result).includes(otherToken)).toBe(false);
   } finally { await kit.dispose(); }
 });
 
@@ -121,6 +203,7 @@ it.each([
   const kit = await createPluginTestkit({ manifest: entry.manifest, module: entry, services: {
     http: createPluginHttpFixture({ async request(request) {
       requests.push(request);
+      if (new URL(request.url).pathname.endsWith('/builds/tokens')) return buildsListFixture();
       return { status, headers: {}, body: new TextEncoder().encode(JSON.stringify({
         success: false, errors: [{ code: nativeCode }] })) };
     } }),
@@ -128,7 +211,9 @@ it.each([
   try {
     await expect(kit.invokeAction('workers-create', workersGitInput('github')))
       .rejects.toMatchObject({ code, details: expect.objectContaining(details) });
-    expect(requests.map(request => new URL(request.url).pathname)).toEqual(['/client/v4/accounts/account/builds/repos/connections']);
+    expect(requests.map(request => new URL(request.url).pathname)).toEqual([
+      '/client/v4/accounts/account/builds/tokens', '/client/v4/accounts/account/builds/repos/connections',
+    ]);
   } finally { await kit.dispose(); }
 });
 
@@ -141,6 +226,7 @@ it.each([
     http: createPluginHttpFixture({ async request(request) {
       const path = new URL(request.url).pathname;
       paths.push(path);
+      if (path.endsWith('/builds/tokens')) return buildsListFixture();
       const result = path.endsWith('/connections') ? connection
         : path.endsWith('/triggers') ? { trigger_uuid: triggerUuid }
         : path.endsWith('/scripts') ? [{ id: 'my-project', tag: 'worker-tag' }]
@@ -151,7 +237,7 @@ it.each([
   try {
     await expect(kit.invokeAction('workers-create', workersGitInput('github')))
       .rejects.toMatchObject({ code: 'outcome_unknown' });
-    expect(paths).toEqual(['/client/v4/accounts/account/builds/repos/connections']);
+    expect(paths).toEqual(['/client/v4/accounts/account/builds/tokens', '/client/v4/accounts/account/builds/repos/connections']);
   } finally { await kit.dispose(); }
 });
 
@@ -164,6 +250,7 @@ it.each([
     http: createPluginHttpFixture({ async request(request) {
       const path = new URL(request.url).pathname;
       paths.push(path);
+      if (path.endsWith('/builds/tokens')) return buildsListFixture();
       if (path.endsWith('/triggers')) return { status, headers: {}, body: nativeCode === null ? new Uint8Array()
         : new TextEncoder().encode(JSON.stringify({ success: false, errors: [{ code: nativeCode }] })) };
       const result = path.endsWith('/connections') ? workerConnection('github')

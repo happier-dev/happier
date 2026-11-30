@@ -94,7 +94,10 @@ it('retains a real Vercel Create choice through protected storage and omitted-me
                 },
             }) },
             execute: async context => {
-                const created = await createRuntimeTargetForHost(request, target, context);
+                // Execution may only use the exact child retained at admission.
+                const created = await createRuntimeTargetForHost({ ...request, providerCreate: {
+                    ...request.providerCreate, resourceName: 'unreviewed-name',
+                } }, context);
                 if (!created.ok) return created;
                 return { ok: true, result: created.recovery };
             },

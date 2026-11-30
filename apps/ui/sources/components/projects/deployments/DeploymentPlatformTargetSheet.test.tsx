@@ -1347,7 +1347,9 @@ it('does not republish the modal footer after an unrelated editor render', async
   }
 });
 
-it.each(['vercel', 'pages', 'workers'] as const)('reads only declared pre-Create notices for %s Upload', async provider => {
+it.each(['vercel', 'pages', 'workers', 'workers-settings'] as const)('reads the declared pre-Create fields for %s', async fixture => {
+  const settings = fixture === 'workers-settings';
+  const provider = settings ? 'workers' : fixture;
   const plugin = provider === 'vercel' ? await import('../../../../../../packages/plugins/deploy-vercel/src/index')
     : await import('../../../../../../packages/plugins/deploy-cloudflare/src/index');
   const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
@@ -1363,6 +1365,14 @@ it.each(['vercel', 'pages', 'workers'] as const)('reads only declared pre-Create
   const serverId = await homes.addHome({ name: 'Create notice', serverUrl: `https://${provider}-create-notice.test`,
     serverIdentityId: `srv_${serverIdentity.repeat(32)}`, accountId, currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
+  const projectSourceId = settings ? 'workers-source' : '';
+  if (settings) homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
+    id: projectSourceId, revision: 1, name: 'Worker', owner: { kind: 'account', accountId }, audience: [],
+    createdByAccountId: accountId, defaultRef: 'main', repository: {
+      provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' }, protocol: 'https',
+      repository: { nameWithOwner: 'example/worker', cloneUrl: 'https://github.com/example/worker.git' },
+    },
+  } } });
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
     activate: plugin.activateAccount, accountLifetime: context.accountLifetime, publishProjection: true });
   const qualified = (localId: string) => buildQualifiedPluginContributionKey({ pluginId: plugin.manifest.id, localId });
@@ -1394,21 +1404,56 @@ it.each(['vercel', 'pages', 'workers'] as const)('reads only declared pre-Create
         const value = input.fieldPath === 'providerAccountId' ? 'team_test'
           : input.fieldPath === 'providerEnvironment.selection.scriptName' ? 'notice-site' : null;
         return { actionId: input.actionId ?? null, fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null,
-          options: value ? [{ value, label: value }] : [] };
+          options: settings && input.fieldPath?.endsWith('.buildTokenChoice')
+            ? [{ value: 'a'.repeat(43), label: 'Production' }, { value: 'b'.repeat(43), label: 'Alternate' }]
+            : value ? [{ value, label: value }] : [] };
       } });
+    const { View } = await import('react-native');
     const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
-      environment={{ projectSourceId: '', definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
+      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
       ownerAccountId={accountId} lifetime={context.accountLifetime} initialTargetKey={qualified(target.id)}
-      actions={{ ...createDeploymentActions(context.accountLifetime, ''), inspectPlatformTarget }}
+      actions={{ ...createDeploymentActions(context.accountLifetime, projectSourceId), inspectPlatformTarget }}
+      {...(settings ? { sourceMethod: 'gitIntegration' as const, presentation: 'card' as const,
+        renderSetup: (content: React.ReactNode, moreSettings: React.ReactNode) => <>
+          <View testID="regular-setup">{content}</View><View testID="more-settings">{moreSettings}</View>
+        </>,
+      } : {})}
       onPrepared={prepared} onClose={() => {}} onApproval={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.root.findAllByType(ConnectedAccountPurposeTargetChooser)).toHaveLength(1));
     await act(async () => screen.root.findByType(ConnectedAccountPurposeTargetChooser).props.onChange({ kind: 'account', account }, null));
-    const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
-    if (!mode) throw new Error('Expected the provider creation mode');
-    await act(async () => mode.props.onChange('create'));
+    if (settings) {
+      const newWorker = () => screen.root.findAllByType(ActionInputFields)
+        .find(node => node.props.fields[0]?.path === 'providerEnvironment');
+      await waitForHomeGovernance(() => expect(newWorker()).toBeDefined());
+      await act(async () => newWorker()!.props.resolveChoiceAction(newWorker()!.props.fields[0]).run());
+    } else {
+      const mode = screen.root.findAllByType(SegmentedChoiceItem).find(node => node.props.testID === 'project-deployments.platform.mode');
+      if (!mode) throw new Error('Expected the provider creation mode');
+      await act(async () => mode.props.onChange('create'));
+    }
     const nameField = () => screen.root.findAllByType(ActionInputFields).find(node => node.props.fields[0]?.path === 'resourceName');
     await waitForHomeGovernance(() => expect(nameField(), screen.getTextContent()).toBeDefined());
     await act(async () => nameField()!.props.onPatch({ ...nameField()!.props.input, resourceName: 'notice-site' }));
+    if (settings) {
+      const path = 'providerEnvironment.selection.builds.buildTokenChoice';
+      const choices = (section: string) => screen.root.findAllByProps({ testID: section })[0]?.findAllByType(ActionInputFields)
+        .filter(node => node.props.fields[0]?.path === path) ?? [];
+      await waitForHomeGovernance(() => expect(choices('more-settings')).toHaveLength(1));
+      expect(choices('regular-setup')).toHaveLength(0);
+      const field = choices('more-settings')[0];
+      expect(field.props.input.providerEnvironment?.selection?.builds?.buildTokenChoice).toBeUndefined();
+      await act(async () => field.props.onPatch({ ...field.props.input, providerEnvironment: {
+        ...field.props.input.providerEnvironment, selection: { ...field.props.input.providerEnvironment.selection,
+          builds: { buildTokenChoice: 'b'.repeat(43) } },
+      } }));
+      await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create',
+        providerCreate: expect.objectContaining({ providerEnvironment: { kind: 'native', selection: {
+          kind: 'script', scriptName: 'notice-site', builds: { buildTokenChoice: 'b'.repeat(43) },
+        } } }),
+      })));
+      await screen.unmount();
+      return;
+    }
     await waitForHomeGovernance(() => expect(prepared).toHaveBeenLastCalledWith(expect.objectContaining({ kind: 'create',
       providerCreate: expect.objectContaining({ sourceMethod: 'upload', resourceName: 'notice-site' }) })));
     if (provider === 'vercel') {

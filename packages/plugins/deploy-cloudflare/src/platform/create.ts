@@ -11,6 +11,7 @@ import { cloudflareGitGrantUrl, cloudflareGitRepository, pagesCreateSource, page
 import { cloudflareReviewNotice } from './reviewNotice.js';
 import { cloudflareRoleSchema, type CloudflareRoleInput } from './targetSelection.js';
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
+import { resolveWorkerBuildToken, workerBuildTokenChoicePath } from './buildTokens.js';
 
 type CreateInput = CloudflareRoleInput<DeploymentTargetCreateInputV1>;
 type ProductionBranchOutcome = NonNullable<NonNullable<ReturnType<typeof output.parse>['preparedNative']>['productionBranchOutcome']>;
@@ -79,9 +80,11 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   const selection = input.providerEnvironment.selection;
   const builds = selection.kind === 'script' ? selection.builds : undefined;
   let repoConnectionUuid: string | undefined;
+  let buildTokenUuid: string | undefined;
   if (product === 'workers' && git && repository) {
-    if (!builds) throw new PluginError({ code: 'invalid_parameters',
+    if (!builds?.repositoryId || !builds.namespaceId) throw new PluginError({ code: 'invalid_parameters',
       details: { phase: 'link', requiredDraftPath: 'providerEnvironment.selection.builds' } });
+    buildTokenUuid = await resolveWorkerBuildToken(io, accountId, builds.buildTokenChoice);
     // https://developers.cloudflare.com/api/resources/workers_builds/subresources/repos/subresources/connections/methods/upsert/
     const connection = await buildsWrite(io, accountId, '/builds/repos/connections', 'PUT', {
       provider_type: git.kind, provider_account_id: builds.namespaceId, provider_account_name: git.owner,
@@ -102,7 +105,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
   let productionBranchOutcome: ProductionBranchOutcome | undefined;
   let repositoryAccess: DeploymentTargetRepositoryAccessV1 | undefined;
   if (source && repository) repositoryAccess = pagesRepositoryAccess(native.source, repository, accountId);
-  if (repoConnectionUuid && builds && branch && repository) {
+  if (repoConnectionUuid && buildTokenUuid && branch && repository) {
     try {
       // The Builds API identifies the Worker by its immutable script tag.
       const tag = await resolveWorkerTag(accountId, native.name, io);
@@ -111,7 +114,7 @@ async function create(input: CreateInput, context: PluginAccountActionContext, p
       // Configuring a trigger does not invoke the separate create-build endpoint.
       // https://developers.cloudflare.com/api/resources/workers_builds/subresources/triggers/methods/create/
       const trigger = await buildsWrite(io, accountId, '/builds/triggers', 'POST', {
-        external_script_id: providerResourceId, repo_connection_uuid: repoConnectionUuid, build_token_uuid: builds.buildTokenUuid,
+        external_script_id: providerResourceId, repo_connection_uuid: repoConnectionUuid, build_token_uuid: buildTokenUuid,
         trigger_name: 'Production Deploy', branch_includes: [branch], branch_excludes: [], path_includes: ['*'], path_excludes: [],
         root_directory: '/', build_command: '', deploy_command: 'npx wrangler deploy',
       });
@@ -148,6 +151,8 @@ const accountHint = { path: 'providerAccountId', title: 'Cloudflare Account', wi
 const sourceMethodHint = { path: 'sourceMethod', title: 'Source method', widget: 'select',
   options: [{ value: 'upload', label: 'Upload' }, { value: 'gitIntegration', label: 'Git integration' }] } as const;
 const gitOnly = { op: 'eq', path: 'sourceMethod', value: 'gitIntegration' } as const;
+const explicitRepositoryIds = { op: 'and', all: [gitOnly,
+  { op: 'not', predicate: { op: 'eq', path: 'repository.kind', value: 'github' } }] } as const;
 export const pagesCreate: AccountAction = { ...common, title: 'Create a Cloudflare Pages project',
   description: "Create a Pages project in the selected Cloudflare account with the reviewed source method and production branch.",
   hostAccess: ['cloudflare-pages', 'deploy.manage'],
@@ -184,11 +189,12 @@ export const workersCreate: AccountAction = { ...common, title: 'Create a Cloudf
       optionsDraftDependencies: ['resourceName'],
       inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-target-choice' } },
     { path: 'providerEnvironment.selection.builds.repositoryId', title: 'Git repository ID', widget: 'text',
-      requiredWhen: gitOnly, visibleWhen: gitOnly },
+      requiredWhen: explicitRepositoryIds, visibleWhen: explicitRepositoryIds },
     { path: 'providerEnvironment.selection.builds.namespaceId', title: 'Git repository owner or namespace ID', widget: 'text',
-      requiredWhen: gitOnly, visibleWhen: gitOnly },
-    { path: 'providerEnvironment.selection.builds.buildTokenUuid', title: 'Cloudflare build token UUID', widget: 'text',
-      requiredWhen: gitOnly, visibleWhen: gitOnly },
+      requiredWhen: explicitRepositoryIds, visibleWhen: explicitRepositoryIds },
+    { path: workerBuildTokenChoicePath, title: 'Build token', widget: 'select', visibleWhen: gitOnly, visibleWhenContextSlot: 'moreSettings',
+      optionsDraftDependencies: ['providerAccountId'],
+      inputType: { pluginId: 'happier.deploy.cloudflare', localId: 'workers-target-choice' } },
   ] },
   run: (value, context) => create(value as unknown as CreateInput, context, 'workers'),
 };

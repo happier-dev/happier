@@ -101,8 +101,7 @@ export const workersPrepare: PreparationAction = { ...common, title: 'Prepare th
           providerEnvironment: workerEnvironmentKey(environment.scriptName, preview?.previewName) },
         sourceMethod: request.sourceMethod,
         providerEnvironment: environment.kind === 'script'
-          ? { kind: 'native', selection: { kind: 'script', scriptName: environment.scriptName,
-            ...(environment.builds ? { builds: environment.builds } : {}) } }
+          ? { kind: 'native', selection: { kind: 'script', scriptName: environment.scriptName } }
           : request.providerEnvironment,
         preparedNative: { projectName: environment.scriptName,
           ...(preview ? { previewId: preview.previewId, scriptName: environment.scriptName } : {}),
@@ -145,9 +144,14 @@ const link: PreparationAction = { ...common, title: 'Link the prepared Cloudflar
     } else if (!uploadedPreviewSelection(request)) {
       throw new PluginError({ code: 'unsupported_action' });
     }
+    const selection = request.providerEnvironment.selection;
+    const providerEnvironment = selection.kind === 'script'
+      ? { kind: 'native', selection: { kind: selection.kind, scriptName: selection.scriptName,
+        ...(selection.workerTag ? { workerTag: selection.workerTag } : {}) } }
+      : request.providerEnvironment;
     return projectNativeJsonValueForTransport({ credentialPrincipal: request.credentialPrincipal, providerIdentity: request.providerIdentity,
       ...(request.sourceMethod !== undefined ? { sourceMethod: request.sourceMethod } : {}),
-      providerEnvironment: request.providerEnvironment, repositoryAccess: request.repositoryAccess, preparedNative: request.preparedNative });
+      providerEnvironment, repositoryAccess: request.repositoryAccess, preparedNative: request.preparedNative });
   },
 };
 

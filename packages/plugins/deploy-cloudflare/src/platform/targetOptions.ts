@@ -8,6 +8,7 @@ import { request, requestAccounts, type DeploymentContext } from './deploymentHt
 import { cloudflareHasNextPage, CloudflareProviderRefusal } from './cloudflareRoutes.js';
 import { readWorkerScripts, resolveWorkerTag } from './workers.js';
 import { cloudflareRoleSchema } from './targetSelection.js';
+import { readWorkerBuildTokenChoices, workerBuildTokenChoicePath } from './buildTokens.js';
 
 const pluginId = 'happier.deploy.cloudflare';
 const text = { type: 'string', minLength: 1 } as const;
@@ -69,6 +70,9 @@ async function read(input: Input, context: DeploymentContext) {
     const accountId = input.providerIdentity?.providerAccountId ?? input.providerAccountId;
     if (!accountId) missingDependency(input.fieldPath.startsWith('providerIdentity.') ? 'providerIdentity.providerAccountId' : 'providerAccountId');
     let path: string;
+    if (input.fieldPath === workerBuildTokenChoicePath && input.product === 'workers') {
+      return readWorkerBuildTokenChoices(context, accountId, Number(input.cursor ?? 1), input.query);
+    }
     if (input.fieldPath === 'triggerUuid') {
       const workerTag = input.providerIdentity?.providerResourceId ?? input.workerTag ?? (input.scriptName
         ? await resolveWorkerTag(accountId, input.scriptName, context)

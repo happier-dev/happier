@@ -7,6 +7,7 @@ import { normalizeScmHostingRepositoryIdentity, ScmHostingRepositoryIdentityV1Sc
 import { ScmCommitOidSchema } from '@happier-dev/protocol/scm/commitPublication';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectPluginActionFailureCode } from '@happier-dev/protocol/plugins/actions/invocation';
+import { GithubOverviewRepositoryIdsV1Schema } from '@happier-dev/triage-protocol/ci/v1';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 
@@ -23,7 +24,7 @@ export function executeScmSourceReadForRequester(localExecutor: Pick<ReturnType<
 }
 const resultSchema = z.union([
     z.object({ kind: z.literal('value'), value: z.object({ repository: ScmHostingRepositoryIdentityV1Schema,
-        branch: z.string(), headSha: ScmCommitOidSchema }) }),
+        branch: z.string(), headSha: ScmCommitOidSchema, repositoryIds: z.optional(z.unknown()) }) }),
     z.object({ kind: z.literal('unavailable'), failure: z.object({ code: z.string().check(z.minLength(1)) }) }),
 ]);
 const refuse = (code: string, cause?: ActionExecuteFailure): never => {
@@ -32,11 +33,11 @@ const refuse = (code: string, cause?: ActionExecuteFailure): never => {
 };
 
 /** The hosting provider owns the remote read; the requester Account executor owns its credential. */
-export async function resolveScmHostingRefForHost(input: Readonly<{
+export async function readScmHostingRefForHost(input: Readonly<{
     repository: ProjectSourceRepositorySelectorV1; ref: string; context: ActionExecutorContext;
     acquireRuntimeRegistryLease?(): Promise<PluginRuntimeRegistryLease>;
     executeSourceReadAction?: ExecuteScmSourceReadAction;
-}>): Promise<string> {
+}>) {
     if (!input.acquireRuntimeRegistryLease || !input.executeSourceReadAction) return refuse('scm_ref_resolution_unavailable');
     const lease = await input.acquireRuntimeRegistryLease();
     try {
@@ -57,6 +58,14 @@ export async function resolveScmHostingRefForHost(input: Readonly<{
         if (resolved.data.kind === 'unavailable') return refuse(projectPluginActionFailureCode(resolved.data.failure.code));
         if (!sameStrictJsonValue(resolved.data.value.repository, repository) || resolved.data.value.branch !== input.ref)
             return refuse('scm_ref_resolution_mismatch');
-        return resolved.data.value.headSha;
+        const { repositoryIds: rawIds, ...ref } = resolved.data.value;
+        if (rawIds === undefined) return ref;
+        const repositoryIds = GithubOverviewRepositoryIdsV1Schema.safeParse(rawIds);
+        if (!repositoryIds.success) return refuse('scm_ref_resolution_unavailable');
+        return { ...ref, repositoryIds: repositoryIds.data };
     } finally { await lease.release(); }
+}
+
+export async function resolveScmHostingRefForHost(input: Parameters<typeof readScmHostingRefForHost>[0]): Promise<string> {
+    return (await readScmHostingRefForHost(input)).headSha;
 }

@@ -2,7 +2,7 @@ import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/a
 import { resolveDeploymentCreateSourceMethod } from '@happier-dev/deployment-protocol/v1';
 import type { DeploymentTargetV1 } from '@happier-dev/deployments/contracts/v1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
-import { DeploymentTargetLinkProviderIntentInputV1Schema,
+import { DeploymentTargetLinkCreateIntentInputV1Schema, DeploymentTargetLinkProviderIntentInputV1Schema,
     DeploymentTargetLinkProvisionedResultV1Schema, type DeploymentTargetLinkCreateIntentInputV1, type DeploymentTargetLinkProviderIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { DeploymentTargetCreateInputV1Schema, DeploymentTargetLinkProviderContentV1Schema } from '@happier-dev/protocol/plugins/contributions/deploymentTargetRolesV1';
 import { describeDeploymentTargetGitCreateV1 } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -10,12 +10,43 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentApprovalReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
+import { isRecord } from '@happier-dev/protocol/common/records';
+import { readProjectSourceRepositoryIdentityV1, type ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import { sameScmHostingRepositoryIdentity } from '@happier-dev/protocol/scm/hostingRepositoryIdentity';
+import { readScmHostingRefForHost } from '@/scm/hostingProviders/resolveRefForHost';
 
 /** A failed durable checkpoint must still expose the acknowledged resource to the initiating client. */
 export class RuntimeTargetCreationCheckpointError extends Error {
     constructor(readonly recovery: DeploymentTargetLinkProviderIntentInputV1, cause: unknown) {
         super('target_link.create_checkpoint_failed', { cause });
     }
+}
+
+/** Complete Workers' existing explicit repository operands before preparing the exact reviewed child. */
+export async function resolveRuntimeTargetCreateInputForHost(input: DeploymentTargetLinkCreateIntentInputV1,
+    target: DeploymentTargetV1 | null, deps: Pick<Parameters<typeof readScmHostingRefForHost>[0],
+        'context' | 'acquireRuntimeRegistryLease' | 'executeSourceReadAction'> & {
+        readRepository(): Promise<ProjectSourceRepositorySelectorV1 | undefined>;
+    }): Promise<DeploymentTargetLinkCreateIntentInputV1> {
+    if (target?.role !== 'runtime' || target.targetKind !== 'cloudflare-workers'
+        || target.source.kind !== 'plugin' || target.source.contribution.pluginId !== 'happier.deploy.cloudflare'
+        || input.providerCreate.repository?.kind !== 'github' || resolveDeploymentCreateSourceMethod(input.providerCreate) !== 'gitIntegration') return input;
+    const { providerEnvironment, repository, productionBranch } = input.providerCreate;
+    const selection = providerEnvironment.selection;
+    if (selection.kind !== 'script') return input;
+    const builds = isRecord(selection.builds) ? selection.builds : {};
+    if (typeof builds.repositoryId === 'string' && typeof builds.namespaceId === 'string') return input;
+    const selector = await deps.readRepository();
+    if (!selector || !productionBranch || !sameScmHostingRepositoryIdentity(repository, readProjectSourceRepositoryIdentityV1(selector))) {
+        throw createActionExecuteFailureError({ ok: false, errorCode: 'scm_ref_resolution_mismatch', error: 'scm_ref_resolution_mismatch' });
+    }
+    const ref = await readScmHostingRefForHost({ ...deps, repository: selector, ref: productionBranch });
+    if (!ref.repositoryIds) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'scm_ref_resolution_unavailable', error: 'scm_ref_resolution_unavailable',
+    });
+    return DeploymentTargetLinkCreateIntentInputV1Schema.parse({ ...input, providerCreate: { ...input.providerCreate,
+        providerEnvironment: { ...providerEnvironment, selection: { ...selection, builds: { ...builds,
+            repositoryId: String(ref.repositoryIds.repositoryId), namespaceId: String(ref.repositoryIds.ownerId) } } } } });
 }
 
 /**
@@ -51,12 +82,12 @@ export function prepareRuntimeTargetCreateForHost(input: DeploymentTargetLinkCre
 
 /** Native acknowledgment is checkpointed by the existing encrypted operation owner before any follow-up. */
 export async function createRuntimeTargetForHost(input: DeploymentTargetLinkCreateIntentInputV1,
-    target: DeploymentTargetV1 | null, context: ActionExecutorContext) {
-    if (!context.operationOwnerUpdate || !context.hostReviewedChild) return {
+    context: ActionExecutorContext) {
+    const child = context.hostReviewedChild?.preparedChildren?.find(candidate => candidate.role === 'create');
+    if (!context.operationOwnerUpdate || !context.hostReviewedChild || !child) return {
         ok: false as const, errorCode: 'source_unavailable', error: 'source_unavailable',
     };
-    const [child] = prepareRuntimeTargetCreateForHost(input, target).children;
-    const created = await context.hostReviewedChild.invoke(child!);
+    const created = await context.hostReviewedChild.invoke(child);
     if (!created.ok) return created;
     const provider = { ...DeploymentTargetLinkProviderContentV1Schema.parse(created.result), providerResourceOrigin: 'created' as const };
     const { providerCreate: _create, ...intent } = input;
