@@ -388,7 +388,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
   storage.state.sessionAccessKeyIds = new Set();
   storage.state.directReportSessionIds = new Set([childId]);
   await seedTestServerProfile({ id: serverId, homeId: storage.state.homeId, serverUrl: serverHttpBaseUrl });
-  const token = await auth.createToken(storage.account.id, undefined, { kind: 'account', authority: 'present_user' });
+  const token = await auth.createToken(storage.account.id, undefined, { kind: 'account', authority: 'present_user', signIn: { none: 'readiness' } });
   const credentials = { token, encryption: null };
   const scopeKey = runWithServerHttpBaseUrl(serverHttpBaseUrl, () => resolveAccountSettingsScopeKey(credentials));
   let rawSettings: Readonly<Record<string, unknown>> = {};
@@ -660,7 +660,7 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
         canonicalServerUrl: serverHttpBaseUrl, revision: 1, endpoints: [{ kind: 'https', url: serverHttpBaseUrl }] },
     } } }));
     const terminalCredentials = { token: await auth.createToken(storage.account.id, undefined,
-      { kind: 'terminal', authority: 'account_automation' }), encryption: null };
+      { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } }), encryption: null };
     await writeStoredCredentialsForServerId(serverId, terminalCredentials);
     const credentials = await readStoredCredentialsForServerId(serverId);
     if (!credentials) throw new Error('Expected the persisted owner sign-in');
@@ -811,7 +811,7 @@ it('admits an owner cross-Session Review apply and replays its admitted Session 
           .resolves.toMatchObject({ ok: false, errorCode: 'review_comment_account_custody_denied' });
         await expect(executor.resolveReviewServices!(context)).resolves.toEqual({});
       }
-      const foreignToken = await auth.createToken('other-account', undefined, { kind: 'terminal', authority: 'account_automation' });
+      const foreignToken = await auth.createToken('other-account', undefined, { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } });
       const foreignExecutor = createCliActionExecutor({ token: foreignToken, credentials: { token: foreignToken, encryption: null },
         sessionId: '', mode: 'plain', ctx: null, serverId, serverIdentityId: storage.state.homeId,
         serverHttpBaseUrl, actionsSettingsProvider: f.actionsSettingsProvider });
@@ -1762,7 +1762,7 @@ it('preserves an existing client Action at the credentialed native Agent entry',
     const clientAction = await admittedClientActionFixture();
     const f = await fixture(1, undefined, false, true, true, clientAction);
     const terminalCredentials = { token: await auth.createToken(storage.account.id, undefined,
-      { kind: 'terminal', authority: 'account_automation' }), encryption: null };
+      { kind: 'terminal', authority: 'account_automation', signIn: { none: 'readiness' } }), encryption: null };
     await writeStoredCredentialsForServerId(serverId, terminalCredentials);
     const credentials = await readStoredCredentialsForServerId(serverId);
     if (!credentials) throw new Error('Missing captured Account credentials');
@@ -1933,7 +1933,7 @@ it('executes an authored Account Action through restricted Agent capability cust
     process.env.HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE = path;
     await writeStoredCredentialsForServerId(serverId, f.credentials);
     const runnerCredentials = { token: await auth.createToken(storage.account.id, { sessionId },
-      { kind: 'ephemeral_session_runner', authority: 'session_runtime' }), encryption: null };
+      { kind: 'ephemeral_session_runner', authority: 'session_runtime', signIn: { none: 'ephemeral_runner' } }), encryption: null };
     // The daemon-control HTTP boundary exposes only its actual Machine catalog:
     // this external plugin is enabled in Home, not installed on a Machine.
     installClientMachineControlHttp(clientAction);
