@@ -524,7 +524,7 @@ async function fixture(metadataLayout: 0 | 1 = 1, observeSubtreeQuery?: () => Pr
       agentState: { version: patch.agentState.expectedVersion + 1 } });
   });
   app.get('/v1/sessions/:sessionId/messages', { preHandler: app.authenticate,
-    config: { apiTokenSessionAction: 'session.messages.recent.get', restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
+    config: { apiTokenSessionAction: 'session.transcript.get', restrictedCredentialBinding: { scope: 'session', session: 'params.sessionId' } },
   }, async () => ({ messages: [{ id: 'message-child', seq: 1, localId: null, sidechainId: null, createdAt: 1, updatedAt: 1,
     messageRole: 'user', content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Child ready' } } } }],
     hasMore: false, nextBeforeSeq: null, nextAfterSeq: null }));
@@ -1569,8 +1569,8 @@ it('reads the active Discussion source through its original signed transcript ro
   f.setServerFeatureReader(() => ({ status: 'ready', features: FeaturesResponseSchema.parse({
     features: { sessions: { enabled: true, conversations: { enabled: true } }, sharing: { enabled: true, session: { enabled: true } } }, capabilities: {},
   }) }));
-  f.app.addHook('onSend', async (request, _reply, payload) => {
-    if (request.url.startsWith(`/v1/sessions/${childId}/messages`)) {
+  f.app.addHook('onSend', async (request, reply, payload) => {
+    if (reply.statusCode === 200 && request.url.startsWith(`/v1/sessions/${childId}/messages`)) {
       expect(readSessionAccessAuthenticationFromRequest(request).contentDisclosureSessionId).toBe(sessionId);
     }
     return payload;
@@ -1587,7 +1587,11 @@ it('reads the active Discussion source through its original signed transcript ro
     const operation = f.operation('session.transcript.get', { sessionId: childId, messageId });
     operation.witness = { ...operation.witness, discussionAddressing };
     const invoke = () => f.execute(operation, { sessionId, isCurrent: async () => true });
-    expect(await invoke(), JSON.stringify(f.observations)).toMatchObject({ ok: true,
+    const result = await invoke();
+    expect(result, JSON.stringify({
+      failure: result.ok ? null : { errorCode: result.errorCode, details: result.details },
+      observations: f.observations,
+    })).toMatchObject({ ok: true,
       result: { sessionId: childId, items: [{ id: messageId, text: 'Child ready' }] } });
     const sourceReads = () => f.observations.filter(row => row.path.startsWith(`/v1/sessions/${childId}/messages`));
     expect(sourceReads()).toHaveLength(1);

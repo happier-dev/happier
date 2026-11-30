@@ -16,6 +16,7 @@ import { parseQualifiedPluginActionId } from '../plugins/actions/qualifiedAction
 export { PET_IMPORT_ACTION_ID_V1, PET_DELETE_ACTION_ID_V1, PET_ACTION_IDS_V1, isPetActionIdV1 } from './actionIdsPetsV1.js';
 export { isProjectCheckoutRemovalActionIdV1 } from './projectActionIdsV1.js';
 export const SESSION_HANDOFF_ACTION_ID_V1 = 'session.handoff' as const;
+export const SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 = 'session.messages.recent.get' as const;
 export const SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1 = 'session.handoff.prepare_target' as const;
 export const SESSION_SPAWN_CONNECTED_SERVICES_LIST_ACTION_ID_V1 = 'sessions.spawn.connected_services.list' as const;
 export const SESSION_TOOLS_SEARCH_ACTION_ID_V1 = 'tools.search' as const;
@@ -756,7 +757,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'session.target.tracked.set',
     'session.list',
     'session.activity.get',
-    'session.messages.recent.get',
+    SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1,
   ],
   /**
    * Durable Session-to-Session Follow authoring. `set` and `remove` create or

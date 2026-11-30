@@ -4,6 +4,7 @@ import { completeActionResult } from '../resultProjection.js';
 import { SessionManagerSetResultV1Schema, type SessionManagerSetActionInputV1 } from '../../../sessions/follow/sessionManagerV1.js';
 import { resolveServerIdForSession } from '../sessionScope.js';
 import type { AdmittedActionInputById } from '../../actionSpecs.js';
+import { SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1 } from '../../actionIds.js';
 import { resolveActionAgentStartContextV1 } from '../agentStartAdmission.js';
 import { isAgentCaller } from '../callerContext.js';
 import { readActionCallerLedSubtreeSessionIds } from '../sessionLedSubtree.js';
@@ -177,7 +178,7 @@ export async function dispatchSessionAwareness(inv: Pick<CoreInvocation, 'action
           return completeActionResult(res);
         }
 
-        if (actionId === 'session.messages.recent.get') {
+        if (actionId === SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1) {
           const sessionId = normalizeId(data.sessionId);
           if (!sessionId) return { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
           if (!deps.sessionTranscriptGet) {
