@@ -1,5 +1,6 @@
 import type { SessionListOrdinaryPageV1, SessionListQueryResponseV1 } from '@happier-dev/protocol/sessions/listing/response';
 import { isDeepStrictEqual } from 'node:util';
+import { orderAsDeclared } from '@/app/api/utils/enableSchemaValidation';
 import type { SessionListQueryV1 } from '@happier-dev/protocol/sessions/listing/query';
 import type { V2SessionListCursorV2, V2SessionListResponse } from '@happier-dev/protocol/sessions/control/contract';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
@@ -57,7 +58,7 @@ import type { createV2SessionListServerTiming } from "./timing";
 import type { SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { readSessionManagedSubtreeSessionIdsInTx, projectSessionRuntimeManagedSubtreeAccess } from "@/app/session/follow/sessionManagerSubtree";
 import { projectSessionManagerForRowsInTx } from "@/app/session/awareness/sessionManagerProjection";
-import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
+import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts, type AccountFollowRuleProjectionRows } from '@/app/session/follow/accountFollowRuleService';
 import { deriveSessionCoordinatorV1 } from '@happier-dev/protocol/sessions/follow/sessionCoordinatorV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { mapV2SessionCompactListRow } from './rows';
@@ -130,25 +131,16 @@ export async function listSessionsForAccount(params: Readonly<{
         if (source.kind !== 'query') throw new SessionListCredentialScopeDeniedError();
         return await listSessionRuntimeManagedSubtree({ ...params, source });
     }
-    if (source.kind === "query") {
-        const filtered = listFilteredSessionsForAccount({
-            userId: params.userId,
-            authentication: params.authentication,
-            source,
-            rowRepresentabilityWhere: params.rowRepresentabilityWhere,
-            timing: params.timing,
-        });
-        const { ordinaryPage } = source.query;
-        if (!ordinaryPage) return await filtered;
-        // One cold read serves both memberships: the ordinary page is the exact
-        // `GET /v2/sessions` page-one result, read beside the query page.
-        const [page, ordinary] = await Promise.all([filtered, listLegacySessionsForAccount({ ...params, source: {
-            kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
-        } })]);
-        return page && ordinary && { ...page, ordinary: projectOrdinarySessionListPage(ordinary, page.sessions) };
-    }
+    if (source.kind === "query") return await listFilteredSessionsForAccount({ ...params, source });
     return await listLegacySessionsForAccount({ ...params, source });
 }
+
+type SharedListingSnapshot = Readonly<{
+    tx: Tx;
+    now: number;
+    ruleRows: AccountFollowRuleProjectionRows;
+    ruleReceiverCounts: ReturnType<typeof projectAccountFollowRuleReceiverCounts>;
+}>;
 
 /** The ordinary owner-or-direct listing (`GET /v2/sessions` and its active/archived siblings). */
 async function listLegacySessionsForAccount(params: Readonly<{
@@ -157,11 +149,11 @@ async function listLegacySessionsForAccount(params: Readonly<{
     source: LegacySessionListSource;
     rowRepresentabilityWhere: Prisma.SessionWhereInput;
     timing: ReturnType<typeof createV2SessionListServerTiming>;
-}>): Promise<V2SessionListResponse | null> {
+}>, snapshot?: SharedListingSnapshot): Promise<V2SessionListResponse | null> {
     const source = params.source;
-    return await captureSessionListingSnapshot(async (tx) => await params.timing.measureAsync("snapshot", async () => {
+    const read = async (tx: Tx) => {
         const observationCursor = await readSessionObservationCursorInTx(tx, params.userId, params.authentication);
-        const now = Date.now();
+        const now = snapshot?.now ?? Date.now();
         const accessResolution = {
             ...await resolveLegacySessionPageAccessQueryInTx(tx, {
                 accountId: params.userId,
@@ -169,8 +161,10 @@ async function listLegacySessionsForAccount(params: Readonly<{
             }),
             qualifiedTeamIds: new Set<string>(),
         };
-        const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: params.userId, authentication: params.authentication });
-        const ruleReceiverCounts = projectAccountFollowRuleReceiverCounts(ruleRows);
+        const ruleRows = snapshot ? snapshot.ruleRows : await readAccountFollowRuleProjectionRowsInTx(tx, {
+            accountId: params.userId, authentication: params.authentication,
+        });
+        const ruleReceiverCounts = snapshot ? snapshot.ruleReceiverCounts : projectAccountFollowRuleReceiverCounts(ruleRows);
         const readSource: SessionListReadSource = {
             kind: "effective",
             reader: tx,
@@ -226,7 +220,9 @@ async function listLegacySessionsForAccount(params: Readonly<{
                 ruleReceiverCounts,
             }),
         };
-    }));
+    };
+    return snapshot ? await read(snapshot.tx) : await captureSessionListingSnapshot(tx =>
+        params.timing.measureAsync("snapshot", () => read(tx)));
 }
 
 /**
@@ -234,18 +230,13 @@ async function listLegacySessionsForAccount(params: Readonly<{
  * the query page's row of the same Session sent once, by id.
  */
 function projectOrdinarySessionListPage(ordinary: V2SessionListResponse,
-    queryRows: readonly Readonly<{ id: string }>[]): SessionListOrdinaryPageV1 {
-    const emitted = V2SessionListResponseSchema.parse(ordinary);
+    queryRows: SessionListQueryResponseV1["sessions"]): SessionListOrdinaryPageV1 {
     const queryRowsById = new Map(queryRows.map(row => [row.id, row]));
-    const wire = (value: unknown): unknown => JSON.parse(JSON.stringify(value));
-    return {
-        ...emitted,
-        sessionIds: emitted.sessions.map(row => row.id),
-        sessions: emitted.sessions.filter(row => {
-            const queryRow = queryRowsById.get(row.id);
-            return !queryRow || !isDeepStrictEqual(wire(row), wire(queryRow));
-        }),
-    };
+    const emitted = orderAsDeclared(V2SessionListResponseSchema, {
+        ...ordinary,
+        sessions: ordinary.sessions.filter(row => !isDeepStrictEqual(row, queryRowsById.get(row.id))),
+    });
+    return { ...emitted, sessionIds: ordinary.sessions.map(row => row.id) };
 }
 
 /** Restricted listing uses the canonical subtree, paging and shared row projection. */
@@ -731,7 +722,7 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 nowMs: now,
                 ruleReceiverCounts,
             });
-        return SessionListQueryResponseV1Schema.parse({
+        const response = SessionListQueryResponseV1Schema.parse({
             sessions: tagAssignments ? sessions.map(session => ({ ...session,
                 viewer: { ...session.viewer, tagIds: tagAssignments.get(session.id) ?? [] },
             })) : sessions,
@@ -744,5 +735,13 @@ async function listFilteredSessionsForAccount(params: Readonly<{
                 ? { metadataUpgradeRequiredCount: page.metadataUpgradeRequiredCount }
                 : {}),
         });
+        const { ordinaryPage } = query;
+        if (!ordinaryPage) return response;
+        // Membership, cursors and access stay page-specific. Both pages use the
+        // same observation, wall clock and private rule facts.
+        const ordinary = await listLegacySessionsForAccount({ ...params, source: {
+            kind: "legacy", storage: "active", limit: ordinaryPage.limit, includeAttention: ordinaryPage.includeAttention,
+        } }, { tx, now, ruleRows, ruleReceiverCounts });
+        return ordinary && { ...response, ordinary: projectOrdinarySessionListPage(ordinary, response.sessions) };
     }));
 }

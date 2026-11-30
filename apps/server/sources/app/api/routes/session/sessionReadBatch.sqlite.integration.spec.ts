@@ -31,7 +31,6 @@ import { auth } from '@/app/auth/auth';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { withSqliteReadSnapshot } from '@/storage/prisma';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { currentAccountStoredContentCompatibilityHeaders } from '@/app/api/testkit/accountStoredContentCompatibility';
@@ -412,15 +411,10 @@ describe('Session id-batched reads (SQLite integration)', () => {
         const sessionIds = Array.from({ length: sessionAccessOwner.SESSION_ACCESS_SESSION_BATCH_SIZE + 1 }, () => crypto.randomUUID());
         await db.session.createMany({ data: sessionIds.map(id => ({ id, accountId: owner.id,
             tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' })) });
-        const reader = await withSqliteReadSnapshot(async tx => tx);
-        const execute = reader.$executeRawUnsafe.bind(reader);
-        let snapshots = 0;
-        Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true,
-            value: async (...args: Parameters<typeof execute>) => {
-                if (args[0] === 'BEGIN DEFERRED;') snapshots++;
-                return await execute(...args);
-            } });
-        const admission = vi.spyOn(sessionAccessOwner, 'resolveSessionAccessForRowsInTx');
+        const snapshots = new Set<string>();
+        const stopObserving = observeSqliteRequests({ before: request => {
+            if (request.model === 'Session' && request.transactionId) snapshots.add(request.transactionId);
+        } });
         try {
             const details = await readSessionDetails({ userId: owner.id, sessionIds, accessProjectionVersion: 1,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
@@ -432,18 +426,16 @@ describe('Session id-batched reads (SQLite integration)', () => {
                 if (detail?.status === 'rejected') throw detail.reason;
                 expect(detail).toMatchObject({ status: 'fulfilled', value: { status: 200, body: { session: { id } } } });
             }
-            expect(admission.mock.calls.reduce((total, [, , rows]) => total + rows.length, 0)).toBe(sessionIds.length);
-            expect(snapshots).toBe(Math.ceil(sessionIds.length / sessionAccessOwner.SESSION_ACCESS_SESSION_BATCH_SIZE));
-            snapshots = 0;
+            expect(snapshots.size).toBe(Math.ceil(sessionIds.length / sessionAccessOwner.SESSION_ACCESS_SESSION_BATCH_SIZE));
+            snapshots.clear();
             const empty = await readSessionDetails({ userId: owner.id, sessionIds: [], accessProjectionVersion: 1,
                 authentication: readSessionAccessAuthenticationFromRequest({ authAuthority: 'present_user' }),
                 storedContentCompatibility: evaluateAccountStoredContentCompatibility(
                     parseAccountStoredContentCompatibilityHttpHeadersV1(currentAccountStoredContentCompatibilityHeaders)) });
             expect(empty.size).toBe(0);
-            expect(snapshots).toBe(0);
+            expect(snapshots.size).toBe(0);
         } finally {
-            admission.mockRestore();
-            Object.defineProperty(reader, '$executeRawUnsafe', { configurable: true, writable: true, value: execute });
+            stopObserving();
         }
     });
 

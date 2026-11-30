@@ -83,7 +83,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
             await db.account.delete({ where: { id: owner.id } });
         }
     });
-    it('CR01 spans portable SQL chunks in one snapshot per access batch without losing pages or historical actors', async () => {
+    it('CR01 spans portable SQL chunks in one snapshot per request without losing pages or historical actors', async () => {
         const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const ids = Array.from({ length: SESSION_ACCESS_SESSION_BATCH_SIZE + 1 }, () => crypto.randomUUID());
         // Seven historical authors per Session crosses the profile query's
@@ -103,20 +103,15 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
             }));
             await db.sessionMessage.createMany({ data: messages });
             await withAuthenticatedTestApp(registerSessionReadBatchRoute, async (app) => {
-                let transactions = 0;
+                const snapshots = new Set<string>();
                 const profileBatches: number[] = [];
-                const originalTransaction = db.$transaction;
-                db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
-                        transactions++;
-                        return Reflect.apply(target, receiver, args);
-                    } });
                 const observer = { before: (request: {
                         model?: string;
                         action: string;
                         args: unknown;
+                        transactionId?: string;
                     }) => {
-                        if (!request.model && JSON.stringify(request.args).includes('BEGIN DEFERRED'))
-                            transactions++;
+                        if (request.model === 'Session' && request.transactionId) snapshots.add(request.transactionId);
                         if (request.model === 'Account' && request.action === 'findMany') {
                             const args = request.args as {
                                 where: {
@@ -137,7 +132,6 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                     }
                     finally {
                         stop();
-                        db.$transaction = originalTransaction;
                     }
                 })();
                 expect(response.statusCode, response.body).toBe(200);
@@ -155,10 +149,10 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                         expect(message.accountActor).toMatchObject({ accountId: byId.get(message.id)?.authorAccountId, profile: { avatarUrl: null } });
                     }
                 }
-                expect(transactions).toBe(Math.ceil(ids.length / SESSION_ACCESS_SESSION_BATCH_SIZE));
+                expect(snapshots.size).toBe(1);
                 expect(profileBatches.reduce((sum, count) => sum + count, 0)).toBe(actors.length);
                 expect(profileBatches.every(count => count + 2 <= 999)).toBe(true); // SQLite's portable bind contract, including LIMIT/OFFSET.
-                console.info('CR01_CHUNK_COST', JSON.stringify({ provider, sessions: ids.length, transactions, profileBatches }));
+                console.info('CR01_CHUNK_COST', JSON.stringify({ provider, sessions: ids.length, transactions: snapshots.size, profileBatches }));
             });
         }
         finally {
@@ -249,7 +243,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
             await db.account.deleteMany({ where: { id: { in: [owner.id, reader.id] } } });
         }
     });
-    it.each(['turns', 'messages', 'all'] as const)('CR01 keeps %s batch IO constant for 1/2/20 Sessions and preserves scalar payloads', async (kind) => {
+    it.each(['turns', 'messages', 'all'] as const)('CR01 shares %s batch IO for 1/2/20 Sessions and preserves scalar payloads', async (kind) => {
         const stamp = new Date('2026-10-01T00:00:00Z');
         const owner = await db.account.create({ data: { id: 'cr01-cost-owner', publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
         const ids = Array.from({ length: 20 }, (_, index) => `cr01-cost-session-${index}`);
@@ -285,21 +279,16 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                 }> = [];
                 for (const size of [1, 2, 20]) {
                     const operations: Record<string, number> = {};
-                    let transactions = 0;
-                    const originalTransaction = db.$transaction;
-                    db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
-                            transactions++;
-                            return Reflect.apply(target, receiver, args);
-                        } });
+                    const snapshots = new Set<string>();
                     const observe = { before: (request: {
                             model?: string;
                             action: string;
                             args: unknown;
+                            transactionId?: string;
                         }) => {
                             const key = `${request.model ?? 'raw'}.${request.action}`;
                             operations[key] = (operations[key] ?? 0) + 1;
-                            if (!request.model && JSON.stringify(request.args).includes('BEGIN DEFERRED'))
-                                transactions++;
+                            if (request.transactionId) snapshots.add(request.transactionId);
                         } };
                     const stop = provider === 'sqlite' ? observeSqliteRequests(observe) : observePrismaRequests(db, observe);
                     const response = await (async () => {
@@ -311,7 +300,6 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                         }
                         finally {
                             stop();
-                            db.$transaction = originalTransaction;
                         }
                     })();
                     expect(response.statusCode, response.body).toBe(200);
@@ -341,6 +329,7 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                             }
                         }
                     }
+                    const transactions = snapshots.size;
                     observations.push({ kind, size, operations, transactions });
                     console.info('CR01_BATCH_COST', JSON.stringify({ provider, kind, size, operations, transactions,
                         payloadSha256: createHash('sha256').update(response.body).digest('hex') }));
@@ -351,9 +340,22 @@ export function sessionReadBatchCostContract(provider: 'sqlite' | 'postgres') {
                     payload: { sessionIds: [ids[0]], includeSnapshot: false, includeMessages: true } });
                 expect(changed.json().results[0].messages.body.messages[0].content).toEqual(content(999));
                 const rows = observations;
-                expect(rows[0]?.transactions).toBeGreaterThan(0);
-                expect(rows.map(row => row.operations)).toEqual(rows.map(() => rows[0]!.operations));
-                expect(rows.map(row => row.transactions)).toEqual(rows.map(() => rows[0]!.transactions));
+                expect(rows.map(row => row.transactions)).toEqual([1, 1, 1]);
+                // Related detail facts still have their independent Session queries. Adding
+                // transcript demand reuses detail's existing access/publication row read.
+                const sessionQueries = kind === 'messages' ? 1 : 3;
+                expect(rows.map(row => row.operations['Session.findMany'])).toEqual([sessionQueries, sessionQueries, sessionQueries]);
+                const batchOperations = rows.map(({ size, operations }) => {
+                    const { 'SessionMessage.findMany': messageReads, ...rest } = operations;
+                    if (kind !== 'turns') {
+                        const toolAvailabilityChunks = portableQueryChunks({
+                            values: Array.from({ length: size * 150 }), bindingsPerValue: 1, fixedBindings: 2,
+                        }).length;
+                        expect(messageReads).toBe(1 + toolAvailabilityChunks);
+                    }
+                    return rest;
+                });
+                expect(batchOperations).toEqual(rows.map(() => batchOperations[0]));
             });
         }
         finally {

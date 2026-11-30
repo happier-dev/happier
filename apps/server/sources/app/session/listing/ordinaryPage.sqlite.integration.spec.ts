@@ -6,6 +6,7 @@ import { CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION, buildAccountS
 
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionListingRoutes } from "@/app/api/routes/session/registerSessionListingRoutes";
 
@@ -68,8 +69,12 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
             expect(ordinary.statusCode, ordinary.body).toBe(200);
             const query = await app.inject({ method: "POST", url: "/v2/sessions/query", headers, payload: QUERY });
             expect(query.statusCode, query.body).toBe(200);
+            const snapshots = new Set<string>();
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === "Session" && request.transactionId) snapshots.add(request.transactionId);
+            } });
             const combined = await app.inject({ method: "POST", url: "/v2/sessions/query", headers,
-                payload: { ...QUERY, ordinaryPage: { limit: 50, includeAttention: true } } });
+                payload: { ...QUERY, ordinaryPage: { limit: 50, includeAttention: true } } }).finally(stop);
             expect(combined.statusCode, combined.body).toBe(200);
 
             const { ordinary: carried, ...queryPage } = SessionListQueryResponseV1Schema.parse(combined.json());
@@ -98,6 +103,7 @@ describe("Session list query carrying the ordinary first page (SQLite, routes)",
             expect(differing.find(row => row.id === f.both.id))
                 .not.toEqual((query.json().sessions as { id: string }[]).find(row => row.id === f.both.id));
             expect(combined.body.length).toBeLessThan(ordinary.body.length + query.body.length);
+            expect(snapshots.size).toBe(1);
         });
     });
 });

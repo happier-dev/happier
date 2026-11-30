@@ -262,7 +262,8 @@ export async function findAvailableSessionToolOutputs(
     const candidates = rows.filter(row => row.localId !== null && row.toolOutputExpiredAfterDays === null)
         .map(row => row.id);
     const available = new Set<string>();
-    for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1 })) {
+    // Prisma adds LIMIT and OFFSET bindings to this filter.
+    for (const ids of portableQueryChunks({ values: candidates, bindingsPerValue: 1, fixedBindings: 2 })) {
         const found = await tx.sessionMessage.findMany({
             where: { id: { in: ids }, toolOutputBytes: { not: null } },
             select: { id: true },

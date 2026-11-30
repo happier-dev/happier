@@ -1,16 +1,21 @@
 import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
+import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
 import { readSessionTranscriptRowsInTx } from '@/app/session/access/readSessionTranscriptRows';
-import { resolveSessionTranscriptPublicationCeiling } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { resolveSessionTranscriptPublicationCeiling, type SessionTranscriptPublicationFields } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { projectSessionMessageAccountActors } from '@/app/session/messages/projectSessionMessageAccountActors';
-import { inReadSnapshot } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { readSessionMessagePage } from './readSessionMessagePage';
 import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, SESSION_MESSAGE_PAGE_ROW_SELECT, buildRequestedMessageRoleWhere, isAdmittedSessionListPreviewRequest, findAvailableSessionToolOutputs, projectSessionMessagePage, type SessionMessagePageResponse, type SessionMessagePageRow, } from './sessionMessagePageProjection';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
+export type SessionTranscriptAccessWitness = Readonly<{
+    row: SessionTranscriptPublicationFields & Readonly<{ id: string }>;
+    decision: SessionAccessOperationDecision;
+}> | null;
+
 /** The read-batch contract is one first page of all transcript roles per admitted Session. */
 export async function readSessionMessagePages(input: Readonly<{
     userId: string;
@@ -20,6 +25,10 @@ export async function readSessionMessagePages(input: Readonly<{
     includeAccountActors?: boolean;
     latestMessageOnly?: true;
     previewRequest?: Parameters<typeof readSessionMessagePage>[0]['previewRequest'];
+}>, snapshot?: Readonly<{
+    tx: Tx;
+    /** Present entries carry this snapshot's transcript decision, including an absent Session. */
+    transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness>;
 }>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionMessagePageResponse>>> {
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<SessionMessagePageResponse>>();
@@ -38,10 +47,12 @@ export async function readSessionMessagePages(input: Readonly<{
     });
     if (!admittedIds.length)
         return results;
+    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot ? read(snapshot.tx) : inReadSnapshot(read);
+    const transcriptAccess = snapshot?.transcriptAccess;
     for (let offset = 0; offset < admittedIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = admittedIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
-            const captured = await inReadSnapshot(async (tx) => {
+            const captured = await capture(async (tx) => {
                 const pages = new Map<string, {
                     rows: SessionMessagePageRow[];
                     actors: Awaited<ReturnType<typeof projectSessionMessageAccountActors>> | undefined;
@@ -54,11 +65,15 @@ export async function readSessionMessagePages(input: Readonly<{
                 const table = column('SessionMessage'), sid = column('sessionId'), seq = column('seq'), role = column('messageRole');
                 const sidechainId = column('sidechainId');
                 const roleWhere = buildRequestedMessageRoleWhere(roles);
-                const access = await readSessionTranscriptRowsInTx(tx, { accountId: input.userId, sessionIds: batch, authentication: input.authentication });
+                const unreadIds = transcriptAccess ? batch.filter(id => !transcriptAccess.has(id)) : batch;
+                const access = unreadIds.length ? await readSessionTranscriptRowsInTx(tx, {
+                    accountId: input.userId, sessionIds: unreadIds, authentication: input.authentication,
+                }) : undefined;
                 const allowed = batch.flatMap(sessionId => {
-                    const decision = access.decisions.get(sessionId);
+                    const witness = transcriptAccess?.get(sessionId);
+                    const decision = witness === undefined ? access?.decisions.get(sessionId) : witness?.decision;
                     if (decision?.status === 'allowed')
-                        return [access.rows.get(sessionId)!];
+                        return [witness?.row ?? access!.rows.get(sessionId)!];
                     denials.set(sessionId, decision?.status === 'authentication_required'
                         ? { status: 403, body: { error: 'team_authentication_required' } }
                         : decision?.status === 'authentication_unavailable'

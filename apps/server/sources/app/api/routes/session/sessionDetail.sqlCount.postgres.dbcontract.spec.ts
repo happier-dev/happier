@@ -474,7 +474,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         }
     });
 
-    it.each(['GET', 'POST'] as const)('finishes admitted %s detail and refuses the next request after direct revocation', async method => {
+    it.each(['GET', 'POST'] as const)('finishes the admitted %s snapshot and refuses the next request after direct revocation', async method => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const viewer = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: {
@@ -496,13 +496,21 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     ...(method === 'GET'
                         ? { method, url: `/v2/sessions/${session.id}?accessProjectionVersion=1` }
                         : { method, url: '/v2/sessions/read-batch', payload: {
-                            sessionIds: [session.id], accessProjectionVersion: 1, includeTurns: false,
+                            sessionIds: [session.id], accessProjectionVersion: 1, includeTurns: false, includeMessages: true,
                         } }),
                 };
-                const detail = (response: Readonly<{ statusCode: number; json(): unknown }>) => method === 'GET'
-                    ? { status: response.statusCode, body: response.json() }
-                    : SessionReadBatchResponseV1Schema.parse(response.json()).results[0]?.detail;
-                expect(detail(await app.inject(request))).toMatchObject({ status: 200, body: { session: { id: session.id } } });
+                const read = async (status: 200 | 404) => {
+                    const response = await app.inject(request);
+                    const result = method === 'POST' ? SessionReadBatchResponseV1Schema.parse(response.json()).results[0] : undefined;
+                    const detail = result?.detail ?? { status: response.statusCode, body: response.json() };
+                    expect(detail).toMatchObject(status === 200
+                        ? { status, body: { session: { id: session.id } } }
+                        : { status, body: { error: 'Session not found' } });
+                    if (method === 'POST') expect(result?.messages).toMatchObject(status === 200
+                        ? { status, body: { messages: [] } }
+                        : { status, body: { error: 'Session not found' } });
+                };
+                await read(200);
                 let revoked = false;
                 // Commit real concurrent revocation after the admission snapshot
                 // closes, without mocking any access decision.
@@ -514,9 +522,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
                     }
                     return result;
                 } });
-                expect(detail(await app.inject(request))).toMatchObject({ status: 200, body: { session: { id: session.id } } });
+                await read(200);
                 expect(revoked).toBe(true);
-                expect(detail(await app.inject(request))).toEqual({ status: 404, body: { error: 'Session not found' } });
+                await read(404);
             });
         } finally {
             db.$transaction = originalTransaction;

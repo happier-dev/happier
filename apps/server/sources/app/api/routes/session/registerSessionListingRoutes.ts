@@ -34,6 +34,7 @@ import { registerSessionFilteredListingRoute } from "./registerSessionFilteredLi
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
 import { readSessionTurnsForRowsInTx } from './readSessionTurns';
 import { readSessionMessagePage } from './readSessionMessagePage';
+import type { SessionTranscriptAccessWitness } from './readSessionMessagePages';
 import {
     createSessionMetadataListRepresentabilityWhere,
     createSessionMetadataPrivacyUpgradeRequiredResponse,
@@ -138,7 +139,7 @@ async function readUsageDetailDocumentsInTx(tx: Tx, sessionIds: readonly string[
 }
 
 type SessionDetailInput = Readonly<{ userId: string; authentication: SessionAccessAuthentication; accessProjectionVersion?: number; storedContentCompatibility: AccountStoredContentCompatibilityEvaluation;
-    /** The batch owner adds these from one request-local rule snapshot after detail admission. */
+    /** The batch owner adds these after detail admission in its containing snapshot. */
     includePrivateRuleProjection?: boolean;
     /** Usage consumes projected state facts separately; encrypted documents stay opaque. */
     usageProjection?: boolean;
@@ -184,8 +185,9 @@ function sessionDetailFailure(error: unknown): SessionDetailCapture {
 }
 
 /** One canonical detail owner: fact families are loaded per transport batch, never per Session. */
-export async function readSessionDetails(input: SessionDetailInput & Readonly<{ sessionIds: readonly string[]; underSessionId?: string }>):
-    Promise<ReadonlyMap<string, PromiseSettledResult<SessionDetailResponse>>> {
+export async function readSessionDetails(input: SessionDetailInput & Readonly<{ sessionIds: readonly string[]; underSessionId?: string }>,
+    snapshot?: Readonly<{ tx: Tx; transcriptAccess?: Map<string, SessionTranscriptAccessWitness> }>,
+): Promise<ReadonlyMap<string, PromiseSettledResult<SessionDetailResponse>>> {
     const results = new Map<string, PromiseSettledResult<SessionDetailResponse>>();
     const ids = [...new Set(input.sessionIds)];
     if (ids.length === 0) return results;
@@ -205,10 +207,11 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
     const readManagedIds = async (tx: Tx, sessionIds: readonly string[]) => input.underSessionId === undefined ? null : new Set(
         await readSessionManagedSubtreeSessionIdsInTx(tx, { accountId: userId, rootSessionId: input.underSessionId,
             authentication, sessionIds, ...(runtimeManagedSubtree ? { allowSessionRuntimeManagedSubtreeRead: true as const } : {}) }));
+    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot ? read(snapshot.tx) : captureReadSnapshot(read);
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
-            const captured = await captureReadSnapshot(async (tx): Promise<Map<string, SessionDetailCapture>> => {
+            const captured = await capture(async (tx): Promise<Map<string, SessionDetailCapture>> => {
                 const observationCursor = await readSessionObservationCursorInTx(tx, userId, authentication);
                 const managedIds = await readManagedIds(tx, batch);
                 const verifiedSessionRuntimePrincipal = authentication.sessionRuntimePrincipal !== undefined;
@@ -220,12 +223,21 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
                 const rows = await findV2SessionDetailRowsInTx(tx, { ...input,
                     ...await readSessionAccessProjectionContextInTx(tx, [userId]),
                     sessionIds: managedIds ? batch.filter(id => managedIds.has(id)) : batch });
-                const combined = !runtimeManagedSubtree && input.turnResults
+                const combined = !runtimeManagedSubtree && (input.turnResults || snapshot?.transcriptAccess)
                     ? await resolveSessionAccessCapabilitiesForRowsInTx(tx, { accountId: userId, authentication }, rows,
                         [{ accessMode }, { capability: 'readTranscript' }]) : undefined;
                 const admissions = runtimeManagedSubtree
                     ? new Map<string, SessionAccessOperationDecision>(rows.map(row => [row.id, { status: 'allowed', access: viewAccess(row.id) }]))
                     : combined?.[0] ?? await resolveSessionAccessForRowsInTx(tx, admissionInput, rows);
+                // The explicit messages component may be allowed even if detail or its
+                // stored-content projection is denied. Carry its own capability decision.
+                if (snapshot?.transcriptAccess && combined) {
+                    for (const id of batch) snapshot.transcriptAccess.set(id, null);
+                    for (const row of rows) {
+                        const decision = combined[1]?.get(row.id);
+                        if (decision) snapshot.transcriptAccess.set(row.id, { row, decision });
+                    }
+                }
                 let candidates = rows.filter(session => admissions.get(session.id)?.status === 'allowed'
                     && (session.metadataLayoutVersion !== SESSION_METADATA_LAYOUT_VERSION_V1 || input.storedContentCompatibility.supportsCurrentProtocol));
                 for (const id of batch) {

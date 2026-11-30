@@ -16,8 +16,8 @@ import { readDatabaseErrorCode } from '@/storage/transactionErrors';
 import { resolveApiHotEndpointRateLimit } from '@/app/api/utils/apiRateLimitCatalog';
 import { logUnexpectedRequestError } from '@/app/api/utils/logUnexpectedRequestError';
 import { readSessionDetails } from './registerSessionListingRoutes';
-import { readSessionMessagePages } from './readSessionMessagePages';
-import { readSessionTurnsBatch } from './readSessionTurns';
+import { readSessionMessagePages, type SessionTranscriptAccessWitness } from './readSessionMessagePages';
+import type { readSessionTurnsBatch } from './readSessionTurns';
 import { inReadSnapshot } from '@/storage/inTx';
 import { loadSessionRuleReadBoundariesInTx, projectSessionRuleReadStates } from '@/app/session/personal/readState';
 import { readAccountFollowRuleProjectionRowsInTx, projectAccountFollowRuleReceiverCounts } from '@/app/session/follow/accountFollowRuleService';
@@ -46,37 +46,45 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 return { status: 503 as const, body: { error: databaseError ?? 'session_read_unavailable' } };
             }
         };
+        // Detail and turns share one read of the Session rows; each decides its own permission.
+        const sharedTurnResults = request.body.includeSnapshot && request.body.includeTurns !== false
+            ? new Map<string, PromiseSettledResult<SessionTurnsResult>>() : undefined;
         // Older Homes ignore this representation preference and return the ordinary snapshot.
-        const initialTranscriptResults = request.body.includeSnapshot && request.body.includeTurns !== false
-            && request.query.initialTranscript === 'main'
+        const initialTranscriptResults = sharedTurnResults && request.query.initialTranscript === 'main'
             && !request.body.includeMessages && request.body.underSessionId === undefined
             && authentication.authority === 'present_user' && !authentication.contentDisclosureSessionId
             && !request.apiTokenPrincipal && !request.externalActionExecutionAuthorized
             ? new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof readSessionMessagePage>>>>()
             : undefined;
-        const sharedTurnResults = initialTranscriptResults
-            ? new Map<string, PromiseSettledResult<SessionTurnsResult>>() : undefined;
-        const details = request.body.includeSnapshot ? await readComponent(() => readSessionDetails({
-            userId: request.userId, sessionIds: request.body.sessionIds, authentication,
-            accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
-            underSessionId: request.body.underSessionId,
-            includePrivateRuleProjection: false,
-            ...(sharedTurnResults ? { turnResults: sharedTurnResults, initialTranscriptResults } : {}),
+        const captured = request.body.sessionIds.length ? await readComponent(() => inReadSnapshot(async tx => {
+            const transcriptAccess = request.body.includeSnapshot && request.body.includeMessages
+                ? new Map<string, SessionTranscriptAccessWitness>() : undefined;
+            const details = request.body.includeSnapshot ? await readComponent(() => readSessionDetails({
+                userId: request.userId, sessionIds: request.body.sessionIds, authentication,
+                accessProjectionVersion: request.body.accessProjectionVersion, storedContentCompatibility,
+                underSessionId: request.body.underSessionId,
+                includePrivateRuleProjection: false,
+                ...(sharedTurnResults ? { turnResults: sharedTurnResults } : {}),
+                ...(initialTranscriptResults ? { initialTranscriptResults } : {}),
+            }, { tx, transcriptAccess })) : undefined;
+            const turnResults = sharedTurnResults && details && 'status' in details ? details : sharedTurnResults;
+            const messageResults = request.body.includeMessages ? await readComponent(() => readSessionMessagePages({
+                userId: request.userId, sessionIds: request.body.sessionIds, authentication, previewRequest: request,
+                latestMessageOnly: request.body.latestMessageOnly,
+            }, { tx, transcriptAccess })) : undefined;
+            // Only admitted Account details yield private Follow rule facts.
+            const admittedIds = details && !('status' in details) ? [...details].flatMap(([id, detail]) =>
+                detail.status === 'fulfilled' && detail.value.status === 200 && detail.value.body.session.viewer ? [id] : []) : [];
+            const ruleProjection = admittedIds.length ? await readComponent(async () => {
+                const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: request.userId, authentication });
+                return { receiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows),
+                    boundaries: await loadSessionRuleReadBoundariesInTx(tx, { accountId: request.userId, authentication,
+                        sessionIds: admittedIds, ruleRows }) };
+            }) : undefined;
+            return { details, turnResults, messageResults, ruleProjection };
         })) : undefined;
-        const turnIds = !sharedTurnResults && request.body.includeSnapshot && request.body.includeTurns !== false && details && !('status' in details)
-            ? request.body.sessionIds.filter(id => {
-                const detail = details.get(id);
-                return detail?.status === 'fulfilled' && detail.value.status === 200;
-            }) : [];
-        const turnResults = sharedTurnResults
-            ? (details && 'status' in details ? details : sharedTurnResults)
-            : turnIds.length ? await readComponent(() => readSessionTurnsBatch({
-                userId: request.userId, sessionIds: turnIds, authentication,
-            })) : undefined;
-        const messageResults = request.body.includeMessages ? await readComponent(() => readSessionMessagePages({
-            userId: request.userId, sessionIds: request.body.sessionIds, authentication, previewRequest: request,
-            latestMessageOnly: request.body.latestMessageOnly,
-        })) : undefined;
+        const snapshotFailure = captured && 'status' in captured ? captured : undefined;
+        const components = captured && !('status' in captured) ? captured : undefined;
         const componentFor = <T>(batch: ReadonlyMap<string, PromiseSettledResult<T>> | { status: 503; body: { error: string } } | undefined, id: string): T | { status: 503; body: { error: string } } => {
             if (!batch) throw new Error('Session component batch missing');
             if ('status' in batch) return batch;
@@ -88,6 +96,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
         const readSession = async (sessionId: string) => {
             const result: SessionReadBatchResultV1 = { sessionId };
             if (request.body.includeSnapshot) {
+                const details = components?.details ?? snapshotFailure;
                 result.detail = await readComponent(async () => {
                     if (!details) throw new Error('Session detail batch missing');
                     if ('status' in details) return details;
@@ -100,7 +109,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
                 });
                 if (result.detail.status === 200 && request.body.includeTurns !== false) {
                     result.turns = await readComponent(async () => {
-                        const turns = componentFor(turnResults, sessionId);
+                        const turns = componentFor(components?.turnResults, sessionId);
                         return SessionReadBatchTurnsV1Schema.parse({ ...turns,
                             body: projectSessionTurnWaitingCompatibility(turns.body, storedContentCompatibility) });
                     });
@@ -109,7 +118,7 @@ export function registerSessionReadBatchRoute(app: Fastify) {
             const initialTranscript = result.detail?.status === 200 && initialTranscriptResults?.has(sessionId);
             if (request.body.includeMessages || initialTranscript) {
                 result.messages = await readComponent(async () => {
-                    const messages = componentFor(initialTranscript ? initialTranscriptResults : messageResults, sessionId);
+                    const messages = componentFor(initialTranscript ? initialTranscriptResults : components?.messageResults ?? snapshotFailure, sessionId);
                     return SessionReadBatchMessagesV1Schema.parse({ ...messages,
                         body: projectSessionTurnWaitingCompatibility(messages.body, storedContentCompatibility) });
                 });
@@ -118,18 +127,10 @@ export function registerSessionReadBatchRoute(app: Fastify) {
         };
         const results: SessionReadBatchResultV1[] = [];
         for (const sessionId of request.body.sessionIds) results.push(await readSession(sessionId));
-        // Only already-admitted details supply this corpus, visible sequence
-        // and private cursor. One fresh mode-admitted rule snapshot serves the
-        // whole request; no per-Session rule census or private filter evaluation.
-        const projectedDetails = results.flatMap(result => result.detail?.status === 200 && result.detail.body.session.viewer
-            ? [{ result, detail: result.detail, session: result.detail.body.session, viewer: result.detail.body.session.viewer }] : []);
-        if (projectedDetails.length) {
-            const ruleProjection = await readComponent(() => inReadSnapshot(async tx => {
-                const ruleRows = await readAccountFollowRuleProjectionRowsInTx(tx, { accountId: request.userId, authentication });
-                return { receiverCounts: projectAccountFollowRuleReceiverCounts(ruleRows),
-                    boundaries: await loadSessionRuleReadBoundariesInTx(tx, { accountId: request.userId, authentication,
-                        sessionIds: projectedDetails.map(row => row.session.id), ruleRows }) };
-            }));
+        const ruleProjection = components?.ruleProjection;
+        if (ruleProjection) {
+            const projectedDetails = results.flatMap(result => result.detail?.status === 200 && result.detail.body.session.viewer
+                ? [{ result, detail: result.detail, session: result.detail.body.session, viewer: result.detail.body.session.viewer }] : []);
             for (const row of projectedDetails) {
                 if ('status' in ruleProjection) row.result.detail = ruleProjection;
                 else {
