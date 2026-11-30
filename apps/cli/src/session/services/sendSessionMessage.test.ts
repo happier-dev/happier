@@ -262,8 +262,9 @@ describe('sendSessionMessage', () => {
             return row(seq, localId, { role: 'user', content: { type: 'text', text }, meta: { providerObservedUserPrompt: true } });
         }
 
-        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[] } = {}) {
+        async function send(options: { pending?: boolean; unknownSeq?: boolean; noMatch?: boolean; commitRace?: boolean; noCompletion?: boolean; onCompletionRead?: () => void; pendingCreatedAt?: number; lateDuplicate?: boolean; scanErrors?: unknown[]; exactResults?: unknown[]; timeoutMs?: number } = {}) {
             const scanErrors = [...(options.scanErrors ?? [])];
+            const exactResults = [...(options.exactResults ?? [])];
             const exactRow = row(16, localId, { role: 'user' });
             const rows = [
                 observed(10, 'stale', 'hello\nworld'),
@@ -283,9 +284,11 @@ describe('sendSessionMessage', () => {
             });
             const readPendingQueueV2DeliveryByLocalIdFromServer = vi.fn(async () => options.pending ? { status: 'queued' } : null);
             const waitForTranscriptEncryptedMessageByLocalId = vi.fn(async () => null);
-            const findTranscriptEncryptedMessageByLocalIdV2 = vi.fn(async () => options.commitRace
-                ? { type: 'found', message: exactRow }
-                : { type: 'not_found' });
+            const findTranscriptEncryptedMessageByLocalIdV2 = vi.fn(async () => exactResults.length > 0
+                ? exactResults.shift()
+                : options.commitRace
+                    ? { type: 'found', message: exactRow }
+                    : { type: 'not_found' });
             const waitForIdleViaSocket = vi.fn(async () => ({ idle: true, observedAt: 180 }));
             const fetchSessionById = vi.fn(async () => ({
                 id: sessionId, active: true, encryptionMode: 'plain', metadata: '{}', agentState: null,
@@ -316,7 +319,7 @@ describe('sendSessionMessage', () => {
                 idOrPrefix: sessionId,
                 message: ' hello\r\nworld ',
                 wait: true,
-                timeoutMs: options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000,
+                timeoutMs: options.timeoutMs ?? (options.pending || options.noMatch || options.unknownSeq || options.noCompletion ? 80 : 1_000),
                 localId,
             });
             return { result, fetchEncryptedTranscriptPageAfterSeq, readPendingQueueV2DeliveryByLocalIdFromServer, findTranscriptEncryptedMessageByLocalIdV2, waitForIdleViaSocket, infoFile };
@@ -332,6 +335,36 @@ describe('sendSessionMessage', () => {
             const logged = JSON.stringify(infoFile.mock.calls);
             expect(logged).not.toContain('hello');
             expect(logged).not.toContain('world');
+        });
+
+        it('logs each distinct unhealthy or malformed exact lookup once and keeps retrying', async () => {
+            const timeoutError = Object.assign(new Error('timeout of 250ms exceeded'), { code: 'ECONNABORTED' });
+            const { result, findTranscriptEncryptedMessageByLocalIdV2, infoFile } = await send({
+                timeoutMs: 3_000,
+                exactResults: [
+                    { type: 'unhealthy', reason: 'timeout', error: timeoutError },
+                    { type: 'unhealthy', reason: 'timeout', error: timeoutError },
+                    { type: 'protocol_error', error: new Error('Malformed transcript lookup response') },
+                ],
+            });
+            expect(result).toEqual({ ok: true, sessionId, localId, waited: true });
+            expect(findTranscriptEncryptedMessageByLocalIdV2).toHaveBeenCalledTimes(4);
+            expect(infoFile).toHaveBeenCalledTimes(2);
+            expect(infoFile).toHaveBeenNthCalledWith(1, expect.any(String), expect.objectContaining({ source: 'exact_lookup', outcome: 'unhealthy:timeout', code: 'ECONNABORTED' }));
+            expect(infoFile).toHaveBeenNthCalledWith(2, expect.any(String), expect.objectContaining({ source: 'exact_lookup', outcome: 'protocol_error' }));
+            const logged = JSON.stringify(infoFile.mock.calls);
+            expect(logged).not.toContain('hello');
+            expect(logged).not.toContain('world');
+        });
+
+        it('propagates an authentication failure from the exact lookup without logging it', async () => {
+            const { HttpStatusError } = await import('@/api/client/httpStatusError');
+            const { result, infoFile, fetchEncryptedTranscriptPageAfterSeq } = await send({
+                exactResults: [{ type: 'auth_failed', error: new HttpStatusError(401, 'Unauthorized (401)') }],
+            });
+            expect(result).toEqual({ ok: false, code: 'wait_failed', message: 'Unauthorized (401)' });
+            expect(infoFile).not.toHaveBeenCalled();
+            expect(fetchEncryptedTranscriptPageAfterSeq).not.toHaveBeenCalled();
         });
 
         it('propagates an authentication failure from the observed-prompt scan without logging it', async () => {
