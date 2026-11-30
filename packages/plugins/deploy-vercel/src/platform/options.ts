@@ -7,6 +7,8 @@ import { createDeploymentTargetOptionsResource } from '@happier-dev/plugin-sdk/r
 import { readVercelProjectCoordinates, vercelEndpoint, vercelRequest } from './operations.js';
 import { vercelRoleSchema } from './selection.js';
 
+const DEPLOYED_DAY = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' });
+
 const pluginId = 'happier.deploy.vercel';
 const execution = { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } as const;
 const base = vercelRoleSchema(DeploymentTargetPreparationBaseV1ProtocolSchema.jsonSchema).properties!;
@@ -65,8 +67,10 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
     if (!page) return invalid();
     return { options: page.choices.map(project => {
       const latest = project.latestDeployment;
-      const description = [latest?.domain, project.framework,
-        latest ? `Last deploy ${new Date(latest.createdAt).toISOString()}` : undefined].filter(text).join(' · ');
+      // What tells two projects apart at a glance: where it lives and when it last deployed, in words (never a raw
+      // timestamp or framework id; DESIGN-REVIEW-WIZARD-1130 D17).
+      const description = [latest?.domain,
+        latest ? `Deployed ${DEPLOYED_DAY.format(new Date(latest.createdAt))}` : undefined].filter(text).join(' · ');
       return { value: project.id, label: project.name, icon: 'asset', ...(description ? { description } : {}) };
     }),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };

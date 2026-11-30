@@ -29,7 +29,7 @@ vi.mock('react-native-unistyles', async () =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 
-const { DeploymentTargetPlans, DeploymentTargetPlansForAccount } =
+const { DeploymentAccountPlanCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } =
   await import('./DeploymentTargetPlans');
 
 const plans = [
@@ -171,5 +171,30 @@ describe('Your plan on Review reads the account plan once, only while shown (F8 
     expect({ reads: boundary.read.mock.calls.length, refreshes: boundary.refresh.mock.calls.length })
       .toEqual({ reads: 2, refreshes: 0 });
     await screen.unmount();
+  });
+
+  // DESIGN-REVIEW-WIZARD-1130 D22: a paid plan's price is the account's subscription, not what this deploy costs, so
+  // Setup's outcome line names a cost only when the plan itself costs nothing.
+  it('a paid plan says no cost for this deploy; a free one says it costs nothing on it', async () => {
+    const cost = await renderScreen(
+      <Wrapper>
+        <DeploymentAccountPlanCost account={ref} plans={plans} testID="cost" />
+      </Wrapper>,
+    );
+    await vi.waitFor(() => expect(boundary.read).toHaveBeenCalledTimes(1));
+    await flushHookEffects({ cycles: 8, turns: 8 });
+    expect(cost.getTextContent()).not.toContain('Pro');
+    await cost.unmount();
+
+    __resetQualifiedConnectedAccountQuotaSnapshotStore();
+    boundary.read.mockImplementation(async () =>
+      Response.json(quotaTestResponse({ ...snapshot, fetchedAt: Date.now(), planLabel: 'Hobby' })));
+    const free = await renderScreen(
+      <Wrapper>
+        <DeploymentAccountPlanCost account={ref} plans={plans} testID="cost" />
+      </Wrapper>,
+    );
+    await vi.waitFor(() => expect(free.getTextContent()).toContain('Hobby'));
+    await free.unmount();
   });
 });

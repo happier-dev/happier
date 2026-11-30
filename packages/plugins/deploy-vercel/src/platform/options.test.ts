@@ -120,7 +120,7 @@ it('reads only the selected account project page with provider search and contin
   try {
     expect(await h.read('projectId', { ...draftInput, providerAccountId: 'team_exact' }, 'app', 'until:123'))
       .toEqual({ options: [{ value: 'prj_exact', label: 'app', icon: 'asset',
-        description: 'app.example.com · nextjs · Last deploy 2026-11-29T23:00:00.000Z' }], nextCursor: 'until:456' });
+        description: 'app.example.com · Deployed Nov 29, 2026' }], nextCursor: 'until:456' });
     expect(h.requests).toHaveLength(1);
     const url = new URL(h.requests[0].url);
     expect(url.pathname).toBe('/v10/projects');

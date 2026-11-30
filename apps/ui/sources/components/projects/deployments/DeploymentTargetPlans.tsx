@@ -81,7 +81,9 @@ export function DeploymentAccountPlanCost(props: Readonly<{ account: QualifiedCo
   const { theme } = useUnistyles();
   const quota = useQualifiedConnectedAccountQuota(props.account);
   const plan = matchAccountPlan(props.plans, quota.snapshot?.planLabel ?? null);
-  if (!plan?.price) return null;
+  // A paid plan's price is the account's subscription, not what this deploy costs: only a plan that costs nothing says
+  // what this deploy costs on it (DESIGN-REVIEW-WIZARD-1130 D22). Billing in Details names the account and plan.
+  if (!plan?.price || Number(plan.price.amount) !== 0) return null;
   return (
     <Text testID={props.testID} variant="body" style={{ color: theme.colors.text.secondary }}>
       {` · ${t('newApp.deploy.resultPlanCost', { price: formatDeclaredPlanPrice(plan.price), plan: plan.title })}`}
@@ -151,13 +153,20 @@ export function DeploymentComparePlansLine(props: Readonly<{ places: readonly Co
   return (
     <View style={styles.compareLine}>
       <TextLinkButton testID={props.testID} size="row" label={t('newApp.deploy.comparePlans')}
-        onPress={() => Modal.show({ component: DeploymentComparePlansSheet, props: { places },
-          closeOnBackdrop: true, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
-            subtitle: t('newApp.deploy.comparePlansHint'), testID: `${props.testID}:sheet`, phonePresentation: 'sheet',
-            dimensions: FLOW_CARD_DIMENSIONS } })} />
+        onPress={() => showDeploymentComparePlans(places, props.testID)} />
       <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.comparePlansHint')}</Text>
     </View>
   );
+}
+
+/** Compare plans, side by side: one sheet for Where's line and Setup's place menu. */
+export function showDeploymentComparePlans(places: readonly ComparedPlace[], testID: string): void {
+  const compared = places.filter((place) => place.plans.length > 0);
+  if (compared.length === 0) return;
+  Modal.show({ component: DeploymentComparePlansSheet, props: { places: compared },
+    closeOnBackdrop: true, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
+      subtitle: t('newApp.deploy.comparePlansHint'), testID: `${testID}:sheet`, phonePresentation: 'sheet',
+      dimensions: FLOW_CARD_DIMENSIONS } });
 }
 
 function DeploymentComparePlansSheet(props: Readonly<{ places: readonly ComparedPlace[] }> & CustomModalInjectedProps) {
