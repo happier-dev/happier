@@ -186,7 +186,8 @@ function buildOriginGroups(
         const labels = resolveMachineAdministrationTargetLabel({ target: { serverIdentityId: origin.serverIdentityId, machineId: ref.machineId }, candidates: machineCandidates })!;
         const machine = machineRecords[index];
         const rows = groups.get(origin.serverIdentityId) ?? [];
-        const presented = Object.freeze({
+        // The shared presence reader attaches the Machine activity slice to this projection.
+        const presented: PresentedPluginOrigin = {
             ...(machine ? buildMachineDisplayRenderableFromMachine(machine) : {
                 // Required row-shape defaults carry no presence authority without a Machine record.
                 presence: null,
@@ -203,7 +204,7 @@ function buildOriginGroups(
             metadata: Object.freeze({ displayName: labels.machine }),
             candidate,
             origin,
-        });
+        };
         if (machine) linkMachineActivity(machine, presented);
         rows.push(presented);
         groups.set(origin.serverIdentityId, rows);
@@ -422,7 +423,7 @@ export function PluginMachineExecutionOriginSelectorView(props: Readonly<{
         current.automatic ? t('settingsPlugins.surfaces.runOnAuto') : null].filter(Boolean).join(' · ');
     const leading = React.useMemo(() => publishLeading && !current.needsPerson && !props.selection.loading && canChoose
         ? {
-            item: { id: 'plugin-execution', label: t('settingsPlugins.surfaces.runOnMenu'), icon: 'desktop' as const, meta: menuMeta + '  ›' },
+            item: { id: 'plugin-execution', label: t('settingsPlugins.surfaces.runOnMenu'), icon: 'desktop' as const, meta: `${menuMeta} ›` },
             onSelect: (anchor?: React.RefObject<unknown>) => { setMenuAnchor(anchor); setPickerOpen(true); },
         }
         : undefined, [canChoose, current.needsPerson, menuMeta, props.selection.loading, publishLeading, setPickerOpen]);

@@ -8,7 +8,7 @@ import type {
     ServerScopedMachineGroup,
     ServerScopedMachinePresentation,
 } from '@/components/sessions/new/hooks/machines/useServerScopedMachineOptions';
-import { renderScreen } from '@/dev/testkit';
+import { renderScreen, reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type {
@@ -509,28 +509,31 @@ it('puts an attention chip on a rail when Auto has no eligible Machine', async (
     await screen.unmount();
 });
 
-it('publishes the selected Auto Machine as a rail menu row and opens the same chooser from it', async () => {
+it('publishes the selected Auto Machine as a rail menu row and opens the same chooser from it', () => withPopoverWebGlobals(async () => {
     const machine = candidate({ machineId: 'rail-menu-machine', materializationId: 'mat-a', version: '1.0.0' });
     const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
         materializationRef: { machineId: 'rail-menu-machine', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
     const fixture = selection({ candidates: [machine],
         state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
+    const machineCandidates = [{ target: { serverIdentityId: origin.serverIdentityId, machineId: 'rail-menu-machine' },
+        displayName: 'Studio', serverLabel: 'Home', availability: 'online' as const, observation: 'live' as const, observedAt: 1 }];
     const publishLeading = vi.fn<Extract<PluginMachineExecutionChipFit, { rail: true }>['publishLeading']>();
     const screen = await renderScreen(<PluginMachineExecutionChipFitContext.Provider value={{ rail: true, publishLeading }}>
-        <PluginMachineExecutionOriginSelectorView selection={fixture.value} presentation="chip" testIDPrefix="run-on" />
+        <PluginMachineExecutionOriginSelectorView selection={fixture.value} machineCandidates={machineCandidates} presentation="chip" testIDPrefix="run-on" />
     </PluginMachineExecutionChipFitContext.Provider>);
     const action = publishLeading.mock.lastCall?.[0];
     expect(action?.item).toMatchObject({ label: 'settingsPlugins.surfaces.runOnMenu',
-        meta: expect.stringContaining('settingsPlugins.surfaces.runOnAuto') });
+        meta: 'Studio · settingsPlugins.surfaces.runOnAuto ›' });
     const filter = () => screen.root.findAll(node => node.props.filter?.id === 'plugin-execution')[0]?.props.filter;
     expect(filter()).toBeUndefined();
-    const anchor = React.createRef<unknown>();
+    const anchor = { current: { getBoundingClientRect: () => ({ left: 100, top: 100, width: 40, height: 40 }) } };
     await act(async () => { action?.onSelect(anchor); });
     expect(filter()?.open).toBe(true);
-    expect(filter()?.renderPopoverContent).toBeTypeOf('function');
     expect(screen.root.findAll(node => node.props.externalAnchor === anchor)).not.toHaveLength(0);
+    await act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 320 }); });
+    expect(screen.getTextContent()).toContain('machines.destinations.yours');
     await screen.unmount();
-});
+}));
 
 it('draws no Run-on chip while there is no Machine to name or choose', async () => {
     const fixture = selection({ candidates: [], state: { kind: 'unavailable', storedOrigin: null, candidates: [], reasons: ['offline'] } });
