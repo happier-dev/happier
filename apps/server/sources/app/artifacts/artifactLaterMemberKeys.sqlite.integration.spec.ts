@@ -154,13 +154,14 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     });
   });
 
-  it('delivers all private heads of a native Link to a Project Source Team member and an admitted Guest', async () => {
-    const [owner, member, guest, ungrantedGuest] = await Promise.all(Array.from({ length: 4 }, () => e2eeAccount()));
+  it('repairs deployment receipt history only for live Project Source readers', async () => {
+    const [owner, member, guest, ungrantedGuest, removedMember] = await Promise.all(Array.from({ length: 5 }, () => e2eeAccount()));
     const team = await db.team.create({ data: { name: 'Deployment readers' } });
     await db.teamMembership.createMany({ data: [
       { teamId: team.id, accountId: owner.id, role: 'owner' },
       { teamId: team.id, accountId: member.id, role: 'member' },
       { teamId: team.id, accountId: ungrantedGuest.id, role: 'guest' },
+      { teamId: team.id, accountId: removedMember.id, role: 'member' },
     ] });
     const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: 'guest' } });
     const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Preview readers') } });
@@ -207,7 +208,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
       await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
 
-      const heads = [definition, linkContent, receiptContent];
+      const heads = [definition, linkContent, receiptContent, previousReceiptContent];
       const read = (id: string, accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
         headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
       for (const artifact of heads) {
@@ -218,6 +219,10 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
         }
       }
 
+      const beforeRemoval = await read(previousReceiptContent.id, removedMember.id);
+      expect(beforeRemoval.statusCode).toBe(409);
+      expect(beforeRemoval.json()).toMatchObject({ error: 'artifact_content_unavailable' });
+      await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: removedMember.id } } });
       await createWake(app, owner).run();
 
       for (const artifact of heads) {
@@ -233,9 +238,10 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
           });
         }
         expect((await read(artifact.id, ungrantedGuest.id)).statusCode).toBe(404);
-      }
-      for (const reader of [member, guest]) {
-        expect((await read(previousReceiptContent.id, reader.id)).statusCode).toBe(409);
+        expect((await read(artifact.id, removedMember.id)).statusCode).toBe(404);
+        const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id },
+          select: { recipientAccountId: true }, orderBy: { recipientAccountId: 'asc' } });
+        expect(envelopes.map(row => row.recipientAccountId)).toEqual([member.id, guest.id].sort());
       }
     });
   });
