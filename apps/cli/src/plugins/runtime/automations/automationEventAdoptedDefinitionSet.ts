@@ -445,8 +445,9 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     signal?: AbortSignal,
   ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
   /**
-   * Event admission seals or posts payloads: it needs a fresh server
-   * observation, never a borrowed one. Defaults to `resolveAccountEncryption`.
+   * Event admission uses the Account content identity fenced by the server.
+   * Sending plaintext requires a fresh pre-send check in the host.
+   * Defaults to `resolveAccountEncryption`.
    */
   resolveAdmissionAccountEncryption?(
     signal?: AbortSignal,

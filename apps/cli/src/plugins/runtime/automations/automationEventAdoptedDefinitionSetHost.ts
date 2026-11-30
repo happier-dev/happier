@@ -10,7 +10,7 @@ import { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } from '@happier-dev/p
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialSnapshotV1, AutomationEventActionHttpCallerV1, AutomationEventDeclarationReleaseV1, AutomationEventStoredDefinitionProjectionV1, AutomationEventSourcesListInputV1, AutomationEventSourcesListTransportV1, PluginJsonSchemaValidator, PluginMachineMaterializationRefV1, PluginWebhookInvocationReferenceV1 } from '@happier-dev/protocol';
 
-import { readAccountEncryptionCurrentnessForRead } from '@/api/client/accountEncryptionCurrentnessObservation';
+import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
@@ -251,12 +251,16 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
       credentials: params.credentials, token: params.credentials.token,
       ...(signal ? { signal } : {}),
     }));
-  // Event admission seals or posts payloads: always a fresh server observation.
   const resolveAdmissionAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
-    ?? (async (signal?: AbortSignal) => await fetchAccountEncryptionCurrentness({
-      credentials: params.credentials, token: params.credentials.token,
-      ...(signal ? { signal } : {}),
-    }));
+    ?? (async (signal?: AbortSignal) => {
+      const scope = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+        ...(signal ? { signal } : {}) };
+      const observed = await readObservedAccountEncryptionCurrentnessWitness(scope);
+      // Encrypted requests remain sealed while the server fences the content identity.
+      // Before sending plaintext, check for a committed transition whose push has yet to arrive.
+      if (observed?.mode === 'e2ee') return observed;
+      return await fetchAccountEncryptionCurrentness({ ...scope, credentials: params.credentials });
+    });
   const resolveAccountEncryptionMaterial = params.resolveAccountEncryptionMaterial
     ?? (async (_signal?: AbortSignal) =>
       createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials));

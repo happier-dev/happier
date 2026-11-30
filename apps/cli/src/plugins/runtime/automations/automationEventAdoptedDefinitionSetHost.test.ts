@@ -107,6 +107,7 @@ function storedDefinition(options: Readonly<{
   triggerId?: AutomationEventStoredDefinitionProjectionV1['triggerId'];
   triggerRevision?: number;
   sourceSelectorId?: typeof sourceSelectorId;
+  encryptionMaterial?: ReturnType<typeof createAccountScopedCryptoMaterialSnapshotV1>['material'];
 }> = {}): AutomationEventStoredDefinitionProjectionV1 {
   const automationId = options.automationId ?? 'automation-1';
   const selectedTriggerId = options.triggerId ?? triggerId;
@@ -125,7 +126,9 @@ function storedDefinition(options: Readonly<{
     },
     payloadSchema: { type: 'object' },
     storedDefinitionEnvelope: sealAutomationTriggerDefinitionStoredEnvelopeV1({
-      mode: 'plain',
+      ...(options.encryptionMaterial
+        ? { mode: 'e2ee' as const, material: options.encryptionMaterial, randomBytes: (length: number) => new Uint8Array(length).fill(4) }
+        : { mode: 'plain' as const }),
       binding: {
         v: 1,
         automationId,
@@ -1195,6 +1198,57 @@ describe('Automation Event adopted-definition host factory', () => {
 });
 
 describe('adopted definition set Account-currentness cost', () => {
+  it('shares one currentness GET across encrypted admissions until the Home invalidates the witness', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverBaseUrl = 'https://encrypted-event-admission.test';
+    const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
+      material: { type: 'legacy', secret: credentials.encryption.secret } });
+    const definition = storedDefinition({ encryptionMaterial: material.material });
+    const currentness = {
+      mode: 'e2ee', version: 8, signingKeyFingerprint: 'aemk1_signing',
+      contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
+      updatedAt: 8, recipientEnvelopeReadiness: { status: 'available' },
+    } satisfies AccountEncryptionCurrentnessResponse;
+    let currentnessGets = 0;
+    transportMocks.get.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) {
+        currentnessGets += 1;
+        return { status: 200, data: currentness };
+      }
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const holder = acquireRequesterAccountEncryptionCurrentness({ accountId: 'account-1', token: credentials.token, serverBaseUrl });
+    try {
+      await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+        await holder.read();
+        const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+          credentials, caller, occurrenceId, sourceCustody, transport: { kind: 'checkpointedPull' },
+          occurrenceSignal: new AbortController().signal, isOccurrenceCurrent: () => true,
+          revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+          readStoredDefinitions: async () => ({ kind: 'page', revision: '7', eventDeclarationRelease,
+            definitions: [definition], nextCursor: null }),
+        });
+        await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+        const prepare = async (delivery: string) => await collectPreparedAdmissionRequests(await owner.prepareAdmission({
+          caller: actionCaller, accountId: 'account-1', randomBytes: length => new Uint8Array(length),
+          input: { eventRef: definition.eventRef, occurrenceId: delivery, occurredAt: 1, observationReceivedAt: 2,
+            payload: { action: 'opened' }, definitions: [{ automationId: definition.automationId, triggerId,
+              triggerRevision, sourceSelectorId }] },
+        }));
+        const runBatch = async (first: string, second: string) => {
+          expect(await Promise.all([prepare(first), prepare(second)])).toMatchObject([
+            [{ hostEvidence: { t: 'encrypted' } }], [{ hostEvidence: { t: 'encrypted' } }],
+          ]);
+        };
+        await runBatch('delivery-1', 'delivery-2');
+        expect(currentnessGets).toBe(1);
+        await channel.push('account-1', null);
+        await runBatch('delivery-3', 'delivery-4');
+        expect(currentnessGets).toBe(2);
+      });
+    } finally { await holder.dispose(); await channel.close(); }
+  });
+
   /**
    * The adopted catalog publishes atomically, so nothing is observable while it
    * is built. One Account crypto/currentness snapshot therefore covers the
