@@ -252,7 +252,10 @@ export async function initializeBackendRunSession(
         const admission = pendingFirstInputCommitter.commit(session, signal).then(async () => {
           const completeStartup = completeStartupAfterAdmission
           completeStartupAfterAdmission = null
-          await completeStartup?.()
+          // The input is already admitted; match the reconnect path and keep startup failures non-fatal.
+          await completeStartup?.().catch((error) => {
+            logger.warnFile(`${opts.uiLogPrefix} offline session startup failed after first input admission`, serializeAxiosErrorForLog(error))
+          })
         })
         runtimeReadyAdmission = admission
         const clear = () => {
