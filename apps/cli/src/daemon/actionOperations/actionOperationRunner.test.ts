@@ -521,7 +521,8 @@ describe('action operation canonical execution observer', () => {
     await expect(runner.observe(repeatedInvocation)).resolves.toEqual(pending);
     expect(executionCount).toBe(1);
     expect(store.list(scope).items).toHaveLength(1);
-    await expect(runner.observe(request)).resolves.toEqual({ ok: true, result: terminalResult });
+    await expect(runner.observe({ ...repeatedInvocation, approvedActionReplay: { artifactId: 'approval-1' } }))
+      .resolves.toEqual({ ok: true, result: terminalResult });
     await expect(runner.observe(request)).resolves.toEqual({ ok: true, result: terminalResult });
 
     expect(executionCount).toBe(2);

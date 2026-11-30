@@ -1866,6 +1866,13 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           && args.ctx.serverIdentityId === operationOrigin.serverIdentityId
           && args.ctx.runtimeAccountId === operationOrigin.accountId
           && sameStrictJsonValue(projectApprovalExecutionOriginCaller(args.ctx.actionCaller), operationOrigin.caller)));
+    const continuesLiveOperation = Boolean(args.continuesLiveWorkflow
+      && args.ctx.operationAcceptance?.actionId === args.request.actionId
+      && args.request.v === 2
+      && operationOrigin?.actionId === args.request.actionId
+      && operationOrigin.requestId === args.ctx.actionRequestId
+      && args.ctx.serverId === operationOrigin.serverId
+      && args.ctx.runtimeAccountId === operationOrigin.accountId);
     const retainedPluginContext = lifetime && 'actionId' in lifetime && lifetime.surface === 'plugin'
       && args.request.v === 2 && args.request.approval?.flow === 'blocking'
       && lifetime.actionId === args.request.actionId && args.ctx.signal === lifetime.signal
@@ -2324,7 +2331,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(retainedLogsContext ? { machineServiceLogsResource: retainedLogsContext.machineServiceLogsResource } : {}),
       ...(serviceStartReview?.ok ? { nativeServiceStartApproval: serviceStartReview.review } : {}),
       ...(args.ctx.signal ? { signal: args.ctx.signal } : {}),
-      ...(retainsHostOperation ? {
+      ...(retainsHostOperation || continuesLiveOperation ? {
         operationAcceptance: args.ctx.operationAcceptance,
         ...(args.ctx.bypassActionInterception ? { bypassActionInterception: true } : {}),
         ...(args.ctx.operationProgress ? { operationProgress: args.ctx.operationProgress } : {}),
@@ -3322,7 +3329,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     const compactTeardown = confirmation?.reviewDigest !== undefined && actionId === DEPLOYMENT_TEARDOWN_ACTION_ID_V1
       && !('contentArtifactId' in readRecord(semanticInput));
     let deploymentConfirmation: ReturnType<typeof admitPresentUserConfirmationV1> = null;
-    if (!existingAdmission && (authorizedCandidate !== undefined || confirmation?.reviewedDeploymentInput !== undefined || compactRollout)) {
+    if (!existingAdmission && options?.approvalReplay === true) {
+      // Initial UI confirmation already verified the reviewed candidate before durable approval creation;
+      // replay still enforces that the replayed operands keep the signed root's pinned candidate.
+      if (authorizedCandidate !== undefined && (isSharedRequesterActionV1(ctx)
+        || !sameStrictJsonValue(projectDeploymentReviewedCandidateV1(admittedInput) ?? null, authorizedCandidate))) {
+        return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+      }
+    } else if (!existingAdmission && (authorizedCandidate !== undefined || confirmation?.reviewedDeploymentInput !== undefined || compactRollout)) {
       const reviewed = spec.inputSchema.safeParse(confirmation?.reviewedDeploymentInput);
       const candidate = reviewed.success ? projectDeploymentReviewedCandidateV1(reviewed.data) : undefined;
       if ((!compactRollout && !compactTeardown) || isSharedRequesterActionV1(ctx)
@@ -4446,29 +4460,45 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             // The checks can settle without another decision; the observer's
             // rejection is still consumed if that branch no longer awaits it.
             void pendingDecision?.catch(() => undefined);
-            const continued = await automaticApproval.resume(created.artifactId, created.request, ctx);
-            if ('ok' in continued) return continued;
-            if (continued.kind === 'refused') return continued.failure;
-            let automaticRequest: ApprovalRequest = continued.request;
+            const waitingChecks = created.request.status === 'open'
+              && created.request.automaticChecks?.phase === 'checking'
+              && created.request.automaticChecks.runs.length > 0;
+            const tracksOperationApprovalHold = waitingChecks || Boolean(pendingDecision && created.request.status === 'open');
+            if (tracksOperationApprovalHold) {
+              ctx.operationOwnerUpdate?.update({ progress: { phase: 'waiting_for_approval', label: 'Waiting for approval',
+                approval: { kind: 'approval_request_created', artifactId: created.artifactId, actionId } } });
+              if (!pendingDecision && waitingChecks && ctx.operationAcceptance?.actionId === actionId) {
+                ctx.operationAcceptance.accept({ kind: 'approval_request_created', artifactId: created.artifactId, actionId });
+              }
+            }
+            let automaticRequest: ApprovalRequest;
             let automaticContext = ctx;
-            if (continued.kind === 'pending') {
-              if (!pendingDecision) return { ok: true,
-                result: { kind: 'approval_request_created', artifactId: created.artifactId, actionId } };
-              if (continued.request.executionOriginV1.surface === 'voice'
-                && continued.request.status === 'open' && continued.request.automaticChecks?.phase === 'override') {
-                deps.approvalsNotifyBlockingPending?.({ artifactId: created.artifactId,
-                  request: continued.request, serverId: normalizeId(ctx.serverId) || null,
-                  ...(ctx.signal ? { signal: ctx.signal } : {}) });
+            try {
+              const continued = await automaticApproval.resume(created.artifactId, created.request, ctx);
+              if ('ok' in continued) return continued;
+              if (continued.kind === 'refused') return continued.failure;
+              automaticRequest = continued.request;
+              if (continued.kind === 'pending') {
+                if (!pendingDecision) return { ok: true,
+                  result: { kind: 'approval_request_created', artifactId: created.artifactId, actionId } };
+                if (continued.request.executionOriginV1.surface === 'voice'
+                  && continued.request.status === 'open' && continued.request.automaticChecks?.phase === 'override') {
+                  deps.approvalsNotifyBlockingPending?.({ artifactId: created.artifactId,
+                    request: continued.request, serverId: normalizeId(ctx.serverId) || null,
+                    ...(ctx.signal ? { signal: ctx.signal } : {}) });
+                }
+                const decision = await pendingDecision;
+                if (decision.decision !== 'approve') {
+                  const errorCode = decision.decision === 'reject' ? 'approval_rejected' : 'approval_canceled';
+                  return { ok: false, errorCode, error: errorCode };
+                }
+                const recorded = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
+                if (recorded) return recorded;
+                automaticRequest = decision.request;
+                if (decision.decisionAuthority === 'present_user') automaticContext = { ...ctx, authority: 'present_user' };
               }
-              const decision = await pendingDecision;
-              if (decision.decision !== 'approve') {
-                const errorCode = decision.decision === 'reject' ? 'approval_rejected' : 'approval_canceled';
-                return { ok: false, errorCode, error: errorCode };
-              }
-              const recorded = buildActionExecuteResultFromRecordedApprovalExecution(decision.request);
-              if (recorded) return recorded;
-              automaticRequest = decision.request;
-              if (decision.decisionAuthority === 'present_user') automaticContext = { ...ctx, authority: 'present_user' };
+            } finally {
+              if (tracksOperationApprovalHold) ctx.operationOwnerUpdate?.update({ progress: {} });
             }
             const executed = await executeApprovedActionForRequest({ artifactId: created.artifactId,
               request: automaticRequest, artifactServerId: normalizeId(ctx.serverId) || null, ctx: automaticContext,

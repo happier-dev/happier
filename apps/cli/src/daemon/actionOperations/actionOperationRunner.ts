@@ -739,7 +739,7 @@ export function createActionOperationRunner(deps: Readonly<{
       const settled = (refusal && terminal ? { ...terminal, ...refusal } : terminal) ?? (pendingApproval && reviewedPendingApproval ? { ok: true as const, result: existing.result,
         ...(existing.operationCredentialUses ? { operationCredentialUses: existing.operationCredentialUses } : {}) } : null);
       let reentry = pendingApproval
-        ? request.rejoinPendingApproval && hasMatchingInputIdentity ? 'replay' : reviewedPendingApproval ? 'resume' : 'fresh'
+        ? !request.approvedActionReplay && request.rejoinPendingApproval && hasMatchingInputIdentity ? 'replay' : reviewedPendingApproval ? 'resume' : 'fresh'
         : action.operationReentry?.(existing, request.input) ?? (settled ? 'replay' : 'refuse');
       if (reentry === 'freshEquivalentInput') {
         reentry = existing.state === 'failed' && existing.error?.effectAttempted === false ? 'fresh' : 'replay';

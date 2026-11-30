@@ -11,6 +11,10 @@ import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAd
 import { createActionAutomationInvocationV1, type ActionSettlementV1 } from './executor/actionSettlement.js';
 import { automationSubjectKeyV1 } from '../automations/automationSubjectV1.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
+import tweetnacl from 'tweetnacl';
+import { ExternalActionExecutionAuthorizationV1Schema } from './externalActionApi.js';
+import { computeExternalActionRequestEnvelopeDigestV1, signExternalActionApprovalInputV1 } from './externalActionExecutionAuthorization.js';
+import { createDeploymentCandidatePublicationV1 } from '../deployments/deploymentCandidatePublicationV1.js';
 
 function createExecutor(overrides: Partial<ActionExecutorDeps> = {}) {
   return createActionExecutor({
@@ -870,5 +874,440 @@ describe('createActionExecutor execution interception', () => {
         }) }),
         result: expect.objectContaining({ ok: true }),
       })]]);
+  });
+
+  it('publishes checking acceptance on an active operation while before-wait checks run and retains that operation after checks pass', async () => {
+    const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+    const input = {
+      serverId: 'home',
+      environmentId: 'staging',
+      expectedRevision: 1,
+      requestKey: 'redeploy',
+      targetLinkId: 'runtime',
+      expectedTargetLinkRevision: 1,
+      contentArtifactId: 'definition',
+      contentHeaderVersion: 1,
+      contentBodyVersion: 1,
+    };
+    const rows = [{
+      automationId: 'review',
+      triggerId: 'before',
+      triggerRevision: 1,
+      workflowId: 'workflow',
+      workflowRevision: 1,
+      ownerAccountId: 'actor',
+      actionIds: [actionId],
+      phase: 'before' as const,
+      mode: 'wait' as const,
+      onFailure: 'refuse' as const,
+    }];
+    let resolveWait!: (result: { state: 'succeeded' }) => void;
+    const waitGate = new Promise<{ state: 'succeeded' }>(resolve => { resolveWait = resolve; });
+    const port = createActionAutomationPortV1({
+      accountId: 'actor',
+      seed: async () => ({ v: 1, rows }),
+      start: async ({ selected }) => ({
+        runs: selected.map(row => ({ automationId: row.automationId, triggerId: row.triggerId, runId: 'before-run' })),
+        notices: [],
+      }),
+      settle: async () => {},
+    });
+    let stored: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+    const ownerUpdates: unknown[] = [];
+    const acceptances: unknown[] = [];
+    const runActionOperation = vi.fn();
+    let seenEffectOperationId: string | undefined;
+    const executor = createExecutor({
+      actionAutomations: { ...port, wait: async () => await waitGate },
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'checking-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      runActionOperation,
+      deploymentAction: async (_actionId, _actionInput, actionContext) => {
+        seenEffectOperationId = actionContext.operationAcceptance?.operationId;
+        return { ok: true, environmentId: 'staging', revision: 2, deploymentId: 'dep-1', deploymentRevision: 1, state: 'succeeded' as const };
+      },
+    });
+    try {
+      const requestId = 'deploy-operation-check';
+      const context: ActionExecutorContext = {
+        surface: 'ui',
+        authority: 'present_user',
+        actionCaller: { kind: 'host' },
+        serverId: 'home',
+        serverIdentityId: 'home',
+        runtimeAccountId: 'actor',
+        defaultSessionMachineId: 'machine',
+        actionRequestId: requestId,
+        operationAcceptance: {
+          operationId: 'deploy-op-1',
+          actionId,
+          accept: value => { acceptances.push(value); },
+        },
+        operationOwnerUpdate: {
+          update: value => { ownerUpdates.push(value); },
+        },
+        presentUserConfirmation: {
+          actionId,
+          requestId,
+          accountId: 'actor',
+          serverId: 'home',
+          target: null,
+          inputDigest: authority.computeActionInputApprovalDigestV1(actionId, input),
+        },
+      };
+
+      const pending = executor.execute(actionId, input, context);
+      await vi.waitFor(() => expect(acceptances).toEqual([
+        { kind: 'approval_request_created', artifactId: 'checking-approval', actionId },
+      ]));
+      expect(ownerUpdates).toContainEqual({
+        progress: {
+          phase: 'waiting_for_approval',
+          label: 'Waiting for approval',
+          approval: { kind: 'approval_request_created', artifactId: 'checking-approval', actionId },
+        },
+      });
+      expect(seenEffectOperationId).toBeUndefined();
+
+      resolveWait({ state: 'succeeded' });
+      const result = await pending;
+      expect(result).toMatchObject({
+        ok: true,
+        result: { ok: true, environmentId: 'staging', deploymentId: 'dep-1', state: 'succeeded' },
+      });
+      expect(ownerUpdates.at(-1)).toEqual({ progress: {} });
+      expect(seenEffectOperationId).toBe('deploy-op-1');
+      expect(runActionOperation).not.toHaveBeenCalled();
+    } finally {
+      resolveWait?.({ state: 'succeeded' });
+      port.dispose();
+    }
+  });
+
+  it('does not accept an intermediate approval when a before-wait trigger matches zero runs', async () => {
+    const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+    const input = {
+      serverId: 'home',
+      environmentId: 'staging',
+      expectedRevision: 1,
+      requestKey: 'redeploy-empty-wait',
+      targetLinkId: 'runtime',
+      expectedTargetLinkRevision: 1,
+      contentArtifactId: 'definition',
+      contentHeaderVersion: 1,
+      contentBodyVersion: 1,
+    };
+    const port = createActionAutomationPortV1({
+      accountId: 'actor',
+      seed: async () => ({
+        v: 1,
+        rows: [{
+          automationId: 'review',
+          triggerId: 'before',
+          triggerRevision: 1,
+          workflowId: 'workflow',
+          workflowRevision: 1,
+          ownerAccountId: 'actor',
+          actionIds: [actionId],
+          phase: 'before' as const,
+          mode: 'wait' as const,
+          onFailure: 'refuse' as const,
+        }],
+      }),
+      start: async () => ({
+        runs: [],
+        notices: [{
+          code: 'action_automation_skipped',
+          reason: 'conditionNotMatched',
+          automationId: 'review',
+          triggerId: 'before',
+          workflowId: 'workflow',
+        }],
+      }),
+      settle: async () => {},
+    });
+    let stored: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null = null;
+    const acceptances: unknown[] = [];
+    const executor = createExecutor({
+      actionAutomations: port,
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
+      approvalsCreate: async ({ request }) => { stored = request; return { artifactId: 'skipped-approval' }; },
+      approvalsGet: async () => stored,
+      approvalsUpdate: async ({ request }) => { stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      deploymentAction: async () => ({
+        ok: true, environmentId: 'staging', revision: 2, deploymentId: 'dep-2', deploymentRevision: 1, state: 'succeeded' as const,
+      }),
+    });
+    try {
+      const requestId = 'deploy-operation-empty-check';
+      const result = await executor.execute(actionId, input, {
+        surface: 'ui',
+        authority: 'present_user',
+        actionCaller: { kind: 'host' },
+        serverId: 'home',
+        serverIdentityId: 'home',
+        runtimeAccountId: 'actor',
+        defaultSessionMachineId: 'machine',
+        actionRequestId: requestId,
+        operationAcceptance: {
+          operationId: 'deploy-op-empty',
+          actionId,
+          accept: value => { acceptances.push(value); },
+        },
+        presentUserConfirmation: {
+          actionId,
+          requestId,
+          accountId: 'actor',
+          serverId: 'home',
+          target: null,
+          inputDigest: authority.computeActionInputApprovalDigestV1(actionId, input),
+        },
+      });
+      expect(result).toMatchObject({ ok: true, result: { ok: true, deploymentId: 'dep-2', state: 'succeeded' } });
+      expect(acceptances).toEqual([]);
+    } finally {
+      port.dispose();
+    }
+  });
+
+  async function createReviewedDeployBeforeWaitFixture(params: Readonly<{
+    requestId: string;
+    requestKey: string;
+    onFailure: 'refuse' | 'ask';
+    waitResult: { state: 'succeeded' } | { state: 'failed'; errorCode: string };
+  }>) {
+    const actionId = DEPLOYMENT_DEPLOY_ACTION_ID_V1;
+    const compactInput = {
+      serverId: 'home',
+      environmentId: 'staging',
+      requestKey: params.requestKey,
+      targetLinkId: 'runtime',
+    };
+    const target = { kind: 'machine' as const, machineId: 'machine' };
+    const envelope = { v: 1 as const, requestId: params.requestId, target, input: compactInput };
+    const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(envelope);
+    const publication = createDeploymentCandidatePublicationV1({
+      serverIdentityId: 'home',
+      accountId: 'actor',
+      actionId,
+      requestId: params.requestId,
+      requestEnvelopeDigest,
+      environmentId: 'staging',
+      source: { id: 'project', revision: 1 },
+    });
+    const fullInput = {
+      ...compactInput,
+      expectedRevision: 1,
+      expectedTargetLinkRevision: 1,
+      contentArtifactId: publication.contentArtifactId,
+      contentHeaderVersion: 1,
+      contentBodyVersion: 2,
+    };
+    const preview = {
+      summary: 'Deploy staging',
+      deploymentReview: { environment: { id: 'staging', name: 'Staging' } },
+    };
+    const port = createActionAutomationPortV1({
+      accountId: 'actor',
+      seed: async () => ({
+        v: 1,
+        rows: [{
+          automationId: 'review',
+          triggerId: 'before',
+          triggerRevision: 1,
+          workflowId: 'workflow',
+          workflowRevision: 1,
+          ownerAccountId: 'actor',
+          actionIds: [actionId],
+          phase: 'before' as const,
+          mode: 'wait' as const,
+          onFailure: params.onFailure,
+        }],
+      }),
+      start: async ({ selected }) => ({
+        runs: selected.map(row => ({ automationId: row.automationId, triggerId: row.triggerId, runId: 'before-run' })),
+        notices: [],
+      }),
+      settle: async () => {},
+    });
+    const state: { stored: Parameters<NonNullable<ActionExecutorDeps['approvalsCreate']>>[0]['request'] | null } = { stored: null };
+    const deploymentAction = vi.fn(async () => ({
+      ok: true as const,
+      environmentId: 'staging',
+      revision: 2,
+      deploymentId: 'dep-reviewed',
+      deploymentRevision: 1,
+      state: 'succeeded' as const,
+    }));
+    const executor = createExecutor({
+      actionAutomations: { ...port, wait: async () => params.waitResult },
+      resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
+      approvalsCreate: async ({ request }) => { state.stored = request; return { artifactId: `${params.requestId}-approval` }; },
+      approvalsGet: async () => state.stored,
+      approvalsUpdate: async ({ request }) => { state.stored = request; return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      prepareDeploymentAction: async ({ input }) => ({
+        input: 'contentArtifactId' in input ? input : fullInput,
+        preview,
+      }),
+      deploymentAction,
+    });
+    const preflightAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'home-preflight-root',
+      binding: {
+        serverIdentityId: 'home',
+        accountId: 'actor',
+        custodianAccountId: 'actor',
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        machineId: 'machine',
+        installationId: 'installation',
+        actionId,
+        requestId: `${params.requestId}-preflight`,
+        target,
+        requestEnvelopeDigest,
+        deploymentCandidatePublication: publication,
+      },
+    });
+    const refusal = await executor.execute(actionId, compactInput, {
+      surface: 'ui',
+      authority: 'present_user',
+      actionCaller: { kind: 'host' },
+      serverId: 'home',
+      serverIdentityId: 'home',
+      runtimeAccountId: 'actor',
+      defaultSessionMachineId: 'machine',
+      actionRequestId: `${params.requestId}-preflight`,
+      externalActionTarget: target,
+      externalActionExecutionAuthorization: preflightAuthorization,
+      originalActionEnvelope: { ...envelope, requestId: `${params.requestId}-preflight` },
+    });
+    if (refusal.ok || refusal.errorCode !== 'action_interactive_review_required') {
+      port.dispose();
+      throw new Error(`Expected carried review refusal, got: ${JSON.stringify(refusal)}`);
+    }
+    const details = refusal.details as { reviewDigest: string; review: { actionArgs: unknown } };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1,
+      token: 'home-verified-root',
+      binding: {
+        serverIdentityId: 'home',
+        accountId: 'actor',
+        custodianAccountId: 'actor',
+        authentication: { kind: 'account', tokenEpoch: 1 },
+        machineId: 'machine',
+        installationId: 'installation',
+        actionId,
+        requestId: params.requestId,
+        target,
+        requestEnvelopeDigest,
+        deploymentCandidatePublication: {
+          ...publication,
+          reviewed: {
+            contentArtifactId: fullInput.contentArtifactId,
+            contentHeaderVersion: fullInput.contentHeaderVersion,
+            contentBodyVersion: fullInput.contentBodyVersion,
+          },
+        },
+      },
+    });
+    const keys = tweetnacl.sign.keyPair();
+    const context: ActionExecutorContext = {
+      surface: 'ui',
+      authority: 'present_user',
+      actionCaller: { kind: 'host' },
+      serverId: 'home',
+      serverIdentityId: 'home',
+      runtimeAccountId: 'actor',
+      defaultSessionMachineId: 'machine',
+      actionRequestId: params.requestId,
+      externalActionTarget: target,
+      externalActionExecutionAuthorization: authorization,
+      originalActionEnvelope: envelope,
+      signExternalActionApprovalInput: request => signExternalActionApprovalInputV1({
+        ...request,
+        authorizationToken: authorization.token,
+        privateKey: keys.secretKey,
+      }),
+      presentUserConfirmation: {
+        actionId,
+        requestId: params.requestId,
+        accountId: 'actor',
+        serverId: 'home',
+        target,
+        inputDigest: authority.computeActionInputApprovalDigestV1(actionId, compactInput),
+        reviewDigest: details.reviewDigest,
+        reviewedDeploymentInput: details.review.actionArgs as ActionExecutorContext['presentUserConfirmation'] extends { reviewedDeploymentInput?: infer R } ? R : never,
+      },
+    };
+    return { actionId, compactInput, fullInput, port, state, deploymentAction, executor, context };
+  }
+
+  it('resumes a UI-confirmed reviewed deployment after a before-wait check passes and keeps its pinned candidate', async () => {
+    const fixture = await createReviewedDeployBeforeWaitFixture({
+      requestId: 'deploy-reviewed-before-wait',
+      requestKey: 'redeploy-reviewed',
+      onFailure: 'refuse',
+      waitResult: { state: 'succeeded' },
+    });
+    try {
+      const result = await fixture.executor.execute(fixture.actionId, fixture.compactInput, fixture.context);
+      expect(result, JSON.stringify(result)).toMatchObject({
+        ok: true,
+        result: { ok: true, environmentId: 'staging', deploymentId: 'dep-reviewed', state: 'succeeded' },
+      });
+      expect(fixture.deploymentAction).toHaveBeenCalledTimes(1);
+      expect(fixture.deploymentAction).toHaveBeenCalledWith(
+        fixture.actionId,
+        expect.objectContaining(fixture.fullInput),
+        expect.anything(),
+        undefined,
+      );
+    } finally {
+      fixture.port.dispose();
+    }
+  });
+
+  it('refuses reviewed deployment approval replay with approval_stale when replayed candidate pins diverge from the signed root', async () => {
+    const fixture = await createReviewedDeployBeforeWaitFixture({
+      requestId: 'deploy-reviewed-stale-check',
+      requestKey: 'redeploy-stale-candidate',
+      onFailure: 'ask',
+      waitResult: { state: 'failed', errorCode: 'command_failed' },
+    });
+    try {
+      const pending = await fixture.executor.execute(fixture.actionId, fixture.compactInput, fixture.context);
+      expect(pending).toMatchObject({
+        ok: true,
+        result: { kind: 'approval_request_created', artifactId: 'deploy-reviewed-stale-check-approval', actionId: fixture.actionId },
+      });
+      if (!fixture.state.stored || fixture.state.stored.v !== 2) throw new Error('Expected stored v2 approval request');
+      fixture.state.stored = {
+        ...fixture.state.stored,
+        actionArgs: { ...fixture.fullInput, contentBodyVersion: 99 },
+      };
+      const replay = await fixture.executor.execute('approval.request.decide', {
+        artifactId: 'deploy-reviewed-stale-check-approval',
+        decision: 'approve',
+      }, {
+        surface: 'ui',
+        authority: 'present_user',
+        actionCaller: { kind: 'host' },
+        serverId: 'home',
+        serverIdentityId: 'home',
+        runtimeAccountId: 'actor',
+      });
+      expect(replay, JSON.stringify(replay)).toMatchObject({
+        ok: true,
+        result: { status: 'failed', execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } },
+      });
+      expect(fixture.deploymentAction).not.toHaveBeenCalled();
+    } finally {
+      fixture.port.dispose();
+    }
   });
 });
