@@ -78,6 +78,8 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
     throw Object.assign(new Error('Workspace seed authority is unavailable'), { code: 'peer_unavailable' });
   });
 
+  const openTarget = vi.fn();
+  const ensureRuntime = vi.fn(async () => ({ binaryPath: '/guest/happier' }));
   const runtime = await runWithServerHttpBaseUrl(serverUrl, async () => {
     await readProjectAccountRows({ credentials, serverId, publication: 'installed' });
     return createProductionDaemonWorkspaceSyncRuntime({
@@ -90,48 +92,51 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
       isCurrent: async () => true,
       callWorkspaceProjectSource: remoteSourceCalls,
       callWorkspaceSeedExport: seedExportCalls,
-      openManagedWorkspaceTarget: async request => ({
-        id: 'managed:sandbox',
-        holderPath: holderPath!,
-        helperPath: helperPath!,
-        home,
-        platform: { os: 'linux', arch: 'x64', home },
-        exec: async () => { throw new Error('No guest shell effects are needed'); },
-        putFile: async () => { throw new Error('Sync uses the native transfer sink'); },
-        ensureWorkspaceRuntime: async () => ({ binaryPath: '/guest/happier' }),
-        openChannel: (argv, signal) => {
-          if (argv[0] === holderPath) {
-            const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
-            const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
-            const stop = () => { child.kill(); };
-            signal.addEventListener('abort', stop, { once: true });
-            child.once('error', error => channel.destroy(error));
-            workers.push(new Promise<void>(resolve => child.once('close', () => {
-              signal.removeEventListener('abort', stop);
-              channel.destroy();
-              resolve();
-            })));
-            channel.once('close', stop);
+      openManagedWorkspaceTarget: async request => {
+        openTarget(request);
+        return {
+          id: 'managed:sandbox',
+          holderPath: holderPath!,
+          helperPath: helperPath!,
+          home,
+          platform: { os: 'linux', arch: 'x64', home },
+          exec: async () => { throw new Error('No guest shell effects are needed'); },
+          putFile: async () => { throw new Error('Sync uses the native transfer sink'); },
+          ensureWorkspaceRuntime: ensureRuntime,
+          openChannel: (argv, signal) => {
+            if (argv[0] === holderPath) {
+              const child = spawn(argv[0]!, argv.slice(1), { stdio: ['pipe', 'pipe', 'ignore'] });
+              const channel = Duplex.from({ readable: child.stdout, writable: child.stdin });
+              const stop = () => { child.kill(); };
+              signal.addEventListener('abort', stop, { once: true });
+              child.once('error', error => channel.destroy(error));
+              workers.push(new Promise<void>(resolve => child.once('close', () => {
+                signal.removeEventListener('abort', stop);
+                channel.destroy();
+                resolve();
+              })));
+              channel.once('close', stop);
+              channels.push(channel);
+              return channel;
+            }
+            if (argv[0] === 'sh') {
+              const input = new PassThrough();
+              const output = new PassThrough();
+              const channel = Duplex.from({ readable: output, writable: input });
+              channels.push(channel);
+              const worker = runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => dirname(targetRootPath) })
+                .finally(() => { output.end(); });
+              workers.push(worker);
+              void worker.catch(error => channel.destroy(error));
+              return channel;
+            }
+            const channel = new PassThrough({ autoDestroy: false });
             channels.push(channel);
+            signal.addEventListener('abort', () => channel.destroy(), { once: true });
             return channel;
-          }
-          if (argv[0] === 'sh') {
-            const input = new PassThrough();
-            const output = new PassThrough();
-            const channel = Duplex.from({ readable: output, writable: input });
-            channels.push(channel);
-            const worker = runWorkspaceEffectWorker([], { input, output, signal, currentDirectory: () => dirname(targetRootPath) })
-              .finally(() => { output.end(); });
-            workers.push(worker);
-            void worker.catch(error => channel.destroy(error));
-            return channel;
-          }
-          const channel = new PassThrough({ autoDestroy: false });
-          channels.push(channel);
-          signal.addEventListener('abort', () => channel.destroy(), { once: true });
-          return channel;
-        },
-      }),
+          },
+        };
+      },
     }, {
       ...boundary.factories,
       resolveRootOwnershipDirectory: () => join(directory, 'locks'),
@@ -240,7 +245,7 @@ async function setupManagedSessionFixture(serverId: string, sourceKind: 'git' | 
 
   return {
     directory, sourceRootPath, targetRootPath, serverId, serverUrl, credentials, binaryPayload,
-    runtime, remoteSourceCalls, seedExportCalls, capturedNetworks,
+    runtime, remoteSourceCalls, seedExportCalls, capturedNetworks, openTarget, ensureRuntime,
     buildSessionSpawnContext, openThroughProjectOpen, openThroughProjectOpenRaw,
   };
 }
@@ -294,6 +299,9 @@ describe('same-Machine managed Session project files through reviewed session.sp
     }));
 
     expect(seeded.targetWorkspace).toMatchObject({ kind: 'managed', rootPath: f.targetRootPath });
+    expect(seeded.baseline).toBeNull();
+    expect(f.openTarget).toHaveBeenCalledTimes(1);
+    expect(f.ensureRuntime).toHaveBeenCalledTimes(1);
     expect(await readdir(f.targetRootPath)).toEqual([]);
   });
 
@@ -354,6 +362,12 @@ describe('same-Machine managed Session project files through reviewed session.sp
     expect(await readFile(join(f.targetRootPath, 'data.bin'))).toEqual(f.binaryPayload);
     await expect(readFile(join(f.targetRootPath, 'ignored.secret'), 'utf8')).rejects.toThrow();
     expect(f.runtime.handoffAdapter.listPrivateExecutions?.() ?? []).toEqual([]);
+    if (seeded.targetWorkspace.kind !== 'managed') throw new Error('Expected the settled Sandbox address');
+    const recovered = await f.runtime.readManagedProjectFilesBaseline({
+      sessionId: 'retained-copy', targetWorkspace: seeded.targetWorkspace,
+      credentials: f.credentials, contentPolicyDigest: seeded.contentPolicyDigest,
+    });
+    expect(recovered).toEqual(seeded.baseline);
   });
 
   it('seeds an empty managed target via create_relationship through the reviewed session.spawn_new projects.open child', async () => {

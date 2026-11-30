@@ -250,9 +250,9 @@ export async function reachHeldTargetAgent(input: SessionTargetAuthorityRequest 
     }
 }
 
-async function hashFile(path: string): Promise<string> {
+async function hashFile(path: string, signal: AbortSignal): Promise<string> {
     const hash = createHash('sha256');
-    for await (const chunk of createReadStream(path)) hash.update(chunk as Buffer);
+    for await (const chunk of createReadStream(path, { signal })) hash.update(chunk as Buffer);
     return hash.digest('hex');
 }
 
@@ -295,7 +295,7 @@ async function hashFile(path: string): Promise<string> {
  *   reached from a target: typed refusal.
  */
 export async function deliverSessionTargetLaunch(input: Readonly<{
-    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'>;
+    target: Pick<ManagedSessionTarget, 'id' | 'holderPath' | 'home' | 'platform' | 'helperPath' | 'exec' | 'putFile' | 'openChannel' | 'agentEnvironment'> & Partial<Pick<ManagedSessionTarget, 'lifetime'>>;
     sessionKey: string;
     sessionId?: string;
     runnerEnvironment: Readonly<Record<string, string>>;
@@ -315,9 +315,10 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         projectFilesSource?: SessionProjectFilesSourceV1;
         projectFilesSourceWorkspace?: WorkspaceAddressV1;
         prepareSource?(input: Readonly<{ sourceWorkspace: WorkspaceAddressV1; targetRootPath: string; contentPolicy?: WorkspaceContentPolicyV1; signal: AbortSignal }>):
-            Promise<Readonly<{ targetRootPath: string; baseline?: WorkspaceManifest; targetWorkspace?: WorkspaceAddressV2;
+            Promise<Readonly<{ targetRootPath: string; baseline: WorkspaceManifest | null; targetWorkspace?: WorkspaceAddressV2;
                 contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest'] }>>;
-        onWorkspaceSeed?(baseline: WorkspaceManifest | undefined, targetWorkspace?: WorkspaceAddressV2,
+        /** null is settled without a manifest; undefined permits retained-baseline recovery. */
+        onWorkspaceSeed?(baseline: WorkspaceManifest | null | undefined, targetWorkspace?: WorkspaceAddressV2,
             contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest']): void;
         prepareSync?(input: Readonly<{ sourceRootPath: string; targetRootPath: string; contentPolicy?: WorkspaceContentPolicyV1;
             mode: Extract<SessionProjectFilesV1, { kind: 'sync' }>['mode']; signal: AbortSignal }>): Promise<Readonly<{
@@ -337,6 +338,116 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         throw refusal('connected_service_target_unsupported', 'This Agent does not declare which credential files a Session target needs');
     }
     if (!/^[A-Za-z0-9._-]+$/u.test(input.sessionKey)) throw refusal('invalid_request', 'Session target key is not a plain name');
+    const q = safeBashSingleQuote;
+    const sessions = posix.join(input.target.home, '.happier', 'sessions');
+    const base = posix.join(sessions, input.sessionKey);
+    const run = async (command: string, operationSignal = signal) => {
+        operationSignal.throwIfAborted();
+        const result = await input.target.exec(command, operationSignal);
+        if (result.status !== 0) throw refusal('provider_unavailable', 'A Session target launch command failed in the guest');
+        return result.stdout;
+    };
+    const correlation = { sessionId: input.sessionId };
+    const targetLifetime = input.target.lifetime ?? signal;
+    const command = input.agentCommand;
+    const executables: Record<string, string> = {};
+    const resolveRelease = async () => {
+        if (!command) return null;
+        const { platform } = input.target;
+        const executable = await readExecutablePlatform(command).catch(() => null);
+        return executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
+            ? { root: dirname(command), files: [basename(command)], command: basename(command) }
+            : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
+                stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal }));
+    };
+    const transferRelease = (release: AgentCliRelease, operationSignal: AbortSignal) =>
+        measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
+            placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release,
+                run: command => run(command, operationSignal), signal: operationSignal, targetSignal: targetLifetime }));
+
+    const copyOnce = input.projectFiles && (!input.projectFiles.selection || input.projectFiles.selection.kind === 'copy_once');
+    let workspace: NonNullable<SessionTargetLaunch['workspace']>;
+    let executablePath: string | undefined;
+    const copyRelease = copyOnce ? await resolveRelease() : null;
+    if (copyRelease) {
+        const stop = new AbortController();
+        const preparationSignal = AbortSignal.any([signal, stop.signal]);
+        const work = [
+            prepareSessionTargetWorkspace(input, preparationSignal),
+            transferRelease(copyRelease, preparationSignal),
+        ] as const;
+        try {
+            [workspace, executablePath] = await Promise.all(work);
+        } catch (error) {
+            stop.abort(error);
+            await Promise.allSettled(work);
+            throw error;
+        }
+    } else {
+        workspace = await prepareSessionTargetWorkspace(input, signal);
+    }
+    signal.throwIfAborted();
+    activeSessionTargetKeys.add(input.sessionKey);
+    // The Session's end (or its runner's crash) removes the directory unless an Agent of the Session still holds
+    // it: a crashed runner's spared Agent keeps its credentials for the respawned runner that adopts it.
+    input.onSessionEnd(async () => {
+        try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, targetLifetime); }
+        finally { activeSessionTargetKeys.delete(input.sessionKey); }
+    });
+    await measureSessionLaunchPhase('guest_session_directory', correlation, async () => {
+        await run(sweepEndedSessionsCommand(sessions, input.target.helperPath));
+        await run(`umask 077; mkdir -p ${q(`${base}/agent-home`)}`);
+    });
+
+    const env: Record<string, string> = {};
+    if (input.materializedRoot) {
+        const root = input.materializedRoot;
+        const declared = credentialEntries ?? [];
+        const files = (await listFiles(root)).filter(file => {
+            const path = file.split(sep).join('/');
+            return declared.some(entry => path === entry || path.startsWith(`${entry}/`));
+        });
+        const directories = [...new Set(files.map(file => posix.dirname(posix.join(base, 'agent-home', ...file.split(sep)))))];
+        if (directories.length) await run(`umask 077; mkdir -p ${directories.map(q).join(' ')}`);
+        await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
+            for (const file of files) {
+                await input.target.putFile(posix.join(base, 'agent-home', ...file.split(sep)), await readFile(join(root, file)), signal);
+            }
+        });
+        for (const [name, value] of Object.entries(input.runnerEnvironment)) {
+            const rest = isAbsolute(value) ? isWithin(root, value) : null;
+            if (rest !== null) env[name] = rest ? posix.join(base, 'agent-home', ...rest.split(sep)) : posix.join(base, 'agent-home');
+        }
+    }
+
+    // Materialized home selectors already have guest paths, not the runner's host paths.
+    const providerEnvironmentKeys = input.providerEnvironmentKeys?.filter(key => !Object.hasOwn(env, key));
+    Object.assign(env, input.target.agentEnvironment);
+    // Provider selection replaces target defaults, including explicit unsets.
+    // Names alone enter placement metadata; each launch supplies its admitted values.
+    for (const key of providerEnvironmentKeys ?? []) delete env[key];
+    const installEnvironment: NodeJS.ProcessEnv = { ...env };
+    for (const key of providerEnvironmentKeys ?? []) installEnvironment[key] = input.runnerEnvironment[key];
+
+    if (!copyOnce) {
+        const release = await resolveRelease();
+        if (release) executablePath = await transferRelease(release, signal);
+    }
+    if (command && executablePath) executables[command] = executablePath;
+    else if (command) {
+        executables[command] = await measureSessionLaunchPhase('guest_agent_cli_install', correlation, () =>
+            installAgentCliInTarget({ target: input.target, runtime, env: installEnvironment,
+                environmentPath: posix.join(base, 'install.environment'), signal }));
+    }
+    return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
+        workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };
+}
+
+async function prepareSessionTargetWorkspace(
+    input: Pick<Parameters<typeof deliverSessionTargetLaunch>[0], 'target' | 'workspace' | 'projectFiles'>,
+    signal: AbortSignal,
+): Promise<NonNullable<SessionTargetLaunch['workspace']>> {
+    signal.throwIfAborted();
     let workspace = input.workspace;
     if (input.projectFiles) {
         if (input.projectFiles.selection?.kind === 'sync' && !input.projectFiles.prepareSync) {
@@ -382,7 +493,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
                 registry: input.projectFiles.registry, signal, onProgress: input.projectFiles.onProgress,
                 ...(input.projectFiles.selection?.contentPolicy ? { contentPolicy: input.projectFiles.selection.contentPolicy } : {}) });
             workspace = materialized.workspace;
-            if (materialized.baseline) input.projectFiles.onWorkspaceSeed?.(materialized.baseline);
+            if (materialized.outcome === 'copied') input.projectFiles.onWorkspaceSeed?.(materialized.baseline ?? null);
         }
         if (input.projectFiles.selection?.kind === 'sync') {
             const materialized = await input.projectFiles.prepareSync!({ sourceRootPath: workspace.hostRoot, targetRootPath: workspace.targetRoot,
@@ -395,75 +506,7 @@ export async function deliverSessionTargetLaunch(input: Readonly<{
         }
     }
     assertSessionTargetWorkspaceUnambiguous(workspace);
-    const q = safeBashSingleQuote;
-    const sessions = posix.join(input.target.home, '.happier', 'sessions');
-    const base = posix.join(sessions, input.sessionKey);
-    const run = async (command: string) => {
-        const result = await input.target.exec(command, signal);
-        if (result.status !== 0) throw refusal('provider_unavailable', 'A Session target launch command failed in the guest');
-        return result.stdout;
-    };
-    activeSessionTargetKeys.add(input.sessionKey);
-    // The Session's end (or its runner's crash) removes the directory unless an Agent of the Session still holds
-    // it: a crashed runner's spared Agent keeps its credentials for the respawned runner that adopts it.
-    input.onSessionEnd(async () => {
-        try { await input.target.exec(`if ${q(input.target.helperPath)} file-lock -n -x ${q(`${base}/.live`)} -- true 2>/dev/null; then rm -rf ${q(base)}; fi`, signal); }
-        finally { activeSessionTargetKeys.delete(input.sessionKey); }
-    });
-    const correlation = { sessionId: input.sessionId };
-    await measureSessionLaunchPhase('guest_session_directory', correlation, async () => {
-        await run(sweepEndedSessionsCommand(sessions, input.target.helperPath));
-        await run(`umask 077; mkdir -p ${q(`${base}/agent-home`)}`);
-    });
-
-    const env: Record<string, string> = {};
-    if (input.materializedRoot) {
-        const root = input.materializedRoot;
-        const declared = credentialEntries ?? [];
-        const files = (await listFiles(root)).filter(file => {
-            const path = file.split(sep).join('/');
-            return declared.some(entry => path === entry || path.startsWith(`${entry}/`));
-        });
-        const directories = [...new Set(files.map(file => posix.dirname(posix.join(base, 'agent-home', ...file.split(sep)))))];
-        if (directories.length) await run(`umask 077; mkdir -p ${directories.map(q).join(' ')}`);
-        await measureSessionLaunchPhase('guest_credential_transfer', correlation, async () => {
-            for (const file of files) {
-                await input.target.putFile(posix.join(base, 'agent-home', ...file.split(sep)), await readFile(join(root, file)), signal);
-            }
-        });
-        for (const [name, value] of Object.entries(input.runnerEnvironment)) {
-            const rest = isAbsolute(value) ? isWithin(root, value) : null;
-            if (rest !== null) env[name] = rest ? posix.join(base, 'agent-home', ...rest.split(sep)) : posix.join(base, 'agent-home');
-        }
-    }
-
-    // Materialized home selectors already have guest paths, not the runner's host paths.
-    const providerEnvironmentKeys = input.providerEnvironmentKeys?.filter(key => !Object.hasOwn(env, key));
-    Object.assign(env, input.target.agentEnvironment);
-    // Provider selection replaces target defaults, including explicit unsets.
-    // Names alone enter placement metadata; each launch supplies its admitted values.
-    for (const key of providerEnvironmentKeys ?? []) delete env[key];
-    const installEnvironment: NodeJS.ProcessEnv = { ...env };
-    for (const key of providerEnvironmentKeys ?? []) installEnvironment[key] = input.runnerEnvironment[key];
-
-    const executables: Record<string, string> = {};
-    if (input.agentCommand) {
-        const { platform } = input.target;
-        const executable = await readExecutablePlatform(input.agentCommand).catch(() => null);
-        const command = input.agentCommand;
-        const release = executable && executable !== 'script' && executable.os === platform.os && executable.arch === platform.arch
-            ? { root: dirname(input.agentCommand), files: [basename(input.agentCommand)], command: basename(input.agentCommand) }
-            : await measureSessionLaunchPhase('guest_agent_cli_stage', correlation, () =>
-                stageAgentCliReleaseForTarget({ platform, runtime, install: input.agentCliInstall, signal }));
-        executables[command] = release
-            ? await measureSessionLaunchPhase('guest_agent_cli_transfer', correlation, () =>
-                placeAgentCliRelease({ target: input.target, sessionKey: input.sessionKey, release, run, signal }))
-            : await measureSessionLaunchPhase('guest_agent_cli_install', correlation, () =>
-                installAgentCliInTarget({ target: input.target, runtime, env: installEnvironment,
-                    environmentPath: posix.join(base, 'install.environment'), signal }));
-    }
-    return { executables, env, ...(providerEnvironmentKeys?.length ? { providerEnvironmentKeys } : {}),
-        workspace, runtimeHome: base, lockPath: posix.join(base, '.live'), lockExecutable: input.target.helperPath };
+    return workspace;
 }
 
 type AgentCliRelease = Readonly<{ root: string; files: ReadonlyArray<string>; command: string }>;
@@ -507,28 +550,43 @@ async function placeAgentCliRelease(input: Readonly<{
     release: AgentCliRelease;
     run(command: string): Promise<string>;
     signal: AbortSignal;
+    targetSignal: AbortSignal;
 }>): Promise<string> {
     const q = safeBashSingleQuote;
     const { release } = input;
-    const sums = await Promise.all(release.files.map(async file => `${await hashFile(join(release.root, ...file.split('/')))}  ${file}\n`));
+    const sums = await Promise.all(release.files.map(async file => `${await hashFile(join(release.root, ...file.split('/')), input.signal)}  ${file}\n`));
     const list = sums.join('');
     const directory = posix.join(input.target.home, '.happier', 'agent-cli', createHash('sha256').update(list).digest('hex'));
     const verifies = (dir: string) => `(${REMOTE_SHA256_FILE_FUNCTION}; cd ${q(dir)} 2>/dev/null && printf '%s' ${q(list)} | sha256_files -c >/dev/null 2>&1)`;
     const placed = posix.join(directory, release.command);
+    input.signal.throwIfAborted();
     if ((await input.target.exec(`${verifies(directory)} && echo present`, input.signal)).stdout.trim() === 'present') return placed;
     const staged = `${directory}.${input.sessionKey}.staged`;
     const paths = release.files.map(file => posix.join(staged, file));
-    await input.run(`umask 077; rm -rf ${q(staged)} && mkdir -p ${[...new Set(paths.map(path => posix.dirname(path)))].map(q).join(' ')}`);
-    for (const [index, file] of release.files.entries()) {
-        // Too large for one provider file put: stream it through the channel, then verify in the guest.
-        await writeManagedChannelFile({ path: paths[index]!, bytes: createReadStream(join(release.root, ...file.split('/'))),
-            signal: input.signal, openChannel: argv => input.target.openChannel(argv, input.signal) });
+    try {
+        await input.run(`umask 077; rm -rf ${q(staged)} && mkdir -p ${[...new Set(paths.map(path => posix.dirname(path)))].map(q).join(' ')}`);
+        for (const [index, file] of release.files.entries()) {
+            // Too large for one provider file put: stream it through the channel, then verify in the guest.
+            await writeManagedChannelFile({ path: paths[index]!, bytes: createReadStream(join(release.root, ...file.split('/'))),
+                signal: input.signal, openChannel: argv => input.target.openChannel(argv, input.signal) });
+        }
+        // A directory at the digest that does not verify is replaced; a concurrent Session's completed copy is kept.
+        const promoted = await input.run(`if ${verifies(staged)}; then chmod 700 ${paths.map(q).join(' ')} && `
+            + `if ${verifies(directory)}; then rm -rf ${q(staged)}; else rm -rf ${q(directory)} && mv -f ${q(staged)} ${q(directory)}; fi; `
+            + `if ${verifies(directory)}; then echo promoted; fi; else rm -rf ${q(staged)}; echo mismatch; fi`);
+        if (promoted.trim() !== 'promoted') throw refusal('agent_cli_target_unavailable', 'The Agent CLI did not verify in the Session target');
+    } catch (error) {
+        // Only this Session's incomplete staging path is disposable.
+        if (!input.targetSignal.aborted) {
+            try {
+                const cleanup = await input.target.exec(`rm -rf ${q(staged)}`, input.targetSignal);
+                if (cleanup.status !== 0) throw new Error('Guest Agent CLI staging cleanup failed');
+            } catch {
+                logger.warn('[DAEMON RUN] Failed to remove incomplete guest Agent CLI staging');
+            }
+        }
+        throw error;
     }
-    // A directory at the digest that does not verify is replaced; a concurrent Session's completed copy is kept.
-    const promoted = await input.run(`if ${verifies(staged)}; then chmod 700 ${paths.map(q).join(' ')} && `
-        + `if ${verifies(directory)}; then rm -rf ${q(staged)}; else rm -rf ${q(directory)} && mv -f ${q(staged)} ${q(directory)}; fi; `
-        + `if ${verifies(directory)}; then echo promoted; fi; else rm -rf ${q(staged)}; echo mismatch; fi`);
-    if (promoted.trim() !== 'promoted') throw refusal('agent_cli_target_unavailable', 'The Agent CLI did not verify in the Session target');
     return placed;
 }
 

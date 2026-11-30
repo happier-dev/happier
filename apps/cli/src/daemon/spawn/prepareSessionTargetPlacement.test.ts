@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { Duplex, PassThrough } from 'node:stream';
 
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createProviderLaunchResourceScope } from '@/providers/lifecycle/resourceScope';
 import { createScmBackendRegistry } from '@/scm/registry';
@@ -103,11 +103,11 @@ describe('Session placement on a managed target at spawn', () => {
             workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/requested' }, onSessionEnd() {},
             projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 ...(kind === 'sync' ? { selection: { kind, mode: 'keep_synced' as const } } : {}),
-                prepareSource: async () => ({ targetRootPath: targetWorkspace.rootPath, targetWorkspace, contentPolicyDigest }),
+                prepareSource: async () => ({ targetRootPath: targetWorkspace.rootPath, baseline: null, targetWorkspace, contentPolicyDigest }),
                 prepareSync: async () => ({ relationshipId: 'existing-sync', targetWorkspace, contentPolicyDigest }),
                 onWorkspaceSeed: (baseline, address, digest?: string) => { retained = { baseline, address, contentPolicyDigest: digest }; } } });
         expect(launch.workspace).toEqual({ hostRoot: sourceWorkspace.rootPath, targetRoot: targetWorkspace.rootPath });
-        expect(retained).toEqual({ baseline: undefined, address: targetWorkspace, contentPolicyDigest });
+        expect(retained).toEqual({ baseline: kind === 'copy_once' ? null : undefined, address: targetWorkspace, contentPolicyDigest });
     });
 
     it.each(['copy_once', 'sync'] as const)('delivers the reviewed content policy to the native %s Project child', async kind => {
@@ -128,6 +128,69 @@ describe('Session placement on a managed target at spawn', () => {
             projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
                 selection: kind === 'sync' ? { kind, mode: 'keep_synced', contentPolicy } : { kind, contentPolicy },
                 prepareSource: inspect, prepareSync: inspect } })).rejects.toBe(refused);
+    });
+
+    it.each(['ready', 'refused', 'cancelled'] as const)('settles an immutable CLI transfer alongside a %s Copy-once', async outcome => {
+        const directory = await mkdtemp(join(tmpdir(), 'session-target-overlap-'));
+        directories.push(directory);
+        const agentCommand = join(directory, 'fixture-agent');
+        // The guest transport sees an admitted Linux x64 executable. Only its header is needed here.
+        const header = Buffer.alloc(20);
+        header.writeUInt32BE(0x7f454c46);
+        header[4] = 2;
+        header[5] = 1;
+        header.writeUInt16LE(62, 18);
+        await writeFile(agentCommand, header);
+        const admittedTarget = await fakeCustody().open({ lifetime: new AbortController().signal } as ManagedSessionTargetRequest);
+        const cancellation = new AbortController();
+        const refusal = Object.assign(new Error('Workspace copy stopped'), { code: 'target_bootstrap_required' });
+        let releaseCli: (() => void) | undefined;
+        let stagingSettled = false;
+        let copySettled = false;
+        const target = { ...admittedTarget,
+            exec: async (command: string, signal?: AbortSignal) => {
+                if (!command.endsWith('&& echo present')) return admittedTarget.exec(command);
+                try {
+                    await new Promise<void>((resolve, reject) => {
+                        releaseCli = resolve;
+                        signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+                    });
+                    return { status: 0, stdout: 'present', stderr: '' };
+                } finally {
+                    stagingSettled = true;
+                }
+            },
+        };
+        const sourceWorkspace = { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/host/source' };
+        const launch = deliverSessionTargetLaunch({ target, sessionKey: 'overlap', runnerEnvironment: {},
+            agent: null, agentCommand, materializedRoot: null, requestAuthMaterializedRoot: null,
+            workspace: { hostRoot: sourceWorkspace.rootPath, targetRoot: '/guest/source' }, onSessionEnd() {},
+            signal: cancellation.signal,
+            projectFiles: { activeServerDir: '/unused', projectFilesSourceWorkspace: sourceWorkspace,
+                prepareSource: async () => {
+                    await vi.waitFor(() => expect(releaseCli).toBeDefined(), { timeout: 5000 });
+                    if (outcome === 'refused') throw refusal;
+                    if (outcome === 'cancelled') {
+                        cancellation.abort(refusal);
+                        throw refusal;
+                    }
+                    copySettled = true;
+                    return { targetRootPath: '/guest/copied', baseline: null };
+                },
+            },
+        });
+        if (outcome === 'ready') {
+            let launchSettled = false;
+            void launch.then(() => { launchSettled = true; }, () => { launchSettled = true; });
+            await Promise.race([launch, vi.waitFor(() => expect(copySettled).toBe(true), { timeout: 5000 })]);
+            expect(launchSettled).toBe(false);
+            releaseCli!();
+            await expect(launch).resolves.toMatchObject({ workspace: { targetRoot: '/guest/copied' },
+                executables: { [agentCommand]: expect.stringContaining('/agent-cli/') } });
+        } else {
+            await expect(launch).rejects.toBe(refusal);
+        }
+        expect(stagingSettled).toBe(true);
     });
 
     it('refuses an admitted remote source without its transport instead of reading that path on the controller', async () => {
@@ -536,9 +599,27 @@ describe('Session target launch step (credentials + Agent CLI into the target)',
             manualInstallRecipes: { [os]: [{ cmd: 'sh', args: ['-c', recipe] }] }, acceptsJavaScriptFileOverride: false };
         const base = { target, runnerEnvironment: { CODEX_HOME: home }, materializedRoot: home, agent: leasedAgent('fake', ['auth.json'], agentRuntime),
             requestAuthMaterializedRoot: null, agentCommand: launcher, workspace: { hostRoot: '/h', targetRoot: '/t' } };
-        const launch = await deliverSessionTargetLaunch({ ...base, sessionKey: 'spawn-5',
-            onSessionEnd: () => undefined });
-        expect(launch.executables[launcher]).toBe(join(guest, '.local', 'bin', 'fake-agent'));
+        let finishCopy!: () => void;
+        const copy = new Promise<void>(resolve => { finishCopy = resolve; });
+        const copyStarted = vi.fn();
+        const launch = deliverSessionTargetLaunch({ ...base, sessionKey: 'spawn-5',
+            onSessionEnd: () => undefined,
+            projectFiles: { activeServerDir: '/unused',
+                projectFilesSourceWorkspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-host', rootPath: '/h' },
+                prepareSource: async () => {
+                    copyStarted();
+                    await copy;
+                    return { targetRootPath: '/guest/copied', baseline: null };
+                },
+            } });
+        try {
+            await vi.waitFor(() => expect(copyStarted).toHaveBeenCalledTimes(1));
+            expect(existsSync(join(guest, 'recipe-runs'))).toBe(false);
+        } finally {
+            finishCopy();
+        }
+        const delivered = await launch;
+        expect(delivered.executables[launcher]).toBe(join(guest, '.local', 'bin', 'fake-agent'));
         expect(channels.flat().join(' ')).not.toContain('CODEX_HOME=');
         expect(existsSync(join(guest, '.happier', 'sessions', 'spawn-5', 'install.environment'))).toBe(false);
 

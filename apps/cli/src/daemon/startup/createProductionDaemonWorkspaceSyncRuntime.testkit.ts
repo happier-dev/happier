@@ -830,6 +830,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     targetParentHandlers.set(method, (raw, context) => handler(raw as Parameters<typeof handler>[0], context));
   } }, service: physicalTarget.workspaceSync });
   const rootOwner = createWorkspaceRootOwnershipManager({ lockDirectory });
+  const verifySourceAdmissionCurrent = vi.fn(async () => true);
   const callWorkspaceSourcePhase = async (input: Readonly<{ machineId: string; request: unknown; signal?: AbortSignal }>) => {
     if (input.machineId !== sourceRef.machineId) throw new Error('Wrong physical source controller');
     const receiver = handlers.get('daemon.workspaceSync.handoffSourcePhase.v1');
@@ -840,7 +841,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
       callerAuthority: 'present_user',
       machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: sourceRef.machineId,
         installationId: 'parent-installation', role: 'manage', encryptionMode: 'plain' },
-      verifyMachineAdmissionCurrent: async () => true,
+      verifyMachineAdmissionCurrent: verifySourceAdmissionCurrent,
     });
   };
   const prepareInput = { operationId: 'bind-child-copy', accountServerId: serverId, action: { kind: 'copy_once' as const, contentPolicy },
@@ -856,6 +857,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     if (!parentManagedWorkspaceSync) throw new Error('The physical source managed Sync runtime is unavailable');
     return parentManagedWorkspaceSync;
   }, prepareInput, targetPath, sourcePath, probeSource, probeTarget, workerAdmissions, nativeCarrierRuntimes,
+    verifySourceAdmissionCurrent,
     settleProjects: async (machineId?: string) => {
       if (machineId !== undefined) {
         const runtime = daemonRuntimes.get(machineId);

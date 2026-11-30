@@ -8,6 +8,7 @@ import type { WorkspaceSyncLocalAgentStreamOpen } from './workspaceSyncControlle
 import type { WorkspaceRootOwnershipHandle } from './workspaceSyncRootOwnership';
 import {
   WorkspaceSyncPreparationRefusal,
+  type MaterializedWorkspaceSyncEndpoints,
   type PreparedWorkspaceSyncRelationship,
   type WorkspaceSyncRelationshipOwner,
 } from './workspaceSyncRelationshipOwner';
@@ -33,7 +34,7 @@ import type { PrivateProjectNativeSync, PrivateProjectSyncEffectConfiguration, P
 import type { WorkspaceSyncTargetPhaseDescriptor } from './workspaceSyncTargetAuthority';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { resolveWorkspaceSyncExecutionMachineIdV1 } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
+import { resolveWorkspaceSyncExecutionMachineIdV1, type WorkspaceSyncChildMachineFacts } from '@happier-dev/protocol/workspaces/workspaceSyncTopology';
 import type { ManagedWorkspaceSyncTarget } from '@/machines/managed/acquire';
 import type { WorkspaceManifest } from '@happier-dev/protocol/workspaces/manifestSchema';
 import { deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
@@ -130,6 +131,14 @@ export type WorkspaceSyncManagedCopySource = Readonly<{
   openAgent: WorkspaceSyncLocalAgentStreamOpen;
 }>;
 
+type WorkspaceSyncHandoffExecutionBasis = Readonly<{
+  input: PrepareWorkspaceSyncHandoffInput;
+  snapshot: ActiveProjectAccountRowsSnapshot;
+  childMachines: readonly WorkspaceSyncChildMachineFacts[];
+  targetPreflight?: HandoffTargetReplacementPreflightResultV1;
+  sourcePhysicalEndpoint?: MachineInstallationPublicIdentityV1;
+}>;
+
 export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   sync: ManagedWorkspaceSync;
   executionRegistry?: WorkspaceSyncExecutionRegistry;
@@ -137,11 +146,7 @@ export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   resolveRelationshipOwner?: (input: PrepareWorkspaceSyncHandoffInput, context?: RpcHandlerContext) => Promise<Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>>;
   localMachineId?: string;
   resolveExecutionInput?: (input: PrepareWorkspaceSyncHandoffInput, authority?: WorkspaceSyncHandoffSourcePhaseAuthority,
-    context?: RpcHandlerContext) => Promise<Readonly<{
-    input: PrepareWorkspaceSyncHandoffInput;
-    targetPreflight?: HandoffTargetReplacementPreflightResultV1;
-    sourcePhysicalEndpoint?: MachineInstallationPublicIdentityV1;
-  }>>;
+    context?: RpcHandlerContext) => Promise<WorkspaceSyncHandoffExecutionBasis>;
   /** Existing-relationship flush; the handoff's admitted context selects whose custody reaches the controller. */
   relationshipController?: Readonly<{
     flush(relationshipId: string, signal?: AbortSignal, context?: RpcHandlerContext): Promise<WorkspaceSyncStatusV1>;
@@ -154,7 +159,7 @@ export type WorkspaceSyncHandoffAdapterDeps = Readonly<{
   relationshipOwner?: Pick<WorkspaceSyncRelationshipOwner, 'materializeEndpoints' | 'prepareCreate'>;
   bootstrap: (input: PrepareWorkspaceSyncHandoffInput, admittedInput?: PrepareWorkspaceSyncHandoffInput,
     authority?: WorkspaceSyncHandoffSourcePhaseAuthority, context?: RpcHandlerContext,
-    targetPreflight?: HandoffTargetReplacementPreflightResultV1) => Promise<Readonly<{
+    basis?: WorkspaceSyncHandoffExecutionBasis, materializedEndpoints?: Pick<MaterializedWorkspaceSyncEndpoints, 'source' | 'target'>) => Promise<Readonly<{
     release(reason: 'abort' | 'commit'): Promise<void>;
     ownershipHandles?: readonly WorkspaceRootOwnershipHandle[];
     targetWorkspace?: WorkspaceRefV1;
@@ -486,7 +491,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         if (input.action.kind !== 'none' && typeof deps.bootstrap !== 'function') {
           throw adapterError('workspace_sync_unavailable', 'Workspace sync bootstrap authority is unavailable');
         }
-        let withdrawTarget: ((cause: unknown) => Promise<never>) | undefined;
+        let materializedEndpoints: MaterializedWorkspaceSyncEndpoints | undefined;
         if (input.action.kind === 'copy_once' && (!input.sourceWorkspaceRefId || !input.targetWorkspaceRefId)) {
           const accountServerId = input.accountServerId?.trim();
           if (!relationshipOwner || !accountServerId) throw adapterError('workspace_ref_not_ready', 'Workspace copy Account Home is unavailable');
@@ -500,7 +505,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
             ...(input.targetWorkspaceRefId ? { targetWorkspaceRefId: input.targetWorkspaceRefId } : {}),
             ...(input.signal ? { signal: input.signal } : {}),
           });
-          withdrawTarget = endpoints.withdrawTarget;
+          materializedEndpoints = endpoints;
           effectiveInput = { ...input, sourceWorkspaceRefId: endpoints.source.id, targetWorkspaceRefId: endpoints.target.id };
         }
         const sameWorkspace = (input.action.kind === 'linked_workspace' || input.action.kind === 'copy_once') && sameExecutionWorkspace(input);
@@ -508,10 +513,10 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         if (input.action.kind !== 'none' && !sameWorkspace) {
           input.onEffectsIssued?.('prepare');
           try {
-            fence = await deps.bootstrap(effectiveInput, admittedInput, authority, context, execution?.targetPreflight);
+            fence = await deps.bootstrap(effectiveInput, admittedInput, authority, context, execution, materializedEndpoints);
           } catch (error) {
             const refusal = copyPreparationRefusal(input, error);
-            if (withdrawTarget && refusal) await withdrawTarget(refusal);
+            if (materializedEndpoints && refusal) await materializedEndpoints.withdrawTarget(refusal);
             throw refusal ?? error;
           }
         }

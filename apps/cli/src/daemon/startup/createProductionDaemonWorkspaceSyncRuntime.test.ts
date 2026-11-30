@@ -2840,6 +2840,23 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
 });
 
 describe('bind-child source handoff through real daemon controllers', () => {
+  it('derives the admitted execution basis once on the receiving physical SOURCE', async () => {
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, enrolledChildNamespace: true });
+    const { operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath } = fixture.prepareInput;
+    const result = WorkspaceSyncHandoffSourcePhaseResultV1Schema.parse(await fixture.callWorkspaceSourcePhase({
+      machineId: fixture.sourceRef.machineId,
+      request: { v: 1, phase: 'prepare', input: {
+        operationId, accountServerId, action, targetMachineId, targetWorkspaceRefId, targetRootPath,
+        sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath,
+      } },
+    }));
+    if (result.phase !== 'prepared') throw new Error('The receiving SOURCE did not retain preparation');
+    try {
+      expect(fixture.verifySourceAdmissionCurrent).toHaveBeenCalledTimes(1);
+    } finally {
+      await fixture.parent.handoffAdapter.abort({ operationId, prepared: result.prepared });
+    }
+  });
 
   it.each(['ordinary', 'bind child'] as const)('READY63 regression: consumes the admitted %s SOURCE mapping without another SOURCE Machine read or admission', async sourceKind => {
     const sourceReads: string[] = [];

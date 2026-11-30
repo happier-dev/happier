@@ -236,7 +236,7 @@ export type ProductionDaemonWorkspaceSyncRuntime = Readonly<{
   prepareManagedProjectFilesSync(input: PrepareManagedProjectFilesSyncInput): Promise<Readonly<{ relationshipId: string; targetWorkspace: WorkspaceAddressV2;
     contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest'] }>>;
   prepareManagedProjectFilesSeed(input: Omit<PrepareManagedProjectFilesSyncInput, 'mode'>): Promise<Readonly<{
-    targetRootPath: string; targetWorkspace: WorkspaceAddressV2; baseline?: WorkspaceManifest; contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest'];
+    targetRootPath: string; targetWorkspace: WorkspaceAddressV2; baseline: WorkspaceManifest | null; contentPolicyDigest?: WorkspaceContentPolicyV1['policyDigest'];
   }>>;
   readManagedProjectFilesBaseline(input: Readonly<{
     sessionId: string;
@@ -1949,6 +1949,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         installation ? { machineId: input.localMachineId, installationId: installation.installationId } : undefined);
     }
     const accepted = await readHandoffExecutionBasis(request, context, authority);
+    assertOriginalTargetAuthority(request, accepted.input, authority, context);
     const requester = readRequesterAccountActionContext(context?.callerInputAuthorization);
     if (!executionRegistry()?.hasOperation(request.operationId)
       && request.action.kind !== 'copy_once' && request.action.kind !== 'none'
@@ -1966,7 +1967,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     if (request.action.kind === 'relationship' && !selectHandoffRelationshipCustody(request.action.relationshipId, context)) {
       throw relationshipNotOwned();
     }
-    assertOriginalTargetAuthority(request, accepted.input, authority, context);
     let targetPreflight: HandoffTargetReplacementPreflightResultV1 | undefined;
     let executionInput = accepted.input;
     if (authority && request.action.kind === 'copy_once' && !request.targetWorkspaceRefId
@@ -1993,7 +1993,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     const sourcePhysicalEndpoint = sourceChild && sourceControllerAccess && executionInput.sourceMachineId !== request.sourceMachineId
       ? { machineId: sourceChild.controller.machineId, installationId: sourceChild.controller.installationId,
         installationPublicKey: sourceControllerAccess.installationPublicKey } : undefined;
-    return { input: executionInput, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
+    return { input: executionInput, snapshot: accepted.snapshot, childMachines: accepted.childMachines, ...(sourcePhysicalEndpoint ? { sourcePhysicalEndpoint } : {}),
       ...(targetPreflight ? { targetPreflight } : {}) };
   };
 
@@ -2574,25 +2574,20 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return result;
     },
     resolveHandoffExecutionInput,
-    bootstrap: async (bootstrapInput, admittedInput, authority, context, targetPreflight) => {
-      const basis = await readHandoffExecutionBasis(authority && admittedInput
-        ? { ...admittedInput, signal: bootstrapInput.signal } : bootstrapInput, context, authority);
-      bootstrapInput = basis.input;
-      if (targetPreflight) {
-        const target = targetPreflight.targetWorkspace;
-        if (!target || !targetPreflight.physicalEndpoint || target.serverId !== semanticServerId
-          || resolveWorkspaceSyncExecutionMachineIdV1(target) !== targetPreflight.physicalEndpoint.machineId) {
-          throw compositionError('workspace_sync_child_unavailable', 'The qualified target Workspace changed before preparation');
-        }
-        bootstrapInput = { ...bootstrapInput, targetWorkspaceRefId: target.id,
-          targetMachineId: resolveWorkspaceSyncExecutionMachineIdV1(target), targetRootPath: target.rootPath };
-      }
+    bootstrap: async (bootstrapInput, admittedInput, authority, context, basis, materializedEndpoints) => {
+      if (!basis) throw compositionError('workspace_sync_unavailable', 'Workspace sync execution basis is unavailable');
+      const { targetPreflight } = basis;
+      const snapshot = materializedEndpoints ? { ...basis.snapshot, workspaceRefs: [
+        ...basis.snapshot.workspaceRefs.filter(ref => ref.id !== materializedEndpoints.source.id && ref.id !== materializedEndpoints.target.id),
+        materializedEndpoints.source,
+        ...(materializedEndpoints.target.id !== materializedEndpoints.source.id ? [materializedEndpoints.target] : []),
+      ] } : basis.snapshot;
       if (sameExecutionWorkspace(bootstrapInput)) {
         return { release: async () => undefined };
       }
       const prepareRequest = resolveBootstrapPrepareRequest(
         bootstrapInput,
-        basis.snapshot,
+        snapshot,
         semanticServerId,
       );
       let sourceOwnership: WorkspaceRootOwnershipHandle | null = null;
@@ -2610,7 +2605,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         copySourceWorkspaceRefId = sourceWorkspaceRefId;
         copyTargetWorkspaceRefId = targetWorkspaceRefId;
         const sourceRef = resolveWorkspaceRefById(
-          basis.snapshot.workspaceRefs,
+          snapshot.workspaceRefs,
           sourceWorkspaceRefId,
           semanticServerId,
         );
@@ -2635,7 +2630,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
             const target = await openTarget({ workspace: sourceRef, relationshipId: bootstrapInput.operationId,
               requesterAccountId, lifetime: signal });
             native = await startManagedSyncWorker({ target, workspace: sourceRef, counterpartWorkspaceRefId: targetWorkspaceRefId,
-              operationId: bootstrapInput.operationId, accountId: requesterAccountId, snapshot: basis.snapshot,
+              operationId: bootstrapInput.operationId, accountId: requesterAccountId, snapshot,
               signal, createParent: false, network: {
                 callMachineRpc: async () => { throw compositionError('peer_unavailable', 'A finite copy source cannot call another Machine'); },
                 prepareSourceSeed: async () => { throw compositionError('target_bootstrap_offline', 'A finite copy source cannot receive a seed'); },
@@ -3691,10 +3686,6 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const requiredAuthority = resolveCredentialActionAdmissionV1({ spec, actionInput, grant: null, surface: 'rpc',
           authority: authority.sessionActionOrigin ? 'account_automation' : authority.callerAuthority });
         if (!requiredAuthority.ok) throw compositionError(requiredAuthority.errorCode, requiredAuthority.errorCode);
-        if (request.phase === 'prepare') {
-          const accepted = await readHandoffExecutionBasis({ ...request.input, signal: context.signal }, context, authority);
-          assertOriginalTargetAuthority(request.input, accepted.input, authority, context);
-        }
       }
       if (!runtime.handoffAdapter.applySourcePhase) {
         throw compositionError('workspace_sync_update_required', 'Physical source phases are unavailable');
@@ -4015,8 +4006,10 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     prepareManagedProjectFilesSync: prepareManagedProjectFiles,
     prepareManagedProjectFilesSeed: async request => {
       const seeded = await prepareManagedProjectFiles({ ...request, mode: 'copy_once' });
+      // A settled Copy-once Open carries any manifest its target produced.
+      // An omitted manifest here is a known absence, even for an all-files seed.
       return { targetRootPath: request.targetRootPath, targetWorkspace: seeded.targetWorkspace, contentPolicyDigest: seeded.contentPolicyDigest,
-        ...(seeded.baseline ? { baseline: seeded.baseline } : {}) };
+        baseline: seeded.baseline ?? null };
     },
     readManagedProjectFilesBaseline: async request => {
       const accountId = readAccountIdFromToken((request.credentials ?? input.credentials).token);

@@ -1042,7 +1042,7 @@ export async function executeSpawnSessionRequest(
             const sessionTargetRunnerExit = new Promise<void>(resolve => { settleSessionTargetRunnerExit = resolve; });
             let sessionTarget: Extract<Awaited<ReturnType<typeof prepareSessionTargetPlacement>>, { ok: true }> | undefined;
             let sessionTargetWorkspace: Readonly<{ hostRoot: string; targetRoot: string }> | undefined;
-            let sessionTargetBaseline: WorkspaceManifest | undefined;
+            let sessionTargetBaseline: WorkspaceManifest | null | undefined;
             let sessionTargetOrigin: SessionProjectFilesOriginV1 | undefined;
             const sessionTargetKey = optionsWithProviderIsolation.spawnNonce ?? normalizedExistingSessionId ?? randomUUID();
 
@@ -1575,8 +1575,10 @@ export async function executeSpawnSessionRequest(
                     sessionTargetOrigin = retainedOrigin;
                     const managedPlacement = { ...effectiveOptionsForSpawn.managedTargetPlacement,
                         ...(retainedOrigin?.contentPolicyDigest ? { projectFilesSourceWorkspace: retainedOrigin.sourceWorkspace } : {}) };
-                    const targetPreparationSignal = sessionTarget.signal;
-                    const projectFilesCustody = () => {
+                    const targetPreparationSignal = AbortSignal.any([
+                        sessionTarget.signal, ...(preparationSignal ? [preparationSignal] : []), ...(params.signal ? [params.signal] : []),
+                    ]);
+                    const projectFilesCustody = (signal: AbortSignal) => {
                         if (!requesterAccountId) throw Object.assign(new Error('Requester Sync custody is unavailable'), { code: 'project_requester_authority_unavailable' });
                         return { targetManaged: { managedId: managedPlacement.managedId,
                             ...(effectiveOptionsForSpawn.managedCreation?.controller
@@ -1586,7 +1588,7 @@ export async function executeSpawnSessionRequest(
                                 const result = await invokeReviewedProjectOpen({ request,
                                     role: SESSION_PROJECT_FILES_OPEN_CHILDREN_V1.target.role,
                                     invokeReviewedChild: effectiveOptionsForSpawn.spawnActionContext?.hostReviewedChild?.invoke,
-                                    signal: targetPreparationSignal });
+                                    signal });
                                 if (!result.ok) throw Object.assign(new Error(result.error, { cause: result }), {
                                     code: result.errorCode, ...(result.failureCause ? { failureCause: result.failureCause } : {}),
                                     ...(result.details !== undefined ? { details: result.details } : {}),
@@ -1622,14 +1624,14 @@ export async function executeSpawnSessionRequest(
                                 const runtime = params.resolveManagedProjectFilesSeed?.();
                                 if (!runtime) throw Object.assign(new Error('Managed Workspace Sync is unavailable'), { code: 'workspace_sync_unavailable' });
                                 const prepared = await measureSessionLaunchPhase('guest_project_files', { sessionId: diagnosticSessionId }, () =>
-                                    prepareManagedSessionProjectFilesSeed({ ...projectFilesCustody(), ...request, runtime,
+                                    prepareManagedSessionProjectFilesSeed({ ...projectFilesCustody(request.signal), ...request, runtime,
                                         sourceRootPath: request.sourceWorkspace.rootPath }));
                                 return { ...prepared, targetRootPath: prepared.targetWorkspace.rootPath };
                             },
                             prepareSync: async request => {
                                 const runtime = params.resolveManagedProjectFilesSync?.();
                                 if (!runtime) throw Object.assign(new Error('Managed Workspace Sync is unavailable'), { code: 'workspace_sync_unavailable' });
-                                return await prepareManagedSessionProjectFilesSync({ ...projectFilesCustody(), ...request, runtime });
+                                return await prepareManagedSessionProjectFilesSync({ ...projectFilesCustody(request.signal), ...request, runtime });
                             },
                             onWorkspaceSeed: (baseline, targetWorkspace, preparedContentPolicyDigest) => {
                                 sessionTargetBaseline = baseline;
@@ -1649,7 +1651,7 @@ export async function executeSpawnSessionRequest(
                                 : appliedPluginRuntimeLease.registry,
                                 includeHostingProviders: projectFiles?.kind === 'git_clone' }) } }),
                         agentCliInstall: { env: params.processEnv ?? process.env },
-                        signal: sessionTarget.signal });
+                        signal: targetPreparationSignal });
                     sessionTargetWorkspace = launch.workspace;
                     if (!sessionTargetOrigin && committedLaunchSession
                         && !managedPlacement.projectFilesSource && !managedPlacement.projectFilesSourceWorkspace
@@ -1672,12 +1674,12 @@ export async function executeSpawnSessionRequest(
                             ...launchSessionAttachPayload.snapshot, ...retained.snapshot,
                         } };
                     }
-                    if (!sessionTargetBaseline && sessionTargetOrigin?.targetWorkspace.kind === 'managed'
+                    if (sessionTargetBaseline === undefined && sessionTargetOrigin?.targetWorkspace.kind === 'managed'
                         && sessionTargetOrigin.contentPolicyDigest && launchExistingSessionId) {
                         sessionTargetBaseline = await params.resolveManagedProjectFilesBaseline?.()?.({
                             sessionId: launchExistingSessionId, targetWorkspace: sessionTargetOrigin.targetWorkspace, credentials: params.credentials,
                             contentPolicyDigest: sessionTargetOrigin.contentPolicyDigest,
-                            signal: sessionTarget.signal,
+                            signal: targetPreparationSignal,
                         }) ?? undefined;
                     }
                     extraEnvForChild[SESSION_TARGET_PLACEMENT_ENV_KEY] = JSON.stringify({ ...sessionTarget.placement, launch } satisfies SessionTargetPlacement);
@@ -1913,7 +1915,7 @@ export async function executeSpawnSessionRequest(
                 registerSessionTargetWorkspace({ sessionId: spawnResult.sessionId, lifetime: signal, primarySocketPath: sessionTarget.placement.primarySocketPath,
                     target: { id: target.id, lifetime: target.lifetime, holderPath: target.holderPath, helperPath: target.helperPath, socketDirectory: target.socketDirectory,
                         exec: command => target.exec(command, signal), openChannel: argv => target.openChannel(argv, signal) },
-                    workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline });
+                    workspace: sessionTargetWorkspace, baseline: sessionTargetBaseline ?? undefined });
             }
             recordPreparationPhase('runner_webhook');
             if (spawnResult.type === 'success' && spawnResult.sessionId && !launchExistingSessionId && managedAllocation && managedDirectoryOwner) {
