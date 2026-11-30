@@ -823,6 +823,7 @@ export function createAcpRuntime(params: {
   const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
     resetModelOutputSegment(turn.modelOutputState);
     turn.lastModelOutputText = '';
+    turn.accumulatedThinkingText = '';
     if (streamedTranscriptWriter.hasPendingSegments()) {
       return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
     }
@@ -1698,7 +1699,7 @@ export function createAcpRuntime(params: {
           ensureCurrentTurnId();
           setThinking(true);
         }
-        if (isModelOutputSegmentBoundary(msg) && !readMessageSidechainId(msg)) {
+        if (isModelOutputSegmentBoundary(msg, turnState.modelOutputState) && !readMessageSidechainId(msg)) {
           const turn = turnState;
           void enqueueTurnSettlement(() => closeModelOutputSegment(turn));
         }
@@ -1993,9 +1994,7 @@ export function createAcpRuntime(params: {
               threadForwarder.forward(msg);
               break;
             }
-            resetModelOutputSegment(turn.modelOutputState);
-            turn.lastModelOutputText = '';
-            return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined).finally(() => {
+            return Promise.resolve(closeModelOutputSegment(turn)).finally(() => {
               forwarder.forward(msg);
             });
           }
@@ -2275,7 +2274,7 @@ export function createAcpRuntime(params: {
           && isThinkingToolName(msg.type === 'tool-result'
             ? toolNameByCallId.get(msg.callId)?.toolName ?? msg.toolName
             : msg.toolName);
-        if (isModelOutputSegmentBoundary(msg) && !thinkingToolBoundary && !sidechainId) {
+        if (isModelOutputSegmentBoundary(msg, turn.modelOutputState) && !thinkingToolBoundary && !sidechainId) {
           const segmentFlush = closeModelOutputSegment(turn);
           if (segmentFlush) return segmentFlush.then(applyMessage);
         }
