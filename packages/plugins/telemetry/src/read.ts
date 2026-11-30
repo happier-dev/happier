@@ -28,6 +28,11 @@ function evidence(summaries: readonly CaptureSummary[]): { spans: RequestSpanEvi
     return { spans, queries };
 }
 
+export function analyzeCaptureQueryRepetitions(summaries: readonly CaptureSummary[]) {
+    const { spans, queries } = evidence(summaries);
+    return analyzeRequestQueries(spans, queries);
+}
+
 export function createCaptureReader(store: ReturnType<typeof createCaptureStore>) {
     async function pages(input: Omit<CaptureListInput, 'limit' | 'before'>, pageSize: number): Promise<CaptureSummary[]> {
         const result: CaptureSummary[] = [];

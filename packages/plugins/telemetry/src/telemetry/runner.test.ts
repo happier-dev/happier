@@ -226,7 +226,8 @@ it('groups armed production findings and consumes a recurrence after Clear befor
     } as unknown as BackgroundServiceContext;
     const running = telemetryCollectorRunner(context);
     let sequence = 0;
-    async function sendTrace(exporter: string, serviceName = 'web', parameters?: readonly number[], sql = 'SELECT $1::integer AS id') {
+    async function sendTrace(exporter: string, serviceName = 'web', parameters?: readonly number[],
+        sql = 'SELECT $1::integer AS id', unrelatedTraces = 0) {
         const spanId = (++sequence).toString(16).padStart(16, '0');
         const traceId = spanId.padStart(32, '0');
         const startTimeUnixNano = BigInt(Date.now()) * 1_000_000n;
@@ -252,6 +253,11 @@ it('groups armed production findings and consumes a recurrence after Clear befor
                             { key: 'db.query.text', value: { stringValue: sql } },
                             { key: 'db.query.parameter.1', value: { intValue: String(parameter) } },
                         ],
+                    })), ...Array.from({ length: unrelatedTraces }, (_, index) => ({
+                        traceId: (10_000 + index).toString(16).padStart(32, '0'),
+                        spanId: (10_000 + index).toString(16).padStart(16, '0'),
+                        name: 'unrelated request', kind: 2, startTimeUnixNano: String(startTimeUnixNano),
+                        endTimeUnixNano: String(startTimeUnixNano + 500_000n),
                     }))] }],
             }] }),
         });
@@ -260,6 +266,12 @@ it('groups armed production findings and consumes a recurrence after Clear befor
     }
     try {
         await vi.waitFor(() => expect(endpoint?.()).toMatch(/^http:\/\/127\.0\.0\.1:/));
+        const scanStart = fixture.statements.length;
+        await sendTrace(token, 'web', [5, 6, 7], 'SELECT $1::integer AS id', 49);
+        await vi.waitFor(() => expect(databaseFindings).toHaveLength(1));
+        const findingReads = fixture.statements.slice(scanStart).filter(sql =>
+            /WITH (?:candidates|databaseTraces) AS MATERIALIZED/.test(sql));
+        expect(findingReads).toHaveLength(1);
         await sendTrace(token);
         expect(admissions).toEqual([]);
         const { PLUGIN_MANIFEST } = await import('../manifest.js');
@@ -305,7 +317,8 @@ it('groups armed production findings and consumes a recurrence after Clear befor
         const store = createCaptureStore(fixture.db, () => {});
         const partition = 'environment:assigned';
         const [query] = await store.list({ worktree: partition, traceId, kind: 'query', limit: 1 });
-        expect((await store.traceDatabaseEndpointKeys(partition, traceId)).get(query.id)).toMatch(/^[a-zA-Z0-9_-]{43}$/);
+        const evidence = await Array.fromAsync(store.databaseFindingEvidence(partition, [traceId]));
+        expect(evidence[0]?.endpointKeys.get(query.id)).toMatch(/^[a-zA-Z0-9_-]{43}$/);
         expect(JSON.stringify(await store.detail(partition, query.id))).not.toContain('orders-db.test');
         await vi.waitFor(() => expect(databaseFindings).toContainEqual(expect.objectContaining({ subject: databaseSubject,
             observation: expect.objectContaining({ kind: 'suspected_n_plus_one' }),

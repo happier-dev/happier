@@ -1,3 +1,4 @@
+import { createHook } from 'node:async_hooks';
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Worker } from 'node:worker_threads';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -36,6 +37,23 @@ async function fixture(readOnly = false) {
     return { connection, execute, path, dir };
 }
 describe('SQLite selected-file operations', () => {
+    it('uses one native worker for all operations on a held connection and exits on close', async () => {
+        let spawns = 0;
+        const hook = createHook({ init(_id, type) { if (type === 'WORKER') spawns++; } }).enable();
+        try {
+            const { connection, execute } = await fixture();
+            const read = { operation: 'statement.run', target, mode: 'read',
+                statement: { sql: 'SELECT count(*) FROM records', parameters: [] } } as const;
+            for (let index = 0; index < 5; index++) {
+                expect(await execute(read)).toMatchObject({ ok: true });
+            }
+            await connection.close();
+            await expect(connection.execute(read)).resolves.toMatchObject({ code: 'database_connection_unavailable' });
+            expect(spawns).toBe(1);
+        } finally {
+            hook.disable();
+        }
+    });
     it('pages schema and relation summaries without hiding valid sqlite-prefixed user tables', async () => {
         const { execute, path } = await fixture(true);
         const db = openSqliteDatabaseSync(path); db.exec('CREATE TABLE sqlitex (id INTEGER)'); db.close();

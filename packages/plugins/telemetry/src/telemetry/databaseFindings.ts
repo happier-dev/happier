@@ -6,7 +6,7 @@ import { PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1 } from '@happier-dev/plugin-sd
 import { CAPTURED_DATABASE_FINDING_EVENT_REF_V1, type CapturedDatabaseFindingV1,
     type DatabaseCaptureSourceV1 } from '@happier-dev/database-protocol';
 import { projectCaptureFindings } from '../analysis/findings.js';
-import { createCaptureReader } from '../read.js';
+import { analyzeCaptureQueryRepetitions, createCaptureReader } from '../read.js';
 import type { CaptureRuntime } from '../runtime.js';
 import { telemetryPartition, TELEMETRY_PARTITION_PREFIX } from './assignments.js';
 import { databaseEndpointKey } from './databaseEndpoint.js';
@@ -17,6 +17,7 @@ type BindingSnapshot = {
 };
 
 type FindingTrace = Awaited<ReturnType<ReturnType<typeof createCaptureReader>['trace']>>;
+type FindingEvidence = Pick<FindingTrace, 'summaries' | 'repeatedQueries'> & Partial<Pick<FindingTrace, 'worktreeRepetitions'>>;
 export type WorktreeFindingSubjects = ReadonlyMap<string, AutomationDatabaseFindingSubjectV1>;
 
 export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context: Pick<BackgroundServiceContext, 'signal'> & {
@@ -29,19 +30,17 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
         partition: string;
         traceIds: readonly string[];
         isCurrent?: () => boolean;
-        selectSubjects(trace: FindingTrace): ReadonlyMap<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>
+        selectSubjects(trace: FindingEvidence, endpointKeys?: ReadonlyMap<string, string>): ReadonlyMap<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>
             | Promise<ReadonlyMap<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>>;
     }>): Promise<void> => {
         const { source, sourceScope, partition, isCurrent } = input;
         const observationReceivedAt = Date.now();
         const stillActive = () => !context.signal.aborted && isCurrent?.() !== false;
-        async function project(traceId: string) {
+        const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
+        async function project(trace: FindingEvidence, endpointKeys?: ReadonlyMap<string, string>) {
             const result: { finding: CapturedDatabaseFindingV1; evidenceIds: readonly string[] }[] = [];
             if (!stillActive()) return result;
-            const pageSize = PLUGIN_DAEMON_DATABASE_DEFAULT_LIMITS_V1.maximumResultRows;
-            const trace = await reader.trace({ worktree: partition, traceId, pageSize,
-                includeWorktreeRepetitions: source.kind === 'worktree' });
-            const selected = await input.selectSubjects(trace);
+            const selected = await input.selectSubjects(trace, endpointKeys);
             if (!selected.size) return result;
             projectCaptureFindings({ source, sourceScope, pageSize, coverage: runtime.ingest.coverage(partition) },
                 trace.summaries, [...selected.keys()], (finding, repetition) => {
@@ -57,33 +56,47 @@ export function createDatabaseFindingPublisher(runtime: CaptureRuntime, context:
                 });
             return result;
         }
-        for (const traceId of input.traceIds) {
-            // Wire capture drops observations while the writer is busy. Worktree analysis
-            // only needs that writer to order genuine findings with Capture Clear.
-            const worktreeFindings = source.kind === 'worktree' ? await project(traceId) : undefined;
-            if (worktreeFindings?.length === 0) continue;
-            await runtime.ingest.exclusive(async () => {
-                const projected = worktreeFindings ?? await project(traceId);
-                if (!projected.length || !stillActive()) return;
-                // Clear may have run during the Worktree scan. Only the exact wire evidence can admit the Event.
-                const retained = worktreeFindings && await runtime.store.traceWorktreeMemberKeys(partition, traceId);
-                if (!stillActive()) return;
-                for (const { finding, evidenceIds } of projected) {
-                    if (retained && !evidenceIds.every(id => retained.has(id))) continue;
-                    const { evidenceIdentity, observedWindow } = finding.observation;
-                    // The ingest writer serializes first observation with both replay and Clear.
-                    // Workbench forwards the stable identity to Home for Event and Run dedupe.
-                    if (!await runtime.store.hasDatabaseFinding(partition, evidenceIdentity)) {
-                        await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
-                    }
-                    await runtime.store.retainDatabaseFinding(partition, evidenceIdentity, observedWindow.toMs);
+        async function retain(projected: Awaited<ReturnType<typeof project>>, retained?: ReadonlyMap<string, string>) {
+            if (!stillActive()) return;
+            for (const { finding, evidenceIds } of projected) {
+                if (retained && !evidenceIds.every(id => retained.has(id))) continue;
+                const { evidenceIdentity, observedWindow } = finding.observation;
+                // The ingest writer serializes first observation with both replay and Clear.
+                // Workbench forwards the stable identity to Home for Event and Run dedupe.
+                if (!await runtime.store.hasDatabaseFinding(partition, evidenceIdentity)) {
+                    await context.services.events.plugin.emit(CAPTURED_DATABASE_FINDING_EVENT_REF_V1.localId, finding);
                 }
+                await runtime.store.retainDatabaseFinding(partition, evidenceIdentity, observedWindow.toMs);
+            }
+        }
+        if (source.kind === 'environment') {
+            await runtime.ingest.exclusive(async () => {
+                if (!stillActive()) return;
+                // A newly arrived parent can complete a trace whose query spans were committed earlier.
+                for await (const trace of runtime.store.databaseFindingEvidence(partition, input.traceIds)) {
+                    if (!stillActive()) return;
+                    const repeatedQueries = analyzeCaptureQueryRepetitions(trace.summaries);
+                    await retain(await project({ summaries: trace.summaries, repeatedQueries }, trace.endpointKeys));
+                }
+            });
+            return;
+        }
+        for (const traceId of input.traceIds) {
+            // Worktree analysis only needs the writer to order genuine findings with Capture Clear.
+            if (!stillActive()) return;
+            const trace = await reader.trace({ worktree: partition, traceId, pageSize, includeWorktreeRepetitions: true });
+            const projected = await project(trace);
+            if (!projected.length) continue;
+            await runtime.ingest.exclusive(async () => {
+                if (!stillActive()) return;
+                // Clear may have run during the Worktree scan. Only the exact wire evidence can admit the Event.
+                await retain(projected, await runtime.store.traceWorktreeMemberKeys(partition, traceId));
             });
         }
     };
 }
 
-export function selectWorktreeFindingSubjects(trace: FindingTrace, members: WorktreeFindingSubjects) {
+export function selectWorktreeFindingSubjects(trace: FindingEvidence, members: WorktreeFindingSubjects) {
     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
     for (const repetition of trace.worktreeRepetitions ?? []) {
         const subject = members.get(createCanonicalJsonSigningInput(repetition.databaseTarget));
@@ -142,10 +155,9 @@ export function startDatabaseFindingProjection(input: Readonly<{
             const matches = snapshot.matches;
             retain(publish({ source: { kind: 'environment', environmentId, serverId }, sourceScope: { serverId, machineId },
                 partition, traceIds, isCurrent: () => bindings.get(environmentId) === snapshot,
-                async selectSubjects(trace) {
+                selectSubjects(trace, endpointKeys) {
                     const selected = new Map<RepeatedQueryEvidence, AutomationDatabaseFindingSubjectV1>();
-                    if (!trace.repeatedQueries.length) return selected;
-                    const endpointKeys = await runtime.store.traceDatabaseEndpointKeys(partition, trace.traceId);
+                    if (!endpointKeys) return selected;
                     for (const repetition of trace.repeatedQueries) {
                         const key = endpointKeys.get(repetition.observationIds[0]);
                         const subject = key === undefined ? undefined : matches.get(key);

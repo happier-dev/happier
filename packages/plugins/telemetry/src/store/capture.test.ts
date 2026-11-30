@@ -4,6 +4,37 @@ import { captureMigrations, createCaptureStore } from './capture.js';
 import { writeCaptureWorktree } from './worktrees.js';
 import { createCaptureSqliteFixture as fixture } from '../testing/sqlite.js';
 describe('capture store through SQLite', () => {
+ it('commits 1,000 wire queries in statement-sized chunks and keeps exact OTLP changes', async () => {
+  const f = fixture();
+  try {
+   for (const migration of captureMigrations) await migration.up(f.db);
+   const published: string[][] = [];
+   const store = createCaptureStore(f.db, keys => published.push([...keys]));
+   const queries = Array.from({ length: 1_000 }, (_, at) => ({
+    id: `query:${at}`, worktree: 'chosen', physicalRootIdentity: '/checkout',
+    kind: 'query' as const, source: 'wire' as const, at, shape: 'SELECT ?', detail: { sql: 'SELECT ?' },
+   }));
+   const start = f.statements.length;
+   await store.write(queries);
+   const writes = f.statements.slice(start).filter(sql => /^INSERT INTO capture(Summaries|Details)/.test(sql));
+   expect(writes.length).toBeLessThanOrEqual(16);
+   expect(await store.list({ worktree: 'chosen', kind: 'query', limit: queries.length })).toHaveLength(queries.length);
+   expect(await store.detail('chosen', 'query:999')).toEqual({ sql: 'SELECT ?' });
+   await store.write(queries);
+   expect(published).toEqual([['chosen']]);
+
+   const spans = Array.from({ length: 50 }, (_, at) => ({
+    id: `span:${at}`, worktree: 'environment:chosen', kind: 'span' as const, source: 'otlp' as const,
+    traceId: `trace:${at}`, at, detail: { service: 'checkout' },
+   }));
+   const otlpStart = f.statements.length;
+   expect(await store.write(spans)).toEqual(spans.map(span => span.traceId));
+   expect(f.statements.slice(otlpStart).filter(sql => /^INSERT INTO capture(Summaries|Details)/.test(sql))).toHaveLength(2);
+   const changed = { ...spans[25]!, detail: { service: 'billing' } };
+   expect(await store.write([...spans.slice(0, 25), changed, ...spans.slice(26)])).toEqual([changed.traceId]);
+   expect(await store.write([...spans.slice(0, 25), changed, ...spans.slice(26)])).toEqual([]);
+  } finally { f.close(); }
+ });
  it('batches retained log writes and stays quiet when an exporter replays them', async () => {
   const f = fixture();
   try {

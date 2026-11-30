@@ -75,25 +75,44 @@ function summaryValues(event: CaptureSummaryEvent) {
 /** Keep the host's statement bounds, including the JSON envelope and escaping. */
 async function writeCaptureRows(
  tx: DaemonDatabaseTransaction, upsert: ReturnType<typeof captureUpsert>, rows: Iterable<readonly DaemonDatabaseValue[]>,
+ changedIds?: Set<string>,
 ): Promise<number> {
- const budget = limits.maximumInputBytes - Buffer.byteLength(upsert.batch);
+ const statement = changedIds ? `${upsert.batch} RETURNING id` : upsert.batch;
+ const budget = limits.maximumInputBytes - Buffer.byteLength(statement);
+ const rowLimit = changedIds ? Math.min(limits.maximumAffectedRows, limits.maximumResultRows) : limits.maximumAffectedRows;
  let values: string[] = [];
  let bytes = 2;
+ let resultBytes = 0;
  let changes = 0;
  async function flush() {
   if (!values.length) return;
-  changes += (await tx.execute(upsert.batch, [`[${values.join(',')}]`])).changes;
+  const params = [`[${values.join(',')}]`];
+  if (changedIds) {
+   const changed = await tx.query<{ id: string }>(statement, params);
+   changes += changed.length;
+   for (const { id } of changed) changedIds.add(id);
+  } else changes += (await tx.execute(statement, params)).changes;
   values = [];
   bytes = 2;
+  resultBytes = 0;
  }
  for (const row of rows) {
   const encoded = JSON.stringify(row);
   const rowBytes = Buffer.byteLength(encoded);
-  if (bytes + rowBytes + Number(values.length > 0) > budget || values.length === limits.maximumAffectedRows) await flush();
+  const id = String(row[0]);
+  const idBytes = changedIds ? Buffer.byteLength(JSON.stringify({ id })) : 0;
+  const separator = Number(values.length > 0);
+  if (bytes + rowBytes + separator > budget || values.length === rowLimit ||
+   resultBytes + idBytes + separator > limits.maximumResultBytes) await flush();
   // A detail near the input bound can fit its original binds but exceed it once JSON-escaped.
-  if (rowBytes + 2 > budget) changes += (await tx.execute(upsert.single, row)).changes;
+  if (rowBytes + 2 > budget || idBytes > limits.maximumResultBytes) {
+   const result = await tx.execute(upsert.single, row);
+   changes += result.changes;
+   if (result.changes) changedIds?.add(id);
+  }
   else {
    bytes += rowBytes + Number(values.length > 0);
+   resultBytes += idBytes + Number(values.length > 0);
    values.push(encoded);
   }
  }
@@ -217,13 +236,13 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
   }) : summaries;
   return { items, nextCursor };
  }
- async function traceQueryMemberKeys(worktree: string, traceId: string, source: 'wire' | 'otlp'): Promise<ReadonlyMap<string, string>> {
+ async function traceWorktreeMemberKeys(worktree: string, traceId: string): Promise<ReadonlyMap<string, string>> {
   const keys = new Map<string, string>();
   let after = '';
   for (;;) {
    const { rows, pageSize } = await queryPage<{ id: string; databaseMemberKey: string }>(
-    "SELECT id, databaseMemberKey FROM captureSummaries WHERE worktree = ? AND traceId = ? AND kind = 'query' AND source = ? AND databaseMemberKey IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
-    [worktree, traceId, source, after], limits.maximumResultRows);
+    "SELECT id, databaseMemberKey FROM captureSummaries WHERE worktree = ? AND traceId = ? AND kind = 'query' AND source = 'wire' AND databaseMemberKey IS NOT NULL AND id > ? ORDER BY id LIMIT ?",
+    [worktree, traceId, after], limits.maximumResultRows);
    for (const row of rows) keys.set(row.id, row.databaseMemberKey);
    if (rows.length < pageSize) return keys;
    after = rows[rows.length - 1].id;
@@ -302,23 +321,36 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
    await db.transaction(async tx => {
     // Local observations and the lookup used by settled worktree removal commit together.
     const indexedWorktrees = new Set<string>();
-    let logs: CaptureSummaryEvent[] = [];
-    async function flushLogs() {
-     if (!logs.length) return;
-     const summaries = await writeCaptureRows(tx, summaryUpsert, logs.map(summaryValues));
-     const details = await writeCaptureRows(tx, detailUpsert, logs.flatMap(event => event.detail
-      ? [[event.id, event.worktree, event.at, detailBody(event)]] : []));
-     if (summaries || details) markChanged(logs[0]!.worktree, 'log');
-     logs = [];
+    let summaries: CaptureSummaryEvent[] = [];
+    async function flushSummaries() {
+     const first = summaries[0];
+     if (!first) return;
+     // An OTLP batch can interleave kinds and traces. Use SQLite's changed row IDs
+     // for exact publication while keeping the no-return fast path for uniform wire scopes.
+     const changedIds = first.source === 'otlp' && summaries.some(event => event.kind !== 'log')
+      ? new Set<string>() : undefined;
+     function* summaryRows() {
+      for (const event of summaries) yield summaryValues(event);
+     }
+     function* detailRows() {
+      for (const event of summaries) if (event.detail) yield [event.id, event.worktree, event.at, detailBody(event)];
+     }
+     const summaryChanges = await writeCaptureRows(tx, summaryUpsert, summaryRows(), changedIds);
+     const detailChanges = await writeCaptureRows(tx, detailUpsert, detailRows(), changedIds);
+     if (changedIds) {
+      for (const event of summaries) {
+       if (!changedIds.has(event.id)) continue;
+       markChanged(event.worktree, event.kind, event.databaseMemberKey);
+       if ((event.kind === 'query' || event.kind === 'span') && event.traceId) {
+        (changedTraceIds ??= new Set()).add(event.traceId);
+       }
+      }
+     } else if (first.kind !== 'coverage' && (summaryChanges || detailChanges)) {
+      markChanged(first.worktree, first.kind, first.databaseMemberKey);
+     }
+     summaries = [];
     }
     for (const event of events) {
-     // Logs need only partition invalidation. Trace observations still need the exact changed trace IDs.
-     if (event.kind === 'log' && event.physicalRootIdentity === undefined) {
-      if (logs.length && logs[0]!.worktree !== event.worktree) await flushLogs();
-      logs.push(event);
-      continue;
-     }
-     if (logs.length) await flushLogs();
      if (event.physicalRootIdentity !== undefined && !indexedWorktrees.has(event.worktree)) {
       await writeCaptureWorktree(tx, event.worktree, event.physicalRootIdentity);
       indexedWorktrees.add(event.worktree);
@@ -328,28 +360,21 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
       continue;
      }
      if (event.kind === 'exception') {
+      await flushSummaries();
       const inserted = await tx.execute(exceptionSql, exceptionWriteFields.map(field => field === 'escaped'
        ? (event.escaped === undefined ? null : Number(event.escaped)) : event[field] ?? null));
       // The stack lives once, in the same detail table and retention as every other capture detail.
       if (inserted.changes) { await tx.execute(detailUpsert.single, [event.id, event.worktree, event.at, detailBody(event)]); markChanged(event.worktree, event.kind); }
       continue;
      }
-     const result = await tx.execute(summaryUpsert.single, summaryValues(event));
-     let detailsChanged = false;
-     if (event.detail) {
-      const detail = await tx.execute(detailUpsert.single, [event.id, event.worktree, event.at, detailBody(event)]);
-      detailsChanged = detail.changes > 0;
+     const first = summaries[0];
+     if (first && (first.worktree !== event.worktree || first.source !== event.source ||
+      (first.source !== 'otlp' && (first.kind !== event.kind || first.databaseMemberKey !== event.databaseMemberKey)))) {
+      await flushSummaries();
      }
-     // Coverage snapshots persist loss that was published by ingestion or is
-     // already included in this write's changed partitions.
-     if (event.kind !== 'coverage' && (result.changes || detailsChanged)) {
-      markChanged(event.worktree, event.kind, event.databaseMemberKey);
-      if (event.source === 'otlp' && (event.kind === 'query' || event.kind === 'span') && event.traceId) {
-       (changedTraceIds ??= new Set()).add(event.traceId);
-      }
-     }
+     summaries.push(event);
     }
-    if (logs.length) await flushLogs();
+    await flushSummaries();
    });
    if (changed.size) publish([...changed.keys()], changed);
    return [...(changedTraceIds ?? [])];
@@ -525,12 +550,53 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
    )`, [worktree, id, ...scope.params]);
    return typeof rows[0]?.body === 'string' ? JSON.parse(rows[0].body) : null;
   },
-  traceDatabaseEndpointKeys(worktree: string, traceId: string) {
-   return traceQueryMemberKeys(worktree, traceId, 'otlp');
+  async *databaseFindingEvidence(worktree: string, traceIds: readonly string[]) {
+   // Collector trace IDs are normalized 32-digit hex values. This chunk fits
+   // the host's input-byte bound with room for SQL and the paging cursor.
+   for (let offset = 0; offset < traceIds.length; offset += limits.maximumResultRows) {
+    const traceBatch = traceIds.slice(offset, offset + limits.maximumResultRows);
+    const traces = new Map<string, { summaries: CaptureSummary[]; endpointKeys: Map<string, string> }>();
+    const ids = JSON.stringify(traceBatch);
+    let before: CaptureListInput['before'];
+    for (;;) {
+     const cursor = before ? 'AND (at < ? OR (at = ? AND id < ?))' : '';
+     const { rows, pageSize } = await queryPage<DaemonDatabaseRow & {
+      at: number; id: string; worktree: string; traceId: string; kind: CaptureSummary['kind'];
+      source: CaptureSummary['source']; databaseMemberKey: string | null;
+     }>(`
+      WITH databaseTraces AS MATERIALIZED (
+       SELECT batch.value AS traceId FROM json_each(?) AS batch
+       WHERE EXISTS (SELECT 1 FROM captureSummaries AS summary
+        WHERE summary.worktree = ? AND summary.traceId = batch.value
+         AND summary.kind = 'query' AND summary.source = 'otlp' AND summary.databaseMemberKey IS NOT NULL)
+      )
+      SELECT ${summaryFields.join(',')}, databaseMemberKey FROM captureSummaries
+      WHERE worktree = ? AND traceId IN (SELECT traceId FROM databaseTraces)
+       AND kind IN ('span','query') ${cursor}
+      ORDER BY at DESC,id DESC LIMIT ?`,
+     [ids, worktree, worktree, ...(before ? [before.at, before.at, before.id] : [])], limits.maximumResultRows);
+     for (const { databaseMemberKey, ...summary } of rows) {
+      let trace = traces.get(summary.traceId);
+      if (!trace) {
+       trace = { summaries: [], endpointKeys: new Map() };
+       traces.set(summary.traceId, trace);
+      }
+      trace.summaries.push(summary);
+      if (summary.kind === 'query' && summary.source === 'otlp' && databaseMemberKey !== null) {
+       trace.endpointKeys.set(summary.id, databaseMemberKey);
+      }
+     }
+     if (rows.length < pageSize) break;
+     const last = rows[rows.length - 1]!;
+     before = { at: last.at, id: last.id };
+    }
+    for (const traceId of traceBatch) {
+     const trace = traces.get(traceId);
+     if (trace) yield trace;
+    }
+   }
   },
-  traceWorktreeMemberKeys(worktree: string, traceId: string) {
-   return traceQueryMemberKeys(worktree, traceId, 'wire');
-  },
+  traceWorktreeMemberKeys,
   async clear(worktree: string) {
    let changed = 0;
    await db.transaction(async tx => {

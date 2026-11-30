@@ -17,6 +17,9 @@ export function createCaptureSqliteFixture(path = ':memory:') {
     const db: DaemonDatabase = {
         async query<T extends DaemonDatabaseRow>(statement: string, params: readonly DaemonDatabaseValue[] = []) {
             statements.push(statement);
+            if (writeFailureCode !== null && /^INSERT\b/i.test(statement)) {
+                throw Object.assign(new Error('SQLite fixture write refused'), { code: writeFailureCode });
+            }
             const rows = sqlite.prepare(statement).all(...params);
             queryRows.push(rows.length);
             return rows as unknown as readonly T[];
