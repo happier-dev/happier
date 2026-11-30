@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
@@ -37,6 +38,8 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
         const result = runGuardedNavigation(() => router.replace(href as never));
         if (result !== true) fireAndForget(result, { tag });
     }, [router]);
+    const addEmbed = () => navigate(EMBEDS_NEW_PATH, 'EmbedsCollectionRail.create');
+    usePublishPageCreateAction({ label: t('settingsEmbeds.newEmbed'), testID: 'settings-embeds-rail-create', onPress: addEmbed });
     const open = React.useCallback((token: ApiTokenSettingsToken) => navigate(embedDetailPath(token.tokenId), 'EmbedsCollectionRail.open'), [navigate]);
 
     return (
@@ -48,11 +51,12 @@ export const EmbedsCollectionRail = React.memo(function EmbedsCollectionRail() {
             headerAction={(
                 <IconButton
                     testID="settings-embeds-rail-create"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     variant="plain"
                     accessibilityLabel={t('settingsEmbeds.newEmbed')}
                     tooltip={t('settingsEmbeds.newEmbed')}
-                    onPress={() => navigate(EMBEDS_NEW_PATH, 'EmbedsCollectionRail.create')}
+                    onPress={addEmbed}
                 />
             )}
         >

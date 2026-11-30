@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 
 import { useDestinationFocus } from '@/components/appShell/workspace/destinationInstanceContext';
 
@@ -30,7 +31,9 @@ function subscribe(listener: () => void): () => void {
   };
 }
 
-const read = () => current;
+/** The same focused create claim, read on demand by Search. No subscription in the app shell. */
+export const readPageCreateAction = (): PageCreateAction | null => current;
+const read = readPageCreateAction;
 
 /** A page publishes its create action while it is the destination in front; `null` publishes nothing. */
 export function usePublishPageCreateAction(
@@ -42,6 +45,7 @@ export function usePublishPageCreateAction(
   const label = action?.label;
   const testID = action?.testID;
   const active = action !== null && focused;
+  useKeyboardShortcutHandlers(active ? { 'session.new': () => latest.current?.onPress() } : {});
   React.useLayoutEffect(() => {
     if (!active || label === undefined || testID === undefined) return;
     const token = {};

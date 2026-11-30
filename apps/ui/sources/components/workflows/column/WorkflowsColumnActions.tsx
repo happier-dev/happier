@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -30,6 +31,8 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
 }>) {
     const router = useRouter();
     const openAgent = useWorkflowAgentAuthoring();
+    const newWorkflow = () => router.pushRetainingCurrent(WORKFLOWS_NEW_ROUTE as never);
+    usePublishPageCreateAction(props.canCreate ? { label: t('workflows.newWorkflow'), testID: 'workflows-column:new', onPress: newWorkflow } : null);
     const [addOpen, setAddOpen] = React.useState(false);
     const [moreOpen, setMoreOpen] = React.useState(false);
     const [examplesOpen, setExamplesOpen] = React.useState(false);
@@ -134,7 +137,8 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                         if (id === 'trigger') { openTrigger(); return; }
                         if (id === 'example') { setExamplesOpen(true); return; }
                         if (id === 'agent') { openAgent(buildWorkflowAgentAuthoringSeed({ kind: 'create' })); return; }
-                        router.pushRetainingCurrent((id === 'import' ? WORKFLOWS_IMPORT_ROUTE : WORKFLOWS_NEW_ROUTE) as never);
+                        if (id === 'import') router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
+                        else newWorkflow();
                     }}
                     placement="bottom"
                     popoverAnchorAlign="end"
@@ -146,6 +150,7 @@ export const WorkflowsColumnActions = React.memo(function WorkflowsColumnActions
                     trigger={({ toggle }) => props.barOwnsAdd ? <View testID="workflows-column:add" collapsable={false} /> : (
                         <IconButton
                             testID="workflows-column:add"
+                            shortcutCommandId="session.new"
                             iconName="plus"
                             accessibilityLabel={t('workflows.destination.addAccessibility')}
                             tooltip={t('workflows.destination.addAccessibility')}

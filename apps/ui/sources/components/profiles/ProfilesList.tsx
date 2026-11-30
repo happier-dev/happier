@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import React from 'react';
 import { View, Platform, useWindowDimensions } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
@@ -266,6 +267,7 @@ export function ProfilesList(props: ProfilesListProps) {
     const showsSelection = !isPage;
     const defaultEnvironmentSelected = showsSelection && !props.selectedProfileId;
     // On a page, adding happens in the collection it adds to: the last row of your own profiles.
+    usePublishPageCreateAction(props.presentation === 'page' && props.includeAddProfileRow && props.onAddProfilePress ? { label: t('profiles.addProfile'), testID: 'profiles-list-add-profile', onPress: props.onAddProfilePress } : null);
     const addsInCustomGroup = props.presentation === 'page' && Boolean(props.includeAddProfileRow && props.onAddProfilePress);
     const showFavoritesGroup = groups.favoriteProfiles.length > 0 || (props.includeDefaultEnvironmentRow && isDefaultEnvironmentFavorite);
 

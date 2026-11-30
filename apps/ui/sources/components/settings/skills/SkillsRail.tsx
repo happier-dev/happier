@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import {
   useGlobalSearchParams,
@@ -248,6 +249,7 @@ export const SkillsListView = React.memo(function SkillsListView(
   const rail = props.variant === 'rail';
 
   const openAdd = useOpenSkillAddModal();
+    usePublishPageCreateAction({ label: t('capabilities.skills.addSkill'), testID: 'skills.rail.add', onPress: openAdd });
   const open = React.useCallback(
     (href: string) => {
       // Beside a detail, switching skills replaces the shown detail instead of stacking history.
@@ -389,6 +391,7 @@ export const SkillsListView = React.memo(function SkillsListView(
   const addButton = (
     <IconButton
       testID="skills.rail.add"
+      shortcutCommandId="session.new"
       iconName="plus"
       variant="plain"
       accessibilityLabel={t('capabilities.skills.addSkill')}

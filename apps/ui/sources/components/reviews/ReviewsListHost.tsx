@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -82,6 +83,7 @@ export function ReviewsListHost({ surface = 'home' }: Readonly<{ surface?: 'home
     // Every "Start a review" opens the one Review start sheet with no Session (the palette's command opens the same).
     const openRunDraft = useOpenExecutionRunLauncherDraft();
     const startReview = React.useCallback(() => { if (scope) void openRunDraft(detachedReviewStartSeed(scope)); }, [openRunDraft, scope]);
+    usePublishPageCreateAction(scope && !overview ? { label: t('reviewWalkthrough.detail.startReview'), testID: 'reviews:start', onPress: startReview } : null);
     // A narrow row (the column, a phone) has one line under its name: the fact leads it, and the subject and state
     // say what it is only when nothing needs the person (lab list-home column and 390).
     const phone = useViewportClass() === 'compact';
@@ -224,7 +226,7 @@ function ReviewsCollectionPage({ view, failure, homeNotice, children, startRevie
         <PageContentColumn>
             {phone ? null : <PageHeader title={t('homeSettings.groups.reviews')} description={t('reviewWalkthrough.collection.description')}
                 primaryAction={startReview ? { title: t('reviewWalkthrough.detail.startReview'),
-                    onPress: startReview, testID: 'reviews:start' } : undefined} />}
+                    onPress: startReview, testID: 'reviews:start', shortcutCommandId: 'session.new' } : undefined} />}
             {controls ? <ReviewsControls view={view} layout={phone ? 'narrow' : 'wide'} startReview={phone ? startReview : undefined} /> : null}
             {homeNotice}
             {view.list.items?.length ? failure : null}
@@ -255,7 +257,7 @@ function ReviewsControls({ view, layout, startReview }: Readonly<{
             {narrow ? <View style={styles.grow} /> : <View style={styles.strip}>{header.strip}</View>}
             {header.filterButton}
             {searchToggle}
-            {narrow && startReview ? <IconButton testID="reviews:start" iconName="plus" variant="plain"
+            {narrow && startReview ? <IconButton testID="reviews:start" shortcutCommandId="session.new" iconName="plus" variant="plain"
                 accessibilityLabel={t('reviewWalkthrough.detail.startReview')} onPress={startReview} /> : null}
         </View>
         {narrow ? <View style={styles.stripLine}>{header.strip}</View> : null}

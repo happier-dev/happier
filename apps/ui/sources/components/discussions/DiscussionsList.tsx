@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { FlatList, Pressable, ScrollView, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -317,6 +318,7 @@ function DiscussionsListReady(props: Readonly<{
     const createDiscussion = React.useMemo(() => ({
         label: t('session.collaboration.discussion.newDiscussion'), testID: 'session-discussion-new', onPress: openNewDiscussion,
     }), [openNewDiscussion]);
+    usePublishPageCreateAction(createDiscussion);
     const [archivedExpanded, setArchivedExpanded] = React.useState(false);
     // The column's search (R6): what this device already opened for each Discussion (its title, the people
     // in it, its source), across the whole list; the list pages to its end while a query is typed.
@@ -561,7 +563,7 @@ function DiscussionsListReady(props: Readonly<{
                                 layout="centered"
                                 title={t('session.collaboration.discussion.home.inviteTitle')}
                                 subtitle={t('session.collaboration.discussion.home.inviteBody')}
-                                primaryAction={{ label: t('session.collaboration.discussion.newDiscussion'), onPress: openNewDiscussion }}
+                                primaryAction={{ label: t('session.collaboration.discussion.newDiscussion'), onPress: openNewDiscussion, shortcutCommandId: 'session.new' }}
                             />
                         </View>
                     );

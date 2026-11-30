@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import type { ShareSheetAnchor } from '@/components/sharing/presentShareSheet';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
@@ -283,6 +284,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     }, [creationRef, deleted, deletionFocusRequest]);
 
     const newWorkflow = () => router.push(WORKFLOWS_NEW_ROUTE as never);
+    usePublishPageCreateAction({ label: t('workflows.newWorkflow'), testID: 'workflows-home:new', onPress: newWorkflow });
     const importWorkflow = () => router.pushRetainingCurrent(WORKFLOWS_IMPORT_ROUTE as never);
     const createWithAgent = () => openAgent(buildWorkflowAgentAuthoringSeed({ kind: 'create' }));
 
@@ -305,7 +307,7 @@ export function WorkflowsLibraryHome(): React.ReactElement {
     // An empty deletion landing lends its real New workflow action to the header so focus never lands on BODY.
     const landingNeedsNew = deleted && deletionFocusRequest === undefined;
     const newWorkflowButton = <RoundButton
-        testID="workflows-home:new"
+        testID="workflows-home:new" shortcutCommandId="session.new"
         controlRef={setCreationRef}
         title={t('workflows.newWorkflow')}
         leading={<Icon name="plus" size={14} color={theme.colors.button.primary.tint} />}
@@ -807,7 +809,7 @@ function WorkflowsFirstVisit(props: Readonly<{ onNewWorkflow: () => void; onImpo
                     scene="noWorkflows"
                     title={t('workflows.destination.firstVisitTitle')}
                     subtitle={t('workflows.destination.firstVisitBody')}
-                    primaryAction={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow, testID: 'workflows-home:firstVisit:new' }}
+                    primaryAction={{ label: t('workflows.newWorkflow'), onPress: props.onNewWorkflow, testID: 'workflows-home:firstVisit:new', shortcutCommandId: 'session.new' }}
                     secondaryAction={{ label: t('workflows.authoring.create'), onPress: props.onCreateWithAgent, testID: 'workflows-home:firstVisit:agent' }}
                 />
                 {/* The examples lead, followed by the standalone Built-in section. */}

@@ -100,7 +100,7 @@ export const MainScreenHeader = React.memo(function MainScreenHeader(
   // this head is its title row. A page pushed over it keeps its bar and Back.
   const mainScreen = useIsAppDestinationRootPath(usePathname());
   const create = props.create ?? null;
-  usePublishPageCreateAction(phone ? create : null);
+  usePublishPageCreateAction(create);
   const search = props.search ?? null;
   const searchState = useMainScreenSearch(search);
   const columnMaxWidth = useLayoutMaxWidth();

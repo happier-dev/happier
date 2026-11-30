@@ -160,7 +160,7 @@ export const ProjectsListView = React.memo(() => {
                     subtitle={t('projects.emptyDescription')}
                     // The page's Add leads, as the page beside the column draws it; deploying an app is the second way to start.
                     action={addMenu((open) => (
-                        <RoundButton testID="projects-list-empty:add-button" size="normal" title={addLabel}
+                        <RoundButton testID="projects-list-empty:add-button" shortcutCommandId="session.new" size="normal" title={addLabel}
                             accessibilityLabel={addLabel} action={async () => { open(); }} />
                     ))}
                     secondaryAction={{ label: t('newApp.title'), onPress: () => openNewApp(), testID: 'projects-list-empty:deploy-app' }}

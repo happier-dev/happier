@@ -91,7 +91,7 @@ export function BoardsEmptyState(props: Readonly<{ testID: string }>) {
             scene="emptyBoard"
             title={t('boards.index.title')}
             subtitle={t('boards.index.body')}
-            primaryAction={{ label: t('boards.newBoard'), onPress: createBoard, testID: `${props.testID}:new` }}
+            primaryAction={{ label: t('boards.newBoard'), onPress: createBoard, testID: `${props.testID}:new`, shortcutCommandId: 'session.new' }}
         />
     );
 }

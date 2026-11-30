@@ -198,6 +198,7 @@ function foldContextActions(actions: React.ReactNode, openChooser: (id: string) 
 }
 
 export type NavigationHeaderAction = Readonly<{
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
     title: string;
     /** A leading glyph for the in-page button ("+" on a "New …" primary). */
     icon?: IconName;
@@ -330,6 +331,7 @@ export function useNavigationHeaderActions(input: Readonly<{
                         <HeaderFitSlot>
                             <RoundButton
                                 testID={primary.testID}
+                                shortcutCommandId={primary.shortcutCommandId}
                                 title={primary.title}
                                 accessibilityLabel={primary.title}
                                 disabled={primary.disabled}

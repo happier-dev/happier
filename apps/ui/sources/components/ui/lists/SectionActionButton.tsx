@@ -13,6 +13,7 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
  */
 export const SectionActionButton = React.memo(function SectionActionButton(props: Readonly<{
     testID?: string;
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
     title: string;
     /** Receives the press event, so a caller can return focus to this control. */
     onPress: (event?: unknown) => void;
@@ -33,6 +34,7 @@ export const SectionActionButton = React.memo(function SectionActionButton(props
     return (
         <RoundButton
             testID={props.testID}
+            shortcutCommandId={props.shortcutCommandId}
             size="small"
             display="inverted"
             title={props.title}

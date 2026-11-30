@@ -32,6 +32,7 @@ import { useDeviceType } from '@/utils/platform/responsive';
 
 /** The one thing to do about an empty page: create the first item, connect, sign in. */
 export type EmptyStatePrimaryAction = Readonly<{
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
     /** Already-translated verb ("New Team", "Create token"). */
     label: string;
     onPress: () => void | Promise<unknown>;
@@ -233,6 +234,7 @@ export const EmptyState = React.memo((props: EmptyStateProps) => {
     const primaryButton = props.primaryAction ? (
         <RoundButton
             testID={props.primaryAction.testID}
+            shortcutCommandId={props.primaryAction.shortcutCommandId}
             size="normal"
             title={props.primaryAction.label}
             accessibilityLabel={props.primaryAction.label}

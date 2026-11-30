@@ -76,6 +76,7 @@ export function ReviewsEmptyInvitation(
         props.startReview
           ? {
               testID: 'reviews:empty:start',
+              shortcutCommandId: 'session.new',
               label: t('reviewWalkthrough.detail.startReview'),
               onPress: props.startReview,
             }

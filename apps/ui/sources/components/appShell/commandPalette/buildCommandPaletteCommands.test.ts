@@ -1,3 +1,6 @@
+import * as React from 'react';
+import { renderScreen } from '@/dev/testkit';
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { storage as machineStorage } from '@/sync/domains/state/storageStore';
 import { createHydratedPlainMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import type { ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
@@ -614,6 +617,33 @@ describe('buildCommandPaletteCommands', () => {
     await commands.find((command) => command.id === 'new-session')?.action();
 
     expect(openNewSession).toHaveBeenCalledTimes(1);
+  });
+
+  it('names and executes the focused page create action, then returns to the session fallback', async () => {
+    const create = vi.fn();
+    const fallback = vi.fn();
+    mockedState = { createSessionActionDraft: createSessionActionDraftSpy, settings: {} };
+    function Page() {
+      usePublishPageCreateAction({ label: 'New workflow', testID: 'workflow', onPress: create });
+      return null;
+    }
+    const build = () => buildCommandPaletteCommands({
+      sessionsById: {}, isDev: false, activeSessionId: null,
+      features: { executionRunsEnabled: false, voiceEnabled: false },
+      nav: { push: vi.fn(), openNewSession: fallback, navigateToSession: () => {} },
+      actions: { execute: async () => ({ ok: true, result: {} }) }, alert: async () => {},
+    }).find(command => command.id === 'new-session')!;
+    const screen = await renderScreen(React.createElement(Page));
+    try {
+      expect(build().title).toBe('New workflow');
+      await build().action();
+      expect(create).toHaveBeenCalledOnce();
+      expect(fallback).not.toHaveBeenCalled();
+      await screen.update(null);
+      expect(build().title).not.toBe('New workflow');
+      await build().action();
+      expect(fallback).toHaveBeenCalledOnce();
+    } finally { await screen.unmount(); }
   });
 
   it('omits hidden system sessions before selecting recent session commands', () => {

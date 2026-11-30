@@ -270,7 +270,7 @@ export function ArtifactsBrowser(props: Readonly<{
             scene="noNotes"
             title={t('artifacts.browser.emptyTitle')}
             subtitle={t('artifacts.browser.emptyBody')}
-            primaryAction={{ label: t('artifacts.browser.newDocument'), onPress: newDocument, testID: 'artifacts:empty:new' }}
+            primaryAction={{ label: t('artifacts.browser.newDocument'), onPress: newDocument, testID: 'artifacts:empty:new', shortcutCommandId: 'session.new' }}
             action={<Text style={stylesheet.hint}>{t('artifacts.browser.emptyHint')}</Text>}
         />
     ) : loadFailed && total === 0 ? (

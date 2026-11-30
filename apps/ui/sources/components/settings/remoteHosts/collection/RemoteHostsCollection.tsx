@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -104,14 +105,17 @@ export const RemoteHostsActiveTask = React.memo(function RemoteHostsActiveTask()
 export const AddRemoteHostButton = React.memo(function AddRemoteHostButton(props: Readonly<{ replace: boolean }>) {
     const router = useRouter();
     const collection = useRemoteHostsCollection();
+    const addHost = () => { void collection.openHost(null, href => props.replace ? router.replace(href as never) : router.push(href as never)); };
+    usePublishPageCreateAction({ label: t('settings.remoteHostsAddHost'), testID: 'settings.remoteHosts.add', onPress: addHost });
     return (
         <IconButton
             testID="settings.remoteHosts.add"
+            shortcutCommandId="session.new"
             iconName="plus"
             accessibilityLabel={t('settings.remoteHostsAddHost')}
             tooltip={t('settings.remoteHostsAddHost')}
             variant="plain"
-            onPress={() => { void collection.openHost(null, href => props.replace ? router.replace(href as never) : router.push(href as never)); }}
+            onPress={addHost}
         />
     );
 });

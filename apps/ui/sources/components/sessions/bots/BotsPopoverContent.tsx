@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
@@ -365,6 +366,7 @@ export function BotsPopoverContent(
       fireAndForget(openNewBotDraft(lifetime, executeAuthoring, { pet: wearPet })
         .then(result => { if (result.kind === 'opened') close(); }), { tag: 'BotsRoster.newBot' });
   }, [Bridge, close, executeAuthoring, wearPet]);
+  usePublishPageCreateAction({ label: t('bots.new'), testID: 'bots-roster.new-bot', onPress: newBot });
   const askHappier = React.useCallback(() => {
     fireAndForget(openAskHappier().then(result => { if (result.kind === 'opened' || result.kind === 'authenticationRequired') close(); }), { tag: 'BotsRoster.askHappier' });
   }, [close, openAskHappier]);
@@ -480,7 +482,7 @@ export function BotsPopoverContent(
           // One primary per view: with the offer showing, its Start is the primary.
           action={
             <RoundButton
-              testID="bots-roster.empty.new-bot"
+              testID="bots-roster.empty.new-bot" shortcutCommandId="session.new"
               size="small"
               display={offerVisible ? 'secondary' : 'default'}
               title={t('bots.new')}

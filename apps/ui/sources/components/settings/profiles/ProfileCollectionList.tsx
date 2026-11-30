@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -56,6 +57,8 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const selection = resolveProfileCollectionSelection(pathname);
+    const addProfile = () => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add');
+    usePublishPageCreateAction({ label: t('profiles.addProfile'), testID: 'settings.profiles.rail.add', onPress: addProfile });
     const collection = useProfilesCollection();
     const model = useProfilesListModel({
         customProfiles: collection.profiles,
@@ -111,11 +114,12 @@ export const ProfileCollectionRail = React.memo(function ProfileCollectionRail()
                 <ProfileSelectionToggle store={selectionStore} />
                 <IconButton
                     testID="settings.profiles.rail.add"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('profiles.addProfile')}
                     tooltip={t('profiles.addProfile')}
                     variant="plain"
-                    onPress={() => openProfileCollectionHref(router, newProfileRoute(), selection.kind !== 'none', 'ProfileCollectionRail.add')}
+                    onPress={addProfile}
                 />
                 </>
             )}

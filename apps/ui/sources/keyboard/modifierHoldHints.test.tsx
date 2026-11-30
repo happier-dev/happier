@@ -4,8 +4,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { installReactDomPortalBoundaryForTests } from '@/dev/testkit/mocks/reactDom';
 import { storage } from '@/sync/domains/state/storage';
 import { Tooltip } from '@/components/ui/overlays/Tooltip';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import {
   KeyboardShortcutProvider,
@@ -38,7 +40,9 @@ const initialSettings = storage.getState().settings;
 // jsdom's repository declaration is untyped; narrow the external browser fixture.
 let dom: { window: Window & typeof globalThis & { close(): void } };
 
+let portalBoundary: ReturnType<typeof installReactDomPortalBoundaryForTests>;
 beforeEach(() => {
+  portalBoundary = installReactDomPortalBoundaryForTests();
   dom = new JSDOM('<!doctype html><body></body>', {
     url: 'http://hold-hints.test',
   }) as unknown as typeof dom;
@@ -48,6 +52,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   standardCleanup();
+  portalBoundary.restore();
   storage.setState({ settings: initialSettings });
   dom.window.close();
   vi.unstubAllGlobals();
@@ -86,6 +91,7 @@ const page = (
       icon={null}
       onPress={() => {}}
     />
+    <RoundButton testID="create" title="New workflow" shortcutCommandId="commandPalette.open" onPress={() => {}} />
     {/* A command nothing handles here has no key, so it shows nothing. */}
     <Tooltip testID="voice" label="Voice" shortcutCommandId="voice.toggle">
       <Bystander />
@@ -98,7 +104,7 @@ const page = (
 
 type Screen = Awaited<ReturnType<typeof renderScreen>>;
 const hintLabels = (screen: Screen) =>
-  ['palette', 'sidebar', 'voice', 'plain'].filter(
+  ['palette', 'sidebar', 'create', 'voice', 'plain'].filter(
     (id) => screen.tree.findAllHostsByTestId(`${id}-key-hint`).length > 0,
   );
 const key = (type: 'keydown' | 'keyup', init: KeyboardEventInit) =>
@@ -125,7 +131,7 @@ describe('held-modifier key hints', () => {
       await key('keydown', { key: 'Control', ctrlKey: true });
       expect(hintLabels(screen)).toEqual([]);
       await hold();
-      expect(hintLabels(screen)).toEqual(['palette', 'sidebar']);
+      expect(hintLabels(screen)).toEqual(['palette', 'sidebar', 'create']);
       await key('keyup', { key: 'Control' });
       expect(hintLabels(screen)).toEqual([]);
 
@@ -173,7 +179,7 @@ describe('held-modifier key hints', () => {
       await key('keydown', { key: 'Control', ctrlKey: true });
       await key('keydown', { key: 'Control', ctrlKey: true, repeat: true });
       await hold();
-      expect(hintLabels(screen)).toEqual(['palette', 'sidebar']);
+      expect(hintLabels(screen)).toEqual(['palette', 'sidebar', 'create']);
     } finally {
       await screen.unmount();
     }
@@ -200,7 +206,7 @@ describe('held-modifier key hints', () => {
             typeof node.props.children === 'string',
         )
         .map((node) => node.props.children as string);
-      expect(faces).toEqual(['Ctrl+Shift+P']);
+      expect(faces).toEqual(['⌃⇧P']);
     } finally {
       await screen.unmount();
     }

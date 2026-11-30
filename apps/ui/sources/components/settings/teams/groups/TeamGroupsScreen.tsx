@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { TEAM_GROUPS_PAGE_LIMIT_DEFAULT_V1, type TeamGroupV1 } from '@happier-dev/protocol/teams';
@@ -96,6 +97,8 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
     // it has, which is also what makes a Group-derived audience explicable.
     const canRead = context.team.capabilities.viewRoster;
     const canCreate = context.team.capabilities.manageGroups && context.canMutate;
+    const newGroup = useEventCallback(() => router.push(teamGroupCreatePath(context.address)));
+    usePublishPageCreateAction(canRead && canCreate ? { label: t('teams.groups.create'), testID: 'team-groups-create', onPress: newGroup } : null);
     const active = useTeamGroups({
         scope: context.scope,
         address: context.address,
@@ -203,8 +206,8 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
                     reason={t('teams.groups.emptyBody')}
                     action={canCreate ? {
                         label: t('teams.groups.create'),
-                        testID: 'team-groups-empty-create',
-                        onPress: () => router.push(teamGroupCreatePath(context.address)),
+                        testID: 'team-groups-empty-create', shortcutCommandId: 'session.new',
+                        onPress: newGroup,
                     } : undefined}
                 />
             ));
@@ -316,7 +319,7 @@ const GroupsList = React.memo(function GroupsList(props: Readonly<{
         }
 
         return result;
-    }, [active, activeRows, archived, archivedCount, archivedRows, canCreate, canRead, context, knownNoGroups, moreRowsMayMatch, offerArchived, openGroup, queryHasNoVisibleRows, reservedGroups, router, showArchived]);
+    }, [active, activeRows, archived, archivedCount, archivedRows, canCreate, canRead, context, knownNoGroups, moreRowsMayMatch, offerArchived, openGroup, queryHasNoVisibleRows, reservedGroups, router, showArchived, newGroup]);
 
     const renderRow = React.useCallback(
         ({ item }: Readonly<{ item: GroupVirtualizedRow }>) => item.render(),
@@ -357,6 +360,7 @@ const NewGroupAction = React.memo(function NewGroupAction(props: Readonly<{ addr
     return (
         <SectionActionButton
             testID="team-groups-create"
+            shortcutCommandId="session.new"
             icon="plus"
             title={t('teams.groups.create')}
             onPress={() => router.push(teamGroupCreatePath(props.address))}

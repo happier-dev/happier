@@ -433,6 +433,7 @@ export function PageHeaderActionButton(props: Readonly<{ action: PageHeaderPrima
     return (
         <RoundButton
             testID={action.testID}
+            shortcutCommandId={action.shortcutCommandId}
             display={display}
             leading={action.icon ? (
                 <Icon name={action.icon} size={ICON_SIZE.xs} color={display ? theme.colors.text.primary : theme.colors.button.primary.tint} />

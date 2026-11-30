@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import * as React from 'react';
@@ -154,6 +155,8 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
   const composition = useProjectsSourcesComposition(NO_OPENED_SOURCES);
   const saveSource = useProjectSaveAsSource(composition);
   const openNewApp = useOpenNewApp();
+  const deployApp = () => openNewApp();
+  usePublishPageCreateAction({ label: t('newApp.title'), testID: 'project-deployments.noSource.deployApp', onPress: deployApp });
   const { checkout } = props;
   return (
     <ItemList testID="project-deployments.noSource">
@@ -162,7 +165,7 @@ function ProjectDeploymentsNoSource(props: Readonly<{ checkout: WorkspaceRefV1 |
         scene="shipped"
         title={t('projects.deployments.noSourceTitle')}
         subtitle={t('projects.deployments.noSourceBody')}
-        primaryAction={{ label: t('newApp.title'), onPress: () => openNewApp(), testID: 'project-deployments.noSource.deployApp' }}
+        primaryAction={{ label: t('newApp.title'), onPress: deployApp, testID: 'project-deployments.noSource.deployApp', shortcutCommandId: 'session.new' }}
         {...(checkout ? { secondaryAction: {
           label: t('projects.identity.saveAsSource'),
           onPress: () => { void saveSource(checkout); },
@@ -408,6 +411,8 @@ const ProjectDeploymentsPage = React.memo(
       setLocalDraft({ scope: draftScope, source, promoteAfterCreate });
       setSelection(DRAFTING);
     }, [draftScope, setSelection]);
+    const newEnvironment = () => startDraft(null);
+    usePublishPageCreateAction(canCreate && props.workspaceRef == null ? { label: t('projects.deployments.newEnvironment'), testID: 'project-deployments.project.add', onPress: newEnvironment } : null);
     const openDefaults = React.useCallback(() => setSelection({ ...NOTHING_SELECTED, defaults: true }), [setSelection]);
     // Delete environment, Link and Unlink target run through one owner hook in the detail; the page holds their Actions.
     const deleteEnvironment = props.actions?.deleteEnvironment;
@@ -660,7 +665,7 @@ const ProjectDeploymentsPage = React.memo(
                 ...(repository ? [{ key: 'repository', text: repository, mono: true }] : []),
               ]}
               {...(canCreate ? { primaryAction: { title: t('projects.deployments.newEnvironment'), icon: 'plus' as const,
-                onPress: () => startDraft(null), testID: 'project-deployments.project.add' } } : {})}
+                onPress: newEnvironment, testID: 'project-deployments.project.add', shortcutCommandId: 'session.new' } } : {})}
               alwaysShowBack={phone}
             />
             {stale ? <SurfaceFreshnessLine testID="project-deployments.project.stale" reason={stale.reason}

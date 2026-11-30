@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { HomeDeviceApprovalProjectionProvider } from '../sections/homeDeviceApprovalProjection';
 import { Platform } from 'react-native';
@@ -96,6 +97,7 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
     const homePolicy = readOrganizationPolicyFieldState('home');
     const router = useRouter();
     const [open, setOpen] = React.useState(false);
+    usePublishPageCreateAction(homePolicy.disabled ? null : { label: t('addFlows.addHome'), testID: 'settings.homes.addMenu', onPress: () => setOpen(true) });
     const items = React.useMemo((): ReadonlyArray<DropdownMenuItem> => [
         { id: 'home', title: t('addFlows.addHome'), subtitle: homePolicy.accessibilityHint ?? t('addFlows.addHomeSubtitle'), disabled: homePolicy.disabled },
         { id: 'group', title: t('addFlows.newGroup'), subtitle: homePolicy.accessibilityHint ?? t('addFlows.newGroupSubtitle'), disabled: homePolicy.disabled },
@@ -123,6 +125,7 @@ export const AddHomesMenu = React.memo(function AddHomesMenu(props: Readonly<{ r
             trigger={({ toggle }) => (
                 <IconButton
                     testID="settings.homes.addMenu.trigger"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('addFlows.addHome')}
                     tooltip={t('addFlows.addHome')}

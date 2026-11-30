@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -211,9 +212,11 @@ export const McpServerCollection = React.memo(function McpServerCollection(props
     );
 
     const openAdd = useOpenMcpAddModal();
+    usePublishPageCreateAction({ label: t('mcpSettings.add'), testID: 'settings.mcpServers.addServer', onPress: openAdd });
     const addMenu = (
         <IconButton
             testID="settings.mcpServers.addServer"
+            shortcutCommandId="session.new"
             iconName="plus"
             accessibilityLabel={t('mcpSettings.add')}
             tooltip={t('mcpSettings.add')}

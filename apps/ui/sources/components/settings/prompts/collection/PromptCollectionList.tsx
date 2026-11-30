@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { Redirect, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -154,14 +155,17 @@ export const PromptCollectionAddButton = React.memo(function PromptCollectionAdd
     const copy = collectionCopy(props.kind);
     const route = resolvePromptCollectionRoute(props.kind, pathname);
     const besideDetail = useHappierCollectionLayout()?.mode === 'split' && route !== null && route.kind !== 'index';
+    const addPrompt = () => openHref(router, promptCollectionDraftHref(props.kind), besideDetail, 'PromptCollection.add');
+    usePublishPageCreateAction({ label: copy.add, testID: `${copy.testID}.add`, onPress: addPrompt });
     return (
         <IconButton
             testID={`${copy.testID}.add`}
+            shortcutCommandId="session.new"
             iconName="plus"
             accessibilityLabel={copy.add}
             tooltip={copy.add}
             variant="plain"
-            onPress={() => openHref(router, promptCollectionDraftHref(props.kind), besideDetail, 'PromptCollection.add')}
+            onPress={addPrompt}
         />
     );
 });

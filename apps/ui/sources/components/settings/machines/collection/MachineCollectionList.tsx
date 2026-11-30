@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { resolveMachineKindGlyph } from '@/components/machines/machineKindGlyph';
 import { useThisComputerMachineId } from '@/components/machines/add/useMachineAddPaths';
@@ -102,6 +103,7 @@ export const AddMachineMenu = React.memo(function AddMachineMenu(props: Readonly
     const [open, setOpen] = React.useState(false);
     const openerRef = props.openerRef;
     const available = props.options.length > 0;
+    usePublishPageCreateAction(available ? { label: t('settings.addMachine'), testID: 'settings.machines.addMenu', onPress: () => setOpen(true) } : null);
     React.useEffect(() => {
         if (!openerRef || !available) return;
         openerRef.current = () => setOpen(true);
@@ -134,6 +136,7 @@ export const AddMachineMenu = React.memo(function AddMachineMenu(props: Readonly
             trigger={({ toggle }) => (
                 <IconButton
                     testID="settings.machines.addMenu.trigger"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('settings.addMachine')}
                     tooltip={t('settings.addMachine')}

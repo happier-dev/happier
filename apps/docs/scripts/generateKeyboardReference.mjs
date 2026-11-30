@@ -41,7 +41,7 @@ const GROUPS = [
   {
     title: 'Moving between sessions',
     commands: {
-      'session.new': 'Start a new session',
+      'session.new': 'New item on this page, otherwise a new session',
       'session.mru.next': 'Next recently used session',
       'session.mru.previous': 'Previous recently used session',
       'session.visible.next': 'Next session in the list',
@@ -248,6 +248,12 @@ list's displayed space order. Turning spaces off suspends space selection
 shortcuts while leaving the filter command available. The default space-number
 bindings do not apply in Windows or Linux browsers; the title menu remains
 available there. Space selection leaves the workspace tab shortcuts unchanged.
+
+In unreleased 0.3 development source, the New shortcut creates the current list's
+item: a Workflow, Document, Discussion, Project, Board, deployment, Bot or Profile.
+It runs the page's existing create flow, and Search names what it will create.
+Pages without a create action keep New session. Existing bindings for
+\`session.new\` apply to both behaviors; Alt+N still does nothing in a text field.
 
 ${grouped.join('\n\n')}
 ${extras}

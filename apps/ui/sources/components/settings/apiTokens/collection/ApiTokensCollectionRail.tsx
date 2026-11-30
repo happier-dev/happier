@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
@@ -38,6 +39,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
     const operations = useApiTokenOperations(controller);
     const busy = state.phase === 'loading' || state.createPending || state.operation !== null;
 
+    usePublishPageCreateAction(busy ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-rail-create', onPress: operations.create });
     const open = React.useCallback((token: ApiTokenSettingsToken) => {
         const href = apiTokenRowHref(token);
         // Switching tokens replaces the open detail; an embed opens in its own collection.
@@ -54,6 +56,7 @@ export const ApiTokensCollectionRail = React.memo(function ApiTokensCollectionRa
             headerAction={(
                 <IconButton
                     testID="settings-api-tokens-rail-create"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     variant="plain"
                     accessibilityLabel={t('settingsApiTokens.create.button')}

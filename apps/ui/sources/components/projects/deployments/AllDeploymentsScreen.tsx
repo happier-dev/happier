@@ -11,7 +11,7 @@ import {
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { useOpenNewApp } from '@/components/projects/starters/newAppPresentation';
 import { MainScreenHeader, type MainScreenSearch } from '@/components/navigation/shell/MainScreenHeader';
-import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { usePublishPageCreateAction, type PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
@@ -200,6 +200,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
   // instead, so the page never shows two.
   const deployCreate = React.useMemo<PageCreateAction>(() => ({ label: t('newApp.title'), onPress: openDeployApp,
     testID: 'all-deployments.deployApp' }), [openDeployApp]);
+  usePublishPageCreateAction(deployCreate);
   const viewDemand = props.demand!;
   const phone = useDeviceType() === 'phone';
   // Each view's needs-you count marks its tab (lab "Apps • 3"): Apps from its own read, the others as they report.
@@ -333,7 +334,7 @@ function AllDeploymentsContent(props: AllDeploymentsContentProps & { servicesVie
           title={t('projects.deployments.allEmptyTitle')}
           subtitle={t('projects.deployments.allEmptyBody')}
           // The page's one way in: Deploy an app, the flow every entry opens (lab svcEmpty, reuse map §1/§4).
-          primaryAction={{ label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp' }}
+          primaryAction={{ label: t('newApp.title'), onPress: openDeployApp, testID: 'all-deployments.empty.deployApp', shortcutCommandId: 'session.new' }}
           // Not sure where to start: the same dialog, on Describe your app (lab empty).
           prompt={{ question: t('newApp.auto.prompt'), action: { label: t('newApp.auto.entryTitle'), onPress: openDescribeApp, testID: 'all-deployments.empty.describeApp' } }}
         />
@@ -465,7 +466,7 @@ function describeAppsCount(items: readonly EnvironmentItem[], paged: boolean, to
 function DeployAppButton(props: Readonly<{ onPress: () => void }>) {
   const { theme } = useUnistyles();
   return (
-    <RoundButton testID="all-deployments.deployApp:header" size="small" display="secondary" title={t('newApp.title')}
+    <RoundButton testID="all-deployments.deployApp:header" shortcutCommandId="session.new" size="small" display="secondary" title={t('newApp.title')}
       leading={<Icon name="plus" size={ICON_SIZE.sm} color={theme.colors.text.primary} />} onPress={props.onPress} />
   );
 }

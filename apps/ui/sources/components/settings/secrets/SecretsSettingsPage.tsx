@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -222,6 +223,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
     const selectedRef = props.selectedRef ?? null;
     React.useEffect(() => { if (selectedRef) setExpandedKey(selectedRef); }, [selectedRef]);
     const adding = props.createEditor !== null;
+    usePublishPageCreateAction(adding ? null : { label: t('secretsSettings.add'), testID: 'saved-secret-add', onPress: props.onAdd });
     const accessKey = props.accessEditor?.key ?? null;
     const isExpanded = (key: string) => key === accessKey || key === expandedKey;
     const toggle = React.useCallback((key: string, next: boolean) => {
@@ -317,7 +319,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
                     iconName="key"
                     title={t('secretsSettings.pickTitle')}
                     subtitle={yoursStorage ? `${t('secretsSettings.pickDescription')} ${storageDefault}` : t('secretsSettings.pickDescription')}
-                    primaryAction={{ label: t('secretsSettings.add'), testID: 'saved-secret:pick-add', onPress: props.onAdd }}
+                    primaryAction={{ label: t('secretsSettings.add'), testID: 'saved-secret:pick-add', shortcutCommandId: 'session.new', onPress: props.onAdd }}
                 />
             ) : null}
             {yoursHasRows ? (
@@ -429,7 +431,7 @@ export const SecretsSettingsPage = React.memo(function SecretsSettingsPage(props
 function AddSecretAction(props: Readonly<{ disabled: boolean; onPress: () => void }>) {
     return (
         <SectionActionButton
-            testID="saved-secret-add"
+            testID="saved-secret-add" shortcutCommandId="session.new"
             icon="plus"
             title={t('secretsSettings.add')}
             disabled={props.disabled}

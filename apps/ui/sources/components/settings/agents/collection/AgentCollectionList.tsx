@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -145,6 +146,7 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
         && pathname.startsWith('/settings/agents/');
     const openBrowse = useOpenAgentBrowse();
     const [open, setOpen] = React.useState(false);
+    usePublishPageCreateAction({ label: t('settingsAgents.collection.addAgent'), testID: 'settings-agents-collection.addMenu', onPress: () => setOpen(true) });
     const authoring = useAgentAuthoringEntry(props.catalog);
     const items = React.useMemo((): ReadonlyArray<DropdownMenuItem> => [
         {
@@ -192,6 +194,7 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
             trigger={({ toggle }) => props.trigger === 'primary' ? (
                 <RoundButton
                     testID="settings-agents-home.add"
+                    shortcutCommandId="session.new"
                     size="normal"
                     title={t('settingsAgents.collection.addAgent')}
                     leading={<Icon name="plus" size={16} color={theme.colors.button.primary.tint} />}
@@ -200,6 +203,7 @@ export const AddAgentMenu = React.memo(function AddAgentMenu(props: Readonly<{
             ) : (
                 <IconButton
                     testID="settings-agents-collection.addCustomAcp"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('settingsAgents.collection.addAgent')}
                     tooltip={t('settingsAgents.collection.addAgent')}

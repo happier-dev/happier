@@ -64,6 +64,12 @@ shortcuts while leaving the filter command available. The default space-number
 bindings do not apply in Windows or Linux browsers; the title menu remains
 available there. Space selection leaves the workspace tab shortcuts unchanged.
 
+In unreleased 0.3 development source, the New shortcut creates the current list's
+item: a Workflow, Document, Discussion, Project, Board, deployment, Bot or Profile.
+It runs the page's existing create flow, and Search names what it will create.
+Pages without a create action keep New session. Existing bindings for
+`session.new` apply to both behaviors; Alt+N still does nothing in a text field.
+
 ### Workspace navigation
 
 | Action | Default |
@@ -80,7 +86,7 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 
 | Action | Default |
 | --- | --- |
-| Start a new session | `Alt+N` (web) · `Mod+Shift+N` (everywhere else) |
+| New item on this page, otherwise a new session | `Alt+N` (web) · `Mod+Shift+N` (everywhere else) |
 | Next recently used session | `Ctrl+Tab` (everywhere else) |
 | Previous recently used session | `Ctrl+Shift+Tab` (everywhere else) |
 | Next session in the list | `Alt+ArrowDown` |

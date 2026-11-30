@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
@@ -59,6 +60,8 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
     const router = useRouter();
     const pathname = usePathname().replace(/\/+$/, '');
     const selection = resolveRoleCollectionSelection(pathname);
+    const addRole = () => openRoleCollectionHref(router, newRoleRoute(), selection.kind !== 'none', 'RoleCollectionRail.add');
+    usePublishPageCreateAction({ label: t('roles.settings.newRole'), testID: 'settings.roles.rail.add', onPress: addRole });
     const catalog = useRoleCatalog();
     const roleMark = useRoleMark();
     const [query, setQuery] = React.useState('');
@@ -75,11 +78,12 @@ export const RoleCollectionRail = React.memo(function RoleCollectionRail() {
             headerAction={(
                 <IconButton
                     testID="settings.roles.rail.add"
+                    shortcutCommandId="session.new"
                     iconName="plus"
                     accessibilityLabel={t('roles.settings.newRole')}
                     tooltip={t('roles.settings.newRole')}
                     variant="plain"
-                    onPress={() => openRoleCollectionHref(router, newRoleRoute(), selection.kind !== 'none', 'RoleCollectionRail.add')}
+                    onPress={addRole}
                 />
             )}
             search={searchable ? {

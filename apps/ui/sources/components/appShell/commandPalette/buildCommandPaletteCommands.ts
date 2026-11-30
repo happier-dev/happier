@@ -1,3 +1,4 @@
+import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { detachedReviewStartSeed, type ExecutionRunLauncherDraftSeed } from '@/components/sessions/runs/launcher/prepareExecutionRunLauncherDraft';
@@ -267,11 +268,11 @@ export function buildCommandPaletteCommands(
     {
       id: 'new-session',
       emptyQuerySuggested: true,
-      title: t('commandPalette.commands.newSessionTitle'),
+      title: readPageCreateAction()?.label ?? t('commandPalette.commands.newSessionTitle'),
       icon: 'plus-circle',
       category: t('commandPalette.commands.actionsCategory'),
       shortcut: params.shortcutLabels?.['session.new'],
-      action: nav.openNewSession,
+      action: readPageCreateAction()?.onPress ?? nav.openNewSession,
     },
     {
       id: 'account',

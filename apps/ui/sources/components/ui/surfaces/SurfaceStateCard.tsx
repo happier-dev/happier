@@ -35,7 +35,9 @@ export type SurfaceStateAccessibilitySemantics = 'status' | 'alert';
 
 export { SurfaceStateContentContext, type SurfaceStateContentReport } from '@happier-dev/plugin-ui/advanced';
 
-export type SurfaceStateAction = HappierSurfaceStateAction;
+export type SurfaceStateAction = HappierSurfaceStateAction & Readonly<{
+    shortcutCommandId?: React.ComponentProps<typeof RoundButton>['shortcutCommandId'];
+}>;
 
 /** A notice's round recovery: the phone toolbar's well size, so it reads as an object on the line, not a glyph. */
 const NOTICE_ROUND_ACTION_PX = HAPPIER_ICON_BUTTON_WELL_SIZE;
@@ -376,6 +378,7 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
         renderButton: ({ action, emphasis, tone, compact, fullWidth, testID: buttonTestID }) => (
             <RoundButton
                 testID={buttonTestID}
+                shortcutCommandId={(action as SurfaceStateAction).shortcutCommandId}
                 disabled={action.disabled}
                 loading={action.busy}
                 // Pointer panes keep a compact action; phone controls keep their touch-sized anatomy,
@@ -409,6 +412,7 @@ function useSurfaceStateBindings(testID: string | undefined, animationEnabled: b
             <GlassSurface surfaceGroup="card" nested finishRole={null} style={NOTICE_ROUND_ACTION_WELL_STYLE}>
             <IconButton
                 testID={actionTestID}
+                shortcutCommandId={(action as SurfaceStateAction).shortcutCommandId}
                 size={NOTICE_ROUND_ACTION_PX}
                 iconName={glyph === 'retry' ? 'arrow-clockwise' : 'caret-right'}
                 accessibilityLabel={action.label}

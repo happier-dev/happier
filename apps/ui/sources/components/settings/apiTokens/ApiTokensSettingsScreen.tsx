@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
 import { ApiTokenListSelection, useApiTokenListSelection } from '@/components/settings/apiTokens/ApiTokenListSelection';
@@ -184,6 +185,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
 
     const revokeAll = operations.revokeAll;
     const openCreate = operations.create;
+    usePublishPageCreateAction(actionsPending ? null : { label: t('settingsApiTokens.create.button'), testID: 'settings-api-tokens-create', onPress: openCreate });
     const openToken = React.useCallback((token: ApiTokenSettingsToken) => {
         const result = runGuardedNavigation(() => router.push(apiTokenRowHref(token)));
         if (result !== true) fireAndForget(result, { tag: 'ApiTokensSettingsScreen.openToken' });
@@ -212,7 +214,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                 primaryAction={!showsEmptyState ? {
                     title: t('settingsApiTokens.create.button'),
                     icon: 'plus',
-                    testID: 'settings-api-tokens-create',
+                    testID: 'settings-api-tokens-create', shortcutCommandId: 'session.new',
                     disabled: actionsPending,
                     onPress: openCreate,
                 } : undefined}
@@ -246,7 +248,7 @@ const ApiTokensListPage = React.memo(function ApiTokensListPage(props: Readonly<
                                 subtitle={t('settingsApiTokens.emptyBody')}
                                 primaryAction={{
                                     label: t('settingsApiTokens.create.button'),
-                                    testID: 'settings-api-tokens-empty-create',
+                                    testID: 'settings-api-tokens-empty-create', shortcutCommandId: 'session.new',
                                     disabled: actionsPending,
                                     onPress: openCreate,
                                 }}

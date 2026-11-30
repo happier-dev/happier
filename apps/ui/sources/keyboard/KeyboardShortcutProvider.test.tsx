@@ -11,6 +11,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { t } from '@/text';
 import { KeyboardShortcutProvider, KeyboardShortcutContextBridge, useKeyboardShortcutContextSnapshot, type KeyboardShortcutContextSnapshot, useKeyboardShortcutHandlers, useFindSurfaceRegistration, useFindSurfaceRegistrationHost, useEmbeddedFindKeyboard, useEmbeddedEditorKeyboard, useNativeKeyboardInput, useKeyboardCommand, useKeyboardKeyInspection, useKeyboardShortcutRecording, useKeyboardGesture } from './KeyboardShortcutProvider';
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import { useKeyboardShortcutLabel } from './shortcutLabels';
 import { useInboxItemNavigation } from '@/hooks/inbox/useInboxItemNavigation';
 import type { InboxItem } from '@/components/inbox/inboxItems';
@@ -91,6 +92,35 @@ vi.mock('expo-modules-core', async (importOriginal) => ({
 }));
 
 describe('KeyboardShortcutProvider', () => {
+    it('uses the focused page create claim, preserves editable rules and rebinding, then returns to new session', async () => {
+        const create = vi.fn();
+        const fallback = vi.fn();
+        function Page() {
+            usePublishPageCreateAction({ label: 'New workflow', testID: 'workflow', onPress: create });
+            return null;
+        }
+        const element = (page: boolean) => <KeyboardShortcutProvider handlers={{ 'session.new': fallback }}>
+            {page ? <Page /> : null}
+        </KeyboardShortcutProvider>;
+        const screen = await renderScreen(element(true));
+        try {
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            expect(create).toHaveBeenCalledTimes(1);
+            expect(fallback).not.toHaveBeenCalled();
+            const input = new JSDOM('<input>').window.document.querySelector('input');
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true, target: input })));
+            expect(create).toHaveBeenCalledTimes(1);
+            await screen.update(element(false));
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'n', code: 'KeyN', altKey: true })));
+            expect(fallback).toHaveBeenCalledTimes(1);
+            await act(async () => storage.setState({ settings: { ...storage.getState().settings,
+                keyboardShortcutOverridesV1: { 'session.new': [{ binding: 'Mod+P' }] } } }));
+            await screen.update(element(true));
+            await act(async () => window.dispatchEvent(createKeyboardEvent({ key: 'p', code: 'KeyP', ctrlKey: true })));
+            expect(create).toHaveBeenCalledTimes(2);
+        } finally { await screen.unmount(); }
+    });
+
     it('gives a mounted recorder ownership of capture-phase editor keys and resumes on close', async () => {
         vi.stubGlobal('navigator', { platform: 'Win32' });
         const open = vi.fn();

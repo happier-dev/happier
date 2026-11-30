@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { useGlobalSearchParams, usePathname, useRouter, type Href } from '@/components/appShell/workspace/destinationRoute';
 import { useUnistyles } from 'react-native-unistyles';
@@ -44,9 +45,11 @@ export const TeamsCollectionAddButton = React.memo(function TeamsCollectionAddBu
     canCreate: boolean;
     onPress: () => void;
 }>) {
+    usePublishPageCreateAction(props.canCreate ? { label: t('teams.directory.newTeam'), testID: 'teams-directory-new', onPress: props.onPress } : null);
     return (
         <IconButton
             testID="teams-directory-new"
+            shortcutCommandId="session.new"
             iconName="plus"
             accessibilityLabel={t('teams.directory.newTeam')}
             tooltip={t('teams.directory.newTeam')}

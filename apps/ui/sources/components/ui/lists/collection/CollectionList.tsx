@@ -71,7 +71,7 @@ function listText(role: keyof typeof HAPPIER_COLLECTION_LIST_TEXT) {
 }
 
 import { PhonePageBackLine, usePhoneDestinationBack } from '@/components/ui/layout/usePageBackControl';
-import type { PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
+import { usePublishPageCreateAction, type PageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 // Used at render time only: the main-screen head draws this list's own magnifier and "+" from this module.
 import { MainScreenHeader } from '@/components/navigation/shell/MainScreenHeader';
 import { useDeviceType } from '@/utils/platform/responsive';
@@ -397,6 +397,7 @@ export const CollectionList = React.memo(function CollectionList(props: Omit<Hap
     create?: PageCreateAction | null;
 }>) {
     const { surface: ownSurface, toolsInsetPx, phonePage, create, headerAction, children, ...listRest } = props;
+    usePublishPageCreateAction(create ?? null);
     const shellColumnSurface = React.useContext(CollectionShellColumnSurfaceContext);
     const railColumn = React.useContext(CollectionRailColumnContext);
     const surface = ownSurface ?? shellColumnSurface;
@@ -542,6 +543,7 @@ export function CollectionCreateButton(props: Readonly<{ create: PageCreateActio
             testID={`${props.create.testID}:header`}
             accessibilityLabel={props.create.label}
             tooltip={props.create.label}
+            shortcutCommandId="session.new"
             variant="plain"
             size={control.sizePx}
             iconSize={control.glyphPx}

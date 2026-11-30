@@ -23,6 +23,10 @@ import { fixedThemePaint } from '@/theme/profiles/themePaint';
 import { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 export { resolveRoundButtonPaint, type RoundButtonDisplay } from './roundButtonPaint';
 import { GlassBackedInkContext, glassThemeInkWebStyle, useGlassOwnFillOnPicture } from '@/components/ui/glass/glassBackedInk';
+import type { KeyboardCommandId } from '@/keyboard/types';
+import { useKeyboardShortcutLabel } from '@/keyboard/shortcutLabels';
+import { withShortcut } from '@/keyboard/withShortcut';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
 import { DeferredAnchoredTooltip } from '@/components/ui/overlays/DeferredAnchoredTooltip';
 
 
@@ -250,6 +254,7 @@ export const RoundButton = React.memo((props: {
     disabled?: boolean,
     loading?: boolean,
     testID?: string,
+    shortcutCommandId?: KeyboardCommandId,
     accessibilityLabel?: string,
     /**
      * Why the button is in the state it is in — most usefully, why a disabled one
@@ -302,6 +307,10 @@ export const RoundButton = React.memo((props: {
     const secondaryFill = paintColor(theme.colors.edge.fill);
 
     const pressFeedback = usePressFeedback();
+    const shortcut = useKeyboardShortcutLabel(props.shortcutCommandId);
+    const shortcutTitle = props.accessibilityLabel ?? (typeof props.title === 'string' ? props.title : undefined);
+    const shortcutTooltip = shortcut && shortcutTitle ? withShortcut(shortcutTitle, shortcut) : undefined;
+    const heldHintCommandId = Platform.OS === 'web' ? props.shortcutCommandId : undefined;
     // A disabled button with a reason stays reachable: a pointer gets it on hover, the keyboard on focus, and a finger,
     // which can only press, on a press. Leaving or blurring the button puts it away again.
     const hasDisabledReason = props.disabled === true && Boolean(props.disabledReason);
@@ -350,6 +359,7 @@ export const RoundButton = React.memo((props: {
     const surfaceOverridesEnabled = useHappierThemeSurfaceOverridesEnabled();
     const themeSurface = props.themeSurface ?? { surface: 'button', part: 'root' } as const;
     const disabledReason = props.disabled === true && props.disabledReason ? props.disabledReason : undefined;
+    const tooltip = disabledReason ?? shortcutTooltip;
     // `undefined` is React Native's "as many lines as it takes"; `0` is not portable
     // across the platforms this primitive renders on.
     const titleNumberOfLines = titleLines === 'complete' ? undefined : titleLines;
@@ -361,13 +371,18 @@ export const RoundButton = React.memo((props: {
             onDisabledPress={disabledReason ? revealReason : undefined}
             onHoverChange={disabledReason ? hideReasonWhenLeft : undefined}
             onFocusChange={disabledReason ? hideReasonWhenLeft : undefined}
-            overlay={disabledReason ? (state) => (reasonRevealed || state.hovered || state.focused) ? (
+            overlay={tooltip || heldHintCommandId ? (state) => (
                 <>
-                    <View ref={reasonAnchorRef} style={styles.reasonAnchor} />
-                    <DeferredAnchoredTooltip activationKey={`${state.hovered}:${state.focused}:${reasonRevealed}`} anchorRef={reasonAnchorRef}
-                        label={disabledReason} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+                    {heldHintCommandId ? <HeldKeyboardCommandHint commandId={heldHintCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} /> : null}
+                    {tooltip && (reasonRevealed || state.hovered || state.focused) ? (
+                        <>
+                            <View ref={reasonAnchorRef} style={styles.reasonAnchor} />
+                            <DeferredAnchoredTooltip activationKey={`${state.hovered}:${state.focused}:${reasonRevealed}`} anchorRef={reasonAnchorRef}
+                                label={tooltip} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
+                        </>
+                    ) : null}
                 </>
-            ) : null : undefined}
+            ) : undefined}
             controlRef={props.controlRef}
             expanded={props.expanded}
             disabled={props.disabled}

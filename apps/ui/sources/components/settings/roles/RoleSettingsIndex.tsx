@@ -1,3 +1,4 @@
+import { usePublishPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 import * as React from 'react';
 import { Redirect, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { resolveHappierCollectionInitialKey, useHappierCollectionIndexView } from '@happier-dev/plugin-ui/presentation';
@@ -30,6 +31,8 @@ export const RoleSettingsIndex = React.memo(function RoleSettingsIndex() {
 
 const RoleCollectionLanding = React.memo(function RoleCollectionLanding() {
     const router = useRouter();
+    const addRole = () => openRoleCollectionHref(router, newRoleRoute(), false, 'RoleCollectionLanding.add');
+    usePublishPageCreateAction({ label: t('roles.settings.newRole'), testID: 'settings.roles.page.add', onPress: addRole });
     const catalog = useRoleCatalog();
     const landingId = resolveHappierCollectionInitialKey({
         keys: catalog.entries.map((entry) => entry.roleId),
@@ -45,7 +48,8 @@ const RoleCollectionLanding = React.memo(function RoleCollectionLanding() {
                 reason={catalog.status === 'ready' ? t('roles.settings.description') : undefined}
                 action={catalog.status === 'ready' ? {
                     label: t('roles.settings.newRole'),
-                    onPress: () => openRoleCollectionHref(router, newRoleRoute(), false, 'RoleCollectionLanding.add'),
+                    shortcutCommandId: 'session.new',
+                    onPress: addRole,
                 } : catalog.status === 'failed' ? { label: t('common.retry'), onPress: catalog.refresh } : undefined}
             />
         );
@@ -56,6 +60,8 @@ const RoleCollectionLanding = React.memo(function RoleCollectionLanding() {
 const RoleCollectionPage = React.memo(function RoleCollectionPage() {
     const phone = useDeviceType() === 'phone';
     const router = useRouter();
+    const addRole = () => openRoleCollectionHref(router, newRoleRoute(), false, 'RoleCollectionPage.add');
+    usePublishPageCreateAction({ label: t('roles.settings.newRole'), testID: 'settings.roles.page.add', onPress: addRole });
     const catalog = useRoleCatalog();
     const groups = groupRoleCatalog(catalog.entries, '');
     const migratedNames = readMigratedRoleNames(catalog.entries);
@@ -85,7 +91,7 @@ const RoleCollectionPage = React.memo(function RoleCollectionPage() {
                 <ItemAddRow
                     testID="settings.roles.page.add"
                     title={t('roles.settings.newRole')}
-                    onPress={() => openRoleCollectionHref(router, newRoleRoute(), false, 'RoleCollectionPage.add')}
+                    onPress={addRole}
                 />
             </ItemGroup>
         </ItemList>
