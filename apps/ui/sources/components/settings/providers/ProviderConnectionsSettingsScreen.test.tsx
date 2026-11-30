@@ -15,8 +15,7 @@ import {
     installProviderConnectionsCatalogHttpBoundary,
 } from '@/dev/testkit/harness/providerSettingsHarness';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { measureMountedCollections, renderInCollectionLayout } from '@/dev/testkit/render/renderInCollectionLayout';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { measureMountedCollections, renderScreenWithHappierUi as renderScreen } from '@/dev/testkit/render/renderInCollectionLayout';
 import { act } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { answerTeamCredentialDiscoveryForTests, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -1153,7 +1152,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
     it('says Providers is unavailable without reading a machine', async () => {
         await account.publishFeatures(account.serverId, createRootLayoutFeaturesResponse({ features: { providers: { enabled: false } } }));
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
         expect(screen.findAllByType(Item).map((item) => item.props.title)).toContain('settingsProviders.unavailable');
         expect(providerHarness.state.requests).toHaveLength(0);
     });
@@ -1166,7 +1165,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
             { ...exemplar, connectionId: 'pc_b', displayName: 'Beta', providerName: 'Beta' },
         ];
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
         expect(screen.findAllByType('Redirect')).toHaveLength(0);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-home')).not.toBeNull());
         const picker = await openProviderPicker(screen);
@@ -1195,7 +1194,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const query = state.describeReply as { data: { connections: Array<Record<string, unknown>> } };
         query.data.connections = [];
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
         expect(screen.findAllByType('Redirect')).toHaveLength(0);
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
         const picker = await openProviderPicker(screen, 'settings-providers-invitation-custom');
@@ -1210,7 +1209,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
         const { ProviderConnectionsSettingsScreen } = await import('./ProviderConnectionsSettingsScreen');
         const screen = presentation === 'landing'
-            ? await renderInCollectionLayout(<ProviderSettingsIndex />, 'split')
+            ? await renderScreen(<ProviderSettingsIndex />, 'split')
             : await renderScreen(<ProviderConnectionsSettingsScreen variant="page" />);
         // Empty Account configuration leads directly to authoring; no machine setup is needed.
         const authoringId = 'settings-providers-invitation-custom';
@@ -1226,7 +1225,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
     it('says what failed and offers its recovery when a wide collection cannot read its Account', async () => {
         account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { status: 503, body: { error: 'unavailable' } });
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
         await waitForHomeGovernance(() => expect(providerErrorState(screen)?.props.diagnosticCode).toBe('provider_catalog_unavailable'));
         expect(providerErrorState(screen)?.props.action.label).toBe('settingsProviders.errors.actions.retry');
         expect(screen.findByTestId('settings-providers-invitation')).toBeNull();
@@ -1252,7 +1251,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
 
     it('keeps the Overview when a later read fails', async () => {
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'split');
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-home')).not.toBeNull());
 
         (state.describeReply as { error: ReturnType<typeof createProviderErrorV1> | null }).error =
@@ -1406,7 +1405,7 @@ describe('ProviderConnectionsSettingsScreen', () => {
         const query = state.describeReply as { data: { connections: Array<Record<string, unknown>> } };
         query.data.connections = [];
         const { ProviderSettingsIndex } = await import('./ProviderSettingsIndex');
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'stacked');
+        const screen = await renderScreen(<ProviderSettingsIndex />, 'stacked');
         await waitForHomeGovernance(() => expect(screen.findByTestId('settings-providers-invitation')).not.toBeNull());
         expect(screen.findAllByType(Item).map((item) => item.props.title)).not.toContain('settingsProviders.emptyTitle');
         const picker = await openProviderPicker(screen, 'settings-providers-invitation-custom');

@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS, DaemonProviderConnectionsDescribeResponseV1Schema } from '@happier-dev/protocol/rpc';
 
-import { createMachineFixture, renderInCollectionLayout, standardCleanup } from '@/dev/testkit';
+import { createMachineFixture, renderScreenWithHappierUi, standardCleanup } from '@/dev/testkit';
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 import {
     createProviderConnectionViewFixture,
@@ -70,13 +70,13 @@ describe('ProviderSettingsIndex', () => {
 
     it('keeps a searched collection control on screen instead of landing on a detail in split layout', async () => {
         route.params = { setting: 'providers.custom' };
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
         expect(screen.findByTestId('settings-providers-screen')).not.toBeNull();
     });
 
     it('keeps the root home reachable for a setting outside the Providers collection', async () => {
         route.params = { setting: 'appearance.density' };
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
         await vi.waitFor(() => expect(screen.findByTestId('settings-providers-screen')).not.toBeNull());
         expect(screen.findAllByType('Redirect')).toHaveLength(0);
     });
@@ -96,7 +96,7 @@ describe('ProviderSettingsIndex', () => {
             {claimed ? null : <ProviderConnectionsSettingsScreen variant="rail" />}
             <ProviderSettingsIndex />
         </>}</ProviderCollectionPane>;
-        const screen = await renderInCollectionLayout(tree(), 'split');
+        const screen = await renderScreenWithHappierUi(tree(), 'split');
         await vi.waitFor(() => expect(screen.findHostByTestId('settings-provider-connection:pc_a')).not.toBeNull());
         expect(screen.findHostByTestId('provider-pane.owned')).not.toBeNull();
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
@@ -108,7 +108,7 @@ describe('ProviderSettingsIndex', () => {
         expect(await get()).toMatchObject({ ok: true, result: { column: 'providers', searchQuery: '', matchedCount: 1 } });
         await screen.unmount();
         route.params = {};
-        const home = await renderInCollectionLayout(tree(), 'split');
+        const home = await renderScreenWithHappierUi(tree(), 'split');
         await vi.waitFor(() => expect(home.getTextContent()).toContain('Acme'));
         expect(home.findHostByTestId('provider-pane.shared')).not.toBeNull();
         expect(await get()).toMatchObject({ ok: true, result: { column: 'providers', searchQuery: '', matchedCount: 1 } });
@@ -142,7 +142,7 @@ describe('ProviderSettingsIndex', () => {
             await pending.promise;
             return machineProjection;
         });
-        const screen = await renderInCollectionLayout(<ProviderSettingsIndex />, 'split');
+        const screen = await renderScreenWithHappierUi(<ProviderSettingsIndex />, 'split');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('Saved provider'));
         expect(screen.getTextContent()).not.toContain('Machine provider');
         await act(async () => { pending.resolve(); });
@@ -180,7 +180,7 @@ describe('ProviderSettingsIndex', () => {
         account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
             respondAfter: pending.promise, body: { status: 'present', revision: 1, content: { t: 'plain', v: catalog } },
         });
-        const screen = await renderInCollectionLayout(
+        const screen = await renderScreenWithHappierUi(
             <ProviderCollectionPane>{claimed => <>
                 <Text testID={claimed ? 'provider-pane.owned' : 'provider-pane.shared'}>pane</Text>
                 <ProviderSettingsIndex />

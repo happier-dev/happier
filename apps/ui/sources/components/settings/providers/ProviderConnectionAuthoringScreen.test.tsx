@@ -16,7 +16,7 @@ import {
 import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1, ProviderConnectionsRowMutationV1Schema } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '@happier-dev/protocol/providers/providerActionsV1';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
-import { renderScreen } from '@/dev/testkit/render/renderScreen';
+import { renderScreenWithHappierUi as renderScreen } from '@/dev/testkit/render/renderInCollectionLayout';
 import { reportPopoverContentLayout, withPopoverWebGlobals } from '@/dev/testkit';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -1526,7 +1526,9 @@ describe('ProviderConnectionAuthoringScreen', () => {
         await React.act(async () => { reportPopoverContentLayout(screen.tree, { width: 320, height: 400 }); });
         await screen.pressByTestIdAsync('settings.providers.administration.target.picker-option:machine-b');
         expect(modalAlert).not.toHaveBeenCalled();
-        expect(screen.findByType(MachineAdministrationContextBar).props.selection.selectedTarget?.machineId).toBe('machine-b');
+        await waitForHomeGovernance(() => {
+            expect(screen.findByType(MachineAdministrationContextBar).props.selection.selectedTarget?.machineId).toBe('machine-b');
+        });
         expect(field('settingsProviders.authoring.name')?.props.value).toBe(name);
         expect(field('settingsProviders.authoring.baseUrl')?.props.value).toBe(baseUrl);
         expect(field('settingsProviders.authoring.modelsPath')?.props.value).toBe(models);
