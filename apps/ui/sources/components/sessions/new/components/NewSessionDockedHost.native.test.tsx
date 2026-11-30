@@ -130,7 +130,10 @@ describe('native shell Docked composer', () => {
         expect(screen.findByTestId('page')?.props.accessibilityValue.now).toBe(1);
         expect(screen.tree.root.findByType('DockState' as never).props.draftId).toBe(first);
         await screen.pressByTestIdAsync('close-dock');
-        expect(screen.findAllHostsByTestId('new-session-docked-host')).toHaveLength(0);
+        expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props).toMatchObject({
+            pointerEvents: 'none',
+            importantForAccessibility: 'no-hide-descendants',
+        });
         await screen.pressByTestIdAsync('open-dock');
         expect(screen.tree.root.findByType('DockState' as never).props.draftId).toBe(first);
         expect(input().props.value).toBe('Retain this native draft');

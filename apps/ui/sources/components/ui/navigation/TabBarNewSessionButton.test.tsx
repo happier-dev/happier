@@ -40,6 +40,26 @@ describe('TabBarNewSessionButton', () => {
         expoRouterMock.spies.push.mockReset();
     });
 
+    it('warms the composer on sidebar hover or press-in without opening a draft', async () => {
+        const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
+        const { NewSessionScreenEntry } = await import('@/components/sessions/new/NewSessionScreenEntry');
+        const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
+        const screen = await renderScreen(<TabBarNewSessionButton placement="sidebar" />);
+        const button = screen.findByTestId('sidebar-start-new-session')!;
+        try {
+            expect(preload).not.toHaveBeenCalled();
+            const { act } = await import('react-test-renderer');
+            await act(async () => button.props.onHoverIn({ nativeEvent: { pointerType: 'mouse' } }));
+            expect(preload).toHaveBeenCalledTimes(1);
+            await act(async () => button.props.onPressIn());
+            expect(preload).toHaveBeenCalledTimes(2);
+            expect(expoRouterMock.spies.push).not.toHaveBeenCalled();
+        } finally {
+            preload.mockRestore();
+            await screen.unmount();
+        }
+    });
+
     it('opens an explicit ordinary-entry draft route when pressed', async () => {
         const { TabBarNewSessionButton } = await import('./TabBarNewSessionButton');
 

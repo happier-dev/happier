@@ -123,6 +123,8 @@ async function openDockedDraft(text: string, presentation: { newSessionPresentat
   });
   const screen = await renderScreen(<Journey />);
   await screen.pressByTestIdAsync('open-dock');
+  const visible = () => screen.tree.root.findByType('DockState' as never).props.visible;
+  expect(visible()).toBe(true);
   const input = () =>
     screen.tree.root
       .findAllByProps({ testID: 'new-session-composer-input' })
@@ -170,6 +172,30 @@ describe('web shell Docked composer', () => {
       );
   });
 
+  it('queues the composer preload only after the launch curtain leaves', async () => {
+    const { startTestLaunchCurtain } = await import('@/dev/testkit/harness/launchCurtainHarness');
+    const { NewSessionScreenEntry } = await import('../NewSessionScreenEntry');
+    const curtain = startTestLaunchCurtain();
+    const preload = vi.spyOn(NewSessionScreenEntry, 'preload').mockImplementation(() => {});
+    const queueIdle = vi.fn<(callback: IdleRequestCallback) => number>(() => 1);
+    vi.stubGlobal('requestIdleCallback', queueIdle);
+    vi.stubGlobal('cancelIdleCallback', () => {});
+    const screen = await renderScreen(<NewSessionDockedHost />);
+    try {
+      expect(queueIdle).not.toHaveBeenCalled();
+      await act(async () => { curtain.finish(); });
+      expect(queueIdle).toHaveBeenCalledTimes(1);
+      expect(preload).not.toHaveBeenCalled();
+      queueIdle.mock.calls[0]![0]({ didTimeout: false, timeRemaining: () => 10 });
+      expect(preload).toHaveBeenCalledTimes(1);
+    } finally {
+      await screen.unmount();
+      curtain.dispose();
+      preload.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('carries its draft actions and its way out as quiet icon buttons on the status row', async () => {
     const { screen } = await openDockedDraft('Refactor the billing retry loop');
     await vi.waitFor(async () => {
@@ -211,6 +237,7 @@ describe('web shell Docked composer', () => {
       'Keep this docked draft',
     );
     const draftId = state().draftId;
+    const firstInput = input();
     await vi.waitFor(async () => {
       await act(async () => {});
       expect(iconButton(screen, 'new-session-docked-collapse')).toHaveLength(1);
@@ -218,9 +245,11 @@ describe('web shell Docked composer', () => {
     await act(async () =>
       iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress(),
     );
-    expect(screen.findAllHostsByTestId('new-session-docked-host')).toHaveLength(
-      0,
-    );
+    expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props).toMatchObject({
+      pointerEvents: 'none',
+      importantForAccessibility: 'no-hide-descendants',
+    });
+    expect(input()).toBe(firstInput);
     expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(
       1,
     );
@@ -241,6 +270,7 @@ describe('web shell Docked composer', () => {
       expect(input()?.props.value).toBe('Keep this docked draft');
     });
     expect(state().draftId).toBe(draftId);
+    expect(input()).toBe(firstInput);
 
     await act(async () =>
       iconButton(screen, 'new-session-docked-collapse')[0]!.props.onPress(),
@@ -267,6 +297,7 @@ describe('web shell Docked composer', () => {
       await act(async () => {});
       expect(input()?.props.value).toBe('Keep this docked draft');
     });
+    expect(input()).toBe(firstInput);
     await act(async () => screen.unmount());
   });
 
@@ -286,7 +317,7 @@ describe('web shell Docked composer', () => {
       expect(screen.findAllHostsByTestId('new-session-docked-pill')).toHaveLength(1);
     });
     expect(boundary.push.mock.calls.map((call) => call[0])).toContain('/session/s-created');
-    expect(screen.findAllHostsByTestId('new-session-docked-host')).toHaveLength(0);
+    expect(screen.findAllHostsByTestId('new-session-docked-retained')[0]?.props.pointerEvents).toBe('none');
     expect(state().visible).toBe(true);
     await act(async () => screen.unmount());
   });

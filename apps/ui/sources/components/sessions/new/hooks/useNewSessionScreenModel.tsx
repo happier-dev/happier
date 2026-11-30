@@ -46,7 +46,7 @@ import {
     useSettingMutable,
 } from '@/sync/domains/state/storage';
 import { useAccountSettingsScope, useActiveServerAccountScope, useSettingsSelector } from '@/sync/store/hooks';
-import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
+import { useServerCredentialAccountScopeBinding, useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { areServerAccountScopesEqual, serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 import { useSettingsValues } from '@/sync/store/settingsReadHooks';
 import { useFeatureLocalPolicySettings } from '@/hooks/server/useFeatureLocalPolicySettings';
@@ -496,6 +496,12 @@ export type TemporaryComputerCreatorDependencies = Readonly<{
     }> | null>;
 }>;
 
+export type NewSessionStatusTrailingActions = (state: Readonly<{
+    isCreating: boolean;
+    shouldBottomAnchor: boolean;
+    draftAction: Pick<ReturnType<typeof useMountedActionExecution>, 'execute' | 'isCurrent'>;
+}>) => React.ReactNode;
+
 export function useNewSessionScreenModel(input?: Readonly<{
     /** Exact selected Project identity; directories never infer project authority. */
     projectContext?: ProjectSessionDefaultsContextSelectionV1 | null;
@@ -510,7 +516,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     /** Lets the surface hand this model's in-flight launch to the background before it opens another draft. */
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     /** Draft actions beside the composer; they read this model's own launch state. */
-    renderStatusTrailingActions?: (state: Readonly<{ isCreating: boolean; shouldBottomAnchor: boolean }>) => React.ReactNode;
+    renderStatusTrailingActions?: NewSessionStatusTrailingActions;
     /**
      * Explicit "Use current turn" adoption for the mounted exact-turn
      * Automation binding (New Automation route). Applied through the incumbent
@@ -539,8 +545,26 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const requestedHostDemanded = useNewSessionHostDemanded();
     const newSessionLayoutPresented = useLayoutPresentationActive();
     const newSessionRouteIsFocused = useNewSessionHostFocused();
+    const docked = embeddedHost?.kind === 'docked';
+    const [postPaint, setPostPaint] = React.useState(false);
+    const [agentInventoryDemanded, setAgentInventoryDemanded] = React.useState(false);
+    const [wizardModelPickerOpen, setWizardModelPickerOpen] = React.useState(false);
+    React.useEffect(() => {
+        if (!docked || !newSessionLayoutPresented || postPaint) return;
+        if (typeof requestAnimationFrame !== 'function') {
+            const task = setTimeout(() => setPostPaint(true), 0);
+            return () => clearTimeout(task);
+        }
+        // The second frame runs after the browser/native renderer has had one frame to present the field.
+        let frame = requestAnimationFrame(() => {
+            frame = requestAnimationFrame(() => setPostPaint(true));
+        });
+        return () => cancelAnimationFrame(frame);
+    }, [docked, newSessionLayoutPresented, postPaint]);
+    const backgroundDetailsReady = !docked || postPaint || agentInventoryDemanded || wizardModelPickerOpen;
     // A restricted host supplies its own creation options; Account daemon catalogs are not its authority.
     const hostDemanded = requestedHostDemanded && hostBoundMachineId === null;
+    const backgroundDetailsDemanded = hostDemanded && backgroundDetailsReady;
     const pathname = useCurrentRoutePathname();
     const safeArea = useChromeSafeAreaInsets();
     const headerHeight = useHeaderHeight();
@@ -673,7 +697,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const instructionsStackRef = React.useRef(persistedDraft?.promptStack ?? tempSessionData?.promptStack);
     const instructionsTitleStore = useComposerTextStore(() => instructionsDraftRef.current?.title ?? '');
     const instructionsMarkdownStore = useComposerTextStore(() => instructionsDraftRef.current?.markdown ?? '');
-    const authoringExecution = useMountedActionExecution(draftScope);
+    const authoringExecution = useMountedActionExecution(embeddedHost?.documentActive === false ? null : draftScope);
+    const draftAction = React.useMemo(() => ({ execute: authoringExecution.execute, isCurrent: authoringExecution.isCurrent }),
+        [authoringExecution.execute, authoringExecution.isCurrent]);
     const instructionsApprovalPendingRef = React.useRef(false);
     instructionsApprovalPendingRef.current = authoringExecution.approval.approvalPending;
     // The Instructions leaf subscribes here: attaching or authoring re-renders it, never this model.
@@ -853,16 +879,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
                 : tempSessionData?.executionTarget?.serverId ?? persistedDraft?.targetServerId,
         },
     });
-    const targetAccountScopeResolution = useServerCredentialAccountScopeResolution(targetServerId);
+    const { resolution: targetAccountScopeResolution, binding: temporaryComputerTargetBinding } =
+        useServerCredentialAccountScopeBinding(targetServerId);
     const temporaryComputerTargetScope = targetAccountScopeResolution.kind === 'bound'
         ? targetAccountScopeResolution.scope
         : null;
-    const temporaryComputerRegistryExecution = useMountedActionExecution(temporaryComputerTargetScope);
-    const temporaryComputerRegistryActionExecution = React.useMemo(() => temporaryComputerTargetScope ? {
-        scope: temporaryComputerTargetScope,
-        execute: temporaryComputerRegistryExecution.execute,
-        isCurrent: temporaryComputerRegistryExecution.isCurrent,
-    } : undefined, [temporaryComputerRegistryExecution.execute, temporaryComputerRegistryExecution.isCurrent, temporaryComputerTargetScope]);
+    const { executeCaptured, getSignal } = authoringExecution;
+    const temporaryComputerRegistryActionExecution = React.useMemo(() => {
+        if (!temporaryComputerTargetScope || !temporaryComputerTargetBinding || embeddedHost?.documentActive === false) return undefined;
+        return {
+            scope: temporaryComputerTargetScope,
+            execute: (...args: Parameters<typeof authoringExecution.execute>) => executeCaptured(temporaryComputerTargetBinding, ...args),
+            isCurrent: () => temporaryComputerTargetBinding.isCurrent() && !getSignal().aborted,
+        };
+    }, [embeddedHost?.documentActive, executeCaptured, getSignal, temporaryComputerTargetBinding, temporaryComputerTargetScope]);
     const [temporaryTargetDraftRevision, bumpTemporaryTargetDraftRevision] = React.useReducer((revision: number) => revision + 1, 0);
     React.useEffect(() => {
         if (!temporaryComputerTargetScope || (draftScope && areServerAccountScopesEqual(temporaryComputerTargetScope, draftScope))) return;
@@ -1219,6 +1249,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     // Placement needs the same pushed Team context before the machine-dependent
     // Agent catalog resolves. Each field owner resolves its final Agent below.
     const managedSessionDefaults = useManagedSessionDefaults({
+        enabled: backgroundDetailsReady,
         serverId: targetServerId ?? '',
         teamId: accessDraftState.primaryTeamId,
         access: accessDraftState.access,
@@ -1341,9 +1372,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
         sections: NEW_SESSION_PROJECTION_SECTIONS,
         machineId: agentCatalogMachineId,
         serverId: targetServerId,
-        enabled: Boolean(agentCatalogMachineId),
+        enabled: backgroundDetailsReady && Boolean(agentCatalogMachineId),
         // An embedded composer serves the cached projection until the person reaches for it.
-        load: hostDemanded,
+        load: backgroundDetailsDemanded,
     });
     // New Session currentness gate: inputs retained while the selected
     // machine's projection is loading/errored/unsupported are inert metadata.
@@ -1431,8 +1462,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
         router,
     });
     const isCreating = isCreatingLocally || isCreatingFromOperation;
-    const [agentInventoryDemanded, setAgentInventoryDemanded] = React.useState(false);
-    const [wizardModelPickerOpen, setWizardModelPickerOpen] = React.useState(false);
     const modelSurfacePresented = newSessionRouteIsFocused && newSessionLayoutPresented && hostDemanded;
     const modelPickerDemanded = modelSurfacePresented && (agentInventoryDemanded || (useEnhancedSessionWizard && wizardModelPickerOpen));
     const {
@@ -1458,7 +1487,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         fallbackBackendTarget: implicitProfileBackendTarget,
         tempAgentType: agentTypeParam,
         projectionPhase: daemonMergedProjection.phase,
-        machineTarget: { machineId: selectedMachineId, serverId: capabilityServerId, load: hostDemanded,
+        machineTarget: { machineId: selectedMachineId, serverId: capabilityServerId, load: backgroundDetailsDemanded,
             inventoryDemanded: agentInventoryDemanded },
     });
     const selectedBackendTargetKey = React.useMemo(() => resolveBackendTargetKeyV2(backendTarget), [backendTarget]);
@@ -1482,8 +1511,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
         managedPresetCatalogControllerId,
         declarationProjection: (selectedMachineId ?? managedPresetCatalogControllerId) === agentCatalogMachineId
             ? currentProjectionInputs?.pluginProjectionV2 ?? undefined : undefined,
-        loadMachineDeclarations: hostDemanded,
-        enabled: credentialResourcesEnabled,
+        loadMachineDeclarations: backgroundDetailsDemanded,
+        enabled: backgroundDetailsReady && credentialResourcesEnabled,
         agentTargetKey: selectedBackendTargetKey,
     });
     const teamCredentialPresentation = React.useMemo(() => targetServerId ? {
@@ -1500,7 +1529,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         serverId: targetServerId,
         machineId: selectedMachineId,
         accountLifetime,
-        enabled: projectionCurrent,
+        enabled: backgroundDetailsReady && projectionCurrent,
     });
     const selectedAgentPluginSettings = selectedAgentScopedPluginSettings.snapshot;
     // Explicit embedding values are accepted only when this screen has an
@@ -1741,6 +1770,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const selectedConnectedAccount = selectedAccountPurpose !== undefined;
     const selectedProviderModel = pickerModelSelection != null && !isTeamCredentialProviderModelPickerValue(pickerModelSelection)
         && isSessionModelRefSourceBound(pickerModelSelection) && !selectedConnectedAccount;
+    const favoriteSelectionRefs = React.useMemo(() => getV1FavoriteModelRefs(favoriteModelSelections)
+        .filter(ref => ref.agentTargetKey === selectedBackendTargetKey), [favoriteModelSelections, selectedBackendTargetKey]);
     const providerModelProjection = useProviderModelProjection({
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
         // A selected source also supplies the visible model chip and its recovery state.
@@ -1748,7 +1779,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
-        favoriteSelections: getV1FavoriteModelRefs(favoriteModelSelections).filter(ref => ref.agentTargetKey === selectedBackendTargetKey),
+        favoriteSelections: favoriteSelectionRefs,
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
     const selectedAccountCatalogBindings = React.useMemo(() => selectedConnectedAccount
@@ -1832,11 +1863,11 @@ export function useNewSessionScreenModel(input?: Readonly<{
     );
     const repoScmSnapshot = useNewSessionRepoScmSnapshot({
         serverId: targetServerId,
-        machineId: selectedMachineId,
+        machineId: backgroundDetailsReady ? selectedMachineId : null,
         path: selectedPath,
         machineHomeDir: selectedMachineHomeDir,
         machinePlatform: selectedMachine?.metadata?.platform ?? null,
-        enabled: hostDemanded,
+        enabled: backgroundDetailsDemanded,
     });
     const {
         checkoutCreationDraft,
@@ -1913,7 +1944,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     } = useNewSessionAvailabilityState({
         machineAgents,
         windowsTerminalRequested: selectedMachine?.metadata?.platform === 'win32' && effectiveWindowsRemoteSessionLaunchMode === 'windows_terminal',
-        machineProbesEnabled: hostDemanded,
+        machineProbesEnabled: backgroundDetailsDemanded,
         selectedMachineId,
         selectedMachine,
         projectDirectory: directoryKind === 'managed' ? null : selectedPath,
@@ -2223,7 +2254,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }, [selectableProfiles]);
 
     const machineEnvPresence = useMachineEnvPresence(
-        hostDemanded ? selectedMachineId ?? null : null,
+        backgroundDetailsDemanded ? selectedMachineId ?? null : null,
         allProfilesRequirementNames,
         { ttlMs: 5 * 60_000, serverId: capabilityServerId },
     );
@@ -2285,8 +2316,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
     }), [temporaryComputerDestinationProjectionState, temporaryComputerDestinationRowCount]);
     const renderStatusTrailingActions = input?.renderStatusTrailingActions;
     const statusTrailingActions = React.useMemo(
-        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor }),
-        [isCreating, renderStatusTrailingActions, shouldBottomAnchor],
+        () => renderStatusTrailingActions?.({ isCreating, shouldBottomAnchor, draftAction }),
+        [draftAction, isCreating, renderStatusTrailingActions, shouldBottomAnchor],
     );
     // On Home or a new session the atmosphere dissolves with the send (plan R-10); typing moves nothing.
     useAtmosphereSendSignal(isCreating);
@@ -2363,6 +2394,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         canSubmitRef: newSessionComposerCanSubmitRef,
         isSubmitting: isCreating,
         isPresented: newSessionRouteIsFocused,
+        documentActive: embeddedHost?.documentActive,
         setDirectoryIntent: directoryIntentFixed ? undefined : setDirectoryIntent,
         applyAgentIntent: async intent => applyNewSessionDraftAgentIntent({ intent, entries: resolvedBackendEntries,
             isSelectable: isBackendEntrySelectable, selectEngineSelection: (entry, selection) => {

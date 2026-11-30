@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { router as appRouter, type Href, type Router } from 'expo-router';
 import { useWindowDimensions } from 'react-native';
+import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
 
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useSetting, useActiveServerAccountScope } from '@/sync/store/hooks';
@@ -21,9 +22,11 @@ export type NewSessionShellHost = Readonly<{
     visible: boolean;
     /**
      * Open, on this screen or another: its draft and its composer document live (a picker opened from it still reads
-     * it by its exact ref). Hidden is not retired; only close or send retires it.
+     * it by its exact ref). Close retires that authority independently of the mounted view.
      */
     retained: boolean;
+    /** Once opened, retain the editor for this Account even with no dock showing. */
+    composerMounted: boolean;
     /**
      * The open dock folded to its pill, in the same seat (desktop). Host state, not a setting: it lives as
      * long as the shell, survives page navigation, and every New entry (`open`) unfolds it.
@@ -65,6 +68,8 @@ function entryParams(href: Href): NewSessionHostParams | null {
 export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const mode = useSetting('newSessionPresentationModeV1');
     const scope = useActiveServerAccountScope();
+    const scopeKey = scope ? serverAccountScopeKeySuffix(scope) : '';
+    const [openedScopeKey, setOpenedScopeKey] = React.useState<string | null>(null);
     const { host: embeddedHost, replaceParams, markDemanded } = useNewSessionEmbeddedHostState(undefined, { renewOnHandOff: true });
     const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute();
     const [visible, setVisible] = React.useState(false);
@@ -93,6 +98,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
                 replaceParams({ ...(scope ? { draftServerId: scope.serverId, draftAccountId: scope.accountId } : {}), ...entry });
             }
             markDemanded();
+            setOpenedScopeKey(scopeKey);
             setOrigin(opener ?? null);
             setScreen(pathnameRef.current);
             setVisible(true);
@@ -102,7 +108,7 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
         }
         const entry = resolveOrdinaryEntry({ forceFresh });
         appRouter.push({ pathname: '/new', params: seededParams ?? { draftId: entry.draftId, draftOrigin: entry.draftOrigin } });
-    }, [enabled, markDemanded, replaceParams, resolveOrdinaryEntry, scope, visible]);
+    }, [enabled, markDemanded, replaceParams, resolveOrdinaryEntry, scope, scopeKey, visible]);
     // One return owner keyed by the draft that opened the picker, docked or inline (ruling 2026-11-13 15:07Z): the
     // composer holding that draft takes the result, so no route replacement reopens the dock as a side effect.
     const returnToHost = React.useCallback((draftId: string, patch: Readonly<Record<string, unknown>>) => {
@@ -117,16 +123,20 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({ ...embeddedHost,
         kind: 'docked', createdSessionPresentation: 'inPlace', onHandedOff,
     }), [embeddedHost, onHandedOff]);
-    const retained = enabled && visible;
+    const composerMounted = enabled && openedScopeKey === scopeKey;
+    const retained = composerMounted && visible;
     // The docked /new entry is a redirect. Seat its composer on the page the redirect reveals.
     const enteringFromRoute = retained && screen === '/new';
     const shown = retained && pathname !== '/new' && (screen === pathname || enteringFromRoute);
     React.useLayoutEffect(() => {
         if (enteringFromRoute && pathname !== '/new') setScreen(pathname);
     }, [enteringFromRoute, pathname]);
-    const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, collapsed, focusRequest, origin, open, close, collapse, returnToHost }),
-        [host, enabled, shown, retained, collapsed, focusRequest, origin, open, close, collapse, returnToHost] as const);
-    React.useLayoutEffect(() => close(), [scope?.serverId, scope?.accountId, close]);
+    const value = React.useMemo<NewSessionShellHost>(() => ({ enabled, host, visible: shown, retained, composerMounted, collapsed, focusRequest, origin, open, close, collapse, returnToHost }),
+        [host, enabled, shown, retained, composerMounted, collapsed, focusRequest, origin, open, close, collapse, returnToHost] as const);
+    React.useLayoutEffect(() => {
+        setOpenedScopeKey(null);
+        close();
+    }, [scopeKey, close]);
     // Provider retirement also retires the only imperative entry port.
     React.useLayoutEffect(() => {
         const entry = (href: Href, opener?: unknown) => {

@@ -4,6 +4,7 @@ import type { Href } from 'expo-router';
 import Animated, { type SharedValue } from 'react-native-reanimated';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
+import { useLaunchCurtainState } from '@/boot/launchCurtain';
 import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useFloatingBackdropPicture } from '@/components/atmosphere/atmosphereBackdrop';
 import { AtmosphereBandBoundary } from '@/components/atmosphere/atmosphereBandBoundary';
@@ -94,12 +95,12 @@ function useDockPane(enabled: boolean, windowWidth: number, windowHeight: number
  * page's Session composer's column at that composer's width, with half the bottom margin that composer keeps, so
  * New stands just under where the Session continues after Send. The card and its folded pill share the seat.
  */
-function useDockSeat() {
+function useDockSeat(presented = true) {
     const { theme } = useUnistyles();
     const { width, height } = useWindowDimensions();
     const phone = isMobileLayoutWidth(width);
     const origin = useNewSessionShellHost()?.origin ?? null;
-    const pane = useDockPane(Platform.OS === 'web' && !phone, width, height, origin);
+    const pane = useDockPane(presented && Platform.OS === 'web' && !phone, width, height, origin);
     const sessionComposerGap = useSessionViewContentBottomSpacing(pane.width);
     // The card keeps half the margin a Session composer keeps under it (its gap and its own bottom padding): a
     // floating card reads as hovering too high at the full margin (owner 11-08). The pill keeps the Session's band.
@@ -159,36 +160,46 @@ function DockedBackdrop(props: Readonly<{ shown: boolean; progress: SharedValue<
 
 /** The root keeps the card above the navigator and consumes only the first outside keyboard-dismissal tap. */
 export function NewSessionDockedHost(props: React.PropsWithChildren) {
+    const curtain = useLaunchCurtainState();
+    React.useEffect(() => {
+        if (curtain !== 'gone') return;
+        if (typeof globalThis.requestIdleCallback === 'function' && typeof globalThis.cancelIdleCallback === 'function') {
+            const idle = globalThis.requestIdleCallback(NewSessionScreenEntry.preload);
+            return () => globalThis.cancelIdleCallback(idle);
+        }
+        // Yield a task on runtimes without an idle callback, after the curtain has painted out.
+        const task = setTimeout(NewSessionScreenEntry.preload, 0);
+        return () => clearTimeout(task);
+    }, [curtain]);
     const shell = useNewSessionShellHost();
     const pointer = resolveOverlayPointerEvents('box-none');
+    const shown = shell?.visible === true && !shell.collapsed;
     return <View style={{ flex: 1 }}>
         {props.children}
-        {/* Open on another screen, the dock is hidden, not retired: it stays mounted (its draft and composer document
-            live, readable by their exact ref) but takes no layout, touch, focus or inset until its screen is back. */}
-        {shell?.retained ? <PluginSurfaceFocusEligibilityProvider active={shell.visible}>
-        <View testID="new-session-docked-retained" pointerEvents={shell.visible ? pointer.nativePointerEvents : 'none'}
-            aria-hidden={shell.visible ? undefined : true}
-            importantForAccessibility={shell.visible ? 'auto' : 'no-hide-descendants'}
-            style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shell.visible ? null : styles.hidden]}>
-            {shell.collapsed ? <DockedPill /> : (
+        {/* Keep one mounted editor after the first open. Its exact document remains readable while
+            navigating to a picker, and close releases document authority separately. */}
+        {shell?.composerMounted ? <PluginSurfaceFocusEligibilityProvider active={shown}>
+            <View testID="new-session-docked-retained" pointerEvents={shown ? pointer.nativePointerEvents : 'none'}
+                aria-hidden={shown ? undefined : true}
+                importantForAccessibility={shown ? 'auto' : 'no-hide-descendants'}
+                style={[StyleSheet.absoluteFillObject, styles.layer, pointer.webStyle, shown ? null : styles.hidden]}>
                 <React.Suspense fallback={null}>
-                    <PopoverScope><DockedComposer /></PopoverScope>
+                    <PopoverScope><DockedComposer shown={shown} /></PopoverScope>
                 </React.Suspense>
-            )}
-        </View>
+            </View>
         </PluginSurfaceFocusEligibilityProvider> : null}
+        {shell?.visible && shell.collapsed ? <DockedPill /> : null}
     </View>;
 }
 
-function DockedComposer() {
+function DockedComposer({ shown }: Readonly<{ shown: boolean }>) {
     const shell = useNewSessionShellHost()!;
     const router = useRouter();
-    const { phone, pane, reach, clearedChrome, dockGap, clearanceAbove, composerWidth, columnWidth, windowWidth: width } = useDockSeat();
+    const { phone, pane, reach, clearedChrome, dockGap, clearanceAbove, composerWidth, columnWidth, windowWidth: width } = useDockSeat(shown);
     const portalTarget = useModalPortalTarget();
     const composerRef = React.useRef<View | null>(null);
     const [webFocused, setFocused] = React.useState(false);
-    // Whether the field holds the keyboard lives and dies with this composer: a native field that unmounts while
-    // focused (the card folding to its pill) sends no blur, so a copy kept above it left the catcher below standing.
+    // The keyboard catcher belongs to the visible card. Folding and hiding explicitly release it.
     const [nativeFocused, setNativeFocused] = React.useState(false);
     const focused = Platform.OS === 'web' ? webFocused : nativeFocused;
     const bandBoundary = React.useMemo(() => ({ ref: undefined, onLayout: () => {},
@@ -197,7 +208,7 @@ function DockedComposer() {
     const [leaving, setLeaving] = React.useState(false);
     const entrance = useFloatingComposerEntrance(true);
     // The page under the dock clears it like the shell's other floating band, so nothing it covers is out of reach.
-    const reportCoveredBottom = useReportSessionCockpitFloatingBottomChromeHeight(!leaving && shell.visible);
+    const reportCoveredBottom = useReportSessionCockpitFloatingBottomChromeHeight(!leaving && shown);
     // What the page under the card must clear past its own bottom edge: on a phone the gap above the bar; on a
     // desktop the card sits in the page's pane, so only its gap above that pane's bottom.
     const coveredGap = phone ? reach.bottom - clearedChrome : dockGap;
@@ -233,6 +244,7 @@ function DockedComposer() {
     }, [fold, router]);
     const host = React.useMemo<NewSessionEmbeddedHost>(() => ({
         ...shell.host,
+        documentActive: shell.retained,
         onOpenStartedSession: openCreated,
         composerPanelRef: panelRef,
         composerTopContentRef: topContentRef,
@@ -245,24 +257,34 @@ function DockedComposer() {
                 accessibilityLabel={t('common.collapse')} tooltip={t('common.collapse')} onPress={fold} />}
             <NewSessionComposerCloseButton onPress={dismiss} />
         </>,
-    }), [dismiss, fold, openCreated, phone, shell.host]);
+    }), [dismiss, fold, openCreated, phone, shell.host, shell.retained]);
     const draftId = typeof shell.host.params.draftId === 'string' ? shell.host.params.draftId : null;
-    const shownDraftId = shell.visible ? draftId : null;
-    React.useEffect(() => { setNativeFocused(false); }, [shownDraftId]);
+    const shownBefore = React.useRef(shown);
+    React.useLayoutEffect(() => {
+        if (!shown) {
+            if (draftId) requestRegisteredComposerBlur({ kind: 'newSession', instanceId: draftId });
+            setFocused(false);
+            setNativeFocused(false);
+            setLeaving(false);
+        } else if (!shownBefore.current) {
+            entrance.restore();
+        }
+        shownBefore.current = shown;
+    }, [draftId, entrance.restore, shown]);
     const layer = useEscapeLayer({
         priority: ESCAPE_LAYER_PRIORITIES.overlay,
-        enabled: focused,
+        enabled: shown && focused,
         allowEditableTarget: true,
         onEscape: () => { dismiss(); return true; },
     });
 
     React.useEffect(() => {
-        if (!draftId) return;
+        if (!shown || !draftId) return;
         return focusNewSessionComposerWhenPresented(draftId);
-    }, [draftId, shell.focusRequest]);
+    }, [draftId, shell.focusRequest, shown]);
 
     React.useEffect(() => {
-        if (Platform.OS !== 'web' || !isMobileLayoutWidth(width) || typeof document === 'undefined') return;
+        if (!shown || Platform.OS !== 'web' || !isMobileLayoutWidth(width) || typeof document === 'undefined') return;
         let dismissingKeyboard = false;
         const dismissKeyboardFirst = (event: PointerEvent) => {
             dismissingKeyboard = false;
@@ -289,7 +311,7 @@ function DockedComposer() {
             document.removeEventListener('pointerdown', dismissKeyboardFirst, true);
             document.removeEventListener('click', consumeDismissalClick, true);
         };
-    }, [portalTarget, width]);
+    }, [portalTarget, shown, width]);
 
     const pointer = resolveOverlayPointerEvents('box-none');
     // A desktop web card opens at the Session composer's width and narrows or widens from either side edge
@@ -330,8 +352,8 @@ function DockedComposer() {
         style={phone ? [styles.phone, { marginBottom: reach.bottom }] : resizable ? null : { width: dockWidth }}
     >
         {/* The card clears the bar; its paint reaches only through the gap above that bar. */}
-        <DockedBackdrop shown={!leaving} progress={entrance.enterProgress} phone={phone} cardTop={cardTop} clearanceAbove={clearanceAbove}
-            reach={phone ? { right: reach.right, bottom: reach.bottom - clearedChrome } : { left: sideRoom, right: sideRoom, bottom: reach.bottom }} />
+        {shown ? <DockedBackdrop shown={!leaving} progress={entrance.enterProgress} phone={phone} cardTop={cardTop} clearanceAbove={clearanceAbove}
+            reach={phone ? { right: reach.right, bottom: reach.bottom - clearedChrome } : { left: sideRoom, right: sideRoom, bottom: reach.bottom }} /> : null}
         {Platform.OS === 'web' ? (
             <ResizableDockedPane testID="new-session-docked-resize" resizeEdge="both"
                 widthPx={resizable ? dockWidth : columnWidth}
@@ -348,10 +370,10 @@ function DockedComposer() {
         {dock}
     </View>;
     return <EscapeLayerProvider layer={layer}>
-        <NativeBackLayerBoundary active={focused} onRequestClose={dismiss} forwardInputBack>
+        <NativeBackLayerBoundary active={shown && focused} onRequestClose={dismiss} forwardInputBack>
         <View pointerEvents={pointer.nativePointerEvents} style={[{ flex: 1 }, pointer.webStyle]}>
             {/* With the keyboard up, the first tap outside the card only puts it away. */}
-            {Platform.OS !== 'web' && nativeFocused ? <Pressable
+            {shown && Platform.OS !== 'web' && nativeFocused ? <Pressable
                 testID="new-session-docked-dismiss-keyboard" style={StyleSheet.absoluteFillObject}
                 accessibilityRole="button" accessibilityLabel={t('common.dismissKeyboard')}
                 onPress={() => {

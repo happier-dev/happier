@@ -229,6 +229,7 @@ export function useNewSessionComposerDocument(params: Readonly<{
     applyModelIntent?: (intent: NewSessionDraftModelIntent) => Promise<boolean>;
     applyAgentIntent?: (intent: NewSessionDraftAgentIntent) => Promise<boolean>;
     isPresented?: boolean;
+    documentActive?: boolean;
 }>): NewSessionComposerDocument {
     const layoutPresented = useLayoutPresentationActive();
     const [legacyHarnessDraftId] = React.useState(randomUUID);
@@ -696,7 +697,10 @@ export function useNewSessionComposerDocument(params: Readonly<{
         openAttachmentPicker: () => attachmentPickerOpenRequestRef.current?.() ?? false,
     } satisfies ComposerPresentationTarget);
 
-    React.useEffect(() => registerComposerPresentationTarget(ref, target), [ref, target]);
+    React.useEffect(() => {
+        if (params.documentActive === false) return;
+        return registerComposerPresentationTarget(ref, target);
+    }, [params.documentActive, ref, target]);
 
     // The other half of a plugin-seeded New Session. The seed could state the
     // attachment REQUEST and nothing more; this mount is the first place the

@@ -11,6 +11,7 @@ import { ProviderBoundModelRefSchema } from '@happier-dev/protocol/providers/mod
 import { MachineAgentInventoryItemSchema } from '@happier-dev/protocol/capabilities';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { ConnectedAccountUiProjectionEntryV1Schema } from '@happier-dev/protocol/connect/connectedAccountUiProjectionV1';
+import { NewSessionEmbeddedHostProvider } from '../navigation/newSessionHost';
 import type { NewSessionPathSelectionContentProps } from '../components/NewSessionPathSelectionContent';
 import { createDeferred, createMachineFixture, createPlainMachineRowFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import type { Machine } from '@/sync/domains/state/storageTypes';
@@ -124,7 +125,7 @@ afterEach(async () => { await standardCleanup(); await mountedConnection?.dispos
     rpc.mockReset(); storage.setState(initialState, true); authoringRoute.directory = '/repo'; authoringRoute.machineId = 'credential-devbox'; authoringRoute.dataId = undefined; authoringRoute.prompt = 'hello'; });
 
 describe('New Session selected credential launch gate', () => {
-    it.each(['connected', 'native'] as const)('reconciles a closed native catalog only for the %s model source', async (source) => {
+    it.each(['connected', 'native', 'docked'] as const)('admits model projection at the right time for the %s composer', async (source) => {
         await prepareSessionDraftPersistenceStorage();
         mountedBridge = await loadSyncSingletonForTests();
         const accountId = `credential-model-source-${source}`;
@@ -205,6 +206,41 @@ describe('New Session selected credential launch gate', () => {
                 } },
             } } } : {},
         } });
+        if (source === 'docked') {
+            const frames = new Map<number, FrameRequestCallback>();
+            let frameId = 0;
+            vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
+                frames.set(++frameId, callback);
+                return frameId;
+            });
+            vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id));
+            const paint = async () => {
+                const pending = [...frames.values()];
+                frames.clear();
+                await act(async () => { for (const callback of pending) callback(performance.now()); });
+            };
+            const projectionReads = () => rpc.mock.calls.filter(([request]) =>
+                request.method.includes('contributionRegistryProjection.describe')).length;
+            const countBeforeOpen = projectionReads();
+            try {
+                const hook = await renderHook(() => useNewSessionScreenModel({ draftId }), {
+                    wrapper: ({ children }) => <NewSessionEmbeddedHostProvider host={{
+                        kind: 'docked', demanded: true, params: { draftId }, setParams: () => {},
+                        openDraft: () => {}, onHandedOff: () => {},
+                    }}>{children}</NewSessionEmbeddedHostProvider>,
+                    flushOptions: { frames: 0 },
+                });
+                try {
+                    expect(hook.getCurrent().variant).toBe('simple');
+                    expect(projectionReads() - countBeforeOpen).toBe(0);
+                    await paint();
+                    expect(projectionReads() - countBeforeOpen).toBe(0);
+                    await paint();
+                    await vi.waitFor(() => expect(projectionReads() - countBeforeOpen).toBeGreaterThan(0));
+                } finally { await hook.unmount(); }
+            } finally { vi.unstubAllGlobals(); }
+            return;
+        }
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
         try {
             const modelProbes = () => rpc.mock.calls.filter(([request]) =>

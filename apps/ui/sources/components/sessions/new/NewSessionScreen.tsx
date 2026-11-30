@@ -12,12 +12,12 @@ import { NewSessionSimplePanel } from '@/components/sessions/new/components/NewS
 import { NewSessionComposerLookButton } from '@/components/sessions/new/components/NewSessionComposerLookButton';
 import { LookChip, type LookTarget } from '@/components/atmosphere/look/LookChip';
 import { NewSessionComposerCard } from '@/components/sessions/new/components/NewSessionComposerCard';
-import { NewSessionWizard } from '@/components/sessions/new/components/NewSessionWizard';
+import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { NewSessionWebDismissal } from '@/components/sessions/new/components/NewSessionWebDismissal';
 import { NewBotDraftHeader } from '@/components/sessions/bots/NewBotDraftHeader';
 import type { NewSessionBotCreationModel } from '@/components/sessions/new/hooks/newSessionScreenModelTypes';
 import { NewSessionLaunchSurface } from '@/components/sessions/new/components/NewSessionLaunchSurface';
-import { useNewSessionScreenModel } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
+import { useNewSessionScreenModel, type NewSessionStatusTrailingActions } from '@/components/sessions/new/hooks/useNewSessionScreenModel';
 import { useNewSessionDraftPresentation } from '@/components/sessions/new/hooks/useNewSessionDraftPresentation';
 import { createNewSessionComposerDocumentOwner } from '@/components/sessions/composer/newSessionComposerDocumentOwner';
 import { NewSessionDraftIntro } from '@/components/sessions/new/components/NewSessionDraftIntro';
@@ -39,7 +39,6 @@ import { useNewSessionPanelPropsForCreationProfile } from '@/components/sessions
 import { useResolveNewSessionOrdinaryEntryRoute } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
 import { isNewSessionDraftLaunchOperationInCustody } from '@/components/sessions/new/modules/newSessionDraftLaunchCustody';
 import { NewSessionDraftComposerActions } from '@/components/sessions/drafts/NewSessionDraftComposerActions';
-import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { deleteNewSessionDraft } from '@/components/sessions/drafts/deleteNewSessionDraft';
 import { buildSessionDraftSyncStatusBadge } from '@/components/sessions/drafts/sessionDraftStatusPresentation';
 import {
@@ -63,6 +62,10 @@ import { SessionDraftHydrationBoundary } from '@/components/sessions/drafts/Sess
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { ItemLoadStateRows } from '@/components/ui/lists/ItemLoadStateRows';
 
+const NewSessionWizard = retryableLazy(async () => ({
+    default: (await import('./components/NewSessionWizard')).NewSessionWizard,
+}));
+
 /**
  * How the New Session surface is presented. `screen` is the `/new` route (the panel or the
  * wizard, with its own chrome). `embedded` is the same surface inside another page (Home): only
@@ -80,7 +83,7 @@ function NewSessionScreenInner(props: Readonly<{
     draftId: string;
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
-    renderStatusTrailingActions?: (state: Readonly<{ isCreating: boolean; shouldBottomAnchor: boolean }>) => React.ReactNode;
+    renderStatusTrailingActions?: NewSessionStatusTrailingActions;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
     fixedDirectoryIntent?: SessionDirectoryIntentV1;
     inputPlaceholder?: string;
@@ -133,18 +136,20 @@ function NewSessionScreenInner(props: Readonly<{
             temporaryComputerLaunch={model.temporaryComputerLaunch}
             presentation={props.presentation}
         >
-            {wizardWithDismissal(
-                <NewSessionWizard
-                    popoverBoundaryRef={model.popoverBoundaryRef}
-                    layout={layout}
-                    sectionPresentation={sectionPresentation}
-                    useColumnLayout={useColumnLayout}
-                    profiles={profiles}
-                    agent={agent}
-                    machine={machine}
-                    footer={footer}
-                />,
-            )}
+            <React.Suspense fallback={wizardWithDismissal(<DestinationBodyLoading />)}>
+                {wizardWithDismissal(
+                    <NewSessionWizard
+                        popoverBoundaryRef={model.popoverBoundaryRef}
+                        layout={layout}
+                        sectionPresentation={sectionPresentation}
+                        useColumnLayout={useColumnLayout}
+                        profiles={profiles}
+                        agent={agent}
+                        machine={machine}
+                        footer={footer}
+                    />,
+                )}
+            </React.Suspense>
         </NewSessionLaunchSurface>
     );
 }
@@ -200,7 +205,7 @@ function NewSessionContent(props: Readonly<{
     draftId: string;
     draftOrigin?: 'ordinary' | null;
     statusBadges?: ReadonlyArray<AgentInputStatusBadge>;
-    renderStatusTrailingActions?: (state: Readonly<{ isCreating: boolean; shouldBottomAnchor: boolean }>) => React.ReactNode;
+    renderStatusTrailingActions?: NewSessionStatusTrailingActions;
     onStartAnother?: () => void;
     launchHandOffRef?: React.MutableRefObject<(() => void) | null>;
     automationExactTurnRetarget?: ExactTurnAutomationPrefill | null;
@@ -217,7 +222,7 @@ function NewSessionContent(props: Readonly<{
     const hostActions = useNewSessionEmbeddedHost()?.statusTrailingActions;
     const renderStatusTrailingActions = React.useMemo(() => (
         floatingComposer || hostActions
-            ? (state: Readonly<{ isCreating: boolean; shouldBottomAnchor: boolean }>) => (
+            ? (state: Parameters<NewSessionStatusTrailingActions>[0]) => (
                 <>
                     {renderDraftActions?.(state)}
                     {!floatingComposer ? null : state.shouldBottomAnchor
@@ -342,7 +347,6 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         draftOrigin?: string;
     }>();
     const { draftScope, onDraftIdentityResolved } = props;
-    const draftAction = useMountedActionExecution(draftScope);
     const resolveOrdinaryEntry = useResolveNewSessionOrdinaryEntryRoute(draftScope);
     const draftIdentity = React.useMemo(() => {
         const explicitIdentity = resolveNewSessionDraftRouteIdentity({ routeDraftId });
@@ -412,7 +416,7 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         focusNextDraftRef.current = false;
         return focusNewSessionComposerWhenPresented(draftIdentity.draftId);
     }, [draftIdentity.draftId]);
-    const deleteDraft = React.useCallback(async () => {
+    const deleteDraft = React.useCallback(async (draftAction: Parameters<NewSessionStatusTrailingActions>[0]['draftAction']) => {
         const deleted = await deleteNewSessionDraft({
             execute: draftAction.execute,
             draftId: draftIdentity.draftId,
@@ -423,8 +427,6 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
             openDraft(resolveOrdinaryEntry({ forceFresh: true }));
         }
     }, [
-        draftAction.execute,
-        draftAction.isCurrent,
         draftIdentity.draftId,
         draftScope,
         openDraft,
@@ -482,12 +484,12 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
         ?? (subjectLabel ? t('newSession.seededInputPlaceholder', { subject: subjectLabel }) : undefined);
     // Start another stays available mid-launch: the launch outlives this draft's screen.
     // Delete waits for the whole launch, including before the daemon publishes custody.
-    const renderStatusTrailingActions = React.useCallback((state: Readonly<{ isCreating: boolean }>) => (
+    const renderStatusTrailingActions = React.useCallback<NewSessionStatusTrailingActions>((state) => (
         showDraftActions ? (
             <NewSessionDraftComposerActions
                 deleteDisabled={launchInCustody || state.isCreating}
                 onStartAnother={startAnother}
-                onDelete={deleteDraft}
+                onDelete={() => deleteDraft(state.draftAction)}
             />
         ) : null
     ), [deleteDraft, launchInCustody, showDraftActions, startAnother]);

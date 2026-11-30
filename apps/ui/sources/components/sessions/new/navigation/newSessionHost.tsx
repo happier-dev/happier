@@ -33,6 +33,8 @@ export type NewSessionHostDraftEntry = Readonly<{ draftId: string; draftOrigin: 
 export type NewSessionEmbeddedHost = Readonly<{
     /** The persistent shell composer has its own presentation lifetime. */
     kind?: 'docked';
+    /** Close retires the addressable document even when the editor is retained. */
+    documentActive?: boolean;
     params: NewSessionHostParams;
     /** A contextual embed's Home, independent of the Account's globally selected Home. */
     targetServerId?: string;

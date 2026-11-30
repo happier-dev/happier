@@ -35,6 +35,8 @@ export function useFloatingComposerEntrance(enabled: boolean): Readonly<{
     style: ReturnType<typeof useAnimatedStyle<ViewStyle>>;
     /** Animates the card out, then settles: `onLeft` also runs on interruption and at once with reduced motion. */
     leave: (onLeft: () => void) => void;
+    /** Reveals a retained card that has already completed its first layout. */
+    restore: () => void;
 }> {
     const reducedMotion = useReducedMotionPreference();
     // Seeded settled for the non-floating case so the sheet path renders exactly as it did before.
@@ -102,5 +104,11 @@ export function useFloatingComposerEntrance(enabled: boolean): Readonly<{
         };
     }, [cardExitProgress, enterProgress]);
 
-    return { enterProgress, onComposerLayout: enabled ? onLayout : undefined, style, leave };
+    const restore = React.useCallback(() => {
+        hasStartedEntranceRef.current = true;
+        enterProgress.value = 1;
+        cardExitProgress.value = 1;
+    }, [cardExitProgress, enterProgress]);
+
+    return { enterProgress, onComposerLayout: enabled ? onLayout : undefined, style, leave, restore };
 }

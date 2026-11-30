@@ -15,6 +15,7 @@ import { t } from '@/text';
 import {
     shouldForceFreshNewSessionEntryFromPressEvent,
 } from '@/components/sessions/new/navigation/newSessionOrdinaryEntryRoute';
+import { NewSessionScreenEntry } from '@/components/sessions/new/NewSessionScreenEntry';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { usePageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
@@ -86,6 +87,7 @@ function FloatingCreateCapsule(props: Readonly<{
     onPress: (event?: unknown) => void;
     frameStyle: StyleProp<ViewStyle>;
     onFocusChange?: (focused: boolean) => void;
+    preload?: () => void;
 }>) {
     const { theme } = useUnistyles();
     const metrics = resolveTabBarMetrics(useSetting('tabBarSize'), useSetting('tabBarShowLabels'));
@@ -95,6 +97,8 @@ function FloatingCreateCapsule(props: Readonly<{
                 testID={props.testID}
                 accessibilityLabel={props.accessibilityLabel}
                 onPress={props.onPress}
+                onPressIn={props.preload}
+                onHoverChange={props.preload ? (hovered) => { if (hovered) props.preload?.(); } : undefined}
                 onFocusChange={props.onFocusChange}
                 // Keep this capsule's hit area out of the neighbouring tab's expanded press area.
                 style={(state) => [
@@ -138,6 +142,7 @@ export const TabBarNewSessionButton = React.memo(function TabBarNewSessionButton
             testID={sidebar ? 'sidebar-start-new-session' : 'tabbar-start-new-session'}
             accessibilityLabel={label}
             onPress={handlePress}
+            preload={NewSessionScreenEntry.preload}
             frameStyle={sidebar ? styles.sidebarCapsule : styles.capsule}
             onFocusChange={sidebar ? setFocused : undefined}
         />
