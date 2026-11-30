@@ -17543,9 +17543,9 @@ describe('Composer physical surface mount', () => {
  * mocked, and it is asserted on.
  */
 describe('installed Session widget through the mounted plugin controller', () => {
-    async function mountedCiReadFixture(targetKind: 'app' | 'project' = 'app') {
+    async function mountedCiReadFixture(targetKind: 'app' | 'project' | 'session' = 'app', localId = 'read-ci') {
         const pluginId = 'acme.browser';
-        const action = { pluginId, localId: 'read-ci' };
+        const action = { pluginId, localId };
         const { normalizePluginUiProjection } = await import('@/sync/domains/plugins/ui/projection');
         const { unionPluginUiProjections } = await import('@/sync/domains/plugins/ui/projectionUnion');
         // The daemon is the boundary: run its actual manifest/registry/projection
@@ -17576,8 +17576,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             displayName: 'CI', runtime: { apiVersion: 1 }, contributes: { actions: [declaration], ui: {
                 renderers: [{ id: 'native-panel', kind: 'reactNative', artifact: artifactGraph.artifactId,
                     requiredHostMethods: ['context', 'executeAction'] }],
-                views: [{ id: 'ci-page', title: 'CI', container: 'appPage',
-                    target: { kind: targetKind }, renderer: 'native-panel' }],
+                views: [{ id: 'ci-page', title: 'CI', container: targetKind === 'session' ? 'rightSidebarTab' : 'appPage',
+                    target: targetKind === 'session' ? { kind: targetKind, sessionIdPath: '/sessionId' } : { kind: targetKind }, renderer: 'native-panel' }],
             } } });
         const { ingestPluginManifestV2 } = await import('@happier-dev/protocol/plugins/manifest');
         const authored = ingestPluginManifestV2(manifest, { mode: 'author' });
@@ -17625,7 +17625,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             entryRelativePath: entry, format: 'plainJs', files: [{ ...artifactGraph.files[0]!, bytes }],
         })).toMatchObject({ ok: true });
         const { PluginSurfacePlacementHost } = await import('./PluginSurfaceHost');
-        const render = (machineId: string, instanceId: string, subPath?: string, declarationOnly = false) => {
+        const render = (machineId: string, instanceId: string, subPath?: string, declarationOnly = false,
+            launchInput?: import('@happier-dev/protocol/plugins/ui').PluginUiLaunchInputV1) => {
             const source = rawProjection(machineId);
             const admitted = normalizePluginUiProjection(source);
             // The real unselected union supplies declarations without lending
@@ -17637,7 +17638,8 @@ describe('installed Session widget through the mounted plugin controller', () =>
             const placement = projection.surfacePlacementsById[`surfacePlacement:${pluginId}:ci-page`];
             if (!placement) throw new Error('Expected the real producer to admit the CI page placement');
             return <PluginSurfacePlacementHost key={instanceId} placement={placement} machineId={machineId} serverId="server-a"
-                pluginUiProjection={projection} platform="web" subPath={subPath}
+                pluginUiProjection={projection} platform="web" subPath={subPath} launchInput={launchInput}
+                sessionId={targetKind === 'session' ? 'session-reconnecting' : undefined}
                 projectId={targetKind === 'project' ? 'project-cold' : undefined}
                 projectContext={targetKind === 'project' ? createPluginProjectContextFixture({
                     id: 'project-cold', serverId: 'server-a', machineId,
@@ -17645,6 +17647,73 @@ describe('installed Session widget through the mounted plugin controller', () =>
         };
         return { action, render, manifest, artifactGraph, rawProjection, occurrenceId, sourceCustody };
     }
+
+    it('recovers database discovery in the mounted Session rail when its Machine returns', async () => {
+        const { DATABASE_TARGETS_LIST_ACTION_ID_V1, databaseActionLocalIdV1 } = await import('@happier-dev/database-protocol');
+        const { action, render } = await mountedCiReadFixture('session', databaseActionLocalIdV1(DATABASE_TARGETS_LIST_ACTION_ID_V1));
+        const { renderSurface } = await import('../../../../../../packages/plugins/database-workbench/src/ui/surface/DatabaseRailTab');
+        const machineId = 'machine_1';
+        const respond = realResourceTransport.request!;
+        const { publishMachineContributionRegistryProjectionInvalidation } = await import('@/sync/ops/machineContributionRegistryProjection');
+        let online = true;
+        let recovered = false;
+        const exactReads = vi.fn();
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE
+                && payload && typeof payload === 'object' && 'selection' in payload && payload.selection === 'mountedActions') {
+                exactReads(online);
+            }
+            return online ? respond(method, payload) : { error: 'Machine is offline' };
+        };
+        const firstList = createDeferred<{ supported: false; reason: 'unavailable' }>();
+        onTestFinished(() => firstList.resolve({ supported: false, reason: 'unavailable' }));
+        declarativeActionExecuteMock.mockImplementation(async () => recovered
+            ? { supported: true, result: { ok: true,
+                result: { targets: [], dotenvFilesRead: ['.env.local'], completeness: { complete: true } } } }
+            : firstList.promise);
+        const mounts: AbortSignal[] = [];
+        reactNativeSurfaceRuntime.enabled = true;
+        function MountedRail({ context }: Readonly<{ context: RenderContext }>) {
+            React.useEffect(() => { mounts.push(context.signal); }, []);
+            return renderSurface(context);
+        }
+        reactNativeSurfaceRuntime.module = { renderSurface: (context: RenderContext) => <MountedRail context={context} /> };
+        const screen = await renderScreen(render(machineId, 'database-rail', undefined, true, { scope: {
+            kind: 'worktree', accountId: 'account-a', installationId: 'installation-a', projectKey: 'project-a',
+            workspace: { serverId: 'server-a', machineId, workspaceId: 'workspace-a', rootPath: '/checkout' },
+        } }));
+        const button = (label: string) => screen.findAll(node => node.props.accessibilityLabel === label
+            && typeof node.props.onPress === 'function')[0];
+        try {
+            await vi.waitFor(() => expect(declarativeActionExecuteMock, screen.getTextContent()).toHaveBeenCalledTimes(1));
+            online = false;
+            pluginSurfaceConnectivity.machineOnlineById.set(machineId, false);
+            applyPluginSurfaceConnectivity();
+            await act(async () => {
+                publishMachineContributionRegistryProjectionInvalidation({ machineId, serverId: 'server-a' }, 'refresh');
+                firstList.resolve({ supported: false, reason: 'unavailable' });
+            });
+            await vi.waitFor(() => expect(button('Try again'), screen.getTextContent()).toBeDefined());
+            await vi.waitFor(() => expect(exactReads).toHaveBeenLastCalledWith(false));
+            await flushHookEffects();
+            declarativeActionExecuteMock.mockClear();
+            exactReads.mockClear();
+            recovered = true;
+            online = true;
+            pluginSurfaceConnectivity.machineOnlineById.set(machineId, true);
+            applyPluginSurfaceConnectivity();
+            const retry = button('Try again');
+            expect(retry).toBeDefined();
+            await act(async () => { retry!.props.onPress(); });
+            await vi.waitFor(() => expect(button('Where Happier looked'), screen.getTextContent()).toBeDefined());
+            expect(mounts).toHaveLength(1);
+            expect(mounts[0]!.aborted).toBe(false);
+            expect(exactReads).toHaveBeenCalledExactlyOnceWith(true);
+            expect(declarativeActionExecuteMock).toHaveBeenCalledWith(machineId, expect.objectContaining({
+                qualifiedActionId: `${action.pluginId}/${action.localId}`,
+            }));
+        } finally { await screen.unmount(); }
+    });
 
     it.each([
         { declarationOnly: false, width: 1440, targetKind: 'app' as const },
