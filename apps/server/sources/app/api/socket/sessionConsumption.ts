@@ -56,8 +56,44 @@ export type SessionPublicationAudience = Readonly<{
 // A held read stays the pending promise from its start, so a push that lands while
 // it is in flight retires it and the next event reads the committed change.
 const heldPublicationAudiences = new WeakMap<Socket, Readonly<{ sessionId: string; audience: Promise<SessionPublicationAudience> }>>();
+type LiveDeliveryDecision = {
+    readonly accountId: string;
+    readonly answer: Promise<boolean>;
+    state: "pending" | "view-closed" | "settled";
+};
+type LiveDeliveryDecisions = {
+    // Retain in-flight work and views that still declare this Session.
+    bySession: Map<string, LiveDeliveryDecision>;
+    // Broad consumers have no close event. One reusable answer avoids per-tick
+    // reads for a continuing stream without keeping every historical Session.
+    recent?: Readonly<{ sessionId: string; decision: LiveDeliveryDecision }>;
+};
+
 // Keyed by socket data, the one object a Socket and its fetched projection share.
-const heldLiveDeliveryDecisions = new WeakMap<object, Map<string, Promise<boolean>>>();
+const heldLiveDeliveryDecisions = new WeakMap<object, LiveDeliveryDecisions>();
+
+function hasDeclaredSessionDemand(demand: SessionSocketConsumption | undefined, sessionId: string): boolean {
+    return demand?.liveSessionIds.has(sessionId) === true
+        || demand?.durableSessionIds.has(sessionId) === true
+        || demand?.latestMessageSessionIds?.has(sessionId) === true;
+}
+
+function retireLiveDeliveryDecision(
+    data: Socket["data"],
+    sessionId: string,
+    ending: "access-retirement" | "view-close",
+): void {
+    const held = heldLiveDeliveryDecisions.get(data);
+    if (!held) return;
+    const decision = held.bySession.get(sessionId);
+    if (ending === "view-close" && decision && decision.state !== "settled") {
+        // Execution-run updates can still be consumed outside the view.
+        decision.state = "view-closed";
+    } else {
+        held.bySession.delete(sessionId);
+    }
+    if (held.recent?.sessionId === sessionId) delete held.recent;
+}
 
 /**
  * One publisher socket's audience, read once and held until the committed access
@@ -83,9 +119,9 @@ export function holdSessionPublicationAudience(
 
 /**
  * Whether one socket may receive a publisher's live event. Declared UI demand already
- * decides live segments. Every other case decides the credential once per Session and
- * holds the answer until the access change retires it; a decision that could not be
- * made is not held, so that event is not delivered.
+ * decides live segments. Other events reuse the credential decision for an open
+ * view or the most recent broad Session. Access change retires both a settled
+ * decision and any read in flight for the Session.
  */
 export async function admitLiveSessionDelivery(
     socket: Pick<Socket, "data">,
@@ -97,27 +133,40 @@ export async function admitLiveSessionDelivery(
         if (isUiConsumptionSocket(socket.data)) return true;
         if (!readSessionSocketConsumption(socket.data, sessionId).liveSegments) return false;
     }
-    const decisions = heldLiveDeliveryDecisions.get(socket.data) ?? new Map<string, Promise<boolean>>();
-    heldLiveDeliveryDecisions.set(socket.data, decisions);
-    const held = decisions.get(sessionId);
-    if (held) return held;
     let authentication: ReturnType<typeof readSessionAccessAuthenticationFromSocket>;
+    let decisions = heldLiveDeliveryDecisions.get(socket.data);
+    const held = decisions?.bySession.get(sessionId)
+        ?? (decisions?.recent?.sessionId === sessionId ? decisions.recent.decision : undefined);
+    if (held?.accountId === accountId) return held.answer;
     try {
         authentication = readSessionAccessAuthenticationFromSocket(socket);
     } catch {
         // One malformed credential cannot suppress another socket's delivery.
         return false;
     }
-    const decision = captureReadSnapshot(async tx => (await resolveSessionAccessForOperation(tx, {
-        accountId, sessionId, capability: "readTranscript", authentication,
-    })).status === "allowed");
-    decisions.set(sessionId, decision);
-    try {
-        return await decision;
-    } catch {
-        if (decisions.get(sessionId) === decision) decisions.delete(sessionId);
-        return false;
+    if (!decisions) {
+        decisions = { bySession: new Map() };
+        heldLiveDeliveryDecisions.set(socket.data, decisions);
     }
+    const current = decisions;
+    const settle = (allowed: boolean, retain: boolean) => {
+        // A retirement during the read must neither restore the cached answer
+        // nor let any waiter deliver under the retired access decision.
+        if (current.bySession.get(sessionId) !== decision) return false;
+        const canHold = retain && decision.state !== "view-closed";
+        decision.state = "settled";
+        if (canHold && hasDeclaredSessionDemand(socket.data.sessionConsumption, sessionId)) return allowed;
+        current.bySession.delete(sessionId);
+        if (canHold) current.recent = { sessionId, decision };
+        return allowed;
+    };
+    const decision: LiveDeliveryDecision = { accountId, state: "pending", answer: captureReadSnapshot(async tx =>
+        (await resolveSessionAccessForOperation(tx, {
+            accountId, sessionId, capability: "readTranscript", authentication,
+        })).status === "allowed",
+    ).then(allowed => settle(allowed, true), () => settle(false, false)) };
+    current.bySession.set(sessionId, decision);
+    return decision.answer;
 }
 
 /**
@@ -127,7 +176,7 @@ export async function admitLiveSessionDelivery(
  * the durable delivery that refuses the credential is their natural boundary.
  */
 export function withdrawSessionConsumption(socket: Pick<Socket, "data">, sessionId: string): void {
-    heldLiveDeliveryDecisions.get(socket.data)?.delete(sessionId);
+    retireLiveDeliveryDecision(socket.data, sessionId, "access-retirement");
     const current: SessionSocketConsumption | undefined = socket.data.sessionConsumption;
     if (!current) return;
     socket.data.sessionConsumption = {
@@ -198,10 +247,19 @@ export function registerSessionConsumptionSocketEvent(socket: Socket, admission:
             const durableSessionIds = [...new Set(parsed.data.durableSessionIds)].filter(id => admitted.has(id));
             const latestMessageSessionIds = parsed.data.latestMessageSessionIds === undefined ? undefined
                 : [...new Set(parsed.data.latestMessageSessionIds)].filter(id => admitted.has(id));
-            socket.data.sessionConsumption = {
+            const previous: SessionSocketConsumption | undefined = socket.data.sessionConsumption;
+            const next = {
                 ...(latestMessageSessionIds && { latestMessageSessionIds: new Set(latestMessageSessionIds) }),
                 liveSessionIds: new Set(liveSessionIds), durableSessionIds: new Set(durableSessionIds),
             } satisfies SessionSocketConsumption;
+            socket.data.sessionConsumption = next;
+            if (previous) {
+                for (const sessionId of new Set([
+                    ...previous.liveSessionIds, ...previous.durableSessionIds, ...previous.latestMessageSessionIds ?? [],
+                ])) {
+                    if (!hasDeclaredSessionDemand(next, sessionId)) retireLiveDeliveryDecision(socket.data, sessionId, "view-close");
+                }
+            }
             reply({ ok: true, v: 1, liveSessionIds, durableSessionIds, ...(latestMessageSessionIds && { latestMessageSessionIds }) });
         }).catch(error => {
             log({ module: "session-consumption", error }, "Session consumption declaration unavailable");
@@ -215,20 +273,16 @@ export function registerSessionConsumptionSocketEvent(socket: Socket, admission:
  * push closes it: publishers re-read their audience and undeclared sockets are
  * decided again on their next event, and each local UI consumer still declaring
  * this Session is re-admitted once, a refused credential losing that demand.
- * Nothing re-checks per delivered event. A consumer that cannot be re-admitted
- * is disconnected, so it cannot outlive a withdrawal and reconnect re-admits it.
+ * A consumer that cannot be re-admitted is disconnected. Reconnect re-admits it.
  */
 export function retireSessionConsumptionAfterAccessChange(sockets: Iterable<Socket>, sessionId: string): void {
     retireSessionBrowserLiveStreamsAfterAccessChange(sessionId);
     for (const socket of sockets) {
         if (heldPublicationAudiences.get(socket)?.sessionId === sessionId) heldPublicationAudiences.delete(socket);
-        heldLiveDeliveryDecisions.get(socket.data)?.delete(sessionId);
+        retireLiveDeliveryDecision(socket.data, sessionId, "access-retirement");
         if (!isUiConsumptionSocket(socket.data)) continue;
         void enqueueConsumptionWork(socket, async () => {
-            const consumption: SessionSocketConsumption | undefined = socket.data.sessionConsumption;
-            if (!consumption || !socket.connected
-                || (!consumption.liveSessionIds.has(sessionId) && !consumption.durableSessionIds.has(sessionId)
-                    && !consumption.latestMessageSessionIds?.has(sessionId))) return;
+            if (!socket.connected || !hasDeclaredSessionDemand(socket.data.sessionConsumption, sessionId)) return;
             const decision = await captureReadSnapshot(tx => resolveSessionAccessForOperation(tx, {
                 accountId: socket.data.userId, sessionId, capability: "readTranscript",
                 authentication: readSessionAccessAuthenticationFromSocket(socket),

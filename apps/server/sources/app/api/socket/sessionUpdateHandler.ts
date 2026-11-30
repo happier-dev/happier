@@ -440,6 +440,11 @@ export function sessionUpdateHandler(
             trustedSessionPublisher?.binding.sessionId,
         ));
     };
+    // Publisher packets use the Session transport. The handler still checks
+    // binding and current publisher authority for every registered mutation.
+    const registerPublisherEvent: typeof registerSessionEvent = (event, listener) =>
+        connection.connectionType === "session-scoped" ? registerSessionEvent(event, listener) : socket;
+
     let legacyAliveInFlight = false;
     // Bound retained observations by expiry without changing the default settled-write cadence.
     const observationRefreshWindowMs = resolvePresenceTimeoutConfig().sessionTimeoutMs / 2;
@@ -461,7 +466,7 @@ export function sessionUpdateHandler(
         legacyAliveStopped = true;
         clearPendingLegacyAlive();
     };
-    registerSessionEvent("disconnect", stopLegacyAlive);
+    registerPublisherEvent("disconnect", stopLegacyAlive);
     // The authenticated publisher reports whether it owns rich delivery to the
     // Account owner. Keep that fact with this exact socket/publisher authority so
     // later committed turn failures use the same centralized Activity routing
@@ -497,7 +502,7 @@ export function sessionUpdateHandler(
         return publisherAuthority ? composeSessionActivityRuntimeComposition(publisherAuthority, delivery, wasReported) : undefined;
     };
 
-    registerSessionEvent(
+    registerPublisherEvent(
         SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT,
         async (data: unknown, callback?: (response: unknown) => void) => {
             const respond = (response: unknown) =>
@@ -544,7 +549,7 @@ export function sessionUpdateHandler(
         },
     );
 
-    registerSessionEvent(SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_MESSAGE_REPLY_RELEASE_SOURCE_TURN_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionMessageReplySourceTurnReleaseResultV1Schema.parse(response));
         const request = SessionMessageReplySourceTurnReleaseV1Schema.safeParse(data);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId
@@ -672,7 +677,7 @@ export function sessionUpdateHandler(
     // Follow observation/ACK callers wait for their socket lifetime. Storage
     // owns transaction acquisition, execution and retry budgets; these handlers
     // must not impose a shorter request deadline on valid Follow work.
-    registerSessionEvent(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionFollowObservePendingResponseV1Schema.parse(response));
         const request = SessionFollowObservePendingRequestV1Schema.safeParse(data);
         try {
@@ -753,7 +758,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionFollowAcknowledgeResponseV1Schema.parse(response));
         const request = SessionFollowAcknowledgeRequestV1Schema.safeParse(data);
         let phase = 'feature';
@@ -838,7 +843,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(ACCOUNT_VOICE_FOLLOW_OBSERVE_PENDING_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(AccountVoiceFollowObservePendingResponseV1Schema.parse(response));
         if (admission?.principalKind === "ephemeral-session-runner") {
             respond({ ok: false, v: 1, error: "forbidden" });
@@ -913,7 +918,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(ACCOUNT_VOICE_FOLLOW_ACKNOWLEDGE_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(AccountVoiceFollowAcknowledgeResponseV1Schema.parse(response));
         if (admission?.principalKind === "ephemeral-session-runner") {
             respond({ ok: false, v: 1, error: "forbidden" });
@@ -1048,7 +1053,7 @@ export function sessionUpdateHandler(
         return { didWrite };
     };
 
-    registerSessionEvent(SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_CAPABILITY_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionTranscriptObservationCapabilityAckSchema.parse(response));
         try {
             const request = SessionTranscriptObservationCapabilityRequestSchema.safeParse(data);
@@ -1230,7 +1235,7 @@ export function sessionUpdateHandler(
         } } };
     };
 
-    registerSessionEvent(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionTranscriptObservationAckV1Schema.parse(response));
         let observed: Awaited<ReturnType<typeof observeTranscript>>;
         try {
@@ -1248,7 +1253,7 @@ export function sessionUpdateHandler(
 
     // Observes in arrival order and stops at the first refusal, so nothing later commits ahead of
     // it. Each observation's fan-out follows its commit in the same order, overlapping the next write.
-    registerSessionEvent(SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(SessionTranscriptObservationBatchAckV1Schema.parse(response));
         const parsed = SessionTranscriptObservationBatchInputV1Schema.safeParse(data);
         if (!parsed.success) {
@@ -1563,7 +1568,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_RUNTIME_ACTIVITY_SNAPSHOT_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
         const request = SessionRuntimeActivitySnapshotRequestSchema.safeParse(value);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId) {
             acknowledge?.(SessionRuntimeActivitySnapshotAckSchema.parse({
@@ -1898,7 +1903,7 @@ export function sessionUpdateHandler(
         }
     };
 
-    registerSessionEvent('session-alive', async (data: {
+    registerPublisherEvent('session-alive', async (data: {
         sid: string;
         time: number;
         retainedContext?: unknown;
@@ -1923,7 +1928,7 @@ export function sessionUpdateHandler(
         await flushLegacyAlive();
     });
 
-    registerSessionEvent('execution-run-updated', async (data: any) => {
+    registerPublisherEvent('execution-run-updated', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'execution-run-updated' });
 
@@ -1971,7 +1976,7 @@ export function sessionUpdateHandler(
         }
     });
 
-    registerSessionEvent('transcript-stream-segment', async (data: any) => {
+    registerPublisherEvent('transcript-stream-segment', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'transcript-stream-segment' });
 
@@ -2019,7 +2024,7 @@ export function sessionUpdateHandler(
     // Delta form of the live transcript segment stream: carries ONLY appended text plus
     // tick/baseLength chaining fields. Mirrors the snapshot handler exactly (the connect-admitted
     // publisher, its held audience, per-event schema validation with `.strip()`).
-    registerSessionEvent('transcript-stream-segment-delta', async (data: any) => {
+    registerPublisherEvent('transcript-stream-segment-delta', async (data: any) => {
         try {
             websocketEventsCounter.inc({ event_type: 'transcript-stream-segment-delta' });
 
@@ -2269,7 +2274,7 @@ export function sessionUpdateHandler(
         });
     });
 
-    registerSessionEvent(
+    registerPublisherEvent(
         SESSION_PENDING_ADMISSION_SETTLEMENT_EVENT_V1,
         async (data: unknown, callback?: (response: unknown) => void) => {
             await receiveMessageLock.inLock(async () => {
@@ -2370,7 +2375,7 @@ export function sessionUpdateHandler(
         },
     );
 
-    registerSessionEvent(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, async (data: unknown, callback?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_PENDING_EXECUTION_RUN_BLOCK_EVENT_V2, async (data: unknown, callback?: (response: unknown) => void) => {
         await receiveMessageLock.inLock(async () => {
             const parsed = SessionPendingExecutionRunBlockRequestV2Schema.safeParse(data);
             if (!parsed.success) {
@@ -2413,7 +2418,7 @@ export function sessionUpdateHandler(
     });
 
     for (const executionRunTarget of [false, true]) {
-        registerSessionEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 : ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+        registerPublisherEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_ACCEPTED_EVENT_V2 : ACCEPTED_PENDING_SETTLEMENT_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
             await receiveMessageLock.inLock(async () => {
                 const parsed = (executionRunTarget ? SessionPendingExecutionRunAcceptedRequestV2Schema : AcceptedPendingSettlementRequestV1Schema).safeParse(data);
                 const respond = (response: unknown) => {
@@ -2501,7 +2506,7 @@ export function sessionUpdateHandler(
     }
 
     for (const executionRunTarget of [false, true]) {
-        registerSessionEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 : 'pending-materialize-next', async (data: unknown, callback?: (response: unknown) => void) => {
+        registerPublisherEvent(executionRunTarget ? SESSION_PENDING_EXECUTION_RUN_MATERIALIZE_NEXT_EVENT_V2 : 'pending-materialize-next', async (data: unknown, callback?: (response: unknown) => void) => {
             const targetRequest = executionRunTarget ? SessionPendingExecutionRunMaterializeNextRequestV2Schema.safeParse(data) : null;
             const respond = (response: Record<string, unknown>) => {
                 if (!executionRunTarget) { callback?.(response); return; }
@@ -2736,8 +2741,7 @@ export function sessionUpdateHandler(
         });
     }
 
-    if (connection.connectionType !== "user-scoped") {
-    registerSessionEvent('session-end', async (data: SessionEndSocketPayload, callback?: (response: SessionEndAckResponse) => void) => {
+    registerPublisherEvent('session-end', async (data: SessionEndSocketPayload, callback?: (response: SessionEndAckResponse) => void) => {
         const respond = (response: SessionEndAckResponse): void => {
             callback?.(response);
         };
@@ -2790,9 +2794,8 @@ export function sessionUpdateHandler(
             respond({ ok: false, error: "internal" });
         }
     });
-    }
 
-    registerSessionEvent(SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
+    registerPublisherEvent(SESSION_RUNTIME_ACTIVITY_CLOSE_EVENT, async (value: unknown, acknowledge?: (response: unknown) => void) => {
         const request = SessionRuntimeActivityCloseRequestSchema.safeParse(value);
         if (!request.success || !trustedSessionPublisher || trustedSessionPublisher.binding.sessionId !== request.data.sessionId) {
             acknowledge?.(SessionRuntimeActivityCloseAckSchema.parse({

@@ -156,6 +156,13 @@ export function machineUpdateHandler(
         }>) => Promise<SessionServerStartIngressResponseV1>;
     }>,
 ) {
+    const { clientType } = readSocketMachineIdentity(socket);
+    // Metadata also has an offline User editor and a released unscoped ingress.
+    if (clientType === "user-scoped" || clientType === "machine-scoped" || clientType === undefined) {
+        registerMachineMetadataHandler(userId, socket);
+    }
+    if (!readAuthenticatedMachineId(socket)) return;
+
     socket.on(SESSION_PENDING_REQUESTER_BOOTSTRAP_EVENT_V1, async (
         request: unknown, callback?: (response: SessionPendingRequesterBootstrapResponseV1) => void,
     ) => {
@@ -177,7 +184,7 @@ export function machineUpdateHandler(
     });
     // Startup installs both registrar families. Exactly one socket-profile
     // owner may acknowledge this shared publication event.
-    if (readAuthenticatedMachineId(socket)) socket.on(DISCUSSION_AGENT_POST_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
+    socket.on(DISCUSSION_AGENT_POST_EVENT_V1, async (data: unknown, callback?: (response: unknown) => void) => {
         const respond = (response: unknown) => callback?.(DiscussionAgentApprovedReplayResponseV1Schema.parse(response));
         const parsed = DiscussionMachinePublicationV2Schema.safeParse(data);
         try {
@@ -315,7 +322,7 @@ export function machineUpdateHandler(
     });
 
     // Session publishers use the same event with their own envelope and owner.
-    if (readSocketMachineIdentity(socket).clientType === 'machine-scoped') socket.on(SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, async (request: unknown, callback?: (response: SessionMessageReplyMutationResultV1) => void) => {
+    socket.on(SESSION_MESSAGE_REPLY_MUTATE_EVENT_V1, async (request: unknown, callback?: (response: SessionMessageReplyMutationResultV1) => void) => {
         const parsed = SessionMessageReplyMachineMutationV1Schema.safeParse(request);
         const machineId = readAuthenticatedMachineId(socket);
         const installationId = readVerifiedMachineSocketInstallationIdFromSocketData(socket.data);
@@ -899,7 +906,10 @@ export function machineUpdateHandler(
     });
 
     registerMachineOperationCapabilitiesHandler(userId, socket, { isCurrent: options.isMachineSocketCurrent });
+    registerMachineDaemonStateHandler(userId, socket);
+}
 
+function registerMachineMetadataHandler(userId: string, socket: Socket): void {
     // Machine metadata update with optimistic concurrency control
     socket.on('machine-update-metadata', async (
         data: unknown,
@@ -1072,6 +1082,4 @@ export function machineUpdateHandler(
             }
         }
     });
-
-    registerMachineDaemonStateHandler(userId, socket);
 }

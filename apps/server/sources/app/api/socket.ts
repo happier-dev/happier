@@ -1220,7 +1220,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 connection,
             });
         }
-        if (ephemeralRunnerAdmission?.kind !== "machine-runtime") {
+        if (connection.connectionType !== "machine-scoped") {
             sessionUpdateHandler(
                 userId,
                 socket,
@@ -1257,28 +1257,32 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 sessionServerStartIngress: sessionServerStartAutomationIngress,
             });
             externalSessionStatusDemandHandler(userId, socket, { io });
-            machineTransferHandler(userId, socket, {
-                io,
-                serverRoutedTransferEnabled,
-                serverRoutedTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
-                serverRoutedTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
-            });
-            machineLiveStreamRelayHandler(userId, socket, {
-                io,
-                readMachineAdmission: (machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }),
-                socketMaxHttpBufferSize,
-                resolveAccountEncryptionMode: async () => {
-                    const account = await db.account.findUnique({ where: { id: userId }, select: { encryptionMode: true } });
-                    return account?.encryptionMode === 'plain' || account?.encryptionMode === 'e2ee'
-                        ? account.encryptionMode : null;
-                },
-                serverRoutedLiveStreamEnabled,
-                relayCaps: machineLiveStreamFeatureEnv.serverRoutedCaps,
-                relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
-                verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
-                readViewerSessionAuthentication,
-                observability: peerMediationObservabilityEmitter,
-            });
+            if (connection.connectionType === "machine-scoped") {
+                machineTransferHandler(userId, socket, {
+                    io,
+                    serverRoutedTransferEnabled,
+                    serverRoutedTransferMaxBytes: machineTransferFeatureEnv.serverRoutedMaxBytes,
+                    serverRoutedTransferMaxActiveTransfersPerSocket: machineTransferFeatureEnv.serverRoutedMaxActiveTransfersPerSocket,
+                });
+            }
+            if (connection.connectionType !== "session-scoped") {
+                machineLiveStreamRelayHandler(userId, socket, {
+                    io,
+                    readMachineAdmission: (machineId: string) => resolveMachineAdmission({ actorAccountId: userId, machineId }),
+                    socketMaxHttpBufferSize,
+                    resolveAccountEncryptionMode: async () => {
+                        const account = await db.account.findUnique({ where: { id: userId }, select: { encryptionMode: true } });
+                        return account?.encryptionMode === 'plain' || account?.encryptionMode === 'e2ee'
+                            ? account.encryptionMode : null;
+                    },
+                    serverRoutedLiveStreamEnabled,
+                    relayCaps: machineLiveStreamFeatureEnv.serverRoutedCaps,
+                    relayAuthorizationTrustRoots: tunnelRelayAuthorizationTrustRoots,
+                    verifyViewerSocketOwnership: verifyPeerMediationViewerSocketOwnership,
+                    readViewerSessionAuthentication,
+                    observability: peerMediationObservabilityEmitter,
+                });
+            }
             transferRelayV2Handler(userId, socket, {
                 io,
                 serverRelayTransferEnabled: serverRoutedTransferEnabled,

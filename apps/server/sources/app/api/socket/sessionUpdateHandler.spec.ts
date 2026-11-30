@@ -1009,10 +1009,15 @@ describe("sessionUpdateHandler", () => {
         ["user-scoped", { connectionType: "user-scoped", userId: "user-1" }],
         ["machine-scoped", { connectionType: "machine-scoped", userId: "user-1", machineId: "machine-1" }],
         ["owner-session without a machine binding", { connectionType: "session-scoped", userId: "user-1", sessionId: "s-1" }],
-    ])("rejects Activity and alive from %s sockets", async (_label, connectionShape) => {
+    ])("requires the Session transport and a publisher binding for Activity and alive from %s sockets", async (_label, connectionShape) => {
         const socket = createFakeSocket();
         registerSessionUpdateHandler("user-1", socket as any, { ...connectionShape, socket } as any);
 
+        if (connectionShape.connectionType !== "session-scoped") {
+            expect(socket.handlers.has("session-runtime-activity-snapshot")).toBe(false);
+            expect(socket.handlers.has("session-alive")).toBe(false);
+            return;
+        }
         const callback = vi.fn();
         await getSocketHandler(socket, "session-runtime-activity-snapshot")({
             sessionId: "s-1",

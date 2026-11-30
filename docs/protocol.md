@@ -533,14 +533,18 @@ Home transport without changing connected status; demand changes and reconnects
 remain the re-declaration triggers.
 `ui-focus` and human-presence declarations retain their separate meanings.
 
-A live event is admitted once, not per event. A publisher socket reads its Session
-audience on its first event and holds it. A socket that declares no demand is decided
-on its first live event and holds that answer; a declaring UI socket holds its admitted
-demand. The committed Session access-change push, published across API nodes, retires
-all three: the next event rereads, and a credential that lost access stops receiving
-at that event. Grants, Team and Group changes, Account status, Session delete and the
-hosted boundary of transcript publication all reach this push. A UI consumer whose
-re-admission cannot read storage is disconnected, so reconnect re-admits it.
+A publisher socket reads its Session audience on its first event and holds it. A
+declaring UI socket holds its admitted live-segment demand. Other live deliveries
+share pending access reads for the same Session. Each socket holds decisions for
+declared Sessions and can reuse its most recent decision for one undeclared Session.
+Closing a view releases its held decision. An eligible broad execution-run update
+can finish while its view closes. The committed Session access-change push,
+published across API nodes, retires the publisher audience and viewer access
+decisions. An ephemeral frame awaiting a retired viewer decision is dropped. The
+next event rereads access in the affected Session. Grants, Team and Group
+changes, Account status, Session delete and the hosted boundary of transcript
+publication all reach this push. A UI consumer whose re-admission cannot read
+storage is disconnected, so reconnect re-admits it.
 
 The push is at-most-once across API nodes, so two other boundaries cover what it can
 miss. A publisher rereads its audience at each new segment (tick 1, or every
@@ -609,6 +613,17 @@ section does not certify loaded-runtime or deployment validation.
 - `machine-status`: `{ type: "machine-status", machineId, online, timestamp }`
 
 ### Client -> server WebSocket events
+In 0.3 development source, ingress follows the authenticated connection type.
+Session metadata and legacy message writers use the User or Session transport.
+Publisher activity, transcript streaming, and publisher custody operations use
+the Session transport and still require the exact publisher admission. The
+released User `session-end` request retains its compatibility response.
+Machine publication and legacy Machine transfer use the Machine transport.
+Machine metadata also accepts User edits. Live Machine streams accept Machine
+publishers and User viewers. Registered operations still apply their existing
+credential, resource, and payload checks. An event outside its registered
+connection types receives no response.
+
 - `ping` -> callback `{}`
 
 - `update-metadata`
