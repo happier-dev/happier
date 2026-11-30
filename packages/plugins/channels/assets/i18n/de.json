@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "Die Verbindung dieser Unterhaltung wird gelöscht",
   "plugins.channels.session.attentionConnectionDisabled": "Die Verbindung dieser Unterhaltung ist deaktiviert",
   "plugins.channels.session.attentionBindingDisabled": "Diese Unterhaltung ist pausiert",
+  "plugins.channels.session.attentionDeliveryFailed": "Eine Zustellung erfordert Aufmerksamkeit",
   "plugins.channels.surface.connectionPaused": "Pausiert",
   "plugins.channels.surface.connectionNoAttention": "Nichts erfordert Aufmerksamkeit",
   "plugins.channels.surface.machinePlacementRetargetOwed": "Zustellung zeigt weiterhin auf den vorherigen Computer",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Wähle die Verbindung erneut, um es noch einmal zu versuchen.",
   "plugins.channels.surface.destinationUnavailable": "Ziele konnten nicht geladen werden",
   "plugins.channels.surface.loadingConnections": "Verbindungen werden geladen",
-  "plugins.channels.surface.useChannel": "Kanal verwenden"
+  "plugins.channels.surface.useChannel": "Kanal verwenden",
+  "plugins.channels.selection.completed": "{count} abgeschlossen",
+  "plugins.channels.selection.pause": "Auswahl pausieren",
+  "plugins.channels.selection.resume": "Auswahl fortsetzen",
+  "plugins.channels.selection.unlink": "Auswahl trennen",
+  "plugins.channels.selection.unlinkConfirm": "{count} Unterhaltungen trennen? Die Sitzungen bleiben erhalten und die Bots bleiben verbunden.",
+  "plugins.channels.selection.unlinkTitle": "Unterhaltungen trennen",
+  "plugins.channels.selection.working": "Unterhaltungen werden aktualisiert…"
 }

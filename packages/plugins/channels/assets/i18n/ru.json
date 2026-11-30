@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "Подключение этого разговора удаляется",
   "plugins.channels.session.attentionConnectionDisabled": "Подключение этого разговора выключено",
   "plugins.channels.session.attentionBindingDisabled": "Этот разговор приостановлен",
+  "plugins.channels.session.attentionDeliveryFailed": "Одна из доставок требует внимания",
   "plugins.channels.surface.connectionPaused": "Приостановлено",
   "plugins.channels.surface.connectionNoAttention": "Ничего не требует внимания",
   "plugins.channels.surface.machinePlacementRetargetOwed": "Доставка по-прежнему направлена на предыдущую машину",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Снова выберите подключение, чтобы повторить попытку.",
   "plugins.channels.surface.destinationUnavailable": "Не удалось загрузить места назначения",
   "plugins.channels.surface.loadingConnections": "Загрузка подключений",
-  "plugins.channels.surface.useChannel": "Использовать канал"
+  "plugins.channels.surface.useChannel": "Использовать канал",
+  "plugins.channels.selection.completed": "Завершено: {count}",
+  "plugins.channels.selection.pause": "Приостановить выбранные",
+  "plugins.channels.selection.resume": "Возобновить выбранные",
+  "plugins.channels.selection.unlink": "Отвязать выбранные",
+  "plugins.channels.selection.unlinkConfirm": "Отвязать выбранные беседы ({count})? Сеансы сохранятся, а боты останутся подключёнными.",
+  "plugins.channels.selection.unlinkTitle": "Отвязать беседы",
+  "plugins.channels.selection.working": "Обновление бесед…"
 }

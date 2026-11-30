@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "此对话的连接正在被删除",
   "plugins.channels.session.attentionConnectionDisabled": "此对话的连接已关闭",
   "plugins.channels.session.attentionBindingDisabled": "此对话已暂停",
+  "plugins.channels.session.attentionDeliveryFailed": "有一条消息的投递需要处理",
   "plugins.channels.surface.connectionPaused": "已暂停",
   "plugins.channels.surface.connectionNoAttention": "无需处理",
   "plugins.channels.surface.machinePlacementRetargetOwed": "投递仍指向先前的机器",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "请重新选择连接以重试。",
   "plugins.channels.surface.destinationUnavailable": "无法加载发送目标",
   "plugins.channels.surface.loadingConnections": "正在加载连接",
-  "plugins.channels.surface.useChannel": "使用频道"
+  "plugins.channels.surface.useChannel": "使用频道",
+  "plugins.channels.selection.completed": "已完成 {count} 项",
+  "plugins.channels.selection.pause": "暂停所选对话",
+  "plugins.channels.selection.resume": "恢复所选对话",
+  "plugins.channels.selection.unlink": "取消关联所选对话",
+  "plugins.channels.selection.unlinkConfirm": "取消关联 {count} 个对话？对应的会话会保留，机器人仍保持连接。",
+  "plugins.channels.selection.unlinkTitle": "取消关联对话",
+  "plugins.channels.selection.working": "正在更新对话…"
 }

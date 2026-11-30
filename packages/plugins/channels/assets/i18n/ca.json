@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "S’està suprimint la connexió d’aquesta conversa",
   "plugins.channels.session.attentionConnectionDisabled": "La connexió d’aquesta conversa està desactivada",
   "plugins.channels.session.attentionBindingDisabled": "Aquesta conversa està en pausa",
+  "plugins.channels.session.attentionDeliveryFailed": "Un lliurament requereix atenció",
   "plugins.channels.surface.connectionPaused": "En pausa",
   "plugins.channels.surface.connectionNoAttention": "Res no requereix atenció",
   "plugins.channels.surface.machinePlacementRetargetOwed": "El lliurament encara apunta a la màquina anterior",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Torna a triar la connexió per reintentar-ho.",
   "plugins.channels.surface.destinationUnavailable": "No s’han pogut carregar les destinacions",
   "plugins.channels.surface.loadingConnections": "S’estan carregant les connexions",
-  "plugins.channels.surface.useChannel": "Fes servir el canal"
+  "plugins.channels.surface.useChannel": "Fes servir el canal",
+  "plugins.channels.selection.completed": "{count} completades",
+  "plugins.channels.selection.pause": "Posa en pausa la selecció",
+  "plugins.channels.selection.resume": "Reprèn la selecció",
+  "plugins.channels.selection.unlink": "Desvincula la selecció",
+  "plugins.channels.selection.unlinkConfirm": "Vols desvincular {count} converses? Les sessions es conserven i els bots continuen connectats.",
+  "plugins.channels.selection.unlinkTitle": "Desvincula converses",
+  "plugins.channels.selection.working": "S’estan actualitzant les converses…"
 }

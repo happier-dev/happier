@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "La connexion de cette conversation est en cours de suppression",
   "plugins.channels.session.attentionConnectionDisabled": "La connexion de cette conversation est désactivée",
   "plugins.channels.session.attentionBindingDisabled": "Cette conversation est en pause",
+  "plugins.channels.session.attentionDeliveryFailed": "Une livraison nécessite ton attention",
   "plugins.channels.surface.connectionPaused": "En pause",
   "plugins.channels.surface.connectionNoAttention": "Rien ne nécessite d’attention",
   "plugins.channels.surface.machinePlacementRetargetOwed": "La livraison pointe toujours vers la machine précédente",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Sélectionnez de nouveau la connexion pour réessayer.",
   "plugins.channels.surface.destinationUnavailable": "Impossible de charger les destinations",
   "plugins.channels.surface.loadingConnections": "Chargement des connexions",
-  "plugins.channels.surface.useChannel": "Utiliser le canal"
+  "plugins.channels.surface.useChannel": "Utiliser le canal",
+  "plugins.channels.selection.completed": "{count} terminées",
+  "plugins.channels.selection.pause": "Mettre la sélection en pause",
+  "plugins.channels.selection.resume": "Reprendre la sélection",
+  "plugins.channels.selection.unlink": "Délier la sélection",
+  "plugins.channels.selection.unlinkConfirm": "Délier {count} conversations ? Leurs sessions sont conservées et les bots restent connectés.",
+  "plugins.channels.selection.unlinkTitle": "Délier les conversations",
+  "plugins.channels.selection.working": "Mise à jour des conversations…"
 }

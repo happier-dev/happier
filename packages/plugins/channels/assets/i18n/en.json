@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "This conversation’s connection is being deleted",
   "plugins.channels.session.attentionConnectionDisabled": "This conversation’s connection is turned off",
   "plugins.channels.session.attentionBindingDisabled": "This conversation is paused",
+  "plugins.channels.session.attentionDeliveryFailed": "A delivery needs attention",
   "plugins.channels.surface.connectionPaused": "Paused",
   "plugins.channels.surface.connectionNoAttention": "Nothing needs attention",
   "plugins.channels.surface.machinePlacementRetargetOwed": "Delivery still points at the previous machine",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Choose the connection again to retry.",
   "plugins.channels.surface.destinationUnavailable": "Destinations could not be loaded",
   "plugins.channels.surface.loadingConnections": "Loading connections",
-  "plugins.channels.surface.useChannel": "Use channel"
+  "plugins.channels.surface.useChannel": "Use channel",
+  "plugins.channels.selection.completed": "{count} completed",
+  "plugins.channels.selection.pause": "Pause selected",
+  "plugins.channels.selection.resume": "Resume selected",
+  "plugins.channels.selection.unlink": "Unlink selected",
+  "plugins.channels.selection.unlinkConfirm": "Unlink {count} conversations? Their sessions are kept and bots stay connected.",
+  "plugins.channels.selection.unlinkTitle": "Unlink conversations",
+  "plugins.channels.selection.working": "Updating conversations…"
 }

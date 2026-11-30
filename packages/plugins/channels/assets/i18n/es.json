@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "Se está eliminando la conexión de esta conversación",
   "plugins.channels.session.attentionConnectionDisabled": "La conexión de esta conversación está desactivada",
   "plugins.channels.session.attentionBindingDisabled": "Esta conversación está en pausa",
+  "plugins.channels.session.attentionDeliveryFailed": "Una entrega requiere atención",
   "plugins.channels.surface.connectionPaused": "En pausa",
   "plugins.channels.surface.connectionNoAttention": "Nada necesita atención",
   "plugins.channels.surface.machinePlacementRetargetOwed": "La entrega aún apunta a la máquina anterior",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Vuelve a elegir la conexión para reintentar.",
   "plugins.channels.surface.destinationUnavailable": "No se pudieron cargar los destinos",
   "plugins.channels.surface.loadingConnections": "Cargando conexiones",
-  "plugins.channels.surface.useChannel": "Usar canal"
+  "plugins.channels.surface.useChannel": "Usar canal",
+  "plugins.channels.selection.completed": "{count} completadas",
+  "plugins.channels.selection.pause": "Pausar selección",
+  "plugins.channels.selection.resume": "Reanudar selección",
+  "plugins.channels.selection.unlink": "Desvincular selección",
+  "plugins.channels.selection.unlinkConfirm": "¿Desvincular {count} conversaciones? Las sesiones se conservan y los bots siguen conectados.",
+  "plugins.channels.selection.unlinkTitle": "Desvincular conversaciones",
+  "plugins.channels.selection.working": "Actualizando conversaciones…"
 }

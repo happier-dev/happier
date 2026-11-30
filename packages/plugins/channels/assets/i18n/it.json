@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "La connessione di questa conversazione è in fase di eliminazione",
   "plugins.channels.session.attentionConnectionDisabled": "La connessione di questa conversazione è disattivata",
   "plugins.channels.session.attentionBindingDisabled": "Questa conversazione è in pausa",
+  "plugins.channels.session.attentionDeliveryFailed": "Una consegna richiede attenzione",
   "plugins.channels.surface.connectionPaused": "In pausa",
   "plugins.channels.surface.connectionNoAttention": "Nulla richiede attenzione",
   "plugins.channels.surface.machinePlacementRetargetOwed": "La consegna punta ancora alla macchina precedente",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Seleziona di nuovo la connessione per riprovare.",
   "plugins.channels.surface.destinationUnavailable": "Impossibile caricare le destinazioni",
   "plugins.channels.surface.loadingConnections": "Caricamento delle connessioni",
-  "plugins.channels.surface.useChannel": "Usa il canale"
+  "plugins.channels.surface.useChannel": "Usa il canale",
+  "plugins.channels.selection.completed": "{count} completate",
+  "plugins.channels.selection.pause": "Metti in pausa la selezione",
+  "plugins.channels.selection.resume": "Riprendi la selezione",
+  "plugins.channels.selection.unlink": "Scollega la selezione",
+  "plugins.channels.selection.unlinkConfirm": "Scollegare {count} conversazioni? Le sessioni vengono conservate e i bot restano connessi.",
+  "plugins.channels.selection.unlinkTitle": "Scollega conversazioni",
+  "plugins.channels.selection.working": "Aggiornamento delle conversazioni…"
 }

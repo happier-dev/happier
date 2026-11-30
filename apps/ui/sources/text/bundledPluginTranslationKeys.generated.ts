@@ -887,12 +887,20 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.prWatch.settings.fixAttempts'
     | 'plugins.channels.prWatch.settings.fixAttemptsDescription'
     | 'plugins.channels.prWatch.settings.title'
+    | 'plugins.channels.selection.completed'
+    | 'plugins.channels.selection.pause'
+    | 'plugins.channels.selection.resume'
+    | 'plugins.channels.selection.unlink'
+    | 'plugins.channels.selection.unlinkConfirm'
+    | 'plugins.channels.selection.unlinkTitle'
+    | 'plugins.channels.selection.working'
     | 'plugins.channels.session.actionFailed'
     | 'plugins.channels.session.approvals'
     | 'plugins.channels.session.attentionBindingDisabled'
     | 'plugins.channels.session.attentionConnectionDeleting'
     | 'plugins.channels.session.attentionConnectionDisabled'
     | 'plugins.channels.session.attentionConnectionUnavailable'
+    | 'plugins.channels.session.attentionDeliveryFailed'
     | 'plugins.channels.session.bot'
     | 'plugins.channels.session.cancel'
     | 'plugins.channels.session.composerChip'
@@ -5710,12 +5718,20 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.prWatch.settings.fixAttempts",
   "plugins.channels.prWatch.settings.fixAttemptsDescription",
   "plugins.channels.prWatch.settings.title",
+  "plugins.channels.selection.completed",
+  "plugins.channels.selection.pause",
+  "plugins.channels.selection.resume",
+  "plugins.channels.selection.unlink",
+  "plugins.channels.selection.unlinkConfirm",
+  "plugins.channels.selection.unlinkTitle",
+  "plugins.channels.selection.working",
   "plugins.channels.session.actionFailed",
   "plugins.channels.session.approvals",
   "plugins.channels.session.attentionBindingDisabled",
   "plugins.channels.session.attentionConnectionDeleting",
   "plugins.channels.session.attentionConnectionDisabled",
   "plugins.channels.session.attentionConnectionUnavailable",
+  "plugins.channels.session.attentionDeliveryFailed",
   "plugins.channels.session.bot",
   "plugins.channels.session.cancel",
   "plugins.channels.session.composerChip",

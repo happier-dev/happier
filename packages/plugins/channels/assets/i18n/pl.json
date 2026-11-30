@@ -591,6 +591,7 @@
   "plugins.channels.session.attentionConnectionDeleting": "Połączenie tej rozmowy jest usuwane",
   "plugins.channels.session.attentionConnectionDisabled": "Połączenie tej rozmowy jest wyłączone",
   "plugins.channels.session.attentionBindingDisabled": "Ta rozmowa jest wstrzymana",
+  "plugins.channels.session.attentionDeliveryFailed": "Jedna z dostaw wymaga uwagi",
   "plugins.channels.surface.connectionPaused": "Wstrzymane",
   "plugins.channels.surface.connectionNoAttention": "Nic nie wymaga uwagi",
   "plugins.channels.surface.machinePlacementRetargetOwed": "Dostarczanie nadal wskazuje poprzednią maszynę",
@@ -890,5 +891,12 @@
   "plugins.channels.surface.destinationRetry": "Wybierz ponownie połączenie, aby spróbować jeszcze raz.",
   "plugins.channels.surface.destinationUnavailable": "Nie udało się wczytać miejsc docelowych",
   "plugins.channels.surface.loadingConnections": "Wczytywanie połączeń",
-  "plugins.channels.surface.useChannel": "Użyj kanału"
+  "plugins.channels.surface.useChannel": "Użyj kanału",
+  "plugins.channels.selection.completed": "Ukończono: {count}",
+  "plugins.channels.selection.pause": "Wstrzymaj zaznaczone",
+  "plugins.channels.selection.resume": "Wznów zaznaczone",
+  "plugins.channels.selection.unlink": "Odłącz zaznaczone",
+  "plugins.channels.selection.unlinkConfirm": "Odłączyć zaznaczone rozmowy ({count})? Sesje zostaną zachowane, a boty pozostaną połączone.",
+  "plugins.channels.selection.unlinkTitle": "Odłącz rozmowy",
+  "plugins.channels.selection.working": "Aktualizowanie rozmów…"
 }
