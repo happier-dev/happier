@@ -31,8 +31,18 @@ function shareRepeatedJsonSubtrees(root: unknown): unknown {
     const canonicalByKey = new Map<string, { value: object; id: number; shared: boolean }>();
     const idOf = new Map<object, number>();
     let deferredHolders = 0;
+    const freezeShared = (node: object): object => {
+        if (Object.isFrozen(node)) return node;
+        for (const key of Object.keys(node)) {
+            const child = Object.getOwnPropertyDescriptor(node, key)?.value;
+            if (child !== null && typeof child === 'object') freezeShared(child);
+        }
+        return Object.freeze(node);
+    };
     const visit = (node: unknown): unknown => {
         if (node === null || typeof node !== 'object') return node;
+        // Compact Action sections can arrive with already-shared identities.
+        if (idOf.has(node)) return freezeShared(node);
         const array = Array.isArray(node);
         const record = node as Record<string, unknown>;
         let key = array ? '[' : '{';
@@ -44,8 +54,9 @@ function shareRepeatedJsonSubtrees(root: unknown): unknown {
                 key = `${key}deferred#${deferredHolders},`;
                 continue;
             }
-            const child = visit(record[property]);
-            record[property] = child;
+            const original = record[property];
+            const child = visit(original);
+            if (child !== original) record[property] = child;
             key += `${array ? '' : `${JSON.stringify(property)}:`}${child !== null && typeof child === 'object' ? `#${idOf.get(child)}` : JSON.stringify(child)},`;
         }
         const existing = canonicalByKey.get(key);

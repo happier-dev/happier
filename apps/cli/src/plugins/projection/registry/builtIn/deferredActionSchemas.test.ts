@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 import { normalizePluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { assertStrictPluginJsonValue, cloneStrictPluginJsonValue } from '@happier-dev/protocol/plugins/contributions/strictJsonValue';
 import { ingestPluginManifestV2 } from '@happier-dev/protocol/plugins/manifest/ingest';
 import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliRuntimeAssetPath';
@@ -15,7 +16,7 @@ import { loadCurrentBundledPluginLocatorResult } from './locators';
 import { getResolvedContributionRegistry } from './snapshot';
 import { resolveBundledPluginEnablement } from './enablement';
 import { renderBundledDeclarationAsset } from './declarationAssets';
-import { readIndexedBundledDeclarationManifest } from './declarationAssetFormat.mjs';
+import { decodeIndexedBundledDeclarationManifest, readIndexedBundledDeclarationManifest } from './declarationAssetFormat.mjs';
 import { BundledPluginDeclarationChangedError, readBundledPluginCanonicalDeclarationDigest, readBundledPluginManifest } from './manifestFile';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
 import { computePluginUiArtifactSha256DigestV1 } from '@happier-dev/protocol/plugins/ui/artifactIntegrity';
@@ -55,6 +56,40 @@ function observeDecodes(texts: ReadonlyMap<string, string>, run: () => void): st
 const github = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.find(locator => locator.pluginId === 'happier.scm.forge.github')!;
 
 describe('bundled plugin summary with on-demand Action schemas', () => {
+  it('emits a shared Action schema once and restores its own local references before use', () => {
+    const description = 'Shared café reference description '.repeat(20);
+    const schema = {
+      type: 'object', required: ['name'],
+      properties: { name: { $ref: '#/$defs/b0' } },
+      $defs: { b0: { type: 'string', minLength: 3, description } },
+    };
+    const manifest = {
+      v: 2, id: 'acme.shared-schema', contributes: { actions: [
+        { id: 'one', inputSchema: schema, resultSchema: schema },
+        { id: 'two', inputSchema: schema },
+      ] },
+    };
+    const original = JSON.stringify(manifest);
+    const publication = renderBundledDeclarationAsset(original);
+    expect(publication.split(description)).toHaveLength(2);
+    expect(JSON.stringify(decodeIndexedBundledDeclarationManifest(Buffer.from(publication)))).toBe(original);
+
+    const root = mkdtempSync(join(tmpdir(), 'happier-shared-action-schema-'));
+    try {
+      writeFileSync(join(root, 'plugin.json'), publication);
+      const loaded = readBundledPluginManifest({ manifestRelativePath: 'plugin.json' }, root) as typeof manifest;
+      const [first, second] = loaded.contributes.actions;
+      expect(first!.inputSchema).toEqual(schema);
+      expect(first!.resultSchema).toEqual(schema);
+      expect(second!.inputSchema).toBe(first!.inputSchema);
+      const validate = compilePluginJsonSchema(second!.inputSchema);
+      expect(validate({ name: 'Ada' })).toBe(true);
+      expect(validate({ name: 'Al' })).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('admits every bundled declaration from summaries, without parsing a full manifest or materializing a schema', () => {
     const sections = new Map(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.flatMap(locator => DEFERRED_KEYS.map(key =>
       [`${locator.pluginId}.${key}`, schemaSectionText(locator.manifestRelativePath, key)] as const)));

@@ -2376,6 +2376,13 @@ atomically. The summary contains metadata, the canonical declaration digest and
 Action input hints. The Action input and result schemas occupy separate indexed
 sections in the same file.
 
+When shared Action schema subtrees make the file smaller, those two sections
+reference a common `$defs` table stored after the schema maps. Summary admission
+reads none of the schema bytes. The indexed decoder resolves the asset's private
+references before returning a schema. Each Action still receives its original
+JSON Schema, including its own local references and declaration digest.
+The decoder also reads earlier indexed publications with inline schema maps.
+
 The bundled manifest reader (`builtIn/manifestFile.ts`) exposes each deferred
 schema through Protocol's host-deferred declaration fields. Reading one of those
 fields checks the publication digest and reads the relevant section from the same

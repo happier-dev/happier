@@ -4,14 +4,14 @@ export const SCHEMA_SECTIONS: readonly ['inputSchema', 'resultSchema'];
 export type SchemaSection = typeof SCHEMA_SECTIONS[number];
 export type SchemaValues = Record<string, unknown>;
 export type DeclarationSummary = Readonly<{
-    v: 1;
+    v: 1 | 2;
     declarationDigest: string;
     canonicalDeclarationDigest: string;
     manifest: Record<string, unknown>;
     inputHintsByActionId: Readonly<Record<string, unknown>>;
 }>;
 export function renderIndexedBundledDeclaration(projection: Readonly<{
-    summary: DeclarationSummary;
+    summary: DeclarationSummary & Readonly<{ v: 1 }>;
     inputSchema: { valuesByActionId: SchemaValues };
     resultSchema: { valuesByActionId: SchemaValues };
 }>): string;
