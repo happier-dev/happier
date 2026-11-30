@@ -1,4 +1,6 @@
 import type { ActivitySurfaceItemKind } from '@happier-dev/protocol/account/settings/accountSettings';
+import type { WorkflowRunReadStateSetRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import type { z } from 'zod';
 import type {
     SessionAwarenessProjectionV1} from '@happier-dev/protocol/sessions/awareness/projectionV1';
 import type {
@@ -94,6 +96,7 @@ export type ActivityAttentionItem = Readonly<{
     template: LocalActivityItemTemplate;
     sinceMs?: number;
     progress?: Readonly<{ completed: number; total: number }>;
+    workflowFailureSeenInput?: Readonly<z.input<typeof WorkflowRunReadStateSetRequestV1Schema>>;
 }> & LocalActivityItemForm;
 
 export type ActivitySurfaceCandidate = SessionActivityAttention | ActivityAttentionItem;

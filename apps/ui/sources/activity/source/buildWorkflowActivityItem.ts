@@ -56,6 +56,8 @@ export function buildWorkflowActivityItem(
         template: hold ? 'needs_you' : active && progress ? 'progress' : 'status',
         ...(progress ? { progress } : {}),
         ...(workflow && { workflow }),
+        ...(summary.state === 'failed' && summary.failureUnseen && summary.finishedAt !== null
+            && { workflowFailureSeenInput: { runId: summary.id, revision: summary.revision, failedAt: summary.finishedAt } }),
         ...(follow && hold ? { follow: {
             policies: [follow.policy, ...(follow.onceDeliveries?.some(delivery => delivery.event.kind === 'needs_you'
                 && delivery.event.type === holdType) ? [{ preset: 'everything' as const }] : [])],

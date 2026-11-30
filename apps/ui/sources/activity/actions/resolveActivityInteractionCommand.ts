@@ -19,6 +19,7 @@ import {
     type ActivitySurfaceSessionTargetIdentity,
 } from './activitySurfaceTargets';
 import { parseActivityInteraction } from './parseActivityInteraction';
+import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX, type HomeWidgetActionOffer } from './homeWidgetActionOffer';
 
 export type ActivityInteractionIdentity = Readonly<{
     /**
@@ -34,6 +35,7 @@ export type ActivityInteractionIdentity = Readonly<{
 export type ActivityInteractionTargetContext = Readonly<{
     serverId: string | null;
     sessionId: string | null;
+    accountId?: string;
     serverUrl?: string | null;
     activityName?: string | null;
     activityInstanceKey?: string | null;
@@ -327,8 +329,28 @@ export function resolveActivityInteractionCommand(params: Readonly<{
     directActionsEnabled?: boolean;
     surfaceName?: string | null;
     resolveLiveActivityAsk?: ResolveLiveActivityAsk;
+    homeWidgetSubjects?: readonly Readonly<{
+        kind: string;
+        privacy: string;
+        actionOffers?: readonly HomeWidgetActionOffer[];
+    }>[];
 }>): ActivityInteractionCommand {
     const actionIdentifier = params.actionIdentifier.trim() || params.defaultActionIdentifier;
+    if (params.surfaceName?.startsWith(HOME_WIDGET_INTERACTION_SOURCE_PREFIX)) {
+        const kind = params.surfaceName.slice(HOME_WIDGET_INTERACTION_SOURCE_PREFIX.length);
+        for (const subject of params.homeWidgetSubjects ?? []) {
+            if (subject.kind !== kind || subject.privacy !== 'include_preview') continue;
+            const offer = subject.actionOffers?.find(candidate => candidate.target === actionIdentifier);
+            if (!offer) continue;
+            return {
+                kind: 'executeAction', actionId: offer.actionId, payload: offer.payload,
+                defaultSessionId: offer.sessionId ?? '', identity: null,
+                target: { ...offer.scope, sessionId: offer.sessionId ?? null },
+                surface: { name: params.surfaceName, interaction: actionIdentifier },
+            };
+        }
+        return { kind: 'ignore', reason: 'stale' };
+    }
     if (actionIdentifier.startsWith(LIVE_ACTIVITY_ASK_TARGET_PREFIX)) {
         return resolveLiveActivityAskCommand({ ...params, actionIdentifier });
     }

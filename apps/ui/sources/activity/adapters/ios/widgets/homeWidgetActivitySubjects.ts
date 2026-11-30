@@ -1,9 +1,12 @@
+import { createHomeWidgetActionOffer } from '@/activity/actions/homeWidgetActionOffer';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import type { ActivitySurfaceDeliveryAdmission } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { buildActivitySurfaceViewModel, type ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
+import { readLiveActivityAskRequest, readLiveActivityPermissionChoices } from '@/activity/presentation/buildLiveActivitySessionFacts';
 import { activityItemInstanceKey } from '@/activity/source/activityItemInstanceKey';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind } from '@/sync/ops/sessionPermissionChoices';
 
 import type { HomeWidgetSubject, HomeWidgetTemplateData } from './homeWidgetData';
 
@@ -61,11 +64,27 @@ export function projectHomeWidgetActivitySubjects(
             isPrimary: false, resolveCandidatePrivacyMode: admission.privacyModeFor, widget: true,
         });
         const since = view.sinceMs ?? view.updatedAt;
+        const id = activityItemInstanceKey(scope, JSON.stringify(['session', candidate.sessionId]));
+        const request = view.previewCeiling === 'include_preview' && view.canExecuteDirectActions
+            ? readLiveActivityAskRequest(candidate) : null;
+        const actionOffers = request?.kind === 'permission' ? (() => {
+            const choices = readLiveActivityPermissionChoices(candidate, request);
+            const allow = choices.find(choice => getSessionPermissionChoiceKind(choice) === 'approve');
+            const deny = choices.find(choice => getSessionPermissionChoiceKind(choice) === 'deny');
+            const { sessionId } = candidate;
+            return ([['allowOnce', allow], ['deny', deny]] as const).flatMap(([kind, choice]) => choice
+                ? [createHomeWidgetActionOffer(id, {
+                    kind, scope, sessionId, actionId: 'session.permission.respond',
+                    payload: { sessionId, requestId: request.id, ...(request.turnId ? { turnId: request.turnId } : {}),
+                        ...buildSessionPermissionChoiceActionAnswer(choice) },
+                })] : []);
+        })() : undefined;
         result.push({
-            kind: 'sessions', glyph: 'terminal', id: activityItemInstanceKey(scope, JSON.stringify(['session', candidate.sessionId])),
+            kind: 'sessions', glyph: 'terminal', id,
             title: view.title, subtitle: candidate.workStatus.word, source: '',
             recency: view.updatedAt, state: 'ok', privacy: view.previewCeiling, unit: { kind: 'count' },
             window: { start: since, end: view.updatedAt, label: '' },
+            actionOffers,
             ...(view.askSinceMs !== undefined && { needsYou: { since: view.askSinceMs, question: view.askHeadline } }),
             data: { template: 'list', count: { exact: 1 }, rows: [{
                 title: view.title, whisper: view.askHeadline ?? undefined, since, state: projectHomeWidgetRowState(candidate.workStatus),
@@ -87,6 +106,12 @@ export function projectHomeWidgetActivitySubjects(
         result.push({
             ...kind, id: item.key, title: item.title, subtitle: item.workStatus.word, source: '',
             recency: asOf, state: 'ok', privacy: item.previewCeiling, unit: { kind: 'count' },
+            ...(item.previewCeiling === 'include_preview' && candidate.workflowFailureSeenInput && {
+                actionOffers: [createHomeWidgetActionOffer(item.key, {
+                    kind: 'markSeen', scope: candidate.scope, actionId: 'workflow.run.read_state.set',
+                    payload: candidate.workflowFailureSeenInput,
+                })],
+            }),
             window: { start: since, end: asOf, label: '' }, needsYou,
             data: data ?? (kind.kind !== 'reviews'
                 ? { template: 'status', status: state, detail: item.workStatus.word, since }

@@ -1,3 +1,5 @@
+import type { HomeWidgetActionOffer } from '@/activity/actions/homeWidgetActionOffer';
+
 export const homeWidgetKinds = ['workflow', 'sessions', 'triage', 'reviews', 'usage', 'status', 'metric'] as const;
 export type HomeWidgetKind = typeof homeWidgetKinds[number];
 export const homeWidgetListRowLimit = 6;
@@ -85,6 +87,7 @@ export type HomeWidgetSubject = Readonly<{
     recency: number;
     state: HomeWidgetState;
     privacy: 'status_only' | 'title_only' | 'include_preview';
+    actionOffers?: readonly HomeWidgetActionOffer[];
     unit: HomeWidgetUnit;
     window: Window;
     data: HomeWidgetTemplateData;
@@ -211,6 +214,10 @@ export function projectHomeWidgetSnapshot(subject: HomeWidgetSubject, showSensit
         state: subject.state,
         sensitive: !showSensitive && (subject.sensitive === true || subject.unit.kind === 'currency'),
         privacy: subject.privacy,
+        ...(subject.privacy === 'include_preview' && subject.actionOffers?.length ? {
+            decisionsAllowed: true as const,
+            actions: subject.actionOffers.map(({ kind, target }) => ({ kind, target })),
+        } : {}),
         route: subject.id,
         needsYou: needsYou && { question: needsYou.question === undefined ? undefined : clip(needsYou.question, 60),
             since: numberOrZero(needsYou.since) },

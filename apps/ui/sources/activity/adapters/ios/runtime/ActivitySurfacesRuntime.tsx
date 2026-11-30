@@ -7,6 +7,7 @@ import { AppState, Platform } from 'react-native';
 import { router } from 'expo-router';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
 import { addUserInteractionListener } from 'expo-widgets';
+import { HOME_WIDGET_INTERACTION_SOURCE_PREFIX } from '@/activity/actions/homeWidgetActionOffer';
 import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { FeatureId } from '@happier-dev/protocol/features/catalog';
@@ -633,6 +634,11 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         () => buildActivityOverviewFromCandidates(widgetAdmission.candidates, widgetAdmission.items),
         [widgetAdmission],
     );
+    const homeWidgetSubjects = React.useMemo(() => widgetPolicy.widgets.enabled
+        ? projectHomeWidgetActivitySubjects(widgetAdmission, audienceScopes, widgetPolicy)
+        : [], [widgetAdmission, audienceScopes, widgetPolicy]);
+    const homeWidgetActionFingerprint = React.useMemo(() => homeWidgetSubjects.flatMap(subject =>
+        subject.actionOffers?.map(offer => offer.target) ?? []), [homeWidgetSubjects]);
     const previewableLiveActivityKeys = React.useMemo(() => new Set(liveActivityAdmission.candidates
         .filter((candidate) => liveActivityAdmission.privacyModeFor(candidate) === 'include_preview')
         .flatMap((candidate) => (candidate.activityInstanceKey ? [candidate.activityInstanceKey] : []))),
@@ -1161,6 +1167,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     previewableLiveActivityKeys,
                     previewableWidgetAddressKeys,
                 });
+                const homeWidgetIntent = event.source.startsWith(HOME_WIDGET_INTERACTION_SOURCE_PREFIX);
                 const command = resolveActivityInteractionCommand({
                     actionIdentifier: event.target,
                     defaultActionIdentifier: interactionData.defaultTarget,
@@ -1172,6 +1179,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     }),
                     directActionsEnabled,
                     surfaceName: event.source,
+                    homeWidgetSubjects,
                     resolveLiveActivityAsk: (identity, requestId) => {
                         if (!liveSnapshotsRef.current.some(snapshot => snapshot.activityInstanceKey === identity.activityInstanceKey
                             && snapshot.ask?.requestId === requestId)) return null;
@@ -1189,7 +1197,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     },
                 });
                 if (command.kind === 'executeAction') {
-                    if (canExecuteIosDirectAction({
+                    if (homeWidgetIntent || canExecuteIosDirectAction({
                         event,
                         identity: command.identity,
                         sourceOverview,
@@ -1218,6 +1226,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                             surface: 'ui',
                             defaultSessionId: command.defaultSessionId,
                             ...(serverId ? { serverId } : {}),
+                            ...(command.target.accountId ? { expectedAccountId: command.target.accountId } : {}),
                         }).then(result => settle(result.ok ? 'done' : 'failed'), () => settle('failed'));
                         return;
                     }
@@ -1252,14 +1261,16 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         widgetAdmission.items,
         previewableWidgetAddressKeys,
         sourceOverview,
+        homeWidgetSubjects,
     ]);
 
     return (
         <HomeWidgetPublication
-            fingerprint={JSON.stringify([widgetOverview.fingerprint, widgetAdmission.fingerprint, widgetPolicy.widgets.showPreviewText])}
+            fingerprint={JSON.stringify([widgetOverview.fingerprint, widgetAdmission.fingerprint, widgetPolicy.widgets.showPreviewText,
+                homeWidgetActionFingerprint])}
             enabled={widgetPolicy.widgets.enabled}
             appState={appStateStatus}
-            read={() => projectHomeWidgetActivitySubjects(widgetAdmission, audienceScopes, widgetPolicy)}
+            read={() => homeWidgetSubjects}
             localSettings={localSettings}
         />
     );
