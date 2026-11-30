@@ -50,6 +50,11 @@ export const ACTIVITY_READ: Extract<
 };
 const EMPTY_SET: ReadonlySet<string> = new Set();
 
+/** A session held up by another session's lock. Rows, captions and the Connections split read this one fact. */
+function isWaiting(session: Session): boolean {
+  return session.blockingKeys.length > 0;
+}
+
 /** How long each session has run at the sample's own time, and who it holds up. */
 export function projectActivity(
   observation: ActivityObservation,
@@ -68,7 +73,7 @@ export function projectActivity(
         ? Math.max(0, observation.observedAtMs - at)
         : null,
       blocking: blockedBy.get(session.key) ?? 0,
-      waiting: session.blockingKeys.length > 0,
+      waiting: isWaiting(session),
     };
   });
   // Who holds others up leads; then the longest running.
@@ -137,14 +142,15 @@ function waitText(view: SessionView, translate: PluginTranslate): string {
 }
 
 /**
- * The Connections metric: how many sessions, and how they split (working, idle, idle in a transaction). Activity and
+ * The Connections metric: how many sessions, and how they split (working, waiting, idle, idle in a transaction). Activity and
  * the database Overview draw this one metric.
  */
 export function ConnectionsMetric(props: Readonly<{ sessions: readonly Session[] }>) {
   const translate = usePluginTranslation();
-  const counts = { working: 0, idle: 0, transaction: 0 };
+  const counts = { working: 0, waiting: 0, idle: 0, transaction: 0 };
   for (const session of props.sessions) {
-    if (session.state === 'active') counts.working += 1;
+    if (isWaiting(session)) counts.waiting += 1;
+    else if (session.state === 'active') counts.working += 1;
     else if (session.state?.startsWith('idle in transaction'))
       counts.transaction += 1;
     else if (session.state === 'idle') counts.idle += 1;
@@ -153,6 +159,11 @@ export function ConnectionsMetric(props: Readonly<{ sessions: readonly Session[]
     counts.working
       ? translate('plugins.database.activity.nWorking', '{n} working', {
           n: String(counts.working),
+        })
+      : null,
+    counts.waiting
+      ? translate('plugins.database.activity.nWaiting', '{n} waiting', {
+          n: String(counts.waiting),
         })
       : null,
     counts.idle

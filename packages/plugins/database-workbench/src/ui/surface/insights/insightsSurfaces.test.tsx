@@ -630,6 +630,9 @@ describe('Database Insights surfaces', () => {
       expect(names).toEqual(expect.arrayContaining([
         expect.stringMatching(/^Waiting, .*UPDATE invoices SET paid_at/),
       ]));
+      // The Connections split classifies the waiter the way its row does, not as working.
+      expect((await page.queryAllByRole('group')).map(group => group.name))
+        .toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
     } finally { await page.dispose(); }
   });
 
