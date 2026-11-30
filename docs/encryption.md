@@ -2934,6 +2934,10 @@ workspace field; strict Project ref writes reject `lastOpenedAtMs`, and retained
 row projections drop it after the cutover transfers the timestamp.
 Physical keys contain qualified opaque ids, and change hints contain only keys
 and revisions. Row mutations do not update Account Settings or its history.
+The list route checks its opaque validator against the admitted Account mode,
+requested projection and selected row revisions in one snapshot. A match
+returns HTTP 204 without loading stored row content. A miss still opens and
+validates the full selected projection before issuing its new validator.
 Account-mode transitions include a complete active-row census in the existing
 transition request; tombstones retain their revisions and no private content.
 Private Project Actions use the actual captured Account's credentialed row

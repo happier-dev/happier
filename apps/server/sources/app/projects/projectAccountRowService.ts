@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import {
     PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1,
@@ -46,8 +47,15 @@ export async function readProjectAccountRowInTx(tx: Tx, input: Readonly<{ accoun
     return { status: 'present', row: projectAccountRowFromStorage({ ...input, revision: result.revision, envelope: result.envelope }) };
 }
 
+type ProjectAccountRowListInput = Readonly<{ accountId: string }> & ProjectAccountRowListRequestV1;
+type ProjectAccountRowListWithValidator = (ProjectAccountRowListResponseV1 & Readonly<{ validator?: string }>)
+    | Readonly<{ status: 'not-modified'; validator: string }>;
+const projectRowValidatorPrefix = 'W/"project-rows-v1-';
+
 /** A complete selected census; selected invalid retained content refuses rather than disappearing. */
-export async function listProjectAccountRowsInTx(tx: Tx, input: Readonly<{ accountId: string }> & ProjectAccountRowListRequestV1): Promise<ProjectAccountRowListResponseV1> {
+export function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput): Promise<ProjectAccountRowListResponseV1>;
+export function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput, withValidator: true): Promise<ProjectAccountRowListWithValidator>;
+export async function listProjectAccountRowsInTx(tx: Tx, input: ProjectAccountRowListInput, withValidator?: true): Promise<ProjectAccountRowListWithValidator> {
     const kinds: readonly ProjectAccountRowKeyV1['kind'][] = [...new Set(input.kinds ?? PROJECT_ACCOUNT_ROW_DEFAULT_LIST_KINDS_V1)];
     const physicalPrefixes = kinds.map(kind => {
         if (kind === 'relationship-graph') return buildProjectAccountRowPhysicalKeyV1({ kind });
@@ -60,6 +68,14 @@ export async function listProjectAccountRowsInTx(tx: Tx, input: Readonly<{ accou
     const result = await listReservedAccountScopedKvRowsInTx(tx, {
         accountId: input.accountId, physicalPrefix: PROJECT_ACCOUNT_ROWS_KV_PREFIX_V1, domain: projectAccountRowStorageDomain(),
         physicalPrefixes,
+        ...(withValidator ? { conditional: {
+            ...(input.validator ? { current: input.validator } : {}),
+            validator: (mode, revisions) => `${projectRowValidatorPrefix}${createHash('sha256').update(JSON.stringify([
+                'row-revisions', input.accountId, [...kinds].sort(), input.serverId ?? null, input.includeAuthoringSession === true, mode,
+                revisions.map(row => [row.key, row.version, row.id, row.updatedAt.getTime()]),
+            ])).digest('hex')}"`,
+            unchanged: (validator: string) => ({ status: 'not-modified' as const, validator }),
+        } } : {}),
     });
     if (result.status !== 'listed') return result;
     const rows: ProjectAccountRowV1[] = [];
@@ -76,7 +92,7 @@ export async function listProjectAccountRowsInTx(tx: Tx, input: Readonly<{ accou
         rows.push(projectAccountRowFromStorage({ key, revision: row.revision, envelope: row.envelope,
             includeAuthoringSession: input.includeAuthoringSession }));
     }
-    return { status: 'listed', rows, coverage: 'complete' };
+    return { status: 'listed', rows, coverage: 'complete', ...(result.validator ? { validator: result.validator } : {}) };
 }
 
 class ProjectAccountRowTransactionAbort extends Error {

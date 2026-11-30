@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerProjectAccountRowRoutes } from '@/app/api/routes/projects/registerProjectAccountRowRoutes';
 import { buildProjectAccountRowPhysicalKeyV1, type ProjectAccountRowKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
@@ -42,9 +43,18 @@ describe('Project Account rows (SQLite integration)', () => {
             expect(full.json()).toMatchObject({ status: 'listed', rows: [{ key: graphKey, revision: 0 }] });
             expect(full.headers.etag).toEqual(expect.any(String));
             const validator = full.headers.etag;
-            const unchanged = await list({ validator });
-            expect(unchanged.statusCode).toBe(204);
-            expect(unchanged.body).toBe('');
+            const reads: unknown[] = [];
+            const stop = observeSqliteRequests({ before: request => {
+                if (request.model === 'UserKVStore' && request.action === 'findMany') reads.push(request.args);
+            } });
+            try {
+                const unchanged = await list({ validator });
+                expect(unchanged.statusCode).toBe(204);
+                expect(unchanged.body).toBe('');
+                expect(reads).toHaveLength(1);
+                expect(reads[0]).toMatchObject({ select: { key: true, version: true } });
+                expect(reads[0]).not.toMatchObject({ select: { value: true } });
+            } finally { stop(); }
             expect((await list({})).json()).toEqual(full.json());
 
             const differentSelection = await list({ kinds: ['workspace-ref'], validator });

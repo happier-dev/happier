@@ -127,6 +127,13 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Project row nar
             expect(cost.rowSelects).toBe(1);
             expect(cost.statements).toBeLessThanOrEqual(9);
             statements.length = 0;
+            const unchanged = await read({ kinds: ['workspace-ref'], serverId: key.serverId, validator: selected.headers.etag });
+            expect(unchanged.statusCode).toBe(204);
+            const revisionQueries = statements.filter(event => /^SELECT\b/i.test(event.query) && event.query.includes('"UserKVStore"'));
+            expect(revisionQueries).toHaveLength(1);
+            expect(revisionQueries[0]!.query).toContain('"version"');
+            expect(revisionQueries[0]!.query).not.toContain('"value"');
+            statements.length = 0;
             const repeated = await read({ kinds: Array.from({ length: 1024 }, () => 'workspace-ref'), serverId: key.serverId });
             expect(repeated.statusCode).toBe(200);
             const repeatedQuery = statements.find(event => /^SELECT\b/i.test(event.query) && event.query.includes('"UserKVStore"'))!;

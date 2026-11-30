@@ -107,6 +107,7 @@ type AccountScope =
 
 type AccountEncryptionRow = Parameters<typeof deriveAccountEncryptionCurrentnessFromRow>[0];
 type ReservedKvReadRow = Readonly<{ version: number; value: Uint8Array | null; createdAt: Date }>;
+type ReservedKvListRevision = Readonly<{ id: string; key: string; version: number; updatedAt: Date }>;
 type ReservedKvReadInput<TEnvelope, TCandidate> = Readonly<{
     accountId: string;
     physicalKey: string;
@@ -247,7 +248,7 @@ function projectReservedKvRead<TEnvelope, TCandidate>(
  * `complete` reports omitted corrupt content in this page; `nextCursor` reports
  * remaining physical rows. Without diagnostics, malformed content fails closed.
  */
-export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate = TEnvelope>(
+export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate = TEnvelope, TUnchanged = never>(
     tx: Tx,
     input: Readonly<{
         accountId: string;
@@ -262,6 +263,11 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
         cursor?: string;
         limit?: number;
         diagnostics?: boolean;
+        conditional?: Readonly<{
+            current?: string;
+            validator: (mode: 'plain' | 'e2ee', rows: readonly ReservedKvListRevision[]) => string;
+            unchanged: (validator: string) => TUnchanged;
+        }>;
     }>,
 ): Promise<Readonly<{
     status: "listed";
@@ -270,7 +276,8 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     nextCursor: string | null;
     complete: boolean;
     diagnostics: readonly Readonly<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }>[];
-}> | ReservedAccountScopedKvRowFailure> {
+    validator?: string;
+}> | ReservedAccountScopedKvRowFailure | TUnchanged> {
     if (input.physicalKey !== undefined && !input.physicalKey.startsWith(input.physicalPrefix)) {
         throw new Error(`${input.domain.label} physical key must belong to the physical prefix`);
     }
@@ -302,13 +309,24 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             ? { gte: prefix, lt: prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1) }
             : { startsWith: prefix.replace(/[\\%_]/g, '\\$&') } })),
     };
-    const storedRows = await tx.userKVStore.findMany({
+    const query = {
         where: { accountId: input.accountId, ...prefixes, key: { ...keyScope,
             ...(input.cursor !== undefined ? { gt: input.cursor } : {}) } },
-        select: { key: true, version: true, value: true, createdAt: true },
-        orderBy: { key: "asc" },
+        orderBy: { key: "asc" as const },
         ...(input.limit !== undefined ? { take: input.limit } : {}),
-    });
+    };
+    const revisionSelect = { id: true, key: true, version: true, updatedAt: true } as const;
+    if (input.conditional?.current !== undefined) {
+        const revisions = await tx.userKVStore.findMany({ ...query, select: revisionSelect });
+        const validator = input.conditional.validator(scope.mode, revisions);
+        if (validator === input.conditional.current) return input.conditional.unchanged(validator);
+    }
+    const contentSelect = { key: true, version: true, value: true, createdAt: true } as const;
+    const conditional = input.conditional;
+    const { rows: storedRows, validator } = conditional
+        ? await tx.userKVStore.findMany({ ...query, select: { ...contentSelect, ...revisionSelect } })
+            .then(rows => ({ rows, validator: conditional.validator(scope.mode, rows) }))
+        : { rows: await tx.userKVStore.findMany({ ...query, select: contentSelect }), validator: undefined };
     const rows: Array<{ physicalKey: string; revision: number; envelope: TEnvelope | null }> = [];
     const diagnostics: Array<{ physicalKey: string; revision: number; reason: "invalid-stored-content" }> = [];
     for (const row of storedRows) {
@@ -332,7 +350,8 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             orderBy: { key: "asc" },
         }) : null;
     return { status: "listed", mode: scope.mode, rows, nextCursor: remaining ? lastPhysicalKey! : null,
-        complete: diagnostics.length === 0, diagnostics };
+        complete: diagnostics.length === 0, diagnostics,
+        ...(validator !== undefined ? { validator } : {}) };
 }
 
 /**
