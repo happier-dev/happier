@@ -5315,6 +5315,82 @@ describe('Channels outward-delivery supervisor', () => {
     expect(dispose).toHaveBeenCalledOnce();
   });
 
+  it('parks an installed binding after a broad Collection hint and delivers one reply on the Session push', async () => {
+    vi.useFakeTimers();
+    const generation = new AbortController();
+    const state = new MemoryCollection();
+    const deliveries = new MemoryCollection();
+    await seedProjectionState(state);
+    const frontierId = createConversationSessionProjectionFrontierRowId('binding-1');
+    let publishCollectionHint: (() => void) | undefined;
+    const watch = state.watch.bind(state);
+    vi.spyOn(state, 'watch').mockImplementation((query, listener) => {
+      if ('index' in query && query.index === CHANNEL_STATE_INDEX_ID.byKind) {
+        publishCollectionHint = () => {
+          // A Collection change without index keys can name a row outside
+          // this watch's prefixes. Cut 68 surfaced a projection-frontier ID.
+          const notice = { kind: 'changed' as const, changeCursor: 10, rowIds: [frontierId] };
+          listener(notice);
+        };
+      }
+      return watch(query, listener);
+    });
+    const reads = [vi.spyOn(state, 'get'), vi.spyOn(state, 'query'),
+      vi.spyOn(deliveries, 'get'), vi.spyOn(deliveries, 'query')];
+    const readCount = () => reads.reduce((count, read) => count + read.mock.calls.length, 0);
+    let publishSessionMessage: (() => void) | undefined;
+    let hasReply = false;
+    const execute = vi.fn(async (action: string, request: { cursor?: string | null }) => {
+      if (action === 'session.permission.remote.pending.list') return emptyPendingPermissionPage();
+      if (action !== 'session.transcript.get') throw new Error(`Unexpected Action ${action}`);
+      return { ok: true, projection: 'externalShareableV1', sessionId: 'session-1',
+        scannedThroughSeq: hasReply ? 1 : 0, nextCursor: hasReply ? '1' : '0', hasMore: false,
+        items: hasReply && request.cursor !== '1' ? [{
+          kind: 'assistantText', sessionId: 'session-1', seq: 1, itemId: 'idle-push-reply',
+          turnId: 'turn-1', final: 'completed', text: 'Reply after idle', consumedInputs: [],
+        }] : [] };
+    });
+    const deliver = vi.fn(async () => ({
+      result: { kind: 'delivered', providerMessageIds: ['idle-push-receipt'] },
+      executionOrigin: providerTransportOrigin,
+    }));
+    const context = { ...backgroundContext({ state, deliveries, execute,
+      executeAdmittedTargetedOperationWithExecutionOrigin: deliver,
+      watchSession: listener => { publishSessionMessage = listener; return { dispose() {} }; },
+    }), signal: generation.signal };
+    const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate }, services: context.services });
+    const runner = activation.registration('backgroundServices', 'outward-delivery-supervisor');
+    if (!runner) throw new Error('Expected registered outward supervisor');
+    const running = runner(context);
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(deliveries.rows.size).toBe(0);
+      if (!publishCollectionHint || !publishSessionMessage) throw new Error('Expected active Collection and Session watches');
+      publishCollectionHint();
+      await vi.advanceTimersByTimeAsync(0);
+      const afterHint = readCount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readCount() - afterHint, 'Collection gets and queries per idle minute').toBe(0);
+      expect(deliver).not.toHaveBeenCalled();
+
+      hasReply = true;
+      publishSessionMessage();
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.waitFor(() => expect([...deliveries.rows.values()].map(row => row.value.payload)).toEqual([
+        expect.objectContaining({ state: 'delivered', providerMessageIds: ['idle-push-receipt'] }),
+      ]), { interval: 0 });
+      const afterDelivery = readCount();
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(readCount() - afterDelivery).toBe(0);
+      expect(deliver).toHaveBeenCalledOnce();
+    } finally {
+      generation.abort();
+      await running;
+      await activation.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['completion', 'shutdown', 'late retry'] as const)('delivers a later collection wake through activation while a sibling binding remains pending until %s', async finish => {
     vi.useFakeTimers();
     const generation = new AbortController();

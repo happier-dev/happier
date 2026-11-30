@@ -2748,8 +2748,12 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
 }>): Promise<CurrentConversationPermissionWaitMediationSourceReadResult> {
   if (input.signal.aborted) return { kind: 'unavailable', reason: 'cancelled' };
   let accountLocalBindingPolicy: ConversationAccountLocalBindingPolicyModule;
+  let collections: ConversationCollectionsModule;
   try {
-    accountLocalBindingPolicy = await loadConversationAccountLocalBindingPolicyModule();
+    [accountLocalBindingPolicy, collections] = await Promise.all([
+      loadConversationAccountLocalBindingPolicyModule(),
+      loadConversationCollectionsModule(),
+    ]);
   } catch {
     return { kind: 'unavailable', reason: 'stateUnavailable' };
   }
@@ -2765,6 +2769,14 @@ async function readCurrentConversationPermissionWaitMediationSource(input: Reado
     };
   }
   if (bindingRow === null) return { kind: 'notEligible' };
+  // Collection hints without index keys may name any physical row. A row
+  // owned by a different record kind cannot become eligible on a retry.
+  const recordKind = isJsonRecord(bindingRow.value)
+    ? bindingRow.value[collections.CHANNEL_STATE_FIELD.recordKind]
+    : undefined;
+  if (typeof recordKind === 'string' && recordKind !== collections.CHANNEL_STATE_RECORD_KIND.binding) {
+    return { kind: 'notEligible' };
+  }
   let binding: ConversationOutwardDeliveryBindingFacts | null;
   try {
     binding = readBindingFacts({ accountLocalBindingPolicy, row: bindingRow, bindingId: input.bindingId });
