@@ -1365,7 +1365,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
           input: viaMeta ? { action: { kind: 'literal', value: { pluginId: 'acme.external', localId: 'inspect' } },
             input: { kind: 'literal', value: actionInput } } : { releaseTag: { kind: 'literal', value: secret }, public: { kind: 'literal', value: 'public-endpoint' } } }] },
       context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
-        workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization }, admission: { kind: 'user' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct', authenticatedStarterV1: {
+          requestRef: 'workflow-secret-start', requester: { accountId: 'account-1', serverId: 'server-external' },
+        } }, authorization }, admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true, readActionContract: async id => {
         if (id === qualifiedId) return { inputSchema, outputSchema };
         const spec = getActionSpec('action.invoke');
@@ -1384,16 +1386,23 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const lease = { registry: runtime, source: 'ephemeral' as const, durableRevision: runtime.durableRevision ?? -1, release: async () => {} };
     const invoker = createCommittedContributedActionInvoker({ acquireRuntimeRegistryLease: async () => lease,
       requestCurrentIntent: createTargetActionCurrentIntentAdapter({
-        create: async request => { stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request))); return { artifactId: 'secret-workflow' }; },
-        read: async () => {
-          if (!stored) return null;
-          // Simulate consent once; subsequent reads must observe the real claim and receipt.
-          if (stored.status === 'open') stored = TargetActionApprovalRequestV1Schema.parse({ ...stored,
+        create: async (request, onReady) => {
+          stored = TargetActionApprovalRequestV1Schema.parse(JSON.parse(JSON.stringify(request)));
+          onReady?.({ artifactId: 'secret-workflow', request: stored });
+          const approved = TargetActionApprovalRequestV1Schema.parse({ ...stored,
             status: 'approved', decision: { kind: 'approve', decidedAtMs: stored.updatedAtMs } });
-          // A mis-bound reader must not authorize settlement from stale consent.
-          return losesExecutionClaim && stored.status === 'executing' ? { ...stored, status: 'approved' } : stored;
+          stored = approved;
+          await getSharedBlockingApprovalCoordinator().resolveBlockingDecision({
+            artifactId: 'secret-workflow', request: approved, decision: 'approve', decisionAuthority: 'present_user',
+          });
+          return { artifactId: 'secret-workflow' };
         },
-        update: async ({ request }) => { stored = TargetActionApprovalRequestV1Schema.parse(request); return { ok: true }; },
+        read: async () => stored ?? null,
+        update: async ({ request }) => {
+          if (losesExecutionClaim && stored?.status === 'executing') return { ok: false };
+          stored = TargetActionApprovalRequestV1Schema.parse(request);
+          return { ok: true };
+        },
       }),
     });
     const listDefinitions = createDaemonExternalActionContributedDefinitionLister({ tryAcquireRuntimeRegistryLease: () => lease });
@@ -1409,7 +1418,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     try {
       const runId = '88888888-8888-4888-8888-888888888888';
       const outcome = await coordinator.run({ ...accepted.snapshot, runId });
-      expect(outcome, JSON.stringify(outcome)).toMatchObject({ state: fails || losesExecutionClaim ? 'failed' : 'succeeded' });
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({
+        state: losesExecutionClaim ? 'outcome_uncertain' : fails ? 'interrupted' : 'succeeded',
+      });
       if (losesExecutionClaim) expect(outcome).toMatchObject({ reason: 'approval_execution_outcome_unknown' });
       expect(effects).toBe(1);
       expect(stored).toMatchObject({ status: losesExecutionClaim ? 'executing' : fails ? 'failed' : 'executed' });
@@ -1475,7 +1486,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const outputSchema = { type: 'object', required: ['surface'], properties: { surface: { const: 'agent' } } };
     const accepted = await materializeWorkflowAcceptedSnapshotV1({ definition,
       context: { source: { kind: 'inline' }, inputs: {}, machineId: workspace.machineId, executionTarget: { kind: 'session' },
-        workspaceTarget: { project: workspace }, origin: { kind: 'direct' }, authorization }, admission: { kind: 'user' },
+        workspaceTarget: { project: workspace }, origin: { kind: 'direct', authenticatedStarterV1: {
+          requestRef: 'workflow-secret-start', requester: { accountId: 'account-1', serverId: 'server-external' },
+        } }, authorization }, admission: { kind: 'user' },
       effects: { resolveTargetAvailability: async () => true,
         readActionContract: async id => {
           if (id === qualifiedId) return { inputSchema: { type: 'object' }, outputSchema };
@@ -1539,7 +1552,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         credentials: { token: 'daemon-token', encryption: { type: 'legacy', secret: EXTERNAL_ACTION_ENCRYPTION_KEY } },
         machineId: workspace.machineId, actionExecutor: executor,
       });
-      expect(await recovery({ progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+      expect(await recovery({ run: { id: input.runId }, progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
         invocationPath: { blockId: 'inspect', scope: [] }, blockKind: 'action', attempt: '0',
         logicalInvocationRecordId: row()!.logicalInvocationRecordId ?? row()!.recordId,
         execution: JSON.parse(JSON.stringify(row()!.execution)) }), terminalParent: false, cancellationRequested: false }))
@@ -1549,6 +1562,7 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       expect(approvalsCreated).toBe(1);
       const decided = await executor.execute('approval.request.decide', { artifactId, decision }, {
         surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        runtimeAccountId: 'account-1', serverId: 'server-external',
       });
       expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true });
       const afterRestart = await recovery({ run: { id: input.runId }, progress: WorkflowProgressEnvelopeV1Schema.parse({
@@ -1589,9 +1603,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         } },
       });
       expect(await controls.execute({ actionId: 'workflow.run.resume',
-        input: { mode: 'boundary', runId: input.runId, expectedRevision: 1 }, context: {} })).toMatchObject({ intent: 'resumed' });
+        input: { mode: 'boundary', runId: input.runId, expectedRevision: 1 }, context: { authority: 'present_user' } })).toMatchObject({ intent: 'resumed' });
       expect(await createCoordinator().run(input)).toMatchObject(decision === 'approve'
-        ? { state: 'succeeded' } : { state: 'failed', reason: 'approval_rejected' });
+        ? { state: 'succeeded' } : { state: 'interrupted', reason: 'approval_rejected' });
       expect(effects).toBe(decision === 'approve' ? 1 : 0);
       if (decision === 'approve') {
         expect(row()?.result).toMatchObject({ surface: 'agent' });
@@ -1851,7 +1865,17 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         : origin === 'retired' ? { kind: 'plugin' as const, pluginId: 'acme.retired',
           sourceCustody: { kind: 'development' as const, registeredRootId: 'retired-root' } }
           : { kind: 'host' as const } };
-    const context = buildWorkflowActionContext({ runId: 'workflow-run', authorization });
+    const context = {
+      ...buildWorkflowActionContext({
+        runId: 'workflow-run',
+        authorization,
+        origin: { kind: 'direct', authenticatedStarterV1: {
+          requestRef: 'workflow-caller-start', requester: { accountId: 'account-1', serverId: 'server-external' },
+        } },
+      }),
+      runtimeAccountId: 'account-1',
+      serverId: 'server-external',
+    };
     try {
       const result = await invoker({ action: { pluginId: 'acme.external', localId: 'inspect' }, input: {}, context });
       expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
