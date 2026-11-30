@@ -173,7 +173,7 @@ import { materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol/wor
 import { createWorkflowCoordinator } from '@/daemon/workflows/coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from '@/daemon/workflows/workflowCoordinator.testkit';
 import { createWorkflowInvocationRecoveryObserver, observeWorkflowInvocationRecoveryEvidence } from '@/daemon/workflows/invocationRecoveryObserver';
-import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import { normalizePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { zodSchemaToJsonSchemaObject } from '@happier-dev/protocol/actions/actionInputJsonSchema';
 import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -1094,13 +1094,20 @@ describe('createDaemonExternalActionContributedInvoker', () => {
   });
 
   it.each(['pat', 'session'] as const)('retains signed %s source custody through nested production services', async sourceKind => {
-    const source = createSharedBotContributedContext(sourceKind);
+    const attribution: NonNullable<ActionExecutorContext['actionRequestAttributionV1']> = {
+      requestRef: 'bob-input', requester: { serverId: 'server-external', accountId: 'bob' },
+      persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null,
+    };
+    const source = createSharedBotContributedContext(sourceKind, undefined, attribution);
     let approval: unknown;
     let effects = 0;
     const executor = createActionExecutor({
-    readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"session.message.send": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }),
+      readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+        actions: { 'session.message.send': { approvalRequiredSurfaces: ['plugin'] } },
+      }),
       ...createUnavailableActionTransportDeps(),
 
+      actionAutomations: createEmptyActionAutomationPort('alice'),
       approvalsCreate: async ({ request }) => { approval = request; return { artifactId: 'signed-nested-preview' }; },
       sessionSendMessage: async () => { effects++; return { status: 'accepted', localId: 'effect' }; },
     });
@@ -1112,14 +1119,15 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       contribution: { id: 'inspect', qualifiedId: 'acme.external/actions/inspect' },
       occurrenceId: id, correlationId: id, surface: 'plugin', session: { id: 'bot-session' },
       sourceCustody: { kind: 'development', registeredRootId: 'fixture-root:acme.external' },
-      approvalContext: { ...source.context, actionRequestAttributionV1: { requestRef: 'bob-input',
-        requester: { serverId: 'server-external', accountId: 'bob' },
-        persona: { serverId: 'server-external', sessionId: 'original-manager-session' }, origin: null } },
+      approvalContext: { ...source.context, actionRequestAttributionV1: attribution },
       signal: new AbortController().signal, isOccurrenceCurrent: () => true,
     }, owners.createOrdinaryServiceBinding(id, id));
     try {
       await services.actions.execute('session.message.send', {
         sessionId: 'bot-session', message: 'Review this update', idempotencyKey: id,
+      }).catch((failure: unknown) => {
+        if (failure instanceof PluginError) throw new Error(JSON.stringify(failure));
+        throw failure;
       });
       expect(approval).toMatchObject({ requesterConfirmation: { requesterAccountId: 'bob', executionAccountId: 'alice',
           personaSessionRef: { serverId: 'server-external', sessionId: 'bot-session' } },
@@ -2112,8 +2120,9 @@ describe('createDaemonExternalActionContributedInvoker', () => {
     const settings = ActionsSettingsV1Schema.parse({ v: 1, actions: {} });
     const daemonExecutor = createActionExecutor({ listContributedActionDefinitions: listDefinitions,
       readContributedActionSchemas: createCommittedContributedActionSchemaReader(listDefinitions) } as unknown as ActionExecutorDeps);
-    // The actual daemon HTTP/IPC boundary alone is replaced; credentialed CLI
-    // context preparation, discovery, dynamic adapter and policy remain real.
+    // Exercise the local daemon control path without an explicit Machine selector.
+    // The exact signed Machine transport is covered by the CLI decision fixture.
+    // Credentialed context preparation, discovery, and policy remain real.
     vi.spyOn(daemonControlClient, 'requestDaemonPluginActionExecution').mockImplementation(async (request) => request.actionId === 'action.spec.get'
       ? { matched: true, result: await daemonExecutor.execute('action.spec.get', request.input, { surface: request.surface }) }
       : executeContributedAction({ runtimeRegistry: runtime, actionId: request.actionId, input: request.input,
@@ -2125,14 +2134,15 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }));
     const executor = createCliActionExecutorFromCredentials({
       credentials: { token: 'fixture-cli-token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
-      serverId: 'fixture-home', serverApiUrl: 'https://fixture-home.example.test', serverIdentityId: 'server-external', machineId: 'machine-local',
+      serverId: 'fixture-home', serverApiUrl: 'https://fixture-home.example.test', serverIdentityId: 'server-external',
       resolveServerFeaturesSnapshot: async () => undefined,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({ actionsSettingsV1: settings }) }),
     });
     const bridge = createActionToolExecutorBridge({ surface, executor, pluginToolCatalog: [] });
-    await expect(dispatchBuiltInHappierTool({ toolName: 'action_execute', args: { actionId: 'acme.external/actions/inspect', input: {} },
+    const result = await dispatchBuiltInHappierTool({ toolName: 'action_execute', args: { actionId: 'acme.external/actions/inspect', input: {} },
       sessionId: 'session-1', surface, pluginToolCatalog: [],
-      deps: { changeTitle: async () => { throw new Error('Unexpected title change'); }, executeActionByToolName: bridge.executeActionByToolName } })).resolves.toMatchObject({
+      deps: { changeTitle: async () => { throw new Error('Unexpected title change'); }, executeActionByToolName: bridge.executeActionByToolName } });
+    expect(result, JSON.stringify(result)).toMatchObject({
       ok: true, result: dangerLevel === 'safe' ? { surface, caller: null }
         : { kind: 'approval_request_created', artifactId: 'qualified-approval', actionId: 'action.invoke' },
     });
