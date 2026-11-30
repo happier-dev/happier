@@ -104,6 +104,13 @@ afterEach(async () => {
 });
 
 describe('binding manager with real binding and persistence owners', () => {
+    it('admits an unchanged persisted binding without a metadata PATCH', async () => {
+        seedBinding();
+        const binding = await manager.ensureBound(input);
+        expect(binding?.targetSessionAddress).toEqual(address('s1'));
+        expect(http.writes).toHaveLength(0);
+    });
+
     it('admits an exact synced binding locally before another client changes its target', async () => {
         const previous = seedBinding();
         store.getState().replacePersistedBindings([previous]);
@@ -222,7 +229,8 @@ describe('binding manager with real binding and persistence owners', () => {
         seedBinding({ conversationSessionId: 'carrier-root', conversationSessionAddress: address('carrier-root'), transcriptMode: 'synthetic', targetSessionAddress: null, updatedAt: 1000 });
         now = 790;
         const rebound = await manager.ensureBound({ ...input, requestedTargetSessionId: null });
-        expect(rebound).toMatchObject({ conversationSessionId: 'carrier-root', transcriptMode: 'synthetic', updatedAt: 790 });
+        // W4A-01: an equivalent persisted binding keeps its authored timestamp.
+        expect(rebound).toMatchObject({ conversationSessionId: 'carrier-root', transcriptMode: 'synthetic', updatedAt: 1000 });
         expect(store.getState().getByControlSessionId('voice-global')).toEqual(rebound);
         expect(await persistedBinding('carrier-root')).toMatchObject(rebound!);
     });

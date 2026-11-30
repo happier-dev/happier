@@ -1,3 +1,4 @@
+import { readVoiceConversationBindingMetadata } from './voiceConversationBindingMetadata';
 import { storage } from '@/sync/domains/state/storage';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import { isVoiceConversationSystemSessionMetadata } from '@/voice/persistence/voiceConversationSystemSessionLookup';
@@ -122,7 +123,7 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
         }
 
         const previous = store.getState().getByConversationSessionId(resolution.conversationSessionId);
-        const nextBinding: VoiceSessionBinding = {
+        let nextBinding: VoiceSessionBinding = {
             adapterId,
             controlSessionId: resolution.controlSessionId,
             conversationSessionId: resolution.conversationSessionId,
@@ -132,7 +133,16 @@ export function createVoiceSessionBindingManager(deps: Readonly<{
             updatedAt: nowMs(),
         };
 
-        await Promise.resolve(persistBinding(nextBinding));
+        const persisted = readVoiceConversationBindingMetadata(
+            resolution.conversationSessionId,
+            readVoiceSessionOwnerMetadataFromState(storage.getState(), resolution.conversationSessionAddress),
+            { sourceServerId: resolution.conversationSessionAddress.serverId },
+        );
+        if (!persisted || !hasSameBindingSemantics(persisted, adapterId, resolution)) {
+            await Promise.resolve(persistBinding(nextBinding));
+        } else {
+            nextBinding = persisted;
+        }
         params.signal?.throwIfAborted();
         store.getState().bind(nextBinding);
         params.onConversationSelection?.({ kind: 'continue', conversationSessionAddress: nextBinding.conversationSessionAddress });
