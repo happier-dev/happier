@@ -4,7 +4,6 @@ import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepL
 import type {
   AutomationDefinitionCreateRequest,
   AutomationDefinitionDetail,
-  AutomationDefinitionListItem,
   AutomationDefinitionPatchRequest,
   AutomationDefinitionReconcileRequest,
   AutomationTriggerReconcileExistingItem,
@@ -412,20 +411,16 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     assertSameAccountEncryption(before, current);
     return current;
   };
-  const materializePrivateDisplay = <T extends AutomationDefinitionDetail | AutomationDefinitionListItem>(
-    row: T,
+  const materializePrivateDisplay = (
+    row: AutomationDefinitionDetail,
     current: AvailableAutomationAccountEncryptionV1,
-  ): T => {
+  ): AutomationDefinitionDetail => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
     const opened = readAutomationDefinitionDisplayV1({ definition: row, encryption: current });
     if (opened.kind !== 'available') unavailable();
     return { ...row, name: opened.display.name, description: opened.display.description };
   };
   const materializePrivateDetail = async (row: AutomationDefinitionDetail): Promise<AutomationDefinitionDetail> => {
-    if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
-    return materializePrivateDisplay(row, await params.resolveEncryption());
-  };
-  const materializePrivateListItem = async (row: AutomationDefinitionListItem): Promise<AutomationDefinitionListItem> => {
     if (!hasPrivateAutomationDefinitionDisplayCarrierV1(row)) return row;
     return materializePrivateDisplay(row, await params.resolveEncryption());
   };
@@ -889,10 +884,8 @@ if (trigger.kind === 'sessionLifecycle') {
   return createWorkflowTriggerActions({
     automations: {
       ...(params.automations.readTriggerEventDeclarations ? { readTriggerEventDeclarations: params.automations.readTriggerEventDeclarations } : {}),
-      list: async (input) => {
-        const page = await params.automations.list(input);
-        return { ...page, automations: await Promise.all(page.automations.map(materializePrivateListItem)) };
-      },
+      // List consumers read structural facts. Private display is opened on detail reads.
+      list: (input) => params.automations.list(input),
       listDetails: async (input) => {
         const page = await params.automations.listDetails(input);
         return { ...page, automations: await Promise.all(page.automations.map(materializePrivateDetail)) };

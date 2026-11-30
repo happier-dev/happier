@@ -6399,6 +6399,8 @@ disclosure and sealing phases retain fresh authority. Scopes without a holder
 retain fresh HTTP. Workflow Trigger reads can open their saved content using the
 captured Action Home's connected witness after the Action carrier is admitted.
 The host still takes a fresh currentness witness before disclosing each result.
+Workflow Definition lists summarize structural Automation trigger facts without
+opening private Automation display labels.
 Workflow Run display opens content using the same read owner and validates the
 key fingerprint before opening sealed content. Overlapping HTTP fallback reads
 with the same captured Home transport, credential scope and mode revision share

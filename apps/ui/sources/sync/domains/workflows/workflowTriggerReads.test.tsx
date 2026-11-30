@@ -83,6 +83,39 @@ function listed(row: ReturnType<typeof automation>) {
 }
 
 describe('Account trigger reads through real Action and Automation owners', () => {
+    it('lists Definitions trigger summaries without opening 79 private Automation labels', async () => {
+        const definitionId = '00000000-0000-4000-8000-000000000079';
+        const definition = createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'review',
+            document: { text: 'Review', references: [], attachments: [] } }] });
+        await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: definitionId,
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+            header: encodePlainArtifactStoredContent(WorkflowDefinitionArtifactHeaderV1Schema.parse({ kind: 'workflow-definition.v1',
+                definitionId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Saved workflow' }, previewSteps: ['Review'] })),
+            body: encodePlainArtifactStoredContent({ body: JSON.stringify(WorkflowDefinitionArtifactBodyV1Schema.parse({
+                kind: 'workflow-definition.v1', definition })) }),
+        }) });
+        const rows = Array.from({ length: 79 }, (_, index) => {
+            const row = createWorkflowAutomationDetailFixture({ id: `linked-${index}`, revision: 1,
+                triggerId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`, workflowDefinitionId: definitionId });
+            const { triggerDefinitionEnvelope: _envelope, ...trigger } = row.triggers[0]!;
+            const { scheduleOccurrences: _occurrences, ...detail } = row;
+            return AutomationDefinitionListItemSchema.parse({ ...detail,
+                triggers: [{ ...trigger, nextRunAt: 100 + index }],
+            });
+        });
+        home.answer(serverId, 'POST /v3/automations/query', { select: input => {
+            expect(input).toMatchObject({ workflowDefinitionIds: [definitionId] });
+            return { body: { automations: rows, nextCursor: null } };
+        } });
+        const { listWorkflowDefinitions } = await import('./workflowDefinitionActions');
+
+        const result = await listWorkflowDefinitions({});
+
+        expect(result.definitions).toMatchObject([{ definitionId, contentStatus: 'available', nextRunAt: 100 }]);
+        expect(result.definitions[0]?.triggers).toHaveLength(rows.length);
+        expect(home.requests.filter(request => request.path === '/v1/account/encryption/currentness')).toHaveLength(0);
+    });
+
     it('borrows one connected opening witness for fifteen Run label reads and keeps each disclosure fresh', async () => {
         const serverUrl = getActiveServerSnapshot().serverUrl;
         const credentials = { token: createAccountTokenForTests('account-one', { currentAccount: true }) };
