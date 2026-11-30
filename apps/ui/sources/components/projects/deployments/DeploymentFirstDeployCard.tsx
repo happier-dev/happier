@@ -97,12 +97,9 @@ export function DeploymentFirstDeployCardView(props: FirstDeployCardProps & Read
   const latest = history.result.items[0] ?? null;
   const running =
     latest === null || latest.state === 'queued' || latest.state === 'running';
+  // The latest attempt decides the phase: still going, failed, or settled (then the serving receipt names the address).
   const phase: DeploymentFirstDeployPhase =
-    latest?.state === 'failed'
-      ? 'failed'
-      : !running && activeReceipt && activeReceipt.deployment.id === latest?.id
-        ? 'live'
-        : 'deploying';
+    latest?.state === 'failed' ? 'failed' : running ? 'deploying' : 'live';
   const liveAddress =
     phase === 'live' && activeReceipt
       ? resolveDeploymentLiveAddress(activeReceipt, domains.result.items, true)
