@@ -67,6 +67,11 @@ an empty or complete group.
 Voice invokes the same operations after resolving names; see
 [Voice messaging](/voice#session-messages-in-development).
 
+In 0.3 development builds, an Agent with Happier Tools enabled can call
+`session.needs_you.raise` directly. Use `wait` when an answer is needed before
+work can continue. Use `continue` with an assumption when work can proceed.
+Supply the request ID when withdrawing a question that is no longer needed.
+
 ## Native MCP vs shell bridge
 
 Different providers accept tools in different ways.
