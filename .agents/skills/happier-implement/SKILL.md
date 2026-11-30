@@ -136,4 +136,6 @@ Use these outcomes:
 - `PARTIAL`: authorized work remains;
 - `BLOCKED`: a named prerequisite, authority, or external state prevents safe completion.
 
+For each gate (typecheck per touched package, owner tests, live recipe), report the commit SHA its verdict ran against, or "no verdict"; "no verdict" is never reported as green.
+
 Do not claim completion because files exist, code compiles, agents stopped, checkboxes changed, or a subset of tests passed. Report through `.agents/skills/handoff-report`: outcome first, checks actually run, failed/skipped evidence, and residual risk.
