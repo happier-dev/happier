@@ -476,7 +476,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         <VerbStrip scrolling={layout.scrolling} horizontal scrollerRef={scroller} testID={`${props.testID ?? 'selection-bar'}:verbs`}
           style={{ flexShrink: 1, minWidth: 0, flexGrow: capsule ? 1 : 0 }}
           onLayout={event => { viewport.current = event.nativeEvent.layout.width; if (tabStop) reveal(tabStop); }}
-          onScroll={event => { offset.current = event.nativeEvent.contentOffset.x; }} scrollEventThrottle={32}
+          onScroll={event => {
+            const x = (event.nativeEvent as { contentOffset?: { x?: unknown } } | null)?.contentOffset?.x;
+            if (typeof x === 'number') offset.current = x;
+          }} scrollEventThrottle={32}
           contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, flexGrow: capsule && !layout.scrolling ? 1 : 0,
             justifyContent: capsule && !layout.scrolling ? 'space-around' : 'flex-start' }}>
           {layout.inline.map((action) => hinted(action.label, action.shortcutCommandId, action.id, (
