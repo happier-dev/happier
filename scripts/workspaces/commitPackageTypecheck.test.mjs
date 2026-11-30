@@ -327,6 +327,42 @@ test('an unavailable rolling app comparison preserves its last checked checkpoin
   assert.doesNotMatch(verdict, /unavailable=/u);
 });
 
+test('an exit-2 app compiler records the failed partition and its report diagnostics while keeping the checkpoint', async t => {
+  const { repo, commit } = await workspace(t);
+  const state = await mkdtemp(join(repo, '.git', 'typecheck-state-'));
+  const base = await commit('apps/cli/package.json', JSON.stringify({ name: '@x/cli', scripts: {
+    'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs --project tsconfig.test.json',
+  } }));
+  await commit('scripts/workspaces/runTypeScriptCli.mjs', `
+    import { join } from 'node:path';
+    import { writeFileSync } from 'node:fs';
+    writeFileSync(join(process.env.HAPPIER_TYPECHECK_REPORT_DIR, 'test.json'), JSON.stringify({
+      project: 'tsconfig.test.json', status: 2, signal: null,
+      stdout: 'src/index.ts(1,1): error TS2322: Report-only mismatch.',
+      stderr: 'Compiler stderr for this partition.',
+    }));
+    console.error('[typecheck-declaration-failure] {"producer":"packages/protocol"}');
+    console.error('[typecheck-failure] compiler: exit=2 signal=none reason=compiler-exit project=tsconfig.test.json');
+    console.error('[typecheck-inputs] {"changed":[]}');
+    console.error('[typecheck-delta] summary');
+    process.exitCode = 2;
+  `);
+  await commit('apps/cli/src/index.ts', 'export const value = 2;\n');
+  const checkpoint = join(state, 'rolling-head-apps__cli');
+  await writeFile(checkpoint, base);
+  const logs = [];
+  const result = await rollingHeadTypecheckPass({ repo, env: { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state },
+    scope: 'apps/cli', bootstrap: () => {}, remote: null, post: () => {}, log: message => logs.push(message) });
+
+  assert.deepEqual(result.unavailable, ['apps/cli']);
+  assert.equal(readFileSync(checkpoint, 'utf8'), base);
+  const verdict = readFileSync(join(state, 'verdicts.log'), 'utf8');
+  assert.match(verdict, /ROLLING-INCOMPLETE .*tsconfig\.test\.json/u);
+  assert.match(verdict, /TS2322: Report-only mismatch/u);
+  assert.match(verdict, /typecheck-declaration-failure/u);
+  assert.match(logs.join('\n'), /Compiler stderr for this partition/u);
+});
+
 test('a legacy false green is replaced only by an exact compiler baseline', async t => {
   const { repo, commit } = await workspace(t);
   const state = await mkdtemp(join(tmpdir(), 'happier-rolling-typecheck-'));
@@ -1045,7 +1081,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
     listRefs: () => '',
     dispatch: (_worker, args) => {
       const tree = args.find(arg => arg.startsWith('--tree=')).slice(7);
-      const envelope = { [tree]: { 'apps/cli': { failure: 'declaration-preparation:UNKNOWN' } } };
+      const envelope = { [tree]: { 'apps/cli': { failure: 'declaration-preparation:UNKNOWN', detail: 'tsconfig.test.json: TS2322 worker evidence' } } };
       return { status: 0, stdout: `HAPPIER_ROLLING_ROWS ${JSON.stringify(envelope)}\n` };
     },
   };
@@ -1053,7 +1089,7 @@ test('a rolling worker declaration failure retains its typed stage in the verdic
   const remote = workerTreeRows({ repo, state, env, scope, workers: ['nl1'], transport, log: () => {} });
   await rollingHeadTypecheckPass({ repo, env, scope, remote, log: () => {} });
   assert.match(readFileSync(join(state, 'verdicts.log'), 'utf8'),
-    /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN/u);
+    /ROLLING-INCOMPLETE .*failure=head:apps\/cli:declaration-preparation:UNKNOWN.*tsconfig\.test\.json: TS2322 worker evidence/u);
 });
 
 async function exactTreeWorkerFixture(t) {
@@ -1107,6 +1143,13 @@ exec /bin/bash -c "$2"
     'packages/cli-common/fileChangeObserver.mjs',
     'packages/cli-common/workspaceBundleLockPriority.mjs',
     'packages/cli-common/workspaceLockLease.mjs',
+    'packages/cli-common/windowsCommandInvocation.mjs',
+    'apps/stack/scripts/utils/proc/proc.mjs',
+    'apps/stack/scripts/utils/proc/terminate.mjs',
+    'apps/stack/scripts/utils/proc/pids.mjs',
+    'apps/stack/scripts/utils/proc/boundedLog.mjs',
+    'apps/stack/scripts/utils/execution_host/foreground_child.mjs',
+    'apps/stack/scripts/utils/process/resolveCommandInvocation.mjs',
     'packages/cli-common/processInstance.mjs',
     'packages/cli-common/tempDirOwnership.mjs',
   ]) await write(name, readFileSync(join(source, name)));

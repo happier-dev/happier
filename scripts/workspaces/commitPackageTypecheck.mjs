@@ -34,7 +34,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { homedir, tmpdir } from 'node:os';
 import { basename, join, posix, relative, resolve } from 'node:path';
@@ -42,6 +42,7 @@ import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { compilerDiagnosticFromLine } from '../testing/lib/compilerBaseline.mjs';
+import { redactFailureDiagnostic } from '../../apps/stack/scripts/utils/proc/proc.mjs';
 import { diagnosticHunks, newDiagnostics } from './commitTypeCoherenceDiagnostics.mjs';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
@@ -293,6 +294,34 @@ function compilePackage(worktree, dir, env) {
     declarationMs: Date.now() - declarationStarted };
 }
 
+/** Use the compiler owner's per-partition files before the capture directory retires. */
+function appCompilerFailure(reportsDir, { stdout, stderr }, env) {
+  const reports = readdirSync(reportsDir).filter(name => name.endsWith('.json')).sort().map(name =>
+    JSON.parse(readFileSync(join(reportsDir, name), 'utf8')));
+  const preparation = stderr.split(/\r?\n/u).filter(line =>
+    /^\[typecheck-(?:declaration-failure|failure(?:-detail)?)\] /u.test(line));
+  const partitions = reports.filter(report => report.status !== 0 || report.signal || report.error);
+  const outputs = partitions.map(report => ({
+    project: report.project ?? '<compiler>',
+    stdout: report.stdout ?? '',
+    stderr: report.stderr ?? '',
+  }));
+  if (!outputs.length) outputs.push({ project: '<compiler>', stdout, stderr });
+
+  const full = outputs.map(output => [
+    output.project,
+    ...['stderr', 'stdout'].filter(stream => output[stream].trim()).map(stream => `${stream}:\n${output[stream].trimEnd()}`),
+  ].join('\n')).join('\n');
+  const sample = outputs.filter(output => output.stdout.trim() || output.stderr.trim()).slice(0, 3).map(output => {
+    const lines = `${output.stdout}\n${output.stderr}`.split(/\r?\n/u).map(line => line.trim()).filter(Boolean);
+    return `${output.project}: ${lines.slice(0, 2).join(' | ')}`;
+  });
+  return {
+    detail: redactFailureDiagnostic([...preparation.slice(0, 3), ...sample].join('\n'), env),
+    output: redactFailureDiagnostic(full, env),
+  };
+}
+
 /** The app's own finite source typecheck (its `typecheck:source:finite` compiler step, without the
  * generated-input checks chained before it), through the canonical compiler owner. */
 function compileApp(worktree, dir, env) {
@@ -324,9 +353,10 @@ function compileApp(worktree, dir, env) {
     const stdout = readFileSync(join(output, 'stdout'), 'utf8');
     const stderr = readFileSync(join(output, 'stderr'), 'utf8');
     const failureCode = /^\[typecheck-failure\] ([a-z][a-z0-9-]*(?::[A-Za-z0-9_]+)?)(?:\s|$)/mu.exec(stderr)?.[1];
-    return { rows: packageTypecheckRows({ ...result, stdout, stderr }, cwd, worktree), ms: Date.now() - started,
+    const rows = packageTypecheckRows({ ...result, stdout, stderr }, cwd, worktree);
+    return { rows, ms: Date.now() - started,
       failureCode, failure: `exit=${result.status ?? 'none'} signal=${result.signal ?? 'none'}${result.error ? ` error=${result.error.code}` : ''}`,
-      tail: stderr.split(/\r?\n/u).filter(line => line.startsWith('[typecheck-')).slice(-3) };
+      ...(rows ? {} : appCompilerFailure(reports, { stdout, stderr }, env)) };
   } finally {
     for (const descriptor of descriptors) closeSync(descriptor);
     rmSync(output, { recursive: true, force: true });
@@ -472,9 +502,13 @@ function missingPublishedDeclaration(repo, treeId, rows, worktree) {
 /** Rows per (tree, package) from the result cache, compiling the missing ones in the warm worktree, or, with
  * `remote`, taking them from a worker (`remote(treeId, dirs, side)` -> Map of rows or null per package).
  * The caller holds the worktree lock and, when anything compiles here, compiler admission. */
-function setTypecheckFailure(rows, dir, code) {
+function setTypecheckFailure(rows, dir, code, detail) {
   rows.failures ??= new Map();
   rows.failures.set(dir, code);
+  if (detail) {
+    rows.failureDetails ??= new Map();
+    rows.failureDetails.set(dir, detail);
+  }
 }
 
 export function treeTypechecker({ repo, state, env, log, compile = compileScope, bootstrap, remote = null, worktreeRev = 'HEAD', capturedWorktree }) {
@@ -533,7 +567,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
         rows.set(dir, workerRows);
         if (workerRows) store(dir, { rows: workerRows, ms });
         else setTypecheckFailure(rows, dir, fetched?.failures?.get(dir)
-          ?? (fetched?.get(dir) === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'));
+          ?? (fetched?.get(dir) === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'), fetched?.failureDetails?.get(dir));
       }
       return rows;
     })();
@@ -576,7 +610,10 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
       const judged = judgeRows(treeId, compiled.rows, side, dir);
       rows.set(dir, judged);
       if (judged) store(dir, compiled);
-      else setTypecheckFailure(rows, dir, compiled.failureCode ?? (compiled.rows ? 'compiler-input-incomplete' : 'compiler-incomplete'));
+      else {
+        setTypecheckFailure(rows, dir, compiled.failureCode ?? (compiled.rows ? 'compiler-input-incomplete' : 'compiler-incomplete'), compiled.detail);
+        if (compiled.output) log(`[commit-package-typecheck] ${side} ${dir} tree=${treeId} compiler output:\n${compiled.output}`);
+      }
     }
     return rows;
   };
@@ -603,7 +640,7 @@ export function treeTypechecker({ repo, state, env, log, compile = compileScope,
             writeFileSync(temporary, JSON.stringify({ tree: entry.treeId, package: dir, rows: workerRows, ms }));
             renameSync(temporary, path);
           } else setTypecheckFailure(entry.rows, dir, fetched?.get(entry.treeId)?.failures?.get(dir)
-            ?? (workerRows === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'));
+            ?? (workerRows === undefined ? 'worker-unavailable' : 'worker-compile-incomplete'), fetched?.get(entry.treeId)?.failureDetails?.get(dir));
         }
       }
     }
@@ -1028,6 +1065,22 @@ function postRollingStall(repo, head, subject, detail) {
   }
 }
 
+function rollingStallDetail(state, scope, head, status) {
+  const summary = `The pass exited with status ${status} and left its previous verdict in place.`;
+  const verdicts = join(state, 'verdicts.log');
+  if (!existsSync(verdicts)) return summary;
+  const verdict = readFileSync(verdicts, 'utf8').split('\n').findLast(line =>
+    line.includes(` ROLLING-INCOMPLETE scope=${scope} `) && line.includes(` head=${head} `));
+  const key = ' failureDetail=';
+  const offset = verdict?.indexOf(key) ?? -1;
+  if (offset < 0) return summary;
+  // Keep the board notification small. The rolling log has the full partition streams.
+  const excerpt = JSON.parse(verdict.slice(offset + key.length))
+    .flatMap(({ detail }) => detail.split('\n')).slice(0, 4)
+    .map(line => `- ${line.slice(0, 400)}`).join('\n');
+  return `${summary}\n\n${excerpt}`;
+}
+
 /** Each scope records its own last checked HEAD; the packages scope keeps its original file. */
 const rollingHeadPath = (state, scope) => join(state, scope === 'packages' ? ROLLING_HEAD : `${ROLLING_HEAD}-${scope.replaceAll('/', '__')}`);
 // Without a recorded baseline the whole scope compiles: a range-filtered first pass could record
@@ -1224,7 +1277,9 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
     const failures = result.failures.length ? ` failure=${result.failures.map(({ side, dir, code }) => `${side}:${dir}:${code}`).join(',')}` : '';
     const invalidated = invalidatedBaseline ? ` invalidatedBaseline=${invalidatedBaseline}` : '';
     const evidence = result.headTree ? ` headTree=${result.headTree} diagnostics=${result.diagnostics}` : '';
-    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}\n`);
+    const details = result.failures.filter(failure => failure.detail);
+    const failureDetail = details.length ? ` failureDetail=${JSON.stringify(details)}` : '';
+    appendFileSync(join(state, 'verdicts.log'), `${new Date().toISOString()} ROLLING-${verdict} scope=${scope} base=${base} head=${head} packages=${result.packages.join(',') || '-'} new=${result.fresh ?? result.attributions.reduce((sum, entry) => sum + entry.rows.length, 0)}${gaps}${failures}${invalidated}${evidence} ${((Date.now() - started) / 1000).toFixed(1)}s${result.attributions.map(entry => ` | ${entry.commit.slice(0, 11)}: ${entry.rows.length}`).join('')}${failureDetail}\n`);
   };
   const packages = rollingScopeDirs({ repo, base, head, scope, baseline: needsBaseline });
   result.packages = packages;
@@ -1263,8 +1318,9 @@ export async function rollingHeadTypecheckPass({ repo, env = process.env, log = 
         setTypecheckFailure(rows, dir, 'compiler-global-diagnostic');
       }
       if (!rows.get(dir)) {
+        const detail = rows.failureDetails?.get(dir);
         result.failures.push({ side, dir, code: rows.failures?.get(dir)
-          ?? (cachedBaseline ? 'baseline-unavailable' : 'compiler-incomplete') });
+          ?? (cachedBaseline ? 'baseline-unavailable' : 'compiler-incomplete'), ...(detail ? { detail } : {}) });
       }
     }
     return rows;
@@ -1559,7 +1615,8 @@ export function workerTreeRows({ repo, state, env = process.env, log = message =
       for (const dir of dirs) {
         const value = fetched[id]?.[dir];
         rows.set(dir, Array.isArray(value) ? value : null);
-        if (typeof value?.failure === 'string') setTypecheckFailure(rows, dir, value.failure);
+        if (typeof value?.failure === 'string') setTypecheckFailure(rows, dir, value.failure,
+          typeof value.detail === 'string' ? value.detail : undefined);
       }
       byTree.set(id, rows);
     }
@@ -2040,7 +2097,7 @@ async function rolling(repo) {
         const stalled = await runRollingVerdictRound({
           scopes, head, recorded, log: console.error, drainExact: () => drainCommitGateReports({ repo }),
           onStalled: ({ scope, head: current, status }) => postRollingStall(repo, current,
-            `Rolling ${scope} verdict stalled`, `The pass exited with status ${status} and left its previous verdict in place.`),
+            `Rolling ${scope} verdict stalled`, rollingStallDetail(state, scope, current, status)),
           run: async (scope, before, current) => {
             if (scope === BROAD_SCOPE) return rollingBroadReport({ repo, recorded: before, head: current });
             ensureWorktree(repo, worktree);
@@ -2110,7 +2167,8 @@ export async function commitPackageTypecheckMain(argv, entry = fileURLToPath(imp
       const rows = rowsAt(tree, request.packages, request.sides[index] || tree.slice(0, 10));
       return [tree, Object.fromEntries([...rows].map(([dir, value]) => {
         const failure = rows.failures?.get(dir);
-        return [dir, failure ? { failure } : value];
+        const detail = rows.failureDetails?.get(dir);
+        return [dir, failure ? { failure, detail } : value];
       }))];
     }));
     process.stdout.write(`${WORKER_ROWS}${JSON.stringify(byTree)}\n`);
