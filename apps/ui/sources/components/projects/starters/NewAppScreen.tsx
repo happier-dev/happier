@@ -27,6 +27,8 @@ import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { ExpandableItem } from '@/components/ui/lists/ExpandableItem';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
+import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
@@ -71,7 +73,6 @@ import type { TransientQuestionAnswerState } from '@/components/appShell/plugins
 import { useNewAppAutoSuggestions, type NewAppAutoChosen } from './auto/useNewAppAutoSuggestions';
 import { DEFAULT_PROJECT_REPOSITORY_PROVIDER_KIND_V1 } from '@happier-dev/protocol/projects/starters/createV1';
 import { applyDeploySuggestion, openStarterBuildSession } from './applyDeploySuggestion';
-import { keepNewAppFactsTogether } from './keepNewAppFactsTogether';
 import type { NewAppSuggestionContext } from './newAppPresentation';
 import { useNewAppForges, type ForgeOwnerFact } from './useNewAppForges';
 import { isRepositoryAddressCandidate } from '@/components/projects/sources/projectSourceAddress';
@@ -84,7 +85,6 @@ import type { MachineCreationContinuationDraft } from '@/components/machines/add
 
 const NewAppMachineSetup = React.lazy(() => import('./NewAppMachineSetup').then(module => ({ default: module.NewAppMachineSetup })));
 const NewAppDeploySteps = React.lazy(() => import('./NewAppDeploySteps').then(module => ({ default: module.NewAppDeploySteps })));
-const NewAppDeploySummary = React.lazy(() => import('./NewAppDeploySteps').then(module => ({ default: module.NewAppDeploySummary })));
 const NewAppAutoStep = React.lazy(() => import('./auto/NewAppAutoStep').then(module => ({ default: module.NewAppAutoStep })));
 const NewAppAutoAdjust = React.lazy(() => import('./auto/NewAppAutoAdjust').then(module => ({ default: module.NewAppAutoAdjust })));
 const NewAppMakingSteps = React.lazy(() => import('./NewAppMakingSteps').then(module => ({ default: module.NewAppMakingSteps })));
@@ -93,7 +93,8 @@ const NewAppMakingSteps = React.lazy(() => import('./NewAppMakingSteps').then(mo
 type Step = 'start' | 'describe' | 'create' | 'deploy' | 'auto';
 const STEPS: readonly Step[] = ['start', 'describe', 'create'];
 /** Source, then the draft's three steps (journey-deploy D3). */
-const DEPLOY_STEPS: readonly DeploymentDraftFrame['step'][] = ['where', 'configure', 'review'];
+// What, Where, Setup: Setup's named press creates and deploys, so there is no Review step (lab deploy-target-step-1129 dt8).
+const DEPLOY_STEPS: readonly DeploymentDraftFrame['step'][] = ['where', 'configure'];
 /** Already built (a stored definition the Project draft picks a Project for) or a catalog app's listing. */
 type Door = `built:${DeploymentNewDefinitionKind}` | `catalog:${string}` | 'describe';
 /** The lab's From the catalog row: three apps, the rest one press away in the Store. */
@@ -704,8 +705,12 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : autoKind === 'noAgent' ? t('newApp.auto.descriptionKept')
         : null :
     (deployStep === 'where' || deployStep === 'configure') && deployFrame?.waitingFor ? deployFrame.waitingFor :
-    deployStep === 'where' || deployStep === 'configure' ? t('newApp.deploy.nothingCreated') :
-    deployStep === 'review' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
+    deployStep === 'where' ? t('newApp.deploy.nothingCreated') :
+    // Setup: the named press is the answer, so the footer says nothing changes before it; after a refusal, that nothing
+    // was created; once something exists, its own notice says what (lab dt8).
+    deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
+    deployStep === 'configure' && deployFrame && !deployFrame.created
+      ? t('newApp.deploy.nothingChangesUntil', { action: deployFrame.primary.title }) :
     making ? t('newApp.keepsGoing') :
     // A phone's start footer has room for its actions only (lab jdF-srcp), like the auto step's.
     step === 'start' && !phone && !starter && codeSourceId === null && door === null && pastedRepository === null
@@ -917,41 +922,26 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     );
   } else if (step === 'deploy' && deploySource && scope) {
     const named = deployFrame?.source?.title ?? null;
-    // A catalog app keeps its mark in the summary, as its tile drew it (DESIGN-ACCEPT W1).
-    const deployCatalogItem = deploySource.kind === 'catalogApp' ? appCatalog.items.find((item) =>
-      item.sourceId === deploySource.app.sourceId && item.itemId === deploySource.app.itemId) ?? null : null;
     const name = deployFrame?.appName ?? null;
     const target = deployFrame?.runsOn?.title ?? null;
-    const reviewTarget = deployStep === 'review' && target ? keepNewAppFactsTogether(target) : null;
-    const [title, description] = deployStep === 'review'
-      ? [reviewTarget ? (name ? t('newApp.deploy.reviewTitle', { name, target: reviewTarget })
-        : t('newApp.deploy.reviewTitleUnnamed', { target: reviewTarget })) : t('newApp.title'),
-        t('newApp.deploy.reviewDescription')]
-      : deployStep === 'configure'
-        // The summary's Source and Runs on rows name the app and its Machine; the description says what this step is for
-        // instead of naming them a third time (PAGE-ACCEPT-176 R2-D5). A platform keeps its one fact: linking deploys nothing.
-        ? [t('newApp.title'), name && target && deployFrame?.runsOn?.kind === 'platform'
-          ? t('newApp.deploy.configurePlatform', { name, target }) : t('newApp.deploy.configureUnnamed')]
-        : [t('newApp.title'), name ? t('newApp.deploy.whereDescription', { name }) : t('newApp.deploy.whereDescriptionUnnamed')];
+    // Each deploy step asks its question as the step's own heading under the dialog's title band (lab deploy-target-step-1129
+    // dt8–dt12: "Where should storefront run?", then Setup names what it makes); Back is the way to an earlier answer.
+    const [title, description] = deployStep === 'configure'
+      ? [name && target ? t('newApp.deploy.setupTitle', { name, target: keepNewAppFactsTogether(target) }) : t('newApp.deploy.setupTitleUnnamed'), '']
+      : [name ? t('newApp.deploy.whereTitle', { name }) : t('newApp.deploy.whereTitleUnnamed'), t('newApp.deploy.whereSub')];
     const repositoryName = deploySource.kind === 'repository' ? named ?? deploySource.projectName ?? null : null;
     const repositoryProject = deploySource.kind !== 'repository' ? null : deploySource.createdProjectName
       ? t('newApp.deploy.repositoryCreatedProject', { project: deploySource.createdProjectName })
       : repositoryName && props.projectSourceId && props.projectSourceId !== deploySource.projectSourceId
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
+    const heroDescription = [description, repositoryProject].filter(Boolean).join(' ');
     body = (
       <View testID="newApp.deploy">
-        {header(title, repositoryProject ? `${description} ${repositoryProject}` : description)}
+        {dialog ? <>
+          {header(t('newApp.title'), '')}
+          <NewAppStepHeading testID="newApp.deploy.hero" title={title} description={heroDescription || null} />
+        </> : header(title, heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
-          <NewAppDeploySummary phone={phone} frame={deployFrame} onChangeSource={leaveDeploy}
-            source={deploySource.kind === 'definition'
-              ? { title: t(deploySource.definitionKind === 'image' ? 'newApp.deploy.builtImageSource'
-                : deploySource.definitionKind === 'folder' ? 'newApp.deploy.builtFolderSource' : 'newApp.deploy.builtComposeSource'), note: null }
-              // The catalog tile's name stands while its listing is read (or failed to read), never a bare ellipsis.
-              : { title: named ?? deployCatalogItem?.title ?? pastedRepository?.selector.repository.nameWithOwner ?? '…',
-                note: deployFrame?.source?.note ?? (deployCatalogItem ? t('newApp.deploy.catalogSourceNote') : null),
-                ...(deploySource.kind === 'repository' ? { kind: 'repository' as const } : {}),
-                ...(deployCatalogItem ? { mark: <StoreItemMark facts={{ kind: deployCatalogItem.kind, title: deployCatalogItem.title,
-                  brand: deployCatalogItem.brandMark }} size={ICON_SIZE.md} /> } : {}) }} />
           <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} onLeave={stepAside} />
         </React.Suspense>
@@ -1170,7 +1160,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const screenKey = step === 'auto' ? `auto:${adjustingNow ? 'adjust' : autoKind}`
     : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}` : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');
-  const headingDescription = settledHeading?.description ?? null;
+  const headingDescription = settledHeading?.description || null;
   const dialogChrome = React.useMemo(
     () =>
       dialog
@@ -1343,7 +1333,26 @@ function starterTile(starter: RegistryCatalogItemSummary) {
   };
 }
 
+/**
+ * A deploy step's question under the dialog's title band (lab deploy-target-step-1129 dt8–dt12 `m8-hero`): the page
+ * title's role and the page description's, on the dialog's content edge, one section gap above the step's first section.
+ */
+function NewAppStepHeading(props: Readonly<{ title: string; description: string | null; testID: string }>) {
+  const { theme } = useUnistyles();
+  return (
+    <ItemGroup surface="none" header="none">
+      <BareSectionContent>
+        <View testID={props.testID} style={styles.stepHeading}>
+          <Text accessibilityRole="header" variant="title" emphasis="semiBold" style={{ color: theme.colors.text.primary }}>{props.title}</Text>
+          {props.description ? <Text variant="reading" style={{ color: theme.colors.text.secondary }}>{props.description}</Text> : null}
+        </View>
+      </BareSectionContent>
+    </ItemGroup>
+  );
+}
+
 const styles = StyleSheet.create((theme) => ({
+  stepHeading: { gap: theme.space.s4 },
   root: { flex: 1 },
   list: { flex: 1 },
   haveCode: {

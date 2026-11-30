@@ -110,15 +110,15 @@ it("Deploy an app: your code continues to Where it runs inside the dialog, with 
     ).toBeNull();
     await screen.pressByTestIdAsync('newApp.code:source-invoices');
     await screen.pressByTestIdAsync('newApp.continue');
-    // The dialog stays and hosts the Environment draft's Where step under the flow's summary.
+    // The dialog stays and hosts the Environment draft's Where step under its question (lab deploy-target-step-1129 dt12).
     await waitForHomeGovernance(() => expect(screen.findByTestId('project-deployments.draft')).toBeTruthy());
-    expect(screen.findByTestId('newApp.deploy.summary.source')).toBeTruthy();
     const { t } = await import('@/text');
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.whereSub')));
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.repositoryProject', { project: 'invoices' })));
     expect(onClose).not.toHaveBeenCalled();
     expect(routerMock.spies.push).not.toHaveBeenCalled();
-    // Change on the summary's Source goes back to the source step.
-    await screen.pressByTestIdAsync('newApp.deploy.changeSource');
+    // Back from Where goes back to the source step.
+    await screen.pressByTestIdAsync('newApp.back');
     expect(screen.findByTestId('newApp.code:source-invoices')).toBeTruthy();
     expect(screen.findByTestId('project-deployments.draft')).toBeNull();
     await screen.unmount();
@@ -143,15 +143,15 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     routerMock.spies.setParams(machine);
     const screen = await renderScreen(<NewAppRouteBody />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.code:source-invoices')).toBeTruthy());
-    const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
-    const draftMachine = () => screen.findAllByType(SessionMachineField)
-      .find((node) => node.props.testID === 'project-deployments.draft.machine')?.props.machineId;
+    // The door's Machine is the draft's chosen Machine (Setup's picker shows it; Where names it on the Machine card).
+    const { DeploymentEnvironmentDraft } = await import('@/components/projects/deployments/DeploymentEnvironmentDraft');
+    const draftMachine = () => screen.findAllByType(DeploymentEnvironmentDraft)[0]?.props.initialMachineId ?? undefined;
     await screen.pressByTestIdAsync('newApp.code:source-invoices');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(draftMachine()).toBe('hetzner-fsn1'));
     expect(routerMock.spies.push).not.toHaveBeenCalled();
     // QA-DEPLOY-1114 #25: an Already built door (Compose file) keeps the Machine too, not the draft's default one.
-    await screen.pressByTestIdAsync('newApp.deploy.changeSource');
+    await screen.pressByTestIdAsync('newApp.back');
     await screen.pressByTestIdAsync('newApp.built.compose');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(draftMachine()).toBe('hetzner-fsn1'));
@@ -162,7 +162,7 @@ it('the Deploy route keeps its Machine through Your code and the catalog (lab dM
     await screen.pressByTestIdAsync('newApp.built.compose');
     await screen.pressByTestIdAsync('newApp.continue');
     await waitForHomeGovernance(() => expect(draftMachine()).toBe('second-machine'));
-    await screen.pressByTestIdAsync('newApp.deploy.changeSource');
+    await screen.pressByTestIdAsync('newApp.back');
     // Browse all apps reads the catalog for the same Machine, in the Store's Add dialog (owner 11-28).
     const { Modal } = await import('@/modal');
     vi.mocked(Modal.show).mockClear();

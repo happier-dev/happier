@@ -1,7 +1,7 @@
 import { DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION } from '@happier-dev/protocol/deployments/resolvePublishTargetRecommendation';
 import { OWN_SERVER_DEPLOYMENT_TARGET_V1, resolvePublishTargetRecommendation, type PublishTargetRecommendationInput } from '@happier-dev/deployments';
 import { isMachineRoleActiveV1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
-import { deploymentRecommendationDescription, deploymentRecommendationReason } from './deploymentRecommendationDescription';
+import { deploymentRecommendationDescription } from './deploymentRecommendationDescription';
 import { projectDeploymentConfigurePreflightV1 } from './deploymentPreflightWarnings';
 import * as React from 'react';
 import { MachineCreationContinuation, type MachineCreationContinuationDraft } from '@/components/machines/add/MachineCreationContinuation';
@@ -22,7 +22,12 @@ import type { DeploymentTemplateV1 } from '@happier-dev/protocol/registries';
 import { environmentSecretBindingIdentityV1, projectEnvironmentSecretBindingIdentityV1, type DeploymentTemplateRefV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { Text } from '@/components/ui/text/Text';
+import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
+import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
 import { ProjectRefSelect } from '@/components/projects/ProjectRefSelect';
+import { rememberDeployTargetLastUsed, useDeployTargetLastUsed } from '@/sync/domains/state/deployTargetUiState';
+import { DeployWhereMachineFooter, DeployWherePlatformFooter } from './DeployWherePlaceFooter';
 import { projectSourceRepositoryFacts } from '@/components/projects/sources/projectSourceRepositoryFacts';
 import { useProjectSource } from '@/components/projects/sources/useProjectSources';
 import { SessionMachineField } from '@/components/sessions/new/placement/SessionPlacementChips';
@@ -47,12 +52,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
-import { Text } from '@/components/ui/text/Text';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
-import { resolveThemeHairlineBorderStyle } from '@/components/ui/surfaces/resolveThemeHairlineBorderStyle';
-import { FieldLayout, FieldValue } from '@/components/ui/lists/FieldRow';
-import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
-import { useMachineResourceSummary } from '@/sync/domains/machines/resources/useMachineResourceSummary';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
 import { areServerAccountScopesEqual, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectAccountWorkspaceRefs, useProjectAccountRows } from '@/sync/domains/workspaces/projectAccountRows';
@@ -67,7 +67,9 @@ import { presentSavedSecretReferencePicker } from '@/components/ui/forms/valueRe
 import { deploymentActionRefusalRemedy, deploymentDefinitionLabel, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { DeploymentMachinesEmpty } from './DeploymentMachinesEmpty';
 import type { DeploymentNewDefinitionKind } from './deploymentNavigation';
-import { openDeploymentFolderWorkspace } from './prepareDeploymentSourceCheckout';
+import { openDeploymentFolderWorkspace, prepareDeploymentSourceCheckout } from './prepareDeploymentSourceCheckout';
+import type { ProjectSourceV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
+import type { DeploymentSourceMethodV1 } from '@happier-dev/deployments/contracts/v1';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
 import { DeploymentPreparationEntry, useRecognizedApplications } from './DeploymentPreparation';
@@ -92,9 +94,10 @@ import { homeDomainFailureCode } from '@/sync/api/home/homeDomainActions';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { DeploymentPlatformInspectState } from './DeploymentPlatformInspectState';
 import { DeploymentPlatformTargetEditor, useDeploymentPlatformTargets } from './DeploymentPlatformTargetSheet';
-import { DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
+import { DeploymentComparePlansLine, DeploymentOwnMachineCost, DeploymentTargetPlans, DeploymentTargetPlansForAccount } from './DeploymentTargetPlans';
 import { describeDeploymentPlatformRefusal } from './deploymentPlatformRefusal';
-import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, readPreparedPlatformAccount, readPreparedPlatformResourceName, type PreparedPlatformTargetLink } from './platformTargetLink';
+import { buildPlatformTargetCreateLinkInput, buildPlatformTargetLinkInput, readPreparedPlatformAccount, readPreparedPlatformResourceName,
+  readPreparedPlatformSourceMethod, type PreparedPlatformTargetLink } from './platformTargetLink';
 import type { readDeploymentPlatformTargets } from './platformTargetLink';
 import {
   DeploymentRetentionChoice,
@@ -119,6 +122,44 @@ function refusedPlatformLink(outcome: Extract<DeploymentActionOutcome, { kind: '
   } };
 }
 
+/** Deploy refused after Create made the Environment: what exists stays, and the Environment's own Deploy continues. */
+function refusedDeploy(outcome: Extract<DeploymentActionOutcome, { kind: 'refused' }>, saved: SavedEnvironment): DeploymentActionOutcome {
+  return { ...outcome, progress: outcome.progress ?? {
+    kind: 'partial', ...saved,
+    phase: 'deploy', savedSecrets: [], errorCode: outcome.code,
+  } };
+}
+
+/**
+ * Deploy an app's one press, after Create: the Environment it just made deploys through the Deploy Action, with the
+ * Source checkout prepared exactly as the Environment's own Deploy prepares it (from the facts the draft created it with).
+ */
+async function deployCreatedEnvironment(input: Readonly<{
+  lifetime: ServerAccountScopeLifetime;
+  deploy: Actions['deploy'];
+  resolveSource: () => Promise<ProjectSourceV1 | null>;
+  environmentId: string;
+  targetLinkId: string;
+  /** The repository ref it deploys; null for a definition that carries its own (Compose, image, folder, catalog app). */
+  ref: string | null;
+  controllerMachineId: string;
+  platform: boolean;
+  sourceMethod: DeploymentSourceMethodV1 | undefined;
+}>): Promise<DeploymentActionOutcome> {
+  try {
+    await prepareDeploymentSourceCheckout(input.lifetime, {
+      content: { definition: input.ref === null ? { kind: 'compose' } : { kind: 'repository', ref: input.ref } },
+      environment: { controllerMachineId: input.controllerMachineId, runtimeTargetLinkId: input.targetLinkId },
+      targetLinks: [{ targetLink: { id: input.targetLinkId, source: { kind: input.platform ? 'plugin' : 'host' } },
+        content: input.sourceMethod ? { sourceMethod: input.sourceMethod } : null }],
+    }, input.resolveSource, input.sourceMethod);
+    return readDeploymentActionResult(await input.deploy({ environmentId: input.environmentId, targetLinkId: input.targetLinkId,
+      ...(input.sourceMethod ? { sourceMethod: input.sourceMethod } : {}) }));
+  } catch (error) {
+    return readDeploymentActionError(error);
+  }
+}
+
 const DEFAULT_COMPOSE_PATH = 'compose.yaml';
 /** The own-server target is the catalog's own identity, so a suggested `targetId` resolves to the Machine card as is. */
 const OWN_SERVER_TARGET = OWN_SERVER_DEPLOYMENT_TARGET_V1.id;
@@ -139,8 +180,10 @@ export type DeploymentDraftFrame = Readonly<{
   /** The Project's repository and branch, once its Source is read. */
   source: Readonly<{ title: string; note: string | null; repository?: boolean }> | null;
   appName: string | null;
-  /** Review after Create refused: nothing was created (journey-deploy revFail). */
+  /** Setup after Create refused: nothing was created (journey-deploy revFail). */
   refused: boolean;
+  /** The press already made something (an Environment, a platform resource) whose own notice says what. */
+  created: boolean;
   primary: Readonly<{ title: string; disabled: boolean; loading: boolean; testID: string }>;
   press: () => void;
   back: () => void;
@@ -163,7 +206,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       /** The build preview explicitly selected by the entry point, for Review only. */
       projectChoice?: DeploymentProjectChoiceModel;
       phone: boolean;
-      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> | null;
+      actions: Pick<Actions, 'prepareCreate' | 'checkPlatformTarget' | 'inspectPlatformTarget' | 'link'> & Partial<Pick<Actions, 'deploy'>> | null;
       copyFrom?: DeploymentEnvironmentDetailV1 | null;
       createProduction?: boolean;
       /** A door that names what it starts from (Store → Apps): a stored definition, in any Project. */
@@ -189,11 +232,12 @@ export const DeploymentEnvironmentDraft = React.memo(
       steps?: DeploymentDraftStepsHost;
     }>,
   ) {
-    const { theme } = useUnistyles();
     const projectSelection = props.projectChoice?.selection;
     const sourceId = props.projectChoice ? (projectSelection && 'projectSourceId' in projectSelection ? projectSelection.projectSourceId : null) : props.sourceId;
-    const source =
-      useProjectSource(props.lifetime, sourceId).source?.source ?? null;
+    const { theme } = useUnistyles();
+    const projectSourceRead = useProjectSource(props.lifetime, sourceId);
+    const source = projectSourceRead.source?.source ?? null;
+    const resolveSource = projectSourceRead.resolveSource;
     const allMachines = useMachineListForServer(
       props.lifetime?.scope.serverId ?? '', props.lifetime?.isCurrent() === true,
     );
@@ -209,6 +253,7 @@ export const DeploymentEnvironmentDraft = React.memo(
       : stepped ? t('newApp.deploy.defaultEnvironmentName') : '');
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>('where');
     const [moreOpen, setMoreOpen] = React.useState(false);
+    const [detailsOpen, setDetailsOpen] = React.useState(false);
     const [configureVisited, setConfigureVisited] = React.useState(false);
     const [domainHostnames, setDomainHostnames] = React.useState<Readonly<Record<string, string>>>({});
     const catalogTemplate = props.catalogApp?.template;
@@ -234,7 +279,13 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     const platforms = props.platformAvailable === true && props.platforms ? props.platforms : ownPlatforms;
     const platformTargets = platforms.state.status === 'ready' ? platforms.state.targets : NO_PLATFORM_TARGETS;
-    const [targetKey, setTargetKey] = React.useState<string>(props.initialTargetKey ?? OWN_SERVER_TARGET);
+    // A door's place wins; then, stepped, the place this person last deployed an app to from this device (Where's
+    // "Last used", lab dt10/dt12) while it is still offered; then the Machine.
+    const [pickedTargetKey, setTargetKey] = React.useState<string | null>(props.initialTargetKey ?? null);
+    const lastUsedTargetKey = useDeployTargetLastUsed(stepped ? props.lifetime?.scope ?? null : null);
+    const lastUsedOffered = lastUsedTargetKey !== null && (lastUsedTargetKey === OWN_SERVER_TARGET
+      || platformTargets.some((target) => target.key === lastUsedTargetKey)) ? lastUsedTargetKey : null;
+    const targetKey = pickedTargetKey ?? lastUsedOffered ?? OWN_SERVER_TARGET;
     const platformTarget = props.platformAvailable === true ? platformTargets.find((target) => target.key === targetKey) ?? null : null;
     const [platformProvider, setPlatformProvider] = React.useState<PreparedPlatformTargetLink | null>(null);
     const [platformWaitingFor, setPlatformWaitingFor] = React.useState<string | null>(null);
@@ -264,6 +315,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const stepConfirmation = useInStepActionConfirmation();
     const { answer: answerStepConfirmation, confirm: stepConfirm } = stepConfirmation;
     const stepReview = stepConfirmation.pending;
+    // Stepped (Deploy an app), Setup is the person's review and its named press is the answer: the controller's
+    // confirmation counts that press, unless it carries facts of its own, which open under the result before the next
+    // press counts (lab deploy-target-step-1129 dt8: no Confirm step).
+    const confirmFromPress = React.useCallback<typeof stepConfirm>((request) =>
+      request.preview === undefined || request.preview === null ? Promise.resolve(true) : stepConfirm(request), [stepConfirm]);
     const [refusal, setRefusal] =
       React.useState<DeploymentActionOutcome | null>(null);
     const refusedVariable = refusal?.kind === 'refused' && refusal.code === 'template_variable_required'
@@ -341,9 +397,6 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
     const recommendation = resolvePublishTargetRecommendation({ ...recommendationInput,
       explicitTarget: targetKey !== OWN_SERVER_TARGET ? { id: targetKey, targetClass: 'platform' } : undefined });
-    // What Happier would suggest before the person picks: the stepped grid's lead and its Recommended badge read this,
-    // so choosing a card only moves the selection, never the grid or the badge (DESIGN-ACCEPT-2 W4).
-    const suggestion = stepped ? resolvePublishTargetRecommendation(recommendationInput) : recommendation;
     const offeredPlatformTargets = platformTargets.filter(target => recommendation.offeredTargetIds.includes(target.key));
     const onPlatform = recommendation.target?.targetClass === 'platform';
     const railpack = !onPlatform && repositoryBuild === 'railpack' && !storedDefinition && !props.copyFrom && !hasCatalogApp
@@ -448,8 +501,9 @@ export const DeploymentEnvironmentDraft = React.memo(
       setSaving(true);
       setRefusal(null);
       let createdEnvironment: SavedEnvironment | null = null;
+      let run = prepared?.run ?? null;
       try {
-        if (!prepared) {
+        if (!run) {
           // A folder is opened on its Machine (Open's attach) only now, on the person's Save; the definition names it.
           const folderWorkspaceId = definitionKind === 'folder' && folderPath !== null
             ? await openDeploymentFolderWorkspace(props.lifetime, { machineId: chosen.id, path: folderPath }) : null;
@@ -488,16 +542,20 @@ export const DeploymentEnvironmentDraft = React.memo(
               firstTargetLink: { machines: [{ machineId: chosen.id, installationId: chosen.installationId }] },
               ...deploymentManagedRetention(retention),
             }),
-          }, undefined, stepConfirm);
-          setPrepared({ review: next.review, run: next.run });
-          return;
+          }, undefined, stepped ? confirmFromPress : stepConfirm);
+          if (!stepped) {
+            setPrepared({ review: next.review, run: next.run });
+            return;
+          }
+          run = next.run;
         }
-        const created = await prepared.run();
+        const created = await run();
         if (!created.ok) {
           setRefusal({ kind: 'refused', reason: 'other', code: created.error });
           return;
         }
         createdEnvironment = { environmentId: created.environmentId, revision: created.revision, projectSourceId: created.projectSourceId ?? sourceId ?? undefined };
+        let runtimeTargetLinkId = created.runtimeTargetLinkId ?? null;
         if (platformTarget && platformProvider) {
           // An existing resource links as reviewed; Create new makes it now, through the editor's own create intent.
           const environment = { id: created.environmentId, revision: created.revision };
@@ -515,7 +573,21 @@ export const DeploymentEnvironmentDraft = React.memo(
             if (outcome.kind === 'refused') setRefusal(refusedPlatformLink(outcome, createdEnvironment));
             return;
           }
+          runtimeTargetLinkId = linked.targetLinkId;
         }
+        // Stepped, the same press deploys what it created, through the Deploy Action and its admission, as the
+        // Environment's own Deploy does (one press, the existing Actions in sequence; no second confirmation step).
+        if (stepped && actions.deploy && runtimeTargetLinkId) {
+          const sourceMethod = onPlatform ? readPreparedPlatformSourceMethod(platformProvider) : undefined;
+          const deployed = await deployCreatedEnvironment({ lifetime: props.lifetime, deploy: actions.deploy, resolveSource,
+            environmentId: createdEnvironment.environmentId, targetLinkId: runtimeTargetLinkId,
+            ref: !storedDefinition && !props.catalogApp && !props.copyFrom ? branch : null,
+            controllerMachineId: chosen.id, platform: onPlatform, sourceMethod });
+          if (deployed.kind === 'approval') { onApprovalRequested(deployed.artifactId); return; }
+          if (deployed.kind === 'refused') { setRefusal(refusedDeploy(deployed, createdEnvironment)); return; }
+        }
+        // The place an app was deployed to is what Where offers first next time, on this device.
+        if (stepped) rememberDeployTargetLastUsed(props.lifetime.scope, targetKey);
         openSavedEnvironment(createdEnvironment.environmentId, createdEnvironment.projectSourceId);
       } catch (error) {
         // Declining the controller's review in this step is the person's answer, not a failure.
@@ -541,7 +613,10 @@ export const DeploymentEnvironmentDraft = React.memo(
         if (stepped) props.onDiscard();
         router.push(PLUGINS_APP_ROUTE);
     };
-    const draftStep: DeploymentDraftStep = stepReview || prepared || partial || createOutcomeUnknown ? 'review' : formStep;
+    // Stepped there is no Review: Setup's named press creates and deploys, and what it answers (the controller's own facts,
+    // a refusal, what already exists) shows on Setup under its result (lab deploy-target-step-1129 dt8).
+    const draftStep: DeploymentDraftStep = stepped ? formStep
+      : stepReview || prepared || partial || createOutcomeUnknown ? 'review' : formStep;
     const whereScope = props.lifetime?.scope;
     const ownServerWhere = stepped && draftStep === 'where' && !props.copyFrom;
     const catalogProvidesCompose = ownServerWhere && props.catalogApp != null;
@@ -581,31 +656,24 @@ export const DeploymentEnvironmentDraft = React.memo(
                 subtitle: t('projects.deployments.platformLink.emptyBody') } satisfies SelectionTile<string>]
             : []),
     ];
-    // Stepped (journey-deploy where): the targets read as cards. The recommended one carries its reason and badge,
-    // and More platforms always closes the grid, also where a stored definition runs on a Machine only.
-    const recommendedId = suggestion.evidence.length > 0 ? suggestion.target?.id ?? null : null;
-    // A folder is no stored definition: the Machine card's own line says how it runs, with no second reason.
-    const recommendationReason = recommendedId && definitionKind !== 'folder' ? deploymentRecommendationReason(suggestion) : null;
-    // The recommended target (else the first one) leads the grid across its row (journey-deploy where, whereM); the
-    // others keep two columns beneath. Choosing another target only moves the selection, never the grid.
+    // Stepped (lab deploy-target-step-1129 dt12): every place is the same card in two columns, platforms first, then the
+    // Machine, then the places that can't run this app (disabled, with the reason), then More platforms. No badge leads:
+    // each card says what the place is and, in its footer, who it deploys as; the place used last says so.
     const choiceTiles = targetTiles.filter(tile => tile.id !== PLUGINS_TILE);
-    const leadId = choiceTiles.some(tile => tile.id === recommendedId) ? recommendedId : choiceTiles[0]?.id ?? null;
-    const stepTiles: Array<SelectionTile<string>> = stepped ? [
-      ...[...choiceTiles.filter(tile => tile.id === leadId), ...choiceTiles.filter(tile => tile.id !== leadId)]
-        .map((tile): SelectionTile<string> => ({
-        ...tile,
-        ...(tile.id === recommendedId ? { badge: t('newApp.deploy.recommended'),
-          subtitle: [recommendationReason, tile.subtitle].filter(Boolean).join('\n') } : {}),
-        ...(tile.id === leadId ? { span: 'row' as const } : {}),
-      })),
-      { id: PLUGINS_TILE, icon: 'plus', action: openPlugins, title: t('newApp.deploy.morePlatforms'), subtitle: t('newApp.deploy.morePlatformsBody') },
-    ] : targetTiles;
     // A platform the definition can't use leaves the grid for one muted list with the one shared reason (whereM).
     const repositoryOnlyPlatforms = platformTargets.filter(target =>
       recommendation.corrections.some(correction => correction.targetId === target.key && correction.kind === 'prepare_repository'));
     // Several platforms share one reason, said for all of them (R14-D11).
     const repositoryOnlyReason = repositoryOnlyPlatforms.length === 0 ? undefined
       : deploymentActionRefusalRemedy(DEPLOYMENT_TARGET_REQUIRES_REPOSITORY_DEFINITION, definition, repositoryOnlyPlatforms.length);
+    const stepTiles: Array<SelectionTile<string>> = stepped ? [
+      ...[...choiceTiles.filter(tile => tile.id !== OWN_SERVER_TARGET), ...choiceTiles.filter(tile => tile.id === OWN_SERVER_TARGET)]
+        .map((tile): SelectionTile<string> => tile.id === lastUsedOffered ? { ...tile, note: t('newApp.deploy.lastUsed') } : tile),
+      ...repositoryOnlyPlatforms.map((target): SelectionTile<string> => ({ id: target.key, title: target.title, disabled: true,
+        mark: <PluginMark title={target.title} pluginId={target.pluginId} dimmed />,
+        ...(repositoryOnlyReason ? { subtitle: repositoryOnlyReason } : {}) })),
+      { id: PLUGINS_TILE, icon: 'plus', action: openPlugins, title: t('newApp.deploy.morePlatforms'), subtitle: t('newApp.deploy.morePlatformsBody') },
+    ] : targetTiles;
     const chooseTarget = (next: string | null) => {
       if (next === null || next === LOADING_TILE) return;
       if (next === RETRY_TILE) { platforms.retry(); return; }
@@ -633,7 +701,10 @@ export const DeploymentEnvironmentDraft = React.memo(
     };
 
     // Where continues only on a Machine that answers (whereErr): an away one says so in its tile instead.
-    const whereReady = chosen !== null && answers(chosen) && platformDefinitionAccepted;
+    // Stepped, the Machine is chosen on Setup (its picker is on the platform's card, or is the Machine target's own field),
+    // so Where continues once a place is chosen; Setup waits for an answering Machine instead.
+    const whereReady = chosen !== null && (stepped || answers(chosen)) && platformDefinitionAccepted;
+    const setupWaitsForMachine = stepped && chosen !== null && !answers(chosen);
     // Every deploy, a platform's too, runs from an answering Machine; without one Where says so where Continue is.
     // A platform with no answering Machine at all says why and leads to adding one, in place of the footer's wait
     // line (PAGE-ACCEPT-176 R8-D6); a chosen away Machine keeps its own card's guide. Only a settled inventory can say
@@ -641,11 +712,12 @@ export const DeploymentEnvironmentDraft = React.memo(
     const platformNeedsMachine = draftStep === 'where' && onPlatform && platformDefinitionAccepted && allMachines != null
       && !machines.some(answers);
     const whereWaitingFor = draftStep === 'where' && platformDefinitionAccepted && !platformNeedsMachine
-      && (chosen === null || !answers(chosen)) ? t('newApp.deploy.waitMachine') : null;
+      && (chosen === null || (!stepped && !answers(chosen))) ? t('newApp.deploy.waitMachine') : null;
     // Configure's Review waits for what the person still has to fill, first empty field first, in the footer where Where's
     // wait is said (DESIGN-ACCEPT-3): an image draft's image and port, then the new Project's name.
     const imageDraft = definitionKind === 'image' && (props.copyFrom === undefined || props.copyFrom === null) && props.catalogApp == null;
     const configureWaitingFor = draftStep !== 'configure' ? null
+      : setupWaitsForMachine && !partial && !createOutcomeUnknown ? t('newApp.deploy.waitMachine')
       : imageDraft && imageName.trim().length === 0 ? t('newApp.deploy.configureNeeds.image')
       : imageDraft && !imagePortValid ? t('newApp.deploy.configureNeeds.port')
       : railpack && railpackDraft.invalidField === 'port' ? t('newApp.deploy.configureNeeds.port')
@@ -660,6 +732,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     });
     const exitUnconfirmedDraft = props.steps?.onExit ?? props.onDiscard;
     const backStep = useEventCallback(() => {
+      if (stepped && createOutcomeUnknown) { exitUnconfirmedDraft(); return; }
+      // Back while the controller's own facts wait declines them; Setup stays as it was.
+      if (stepped && stepReview) { answerStepConfirmation(false); return; }
       if (draftStep === 'configure') { setFormStep('where'); return; }
       if (draftStep === 'where') { props.steps?.onExit(); return; }
       if (createOutcomeUnknown) exitUnconfirmedDraft();
@@ -676,7 +751,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const primary = draftStep === 'where'
       ? { title: t('common.continue'), disabled: !whereReady, loading: false, testID: 'project-deployments.draft.continue' }
       : draftStep === 'configure'
-        ? { title: t('newApp.deploy.review'), disabled: saveAction.disabled, loading: saveAction.loading, testID: 'project-deployments.draft.review' }
+        // Named by what it does: it creates what is new, then deploys (dt8 "Create Worker and deploy" / "Deploy").
+        ? { title: createOutcomeUnknown || partial ? saveAction.title
+            : t(onPlatform && platformProvider?.kind === 'create' ? 'newApp.deploy.createAndDeploy' : 'newApp.deploy.deploy'),
+          disabled: saveAction.disabled || (setupWaitsForMachine && !partial && !createOutcomeUnknown && !stepReview),
+          loading: saveAction.loading, testID: 'project-deployments.draft.deploy' }
         : { title: saveAction.title, disabled: saveAction.disabled, loading: saveAction.loading, testID: saveAction.testID };
     const runsOnKind = onPlatform && platformTarget ? 'platform' : chosen ? 'machine' : null;
     const runsOnTitle = onPlatform && platformTarget ? platformTarget.title : chosen ? machineName(chosen.id) : null;
@@ -696,7 +775,8 @@ export const DeploymentEnvironmentDraft = React.memo(
       waitingFor: whereWaitingFor ?? configureWaitingFor,
       source: sourceTitle ? { title: sourceTitle, note: sourceNote, ...(sourceIsRepository ? { repository: true } : {}) } : null,
       appName,
-      refused: draftStep === 'review' && !partial && !createOutcomeUnknown && refusal?.kind === 'refused',
+      refused: !partial && !createOutcomeUnknown && refusal?.kind === 'refused',
+      created: partial !== undefined || createOutcomeUnknown,
       primary: { title: primary.title, disabled: primary.disabled, loading: primary.loading, testID: primary.testID },
       press: pressStep, back: backStep, toWhere,
     }), [draftStep, runsOnKind, runsOnTitle, runsOnPluginId, whereWaitingFor, configureWaitingFor, sourceTitle, sourceNote, sourceIsRepository, appName, partial, createOutcomeUnknown, refusal, primary.title, primary.disabled,
@@ -749,7 +829,7 @@ export const DeploymentEnvironmentDraft = React.memo(
     );
     // Create saved the Environment, then the platform refused its resource (journey-deploy revFail after a partial
     // Create): the stepped Review keeps its plan and says what exists, row by row, instead of the generic progress list.
-    const platformRefusal = stepped && prepared && onPlatform && platformTarget && partial?.phase === 'target'
+    const platformRefusal = stepped && onPlatform && platformTarget && partial?.phase === 'target'
       && refusal?.kind === 'refused' ? refusal : null;
     // Create and link-existing refusals are named by what was asked of the platform (taken name, already linked).
     const platformRefusalCopy = platformRefusal && platformTarget ? describeDeploymentPlatformRefusal({
@@ -849,12 +929,12 @@ export const DeploymentEnvironmentDraft = React.memo(
           ) : null;
     // What making this platform resource means, in the platform's own words (deploy auto-mode U8, e.g. a Pages source
     // is final at creation): one field from its inspect, shown before Create.
-    const platformNotice = prepared && onPlatform && platformProvider?.reviewNotice ? (
+    const platformNotice = (prepared || stepped) && onPlatform && platformProvider?.reviewNotice ? (
       <AttentionBanner testID="project-deployments.draft.reviewNotice" tone="neutral" title={platformProvider.reviewNotice} />
     ) : null;
     // What a create upload builds with: the runtime as name and version, its pin short beside the build tool
     // (PAGE-ACCEPT-176 R9-D5). The platform supplies it only for builds Happier runs, never Git integration.
-    const reviewRuntime = prepared && onPlatform && platformProvider?.kind === 'create' ? platformProvider.reviewRuntime ?? null : null;
+    const reviewRuntime = (prepared || stepped) && onPlatform && platformProvider?.kind === 'create' ? platformProvider.reviewRuntime ?? null : null;
     const platformRuntime = reviewRuntime ? (
       <ItemGroup testID="project-deployments.draft.reviewRuntime" header="none">
         {/* How it deploys already names the Machine it builds on; this row says with what. */}
@@ -930,58 +1010,13 @@ export const DeploymentEnvironmentDraft = React.memo(
             <SurfaceStateCard kind="unavailable" size="line" title={t('common.unavailable')} reason={repositoryOnlyReason} />
           </ItemGroup> : null}
     </>;
-    const machineAway = chosenPresence === 'offline';
-    // The Machine choice lives in the Machine card (whereM): its picker with the presence owner's line, and when that
-    // Machine is away, the one next step on its own line.
-    // Until the Machine list has answered, the field holds its place; "no Machine" is said only once it is known.
-    // An unchosen Machine card reads its Machine's facts; only the chosen card carries the Machine select, so a radio
-    // card that isn't chosen never holds a second live control (lab stWhere / where round 3 #2, DESIGN-ACCEPT W3).
-    const machineStatus = !chosen ? null : host.readiness === 'ready' ? t('newApp.deploy.readyToHost')
-      : chosenPresence === 'unknown' ? t('common.loading')
-      : describeMachinePresenceLine(chosen, presenceNowMs, undefined, null,
-        chosenPresence === 'online' ? 'reachable' : 'unreachable').label;
-    const machineFacts = chosen ? (
-      <View style={[styles.machineCard, { borderTopWidth: resolveThemeHairlineBorderStyle(theme.colors.border.subtle).borderWidth,
-        borderTopColor: theme.colors.border.subtle }]}>
-        <ItemGroup surface="none" header="none">
-          <BareSectionContent>
-            <MachineCardFactRows serverId={props.lifetime?.scope.serverId ?? null} machineId={chosen.id}
-              machine={machineName(chosen.id)} status={machineStatus} />
-          </BareSectionContent>
-        </ItemGroup>
-      </View>
-    ) : null;
-    const machineCard = machineEmpty ?? (
-      <View style={[styles.machineCard, { borderTopWidth: resolveThemeHairlineBorderStyle(theme.colors.border.subtle).borderWidth,
-        borderTopColor: theme.colors.border.subtle }]}>
-        {/* A bare section under the card's hairline (jdF-whereM), with no section spacer of its own. */}
-        <ItemGroup surface="none" header="none">
-        <SessionMachineField
-          testID="project-deployments.draft.machine"
-          serverId={props.lifetime?.scope.serverId ?? ''}
-          machines={machines}
-          machineId={machineId ?? chosen?.id ?? null}
-          machineName={t('approvals.machineNotKnown')}
-          // The Machine card stays the Machine's card when a platform is chosen; which Machine a platform deploys from is
-          // Configure's (journey-deploy stWhere).
-          title={t('projects.deployments.machine')}
-          /* An answering Machine whose Docker setup the Plan reports satisfied says it is ready to host (whereM). */
-          {...(machineStatus ? { subtitle: machineStatus } : {})}
-          awayMachinesChoosable
-          showDivider={false}
-          onSelectMachine={(machine) => setMachineId(machine.id)}
-        />
-        {chosen && props.lifetime ? <MachineCardFacts serverId={props.lifetime.scope.serverId} machineId={chosen.id} /> : null}
-        {machineAway ? (
-          <BareSectionContent>
-            <Text testID="project-deployments.draft.machineAway" variant="meta" style={{ color: theme.colors.text.secondary }}>
-              {t('newApp.deploy.machineOfflineGuide')}
-            </Text>
-          </BareSectionContent>
-        ) : null}
-        </ItemGroup>
-      </View>
-    );
+    // The Machine card's facts on Where: which Machine, whether it answers, and that it costs nothing more (dt12).
+    const machineFooter = machineEmpty ?? (chosen ? (
+      <DeployWhereMachineFooter testID="project-deployments.draft.target.machine" machine={machineName(chosen.id)}
+        online={chosenPresence === 'online'}
+        presence={describeMachinePresenceLine(chosen, presenceNowMs, undefined, null,
+          chosenPresence === 'online' ? 'reachable' : 'unreachable').label} />
+    ) : null);
     const stepWhere = stepped ? <>
           <ItemGroup surface="none">
             <BareSectionContent>
@@ -993,15 +1028,14 @@ export const DeploymentEnvironmentDraft = React.memo(
               onChange={chooseTarget}
               minimumColumns={1}
               maximumColumns={props.phone ? 1 : 2}
-              descriptionPlacement="below"
-              // Each card carries its own facts (journey-deploy where): the Machine card stays with A machine, and a
-              // platform shows its declared plans; which Machine a platform deploys from is Configure's (On <platform>).
-              renderOptionFooter={({ option, selected }) => {
-                const plans = option.id === OWN_SERVER_TARGET ? undefined
-                  : offeredPlatformTargets.find(target => target.key === option.id)?.plans;
-                const body = option.id === OWN_SERVER_TARGET ? selected ? machineCard : machineFacts ?? machineCard
-                  : plans ? <DeploymentTargetPlans plans={plans} platform={option.title} columns={!props.phone && option.id === leadId}
-                    phone={props.phone} testID={`project-deployments.draft.target:${option.id}`} /> : null;
+              // Each card's footer says who or what it would deploy on (dt12): a platform's account and plan (or how to
+              // connect it), the Machine's name and presence. Which Machine a platform reaches it from is Setup's.
+              renderOptionFooter={({ option, disabled }) => {
+                if (disabled) return null;
+                const target = offeredPlatformTargets.find(entry => entry.key === option.id);
+                const body = option.id === OWN_SERVER_TARGET ? machineFooter
+                  : target ? <DeployWherePlatformFooter lifetime={props.lifetime} target={target}
+                    testID={`project-deployments.draft.target:${option.id}`} /> : null;
                 return body ? <View testID={`project-deployments.draft.target:${option.id}:footer`}>{body}</View> : null;
               }}
             />
@@ -1013,17 +1047,17 @@ export const DeploymentEnvironmentDraft = React.memo(
               action={{ label: t('newApp.auto.addMachine'), onPress: () => setCreatingMachine(true),
                 testID: 'project-deployments.draft.platformNeedsMachine.add', disabled: !props.lifetime }} />
           ) : null}
-          {repositoryOnlyReason ? (
-            <ItemGroup testID="project-deployments.draft.cantRun"
-              title={sourceTitle || appName ? t('newApp.deploy.cantRun', { name: appName ?? sourceTitle ?? '' }) : t('newApp.deploy.cantRunUnnamed')}
-              titleRole="label" description={repositoryOnlyReason}>
-              {repositoryOnlyPlatforms.map(target => <Item key={target.key} mode="info" dimmed showChevron={false} title={target.title}
-                icon={<PluginMark title={target.title} pluginId={target.pluginId} />} />)}
-            </ItemGroup>
-          ) : null}
+          <ItemGroup surface="none" header="none">
+            <BareSectionContent>
+              <DeploymentComparePlansLine testID="project-deployments.draft.comparePlans"
+                places={offeredPlatformTargets.map(target => ({ key: target.key, title: target.title, pluginId: target.pluginId,
+                  plans: target.plans ?? [] }))} />
+            </BareSectionContent>
+          </ItemGroup>
     </> : null;
     const configureGroups = <>
-          {stepped && onPlatform && platformDefinitionAccepted ? <ItemGroup>{controllerField}</ItemGroup> : null}
+          {/* Setup names the Machine: the one a platform deploys from, or the one that runs the app. */}
+          {stepped && platformDefinitionAccepted ? <ItemGroup>{controllerField}</ItemGroup> : null}
           {platformTarget && platformDefinitionAccepted && platformEnvironment && props.lifetime && actions ? (
             <DeploymentPlatformTargetEditor key={`${platformTarget.key}:${chosen?.id ?? ''}:${source?.revision ?? ''}`}
               name={name} environment={platformEnvironment} ownerAccountId={props.lifetime.scope.accountId}
@@ -1309,6 +1343,38 @@ export const DeploymentEnvironmentDraft = React.memo(
           </ItemGroup>
     </>;
 
+    // Setup's result (lab dt11): one line saying what the press makes and then deploys, with Details beside it: the
+    // facts that only Confirm used to carry (the build runtime, which Machine builds or reaches the platform).
+    const resultWhat = branch ?? appName ?? sourceTitle ?? '';
+    const resultResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) ?? platformTarget.title : null;
+    const resultLine = !onPlatform ? chosen ? t('newApp.deploy.resultMachine', { machine: machineName(chosen.id), what: resultWhat }) : null
+      : platformTarget && platformProvider && resultResource ? platformProvider.kind === 'create'
+        ? t('newApp.deploy.resultCreate', { resource: resultResource, platform: platformTarget.title, what: resultWhat })
+        : t('newApp.deploy.resultExisting', { resource: resultResource, what: resultWhat })
+      : null;
+    const detailRows = [
+      ...(reviewRuntime ? [{ key: 'runtime', label: t('newApp.deploy.detailsRuntime'), value: `${reviewRuntime.name} ${reviewRuntime.version}`,
+        note: `${reviewRuntime.tool} ${reviewRuntime.toolVersion} · ${reviewRuntime.pin}` }] : []),
+      ...(chosen ? [{ key: 'machine', label: onPlatform && platformTarget ? t('newApp.deploy.detailsReachesFrom', { platform: platformTarget.title })
+        : t('newApp.deploy.detailsBuiltOn'), value: machineName(chosen.id), note: null }] : []),
+    ];
+    const stepResult = stepped && resultLine ? (
+      <ItemGroup surface="none" header="none" testID="project-deployments.draft.result">
+        <BareSectionContent>
+          <View style={styles.resultLine}>
+            <Text variant="body" style={[styles.resultText, { color: theme.colors.text.secondary }]}>{resultLine}</Text>
+            {detailRows.length ? <TextLinkButton testID="project-deployments.draft.result.details" size="meta"
+              label={t('newApp.deploy.details')} onPress={() => setDetailsOpen(open => !open)} /> : null}
+          </View>
+          {detailsOpen ? detailRows.map(row => (
+            <FieldLayout key={row.key} label={row.label} columns={!props.phone}>
+              <FieldValue value={row.value} note={row.note} />
+            </FieldLayout>
+          )) : null}
+        </BareSectionContent>
+      </ItemGroup>
+    ) : null;
+
     if (stepped) {
       // One instance for every step: a visited step stays mounted while another shows, so its choices (the platform
       // editor's resource, a typed document) are there when the person comes back.
@@ -1317,11 +1383,16 @@ export const DeploymentEnvironmentDraft = React.memo(
           <View style={draftStep === 'where' ? null : styles.hiddenStep}>{stepWhere}</View>
           {!configureVisited ? null : (
             <View style={draftStep === 'configure' ? null : styles.hiddenStep}>
-              {machineAwayNotice}
-              {refusalBanner}
+              {/* What the press ran into says itself once, at the top of Setup: what already exists and its way on, or
+                  the refusal; a Machine that stopped answering is said by its own notice. */}
+              {partialProgress ?? (machineCausedRefusal ? machineAwayNotice : <>{machineAwayNotice}{refusalBanner}</>)}
               {/* What runs leads Configure; the Project it is listed under follows it (journey-deploy imgCfg). */}
               {configureGroups}
               {projectChoiceGroups}
+              {stepResult}
+              {platformNotice}
+              {/* The controller's own facts, when it carries any, open under the result; the next press answers them. */}
+              {stepReview ? reviewFacts : null}
               {moreOpen ? <>
                 <ItemGroup title={t('newApp.deploy.moreSettings')}>
                   <Item testID="project-deployments.draft.name" title={t('projects.deployments.name')} accessoryLayout="adaptive"
@@ -1339,9 +1410,6 @@ export const DeploymentEnvironmentDraft = React.memo(
               )}
             </View>
           )}
-          {draftStep === 'review' ? (partialProgress ?? <>{machineCausedRefusal ? machineAwayNotice : refusalBanner}
-            {/* Opened from a build preview: what it built, and whether it answers, before Production (deploy auto-mode U9). */}
-            {reviewBody}</>) : null}
         </View>
       );
     }
@@ -1436,52 +1504,10 @@ const styles = StyleSheet.create((theme) => ({
   page: { flex: 1, minHeight: 0 },
   // A visited step that another step covers: kept mounted with its choices, out of layout and out of the tab order.
   hiddenStep: { display: 'none' },
-  machineCard: { gap: theme.space.s4 },
-  machineFacts: { flexDirection: 'row', gap: theme.space.s16, paddingTop: theme.space.s8 },
-  machineFactValues: { flex: 1, minWidth: 0 },
   agentEntries: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s8 },
+  resultLine: { flexDirection: 'row', alignItems: 'baseline', gap: theme.space.s12 },
+  resultText: { flex: 1, minWidth: 0 },
 }));
-
-/**
- * An unchosen Machine card's facts (lab stWhere / where): Machine, Status and, when its owner reports it, free memory,
- * as the compact label · value lines the platform cards' plans use, read-only (DESIGN-ACCEPT W3).
- */
-function MachineCardFactRows(props: Readonly<{ serverId: string | null; machineId: string; machine: string; status: string | null }>) {
-  const { theme } = useUnistyles();
-  const resources = useMachineResourceSummary({ serverId: props.serverId ?? '', machineId: props.machineId });
-  const available = props.serverId && resources?.kind === 'reporting' ? resources.summary?.memory.availableBytes ?? null : null;
-  const rows = [
-    { label: t('projects.deployments.machine'), value: props.machine },
-    ...(props.status ? [{ label: t('newApp.deploy.factStatus'), value: props.status }] : []),
-    ...(available !== null ? [{ label: t('newApp.deploy.factMemory'),
-      value: t('newApp.deploy.factMemoryFree', { free: formatHappierDataBytes(available, { kind: 'memory' }) }) }] : []),
-  ];
-  return (
-    <View style={styles.machineFacts}>
-      <View>{rows.map(row => <Text key={row.label} variant="meta" numberOfLines={1}
-        style={{ color: theme.colors.text.secondary }}>{row.label}</Text>)}</View>
-      <View style={styles.machineFactValues}>{rows.map(row => <Text key={row.label} variant="meta" numberOfLines={1}
-        style={{ color: theme.colors.text.primary }}>{row.value}</Text>)}</View>
-    </View>
-  );
-}
-
-/**
- * The chosen Machine's facts in its Where card (journey-deploy whereM), each only when its owner reports it: free
- * memory from the Machine's resource summary. Runs and Docker have no owner read here yet, so they are not drawn.
- */
-function MachineCardFacts(props: Readonly<{ serverId: string; machineId: string }>) {
-  const resources = useMachineResourceSummary({ serverId: props.serverId, machineId: props.machineId });
-  const available = resources?.kind === 'reporting' ? resources.summary?.memory.availableBytes ?? null : null;
-  if (available === null) return null;
-  return (
-    <BareSectionContent>
-      <FieldLayout label={t('newApp.deploy.factMemory')} columns>
-        <FieldValue value={t('newApp.deploy.factMemoryFree', { free: formatHappierDataBytes(available, { kind: 'memory' }) })} />
-      </FieldLayout>
-    </BareSectionContent>
-  );
-}
 
 function DeploymentCopyProvisionEditor(props: Readonly<{
   targetLinkId: string;

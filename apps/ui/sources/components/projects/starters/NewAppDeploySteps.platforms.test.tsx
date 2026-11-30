@@ -112,8 +112,9 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
           'the hosted draft shows Where',
         ).not.toBeNull(),
       );
+      // Places that can't run this app stay in the grid, disabled, each saying why (lab deploy-target-step-1129 dt12).
       await waitForHomeGovernance(() =>
-        expect(screen.findHostByTestId('project-deployments.draft.cantRun')).not.toBeNull(),
+        expect(screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/pages`)).not.toBeNull(),
       );
       const text = screen.getTextContent();
       const { t } = await import('@/text');
@@ -121,8 +122,8 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       expect(text).toContain('Cloudflare Pages');
       expect(text).toContain('Cloudflare Workers');
       expect(text).not.toContain('Alpha runtime');
-      expect(screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/pages`)).toBeNull();
-      expect(screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/workers`)).toBeNull();
+      for (const id of ['pages', 'workers'])
+        expect(screen.findHostByTestId(`project-deployments.draft.target:${manifest.id}/${id}`)?.props.accessibilityState?.disabled).toBe(true);
       await screen.unmount();
     } finally {
       await installedCloudflare.dispose();
@@ -157,23 +158,12 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
         machineId={null} phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
-      const textOf = (testID: string) => {
-        const node = screen.findHostByTestId(testID);
-        return node ? node.findAll(() => true).flatMap(child => child.children.filter(value => typeof value === 'string')).join(' ') : null;
-      };
       const hasMachineField = (testID: string) => (screen.findHostByTestId(testID)
         ?.findAll(child => child.props?.testID === 'project-deployments.draft.machine').length ?? 0) > 0;
-      await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${alpha}:footer`), 'the platform card shows its plans').not.toBeNull());
-      expect(textOf(`${alpha}:description`), 'the card carries the declared description').toContain('Hosting for web apps');
-      expect(textOf(`${alpha}:footer`)).toContain('$0.00 a month');
-      expect(textOf(`${alpha}:footer`), 'the facts say where they come from').toContain('alpha.example');
-      // What's included (journey-deploy wherePeek): the plans side by side, a fact a plan doesn't declare left empty.
-      expect(screen.findHostByTestId(`${alpha}:compare`)).toBeNull();
-      await screen.pressByTestIdAsync(`${alpha}:included`);
-      await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${alpha}:compare`)).not.toBeNull());
-      const comparison = textOf(`${alpha}:compare`)!;
-      for (const expected of ['Free', 'Pro', 'Credit', '$20.00 a month', '—', 'Automatic HTTPS', 'Preview deployments', 'alpha.example'])
-        expect(comparison, expected).toContain(expected);
+      // The card says what the place is; its plans are one Compare plans away, for every place at once (dt12).
+      await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha), 'the platform card shows').not.toBeNull());
+      expect(screen.findHostByTestId(alpha)?.props.accessibilityLabel, 'the card carries the declared description').toContain('Hosting for web apps');
+      expect(screen.findHostByTestId('project-deployments.draft.comparePlans')).not.toBeNull();
       const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
       const grid = () => (screen.findAllByType(SelectionTiles)
         .find(node => node.props.testIdPrefix === 'project-deployments.draft.target')?.props.options ?? [])
@@ -182,14 +172,13 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       await screen.pressByTestIdAsync(alpha);
       // Choosing a platform moves only the selection: the grid keeps its order and lead, and the person's own pick
       // never turns into "Recommended" (DESIGN-ACCEPT-2 W4; the lead/badge come from the recommendation, not the choice).
-      await waitForHomeGovernance(() => expect(screen.findHostByTestId(`${alpha}:footer`)).not.toBeNull());
+      await waitForHomeGovernance(() => expect(screen.findHostByTestId(alpha)?.props.accessibilityState?.checked).toBe(true));
       expect(grid()).toEqual(before);
       // The Machine stays in its card, read-only: an unchosen card names its Machine's facts and holds no live select
       // (DESIGN-ACCEPT W3; lab stWhere / where round 3 #2).
       await waitForHomeGovernance(() => expect(screen.findHostByTestId('project-deployments.draft.target:own-server:footer'),
         'the Machine stays in the Machine card').not.toBeNull());
-      expect(hasMachineField('project-deployments.draft.target:own-server:footer'), 'an unchosen Machine card has no select').toBe(false);
-      expect(hasMachineField(`${alpha}:footer`), 'a chosen platform card shows its plans, not a Machine picker').toBe(false);
+      expect(hasMachineField('project-deployments.draft.target:own-server:footer'), 'the Machine card names its Machine; Setup holds the picker').toBe(false);
       expect(latestFrame?.runsOn).toMatchObject({ kind: 'platform', title: 'Alpha runtime', pluginId });
       expect(latestFrame?.source).toMatchObject({ title: 'App', note: 'GitHub', repository: true });
       await screen.unmount();

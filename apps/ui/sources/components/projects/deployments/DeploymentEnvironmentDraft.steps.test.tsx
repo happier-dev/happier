@@ -49,7 +49,6 @@ const { FieldTextInput } = await import('@/components/ui/forms/FieldTextInput');
 const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
 const { SurfaceStateCard } = await import('@/components/ui/surfaces/SurfaceStateCard');
 const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
-const { SetupSteps } = await import('@/components/ui/setupBlocks/SetupSteps');
 const { createDeploymentActions } = await import('./deploymentActions');
 const { answerExternalActionAccountForHome } =
   await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
@@ -62,7 +61,7 @@ const { createRegistryHostV1 } = await import('@happier-dev/protocol/registries'
 const { ModalRoutePresentationContext } = await import('@/modal/context/ModalRoutePresentationContext');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
-describe('Environment draft hosted as steps (journey-deploy D3: Where → Configure → Review in the Deploy an app dialog)', () => {
+describe('Environment draft hosted as steps (Deploy an app: Where → Setup, whose one press creates and deploys)', () => {
   it.each(['created', 'outcome unknown'] as const)('preserves the draft across steps and handles Create ending as %s', async result => {
     const serverId = await homes.addHome({
       name: 'Deploy',
@@ -77,6 +76,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
     const authored: Record<string, unknown>[] = [];
     const committed: unknown[] = [];
     const saved: unknown[] = [];
+    const deployed: unknown[] = [];
     const frames: DeploymentDraftFrame[] = [];
     const onExit = vi.fn();
     try {
@@ -139,6 +139,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
             environmentId: 'created-environment',
             projectSourceId: 'created-project',
             revision: 1,
+            runtimeTargetLinkId: 'runtime-link',
           };
         },
       });
@@ -155,6 +156,13 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
         },
         onExit,
       };
+      // Create runs through the Home harness end to end. Deploy is a finite controller Action whose Machine custody the
+      // harness does not model, so its transport is recorded at the Action seam (`deployments.deploy`'s input and result).
+      const actions = { ...createDeploymentActions(account.accountLifetime),
+        deploy: async (input: Parameters<ReturnType<typeof createDeploymentActions>['deploy']>[0]) => {
+          deployed.push(input);
+          return { ok: true as const, deploymentId: 'first-deploy' };
+        } };
       function SteppedDraft() {
         const projectChoice = useDeploymentProjectChoice({
           lifetime: account.accountLifetime,
@@ -167,7 +175,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
             projectChoice={projectChoice}
             definitionKind="compose"
             phone={false}
-            actions={createDeploymentActions(account.accountLifetime)}
+            actions={actions}
             steps={steps}
             onApprovalRequested={() => {}}
             onSaved={(id, next) => saved.push([id, next])}
@@ -229,42 +237,21 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
         ).toBe(document),
       );
 
-      // Review prepares through the draft's own Action; nothing is committed yet.
+      // Setup's one named press creates and deploys (lab deploy-target-step-1129 dt8): no Review step in between.
       await settle(() => expect(frame().primary.disabled).toBe(false));
-      await act(async () => frame().press());
-      await settle(() => expect(frame().step).toBe('review'));
-      await settle(() => expect(screen.findByTestId('project-deployments.draft.ports')).not.toBeNull());
-      expect(
-        screen.findByTestId('project-deployments.draft.defaults'),
-      ).not.toBeNull();
-      // The Machine the runs row already names ("On runtime") is not said again as the builder and the controller
-      // (DESIGN-ACCEPT-2 R-a; lab revM names it once); what it adds, the retention, stays.
-      expect(screen.findByTestId('project-deployments.draft.defaults.builder')).toBeNull();
-      expect(screen.findByTestId('project-deployments.draft.defaults.controller')).toBeNull();
-      expect(screen.findByTestId('project-deployments.draft.defaults.retention')).not.toBeNull();
-      // Cost on a Machine the person already has: "No extra cost" through the cost presenter, with no invented usage
-      // estimate (journey-deploy revM; DESIGN-ACCEPT-2 R-b).
-      expect(screen.findByTestId('project-deployments.draft.cost.ownMachine')).not.toBeNull();
-      // Review says what Happier creates and what happens next, from the operands it prepared (journey-deploy revM):
-      // a new Project and its Environment are saved, then the person deploys from the Environment.
-      expect(screen.findByTestId('project-deployments.draft.creates.project')).not.toBeNull();
-      expect(screen.findByTestId('project-deployments.draft.creates.environment')).not.toBeNull();
-      expect(nextSteps(screen)).toEqual(['create', 'deploy']);
-      expect(authored).toHaveLength(1);
-      expect(authored[0]).toMatchObject({
-        newProject: { name: 'Operations' },
-        definition: { from: 'compose' },
-      });
+      const { t } = await import('@/text');
+      expect(frame().primary.title).toBe(t('newApp.deploy.deploy'));
       expect(committed).toEqual([]);
-
       await act(async () => frame().press());
       if (result === 'outcome unknown') {
         await settle(() => expect(screen.findByTestId('project-deployments.draft.outcome-unknown')).not.toBeNull());
+        expect(frame().step).toBe('configure');
+        expect(deployed).toEqual([]);
         await act(async () => frame().back());
         expect(onExit).toHaveBeenCalledOnce();
         expect(saved).toEqual([]);
         // R20-D8: the dialog steps aside for another destination, then its entry opens it again. The writing stays;
-        // the unconfirmed Create does not, so the person reviews and creates again instead of facing a stale result.
+        // the unconfirmed Create does not, so the person presses again instead of facing a stale result.
         await act(async () => setSuspended(true));
         await act(async () => setSuspended(false));
         await settle(() => expect(screen.findByTestId('project-deployments.draft.outcome-unknown')).toBeNull());
@@ -272,17 +259,24 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
         expect(field('project-deployments.draft.composeDocument')?.props.value).toBe(document);
         await settle(() => expect(frame().primary.disabled).toBe(false));
         await act(async () => frame().press());
-        await settle(() => expect(frame().step).toBe('review'));
+        await settle(() => expect(committed).toHaveLength(2));
         expect(authored).toHaveLength(2);
-        expect(committed).toHaveLength(1);
         await screen.unmount();
         return;
       }
       await settle(() => expect(saved).toHaveLength(1));
+      expect(authored).toHaveLength(1);
+      expect(authored[0]).toMatchObject({
+        newProject: { name: 'Operations' },
+        definition: { from: 'compose' },
+      });
       expect(committed).toHaveLength(1);
+      // The same press deployed the Environment it created, on the target link Create returned, through Deploy.
+      expect(deployed).toEqual([expect.objectContaining({ environmentId: 'created-environment', targetLinkId: 'runtime-link' })]);
       expect(saved).toEqual([
         ['created-environment', { projectSourceId: 'created-project' }],
       ]);
+      expect(frame().step).toBe('configure');
 
       // Back from Where leaves the draft for the host's previous step.
       expect(onExit).not.toHaveBeenCalled();
@@ -298,7 +292,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
     { label: 'no domains', domains: [] },
     { label: 'required domain', domains: [{ key: 'web', service: 'app', containerPort: 20128, protocol: 'http', required: true }] },
     { label: 'Umami with required variables', domains: [], umami: true },
-  ] as const)('a catalog app carries its exact pin and required choices through Configure to Review ($label)', async (testCase) => {
+  ] as const)('a catalog app carries its exact pin and required choices through Setup’s one press ($label)', async (testCase) => {
     const umami = 'umami' in testCase ? await readUmamiTemplate() : null;
     const domains = umami?.template.domains ?? testCase.domains;
     const title = umami ? 'Umami' : 'Plausible';
@@ -375,8 +369,8 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
       }
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
-      await settle(() => expect(frame().step).toBe('review'));
-      expect(authored).toHaveLength(umami ? 2 : 1);
+      // The one press prepares through the draft's own Action from the exact pin and choices.
+      await settle(() => expect(authored).toHaveLength(umami ? 2 : 1));
       const intent = authored.at(-1);
       expect(intent).toMatchObject({ newProject: { name: title }, definition: { from: 'catalogApp', templateRef },
         firstTargetLink: { machines: [{ machineId: 'runtime', installationId: 'runtime-installation' }] } });
@@ -387,7 +381,7 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('a refused Create keeps what was asked under the lifecycle owner’s notice and drops what would have happened next (journey-deploy revFail)', async () => {
+  it('a refused Create says so on Setup, and the dialog says nothing was created (journey-deploy revFail)', async () => {
     const serverId = await homes.addHome({ name: 'Deploy refused', serverUrl: 'https://draft-steps-refused.test', accountId: 'alice',
       serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -422,27 +416,17 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().primary.disabled).toBe(false));
-      await act(async () => frame().press());
-      await settle(() => expect(frame().step).toBe('review'));
-      expect(nextSteps(screen)).toEqual(['create', 'deploy']);
-
+      // Setup's one press: Create refuses, and Setup says so in place; nothing was created, so the dialog says that too.
       await act(async () => frame().press());
       await settle(() => expect(screen.findByTestId('project-deployments.draft.refused')).not.toBeNull());
-      expect(frame().step).toBe('review');
-      expect(screen.findByTestId('project-deployments.draft.creates.environment')).not.toBeNull();
-      expect(nextSteps(screen)).toBeUndefined();
-      // revFail: nothing was created, and the row Create refused says so where it stands.
-      const { t } = await import('@/text');
-      const rowText = (testID: string) => screen.findByTestId(testID)?.findAll(() => true)
-        .flatMap(node => node.children.filter(value => typeof value === 'string')).join(' ') ?? '';
-      expect(rowText('project-deployments.draft.creates.project')).toContain(t('newApp.deploy.plan.notCreated'));
-      expect(screen.findByTestId('project-deployments.draft.creates.environment.refused')).not.toBeNull();
+      expect(frame().step).toBe('configure');
       expect(frame().refused, 'the dialog says nothing was created').toBe(true);
+      expect(frame().created).toBe(false);
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
 
-  it('Where shows the targets as tiles: the Machine tile holds its picker and says when that Machine is away (journey-deploy whereM, whereErr)', async () => {
+  it('Where shows the places as one grid of cards; Setup holds the Machine picker and waits while that Machine is away (dt12)', async () => {
     const serverId = await homes.addHome({ name: 'Deploy where', serverUrl: 'https://draft-steps-where.test', accountId: 'alice',
       serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -459,23 +443,26 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
         definitionKind="compose" phone={false} actions={createDeploymentActions(account.accountLifetime)} steps={steps}
         initialMachineId="away" onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
       const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
+      const { t } = await import('@/text');
       const tiles = () => screen.findAllByType(SelectionTiles).find(node => node.props.testIdPrefix === 'project-deployments.draft.target');
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames.length).toBeGreaterThan(0); });
-      // A Compose file runs on a Machine only, yet Where still reads as targets: the Machine, then More platforms last.
+      // A Compose file runs on a Machine only, yet Where still reads as places: the Machine, then More platforms last,
+      // every place the same card in two columns, none spanning a row (lab deploy-target-step-1129 dt12).
       expect(tiles()?.props.options.map((option: { id: string }) => option.id)).toEqual(['own-server', 'plugins']);
-      // The chosen target leads across its row; each card's body sits under its title row (jdF-whereM).
-      expect(tiles()?.props.options.map((option: { span?: string }) => option.span ?? null)).toEqual(['row', null]);
-      expect(tiles()?.props.descriptionPlacement).toBe('below');
-      // The away Machine says so inside its tile, and Where cannot continue on it.
-      expect(screen.findByTestId('project-deployments.draft.machineAway')).not.toBeNull();
+      expect(tiles()?.props.options.map((option: { span?: string }) => option.span ?? null)).toEqual([null, null]);
+      expect(tiles()?.props.descriptionPlacement).toBeUndefined();
+      // The Machine is Setup's choice now: Where continues, and Setup waits for an answering Machine.
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
+      await act(async () => frames[frames.length - 1]!.press());
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.step).toBe('configure'); });
+      expect(screen.findByTestId('project-deployments.draft.machineAwayNotice')).not.toBeNull();
       expect(frames[frames.length - 1]!.primary.disabled).toBe(true);
-      // A disabled Continue says what it waits for, for the host's footer (DESIGN-ACCEPT-2 W7).
+      // A disabled primary says what it waits for, for the host's footer (DESIGN-ACCEPT-2 W7).
       expect(frames[frames.length - 1]!.waitingFor).toBeTruthy();
       const machineField = screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine')!;
       await act(async () => machineField.props.onSelectMachine({ id: 'runtime' }));
-      await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]!.primary.disabled).toBe(false); });
-      expect(screen.findByTestId('project-deployments.draft.machineAway')).toBeNull();
-      expect(frames[frames.length - 1]!.waitingFor ?? null).toBeNull();
+      await waitForHomeGovernance(async () => { await act(async () => {}); expect(screen.findByTestId('project-deployments.draft.machineAwayNotice')).toBeNull(); });
+      expect(frames[frames.length - 1]!.waitingFor).not.toBe(t('newApp.deploy.waitMachine'));
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });
@@ -640,11 +627,6 @@ describe('Environment draft hosted as steps (journey-deploy D3: Where → Config
     }
   });
 });
-
-function nextSteps(screen: Awaited<ReturnType<typeof renderScreen>>): string[] | undefined {
-  return screen.findAllByType(SetupSteps).find(node => node.props.testID === 'project-deployments.draft.next')
-    ?.props.steps.map((step: { key: string }) => step.key);
-}
 
 function field(screen: Awaited<ReturnType<typeof renderScreen>>, id: string) {
   return screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!;

@@ -254,6 +254,14 @@ export function readPreparedPlatformResourceName(prepared: PreparedPlatformTarge
   return text(name) ? name : null;
 }
 
+/** How a prepared platform draft delivers code (Git integration or Upload), when it says; its deploy uses the same. */
+export function readPreparedPlatformSourceMethod(prepared: PreparedPlatformTargetLink | null): DeploymentSourceMethodV1 | undefined {
+  if (!prepared) return undefined;
+  const method = prepared.kind === 'existing' ? prepared.provider.sourceMethod
+    : prepared.providerCreate.sourceMethod;
+  return method === 'gitIntegration' || method === 'upload' ? method : undefined;
+}
+
 /** The connected account a prepared platform draft acts through, when it names one Account-held account. */
 export function readPreparedPlatformAccount(prepared: PreparedPlatformTargetLink | null): QualifiedConnectedAccountRef | null {
   if (!prepared) return null;

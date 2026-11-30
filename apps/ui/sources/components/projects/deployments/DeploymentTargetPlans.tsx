@@ -13,6 +13,10 @@ import { useQualifiedConnectedAccountQuota } from '@/hooks/server/connectedServi
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 
 import type { DeploymentPlatformTarget } from './platformTargetLink';
+import { PluginMark } from '@/components/settings/plugins/PluginMark';
+import { Modal } from '@/modal';
+import { FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
+import type { CustomModalInjectedProps } from '@/modal/types';
 
 type Plans = NonNullable<DeploymentPlatformTarget['plans']>;
 
@@ -117,6 +121,44 @@ export function DeploymentTargetPlans(props: DeploymentTargetPlansProps) {
   );
 }
 
+type ComparedPlace = Readonly<{ key: string; title: string; pluginId: string; plans: Plans }>;
+
+/**
+ * Deploy an app's Where: one "Compare plans" line under the places (lab deploy-target-step-1129 dt10/dt12), opening every
+ * offered platform's declared plans side by side in one sheet. Dated declared facts only, as each Where card had them.
+ */
+export function DeploymentComparePlansLine(props: Readonly<{ places: readonly ComparedPlace[]; testID: string }>) {
+  const { theme } = useUnistyles();
+  const places = props.places.filter((place) => place.plans.length > 0);
+  if (places.length === 0) return null;
+  return (
+    <View style={styles.compareLine}>
+      <TextLinkButton testID={props.testID} size="row" label={t('newApp.deploy.comparePlans')}
+        onPress={() => Modal.show({ component: DeploymentComparePlansSheet, props: { places },
+          closeOnBackdrop: true, chrome: { kind: 'card', title: t('newApp.deploy.comparePlans'),
+            subtitle: t('newApp.deploy.comparePlansHint'), testID: `${props.testID}:sheet`, phonePresentation: 'sheet',
+            dimensions: FLOW_CARD_DIMENSIONS } })} />
+      <Text variant="body" style={{ color: theme.colors.text.secondary }}>{t('newApp.deploy.comparePlansHint')}</Text>
+    </View>
+  );
+}
+
+function DeploymentComparePlansSheet(props: Readonly<{ places: readonly ComparedPlace[] }> & CustomModalInjectedProps) {
+  return (
+    <View style={styles.compareSheet}>
+      {props.places.map((place) => (
+        <View key={place.key} style={styles.comparePlace}>
+          <View style={styles.comparePlaceTitle}>
+            <PluginMark title={place.title} pluginId={place.pluginId} size="glyph" />
+            <Text variant="label" emphasis="medium">{place.title}</Text>
+          </View>
+          <DeploymentTargetPlanComparison plans={place.plans} title={null} testID={`compare-plans:${place.key}`} />
+        </View>
+      ))}
+    </View>
+  );
+}
+
 /** Review's Cost for a deploy onto the person's own Machine: the cost owner's headline and why (journey-deploy revM). */
 export function DeploymentOwnMachineCost(props: Readonly<{ machine: string; testID: string }>) {
   const { theme } = useUnistyles();
@@ -209,4 +251,8 @@ const styles = StyleSheet.create((theme) => ({
   headerRow: { flexDirection: 'row', gap: theme.space.s12, paddingBottom: theme.space.s8 },
   row: { flexDirection: 'row', gap: theme.space.s12, paddingVertical: theme.space.s8 },
   cell: { flex: 1 },
+  compareLine: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'baseline', columnGap: theme.space.s8, paddingTop: theme.space.s8 },
+  compareSheet: { gap: theme.space.s16 },
+  comparePlace: { gap: theme.space.s4 },
+  comparePlaceTitle: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
 }));

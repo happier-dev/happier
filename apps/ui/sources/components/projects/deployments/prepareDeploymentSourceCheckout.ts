@@ -15,9 +15,24 @@ import { HappyError } from '@/utils/errors/errors';
 import { buildProjectOpenDraft, buildProjectOpenInput, suggestProjectOpenDestination, type ProjectOpenChoiceState } from '../activation/projectOpenChoices';
 
 /** The app's Deploy gesture prepares its Source through Open's ordinary destination review, never deploy authority. */
+/**
+ * What the checkout preparation reads of an Environment: its definition, its controller and its runtime target's source
+ * method. A saved Environment's detail is one; Deploy an app's draft states the same facts for the Environment it has
+ * just created, so its one press deploys through this same preparation.
+ */
+export type DeploymentSourceCheckoutSubject = Readonly<{
+  content: Readonly<{ definition: Readonly<{ kind: 'repository'; ref: string }>
+    | Readonly<{ kind: Exclude<DeploymentEnvironmentDetailV1['content']['definition']['kind'], 'repository'> }> }>;
+  environment: Pick<DeploymentEnvironmentDetailV1['environment'], 'controllerMachineId' | 'runtimeTargetLinkId'>;
+  targetLinks: ReadonlyArray<Readonly<{
+    targetLink: Readonly<{ id: string; source: Readonly<{ kind: DeploymentEnvironmentDetailV1['targetLinks'][number]['targetLink']['source']['kind'] }> }>;
+    content?: Readonly<{ sourceMethod?: DeploymentSourceMethodV1 }> | null;
+  }>>;
+}>;
+
 export async function prepareDeploymentSourceCheckout(
   lifetime: ServerAccountScopeLifetime,
-  detail: DeploymentEnvironmentDetailV1,
+  detail: DeploymentSourceCheckoutSubject,
   resolveSource: () => Promise<ProjectSourceV1 | null>,
   sourceMethod?: DeploymentSourceMethodV1,
 ): Promise<void> {

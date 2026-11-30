@@ -95,7 +95,7 @@ describe('Environment draft Machine Home', () => {
     } finally { account.dispose(); storage.setState(previous); }
   });
 
-  it('keeps the Machine name together in the New app review title', async () => {
+  it('keeps the Machine name together in the New app Setup heading', async () => {
     const serverId = await homes.addHome({ name: 'New app', serverUrl: 'https://draft-review-machine-name.test',
       accountId: 'alice', serverIdentityId: `srv_${'a'.repeat(32)}`, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
@@ -127,10 +127,9 @@ describe('Environment draft Machine Home', () => {
         await act(async () => screen.changeTextByTestId(`${draft}.imageName`, 'nginx:stable'));
         await act(async () => screen.changeTextByTestId(`${draft}.imagePort`, '80'));
         await act(async () => screen.changeTextByTestId(`${draft}.project.newName`, 'Operations'));
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`${draft}.review`)?.props.disabled).toBe(false));
-        await screen.pressByTestIdAsync(`${draft}.review`);
-        await waitForHomeGovernance(() => expect(screen.findByTestId(`${draft}.defaults`)).not.toBeNull());
-        expect(screen.getTextContent()).toContain(t('newApp.deploy.reviewTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' }));
+        // Setup's heading names what deploys where, the Machine's name kept on one line (no Review step follows).
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(
+          t('newApp.deploy.setupTitle', { name: 'Operations', target: 'NLDW4‑5‑40‑40' })));
       } finally { await screen.unmount(); }
     } finally { account.dispose(); storage.setState(previous); }
   });
@@ -1632,7 +1631,7 @@ describe('Environment draft Machine Home', () => {
   // AUTO-LIVE-REVIEW F-REVFAIL (journey-deploy revFail, A3): Create saved the Environment, then the platform refused to
   // make its project (Vercel 409: the name is taken). Review keeps the stepped plan and says, row by row, what exists.
   type PlatformRefusalCause = { phase: string; errorClass: string; errorCode: string | null; nativeErrorCode?: string; httpStatus: number };
-  type PlatformRefusalScreen = Readonly<{ text: () => string; rowText: (testID: string) => string;
+  type PlatformRefusalScreen = Readonly<{ text: () => string;
     banner: () => Readonly<{ description?: string; details?: readonly string[] }> | undefined;
     press: (testID: string) => Promise<void> }>;
   async function refusePlatformCreateAfterSave(host: string, failureCause: PlatformRefusalCause,
@@ -1686,9 +1685,13 @@ describe('Environment draft Machine Home', () => {
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
-      const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
-        phone={false} platformAvailable actions={createDeploymentActions(account.accountLifetime, 'source-app')} steps={steps}
-        onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} />);
+      // Where's platform cards read their account's plan through the session's auth owner.
+      const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}>
+        <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId="source-app"
+          phone={false} platformAvailable actions={createDeploymentActions(account.accountLifetime, 'source-app')} steps={steps}
+          onApprovalRequested={() => {}} onSaved={(id, next) => saved.push([id, next])} onDiscard={() => {}} />
+      </InjectedAuthProvider>);
       const frame = () => frames[frames.length - 1]!;
       const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
       await waitForTestEvent(screen.subscribe,
@@ -1725,21 +1728,15 @@ describe('Environment draft Machine Home', () => {
       await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
       await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
       expect(frame().waitingFor).toBeNull();
-      await act(async () => frame().press());
-      await settle(() => expect(frame().step).toBe('review'));
-      const { DeploymentCreationReviewFacts } = await import('@/components/approvals/ApprovalReviewFacts');
-      expect(screen.findByType(DeploymentCreationReviewFacts).props.plan.runsOn)
-        .toMatchObject({ kind: 'platform', resource: 'create', resourceName: 'taken-project' });
-      await settle(() => expect(frame().primary.disabled).toBe(false));
+      // Setup's one press creates the Environment, then the resource: the platform refuses, and Setup says so in place.
+      expect(frame().primary.title).toBe(t('newApp.deploy.createAndDeploy'));
       await act(async () => frame().press());
       await settle(() => expect(links, screen.getTextContent()).toBe(1));
-      await settle(() => expect(screen.findByTestId('project-deployments.draft.creates.platform.refused'),
-        screen.getTextContent()).not.toBeNull());
-      const rowText = (testID: string) => screen.findByTestId(testID)?.findAll(() => true)
-        .flatMap(node => node.children.filter(value => typeof value === 'string')).join(' ') ?? '';
-      expect(rowText('project-deployments.draft.creates.environment')).toContain(t('newApp.deploy.plan.saved'));
+      expect(frame().step).toBe('configure');
       const { AttentionBanner } = await import('@/components/ui/lists/AttentionBanner');
-      await check({ text: () => screen.getTextContent(), rowText, banner: () => screen.findAllByType(AttentionBanner)
+      // The Environment exists now; Setup says what refused it (its banner, or the platform's own Git grant).
+      await settle(() => expect(frame().created, screen.getTextContent()).toBe(true));
+      await check({ text: () => screen.getTextContent(), banner: () => screen.findAllByType(AttentionBanner)
         .find(node => node.props.testID === 'project-deployments.draft.refused')?.props,
         press: async testID => { await screen.pressByTestIdAsync(testID); } });
       // The generic partial-progress view (raw Environment id, "Couldn't change this setting") is not this Review.
@@ -1757,9 +1754,8 @@ describe('Environment draft Machine Home', () => {
     const { t } = await import('@/text');
     await refusePlatformCreateAfterSave('draft-platform-create-taken',
       { phase: 'deployment.provider.link', errorClass: 'Error', errorCode: 'conflict', httpStatus: 409 }, async screen => {
-        // The cause is named once, and the rows say what exists: the Environment is saved, the provider project is not.
+        // The cause is named once, where Setup shows it.
         expect(screen.text()).toContain(t('newApp.deploy.plan.platformNameTaken', { platform: 'Beta runtime' }));
-        expect(screen.rowText('project-deployments.draft.creates.platform.refused')).toContain(t('newApp.deploy.plan.nameTaken'));
       });
   });
 
@@ -1780,11 +1776,10 @@ describe('Environment draft Machine Home', () => {
       ]));
       expect(banner?.details?.join(' ')).toContain('401');
       expect(screen.text()).not.toContain(t('newApp.deploy.plan.platformNameTaken', { platform: 'Beta runtime' }));
-      expect(screen.rowText('project-deployments.draft.creates.platform.refused')).toContain(t('newApp.deploy.plan.refusedRow'));
     });
   });
 
-  it('opens the provider Git grant from the refused Create review after saving the Environment', async () => {
+  it('opens the provider Git grant from the refused Create on Setup after saving the Environment', async () => {
     const grantUrl = 'https://dash.cloudflare.com/fixture/workers-and-pages';
     const browserOpen = vi.fn();
     vi.stubGlobal('open', browserOpen);
