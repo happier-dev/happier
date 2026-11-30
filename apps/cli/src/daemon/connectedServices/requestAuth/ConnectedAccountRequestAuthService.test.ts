@@ -270,6 +270,9 @@ describe('ConnectedAccountRequestAuthService', () => {
         registration.resolve();
         await expect(served).resolves.toMatchObject({ headers: { authorization: 'Bearer dummy-mid-turn-credential' } });
         expect(events).toEqual(['register:true', 'registered', 'served']);
+        const repeated = await owner.lookupRequestAuth({ subject: registering, purpose });
+        expect(repeated).toEqual(await served);
+        expect(events).toEqual(['register:true', 'registered', 'served']);
 
         const unreachable = Object.assign(new Error('Local Session host is not listening'), { code: 'local_session_unavailable' });
         const refusing = { ...subject(accountBinding()), registerRedaction: async () => { throw unreachable; } };

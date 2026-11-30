@@ -18,7 +18,7 @@ import { hasProviderExperimentalConfirmation, resolveProviderCompatibilityConfir
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@/daemon/connectedServices/requestAuth/firstPartyConnectedAccountRequestAuthAdapter';
 import { getProviderExperimentalConfirmationCatalogSourceKeyV1 } from '@happier-dev/protocol/providers/settings/v1';
-import { ProviderModelBindingSourceV1Schema, projectProviderModelSourceStateV1 } from '@happier-dev/protocol/providers/binding-compatibility';
+import { projectProviderModelSourceStateV1, type ProviderModelBindingSourceV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import { projectProviderModelReasoningForAgent } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { observedConnectedAccountDescriptors, type ObserveConnectedAccountModels } from './connectedAccountModelObservation';
 import type { ProviderBrokerSourceApplicationBindingV1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
@@ -64,32 +64,40 @@ export async function readConnectedAccountCatalogSources(input: Readonly<{
   const providers = input.provider ? [input.provider] : input.registry.providersByContributionKey.values();
   const service = input.target.kind === 'account' ? input.target.account.service : input.target.service;
   const signal = input.signal ?? new AbortController().signal;
-  const sources = [];
-  let credentialKindRecovery: ConnectedServiceCredentialKindRecovery | undefined;
-  for (const provider of providers) {
+  const candidates = [...providers].flatMap(provider => {
     const declarations = provider.connectedAccountDeclarations;
-    if (!declarations) continue;
-    for (const family of declarations.connectedAccounts) {
+    if (!declarations) return [];
+    return declarations.connectedAccounts.flatMap(family => {
       if ((input.purpose !== undefined && family.purpose !== input.purpose)
-        || family.service.pluginId !== service.pluginId || family.service.localId !== service.localId) continue;
+        || family.service.pluginId !== service.pluginId || family.service.localId !== service.localId) return [];
       const endpoints = provider.definition.endpointTemplates.filter(endpoint =>
         family.endpointTemplateIds?.includes(endpoint.id)
         && (!input.protocols || input.protocols.includes(endpoint.protocol))
         && (!input.endpointTemplateId || input.endpointTemplateId === endpoint.id));
-      if (!endpoints.length) continue;
-      const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
-        target: input.target, serviceRefs: [family.service], signal }).catch(preserveConnectedAccountSourceHealthFailure);
-      if (!selection || signal.aborted || !await selection.isCurrent(signal)) continue;
-      const profile = selection.resolved.observation?.profiles.find(profile =>
-        profile.ref.accountId === selection.resolved.account.accountId);
-      const refusal = readConnectedServiceCredentialKindRefusal(profile?.kind, family.credentialKinds, 'provider');
-      if (refusal) {
-        if (refusal !== 'unsupported_kind') credentialKindRecovery ??= refusal;
-        continue;
-      }
-      for (const endpoint of endpoints) {
-        sources.push({ provider, endpoint, family, selection, requestAuthUses: declarations.requestAuthUses });
-      }
+      return endpoints.length === 0 ? [] : [{ provider, family, endpoints, requestAuthUses: declarations.requestAuthUses }];
+    });
+  });
+  const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
+    const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
+      target: input.target, serviceRefs: [family.service], signal }).catch(preserveConnectedAccountSourceHealthFailure);
+    if (!selection || signal.aborted || !await selection.isCurrent(signal)) return null;
+    const profile = selection.resolved.observation?.profiles.find(profile =>
+      profile.ref.accountId === selection.resolved.account.accountId);
+    return { selection, provider, family, endpoints, requestAuthUses,
+      refusal: readConnectedServiceCredentialKindRefusal(profile?.kind, family.credentialKinds, 'provider') };
+  }));
+  const sources = [];
+  let credentialKindRecovery: ConnectedServiceCredentialKindRecovery | undefined;
+  for (const result of resolved) {
+    if (result.status === 'rejected') throw result.reason;
+    if (!result.value) continue;
+    const { refusal, endpoints, ...source } = result.value;
+    if (refusal) {
+      if (refusal !== 'unsupported_kind') credentialKindRecovery ??= refusal;
+      continue;
+    }
+    for (const endpoint of endpoints) {
+      sources.push({ ...source, endpoint });
     }
   }
   if (!sources.length && credentialKindRecovery && !signal.aborted) {
@@ -211,12 +219,13 @@ async function readConnectedAccountModelCatalogFromSource(input: Omit<ConnectedA
         observations.set(selection, observed);
       }
       const observed = observations.get(selection) ?? null;
-      const sourceFacts = ProviderModelBindingSourceV1Schema.parse({ endpoint: {
+      // The registry has already admitted these Provider declarations.
+      const sourceFacts: ProviderModelBindingSourceV1 = { endpoint: {
         id: endpoint.id, protocol: endpoint.protocol, capabilities: endpoint.capabilities,
         ...(endpoint.modelIdPattern !== undefined ? { modelIdPattern: endpoint.modelIdPattern } : {}),
       }, ...(provider.definition.credential ? { credential: provider.definition.credential } : {}),
         compatibilityOverrides: provider.definition.compatibilityOverrides,
-      });
+      };
       const confirmationSource = { connectionId, catalogSourceKey: getProviderExperimentalConfirmationCatalogSourceKeyV1({
         connectionId, connectedAccountTarget: target,
       }) };

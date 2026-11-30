@@ -181,16 +181,11 @@ async function resolveManagedPurposeSnapshot(
 ): Promise<ManagedPurposeSnapshot> {
   throwIfAborted(context.signal);
   const families = CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES;
-  let hasBoundPurpose = false;
-  for (const family of families) {
-    const binding = await context.connectedAccounts.getBinding(
-      family.purpose,
-      { signal: context.signal },
-    );
-    throwIfAborted(context.signal);
-    hasBoundPurpose ||= binding !== null;
-  }
-  if (!hasBoundPurpose) {
+  const bindings = await Promise.all(families.map(
+    family => context.connectedAccounts.getBinding(family.purpose, { signal: context.signal }),
+  ));
+  throwIfAborted(context.signal);
+  if (!bindings.some(binding => binding !== null)) {
     throw new Error('CLIProxyAPI managed runtime requires an exact upstream source');
   }
   // Physical configuration declares supported translation families. The host's
@@ -313,9 +308,13 @@ const start: ManagedProviderRuntime['start'] = async (request, context) => {
     { signal: context.signal },
   );
   try {
-    const snapshot = await service.waitUntilHealthy({ signal: context.signal });
-    if (snapshot.state !== 'healthy') {
-      throw new Error('CLIProxyAPI managed service did not become healthy');
+    // A joined physical service already has its readiness witness. Validate
+    // its identity with one live health request, as on a cold start.
+    if (service.snapshot().state !== 'healthy') {
+      const snapshot = await service.waitUntilHealthy({ signal: context.signal });
+      if (snapshot.state !== 'healthy') {
+        throw new Error('CLIProxyAPI managed service did not become healthy');
+      }
     }
     await assertManagedHealthIdentity(service, context.signal, purposeSnapshot);
     if (service.snapshot().state !== 'healthy') {

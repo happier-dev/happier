@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ProviderConnectionsCatalogV1Schema, ProviderConnectionsRowMutationV1Schema,
-    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
+    DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1, PROVIDER_CONNECTIONS_ROWS_ROUTE_V1,
     sealProviderConnectionsContentV1, openProviderConnectionsContentV1,
 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
@@ -64,6 +64,35 @@ async function executeSourceVisibility(serverId: string, accountId: string, show
 }
 
 describe('Provider Account source visibility Action', () => {
+    it('reads the Account catalog once across consecutive reads without a mounted observer', async () => {
+        const { serverId, accountId } = await account.restore({ catalog: catalogFixture() });
+        const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
+        const executor = createDefaultActionExecutor();
+        const context = { surface: 'ui' as const, authority: 'present_user' as const,
+            actionCaller: { kind: 'host' as const }, serverId, expectedAccountId: accountId };
+        const before = account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).length;
+        const describeConnection = () => executor.execute('providers.connections.describe', { connectionId: 'pc_a' }, context);
+        await expect(describeConnection()).resolves.toMatchObject({ ok: true, result: { connections: [{ connectionId: 'pc_a' }] } });
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        publishHomeAccountChange(serverId, ['unrelated-row']);
+        await expect(describeConnection()).resolves.toMatchObject({ ok: true, result: { connections: [{ connectionId: 'pc_a' }] } });
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 1);
+
+        const catalog = catalogFixture();
+        account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
+            body: { status: 'present', revision: 2, content: { t: 'plain', v: {
+                ...catalog, connections: catalog.connections.map(row => ({ ...row, displayName: 'Renamed source', displayNameMode: 'custom' })),
+            } } },
+        });
+        publishHomeAccountChange(serverId, [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1], {
+            entityRevisions: { [PROVIDER_CONNECTIONS_ACCOUNT_KV_KEY_V1]: 2 },
+        });
+        await expect(describeConnection()).resolves.toMatchObject({
+            ok: true, result: { connections: [{ connectionId: 'pc_a', displayName: 'Renamed source' }] },
+        });
+        expect(account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1)).toHaveLength(before + 2);
+    });
+
     it('tests a Provider directly from present-user UI without creating an approval Artifact', async () => {
         const machine = createMachineFixture({ id: 'probe-machine', activeAt: Date.now() });
         const { serverId } = await account.restore({ catalog: catalogFixture(), machines: [machine] });

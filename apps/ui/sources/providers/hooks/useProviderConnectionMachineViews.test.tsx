@@ -207,6 +207,26 @@ describe('useProviderConnectionMachineViews', () => {
         });
     });
 
+    it('uses the selected Machine check already owned by the detail when opening rows', async () => {
+        const { useProviderConnectionMachineViews } = await import('./useProviderConnectionMachineViews');
+        const { useProviderConnections } = await import('./useProviderConnections');
+        const targets = [row('srv_a', 'machine-a', serverId), row('srv_a', 'machine-b', serverId)];
+        const hook = await renderHook(({ open }: { open: boolean }) => ({
+            detail: useProviderConnections({ enabled: true, machineId: 'machine-a', serverId, connectionId: 'pc_a' }),
+            peers: useProviderConnectionMachineViews({ enabled: true, active: open, connectionId: 'pc_a',
+                targets, detailTarget: targets[0].target }),
+        }), { initialProps: { open: false } });
+        const readMachineIds = () => providerHarness.state.requests
+            .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+            .map(request => request.machineId);
+        await waitForHomeGovernance(() => expect(hook.getCurrent().detail.data).not.toBeNull());
+        expect(readMachineIds()).toEqual(['machine-a']);
+        await hook.rerender({ open: true });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().peers.loading).toBe(false));
+        expect(readMachineIds()).toEqual(['machine-a', 'machine-b']);
+        expect(hook.getCurrent().peers.byTargetKey['srv_a\u0000machine-a']?.status).toBe('success');
+    });
+
     it('shares the selected Machine check with its peer row and retains it on a new detail demand', async () => {
         const pending: Array<(value: ReturnType<typeof createProviderConnectionsDescribeFixture>) => void> = [];
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,

@@ -1718,7 +1718,7 @@ export async function mutateQualifiedConnectedAccountConfiguration(
 
 type QualifiedConnectedAccountListStorage = Pick<
     Tx,
-    "serviceAccountToken" | "$queryRaw"
+    "$queryRaw"
 >;
 
 function qualifiedConnectedAccountMigrationKey(
@@ -1870,6 +1870,9 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
 ): Promise<Array<Readonly<{
     profile: QualifiedConnectedAccountProfileV4;
     incarnation: string;
+    health: ConnectedServiceCredentialHealthV1 | null;
+    legacyCredentialKind: "oauth" | "token" | null;
+    publishLegacyCredentialRevision: boolean;
     directExportSupport: "supported" | "unsupported";
     directExportFailure?: ConnectedAccountDirectExportProjectionV1['directExportFailure'];
 }>>> {
@@ -1971,12 +1974,10 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
                 "Qualified Connected Account configuration sidecar is incomplete",
             );
         }
-        const metadata = resolveQualifiedConnectedAccountStoredMetadata({
-            rowId: row.id,
-            metadata: provider === "sqlite" && typeof row.metadata === "string"
-                ? JSON.parse(row.metadata)
-                : row.metadata,
-        });
+        const storedMetadata: unknown = provider === "sqlite" && typeof row.metadata === "string"
+            ? JSON.parse(row.metadata)
+            : row.metadata;
+        const metadata = resolveQualifiedConnectedAccountStoredMetadata({ rowId: row.id, metadata: storedMetadata });
         const legacyMode =
             classifyQualifiedConnectedAccountLegacyAuthenticationMode({
                 service: rowService,
@@ -1984,6 +1985,11 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
             });
         return {
             incarnation: row.id,
+            health: metadata.health,
+            legacyCredentialKind: legacyMode?.credentialKind ?? metadata.kind ?? null,
+            publishLegacyCredentialRevision: metadata.revisionSemantics === "revisioned"
+                && (metadata.format === "v4" || (storedMetadata !== null && typeof storedMetadata === "object"
+                    && "credentialRevision" in storedMetadata && typeof storedMetadata.credentialRevision === "string")),
             ...(metadata.directExportFailure ? { directExportFailure: metadata.directExportFailure } : {}),
             directExportSupport: metadata.directExportContract === null
                 || metadata.contributionContractVersion === null
@@ -2103,67 +2109,10 @@ export async function listAllQualifiedConnectedAccountsForLegacyProjectionInTx(
     legacyCredentialKind: "oauth" | "token" | null;
     publishLegacyCredentialRevision: boolean;
 }>>> {
-    const accounts =
-        await listAllQualifiedConnectedAccountsInTx(tx, params);
-    const rows = await tx.serviceAccountToken.findMany({
-        where: { accountId: params.accountId },
-        select: {
-            id: true,
-            qualifiedIdentityDigest: true,
-            authenticationModeId: true,
-            metadata: true,
-        },
-    });
-    const storedByIdentityDigest = new Map(
-        rows.map((row) => [
-            row.qualifiedIdentityDigest,
-            {
-                authenticationModeId: row.authenticationModeId,
-                metadata: row.metadata,
-                projection:
-                    resolveQualifiedConnectedAccountStoredMetadata({
-                        rowId: row.id,
-                        metadata: row.metadata,
-                    }),
-            },
-        ]),
-    );
-    return accounts.map((account) => {
-        const stored = storedByIdentityDigest.get(
-            createQualifiedConnectedAccountIdentityDigest(
-                account.ref,
-            ),
-        );
-        if (!stored) {
-            throw new Error(
-                "Qualified Connected Account legacy projection row disappeared",
-            );
-        }
-        const explicitLegacyRevision =
-            stored.metadata !== null
-            && typeof stored.metadata === "object"
-            && "credentialRevision" in stored.metadata
-            && typeof stored.metadata.credentialRevision === "string";
-        const legacyMode =
-            classifyQualifiedConnectedAccountLegacyAuthenticationMode({
-                service: account.ref.service,
-                authenticationModeId: stored.authenticationModeId,
-            });
-        return {
-            account,
-            health: stored.projection.health,
-            legacyCredentialKind:
-                legacyMode?.credentialKind
-                ?? stored.projection.kind
-                ?? null,
-            publishLegacyCredentialRevision:
-                stored.projection.revisionSemantics === "revisioned"
-                && (
-                    stored.projection.format === "v4"
-                    || explicitLegacyRevision
-                ),
-        };
-    });
+    const entries = await listQualifiedConnectedAccountEntriesByFilterInTx(tx, params);
+    return entries.map(({ profile: account, health, legacyCredentialKind, publishLegacyCredentialRevision }) => ({
+        account, health, legacyCredentialKind, publishLegacyCredentialRevision,
+    }));
 }
 
 export async function listQualifiedConnectedAccounts(

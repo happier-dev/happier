@@ -77,6 +77,7 @@ export type ConnectedAccountRequestAuthSubject = Readonly<{
      * Registers material with this exact live subject's redaction owners. A Session subject
      * resolves only once its runner holds the values for the transcript; the material is served
      * only after it resolves, and a rejection refuses the lookup with its typed cause.
+     * An acknowledged registration holds for the lifetime of this exact subject.
      */
     registerRedaction: (values: readonly string[]) => void | Promise<void>;
     resolvePurposeUse: (
@@ -427,6 +428,7 @@ export function createConnectedAccountRequestAuthService(
             ? configuredAuthFailureOperationDeadlineMs
             : DEFAULT_REQUEST_AUTH_RECOVERY_DEADLINE_MS;
     const leases = new Map<string, CachedHeadersMaterial>();
+    const registeredLeases = new WeakMap<CachedHeadersMaterial, WeakMap<ConnectedAccountRequestAuthSubject, Promise<string>>>();
     const fills = new Map<string, RequestAuthSharedOperation<CachedHeadersMaterial>>();
     const authFailures = new Map<string, Readonly<{
         kind: 'failure' | 'replacement_freshness';
@@ -656,13 +658,34 @@ export function createConnectedAccountRequestAuthService(
                     }
                 }
 
-                await input.subject.registerRedaction(Object.freeze([
-                    ...Object.entries(material.headers).flatMap(([name, value]) => readCredentialRedactionValues(
-                        name.toLowerCase() === 'authorization' ? { authorizationValue: value } : { rawCredential: value },
-                    )),
-                    ...Object.values(material.facts).flatMap(value => typeof value === 'string'
-                        ? readCredentialRedactionValues({ rawCredential: value }) : []),
-                ]));
+                let subjects = registeredLeases.get(material);
+                if (!subjects) {
+                    subjects = new WeakMap();
+                    registeredLeases.set(material, subjects);
+                }
+                const lease = material;
+                const registrations = subjects;
+                let registration = registrations.get(input.subject);
+                if (!registration) {
+                    registration = (async () => {
+                        await input.subject.registerRedaction(Object.freeze([
+                            ...Object.entries(lease.headers).flatMap(([name, value]) => readCredentialRedactionValues(
+                                name.toLowerCase() === 'authorization' ? { authorizationValue: value } : { rawCredential: value },
+                            )),
+                            ...Object.values(lease.facts).flatMap(value => typeof value === 'string'
+                                ? readCredentialRedactionValues({ rawCredential: value }) : []),
+                        ]));
+                        return materialFingerprint(lease.headers);
+                    })().catch(error => {
+                        registrations.delete(input.subject);
+                        throw error;
+                    });
+                    registrations.set(input.subject, registration);
+                }
+                const fingerprint = await startRequestAuthOperation(lifetime.signal, () => registration);
+                if (!input.subject.isCurrent()) {
+                    throw new ConnectedAccountRequestAuthError('request_auth_not_active');
+                }
                 return {
                     headers: { ...material.headers },
                     facts: { ...material.facts },
@@ -671,7 +694,7 @@ export function createConnectedAccountRequestAuthService(
                         account: resolved.account,
                         ...(resolved.group ? { group: resolved.group } : {}),
                         credentialRevision: resolved.credentialRevision,
-                        failingAccessTokenFingerprint: materialFingerprint(material.headers),
+                        failingAccessTokenFingerprint: fingerprint,
                     },
                 };
             }

@@ -666,6 +666,8 @@ describe('runtime provider model-management composition', () => {
       let models = [{ id: 'observed-model', name: 'Observed model' }];
       let source = 'dynamic';
       let observations = 0;
+      let releaseFirstObservation!: () => void;
+      const firstObservation = new Promise<void>(resolve => { releaseFirstObservation = resolve; });
       let snapshot = fixture.snapshot;
       const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId, featureGate: { isEnabled: () => true },
         acquireRuntimeLease: async () => ({ ...fixture.lease, registry }), getAccountSettingsSnapshot: () => snapshot,
@@ -674,6 +676,7 @@ describe('runtime provider model-management composition', () => {
         // declared source, account selection, observer and adapter projection run.
         invokeConnectedAccountNativeModels: async request => {
           observations++;
+          if (observations === 1) await firstObservation;
           expect(request.params).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
             'acme.managed-run/accounts': { source: 'connected', profileId: 'selected-account' },
           } } });
@@ -684,7 +687,14 @@ describe('runtime provider model-management composition', () => {
         connectedServices: { v: 2 as const, bindingsByServiceId: {
           'acme.managed-run/accounts': { source: 'connected' as const, selection: 'profile' as const, profileId: 'selected-account' },
         } } };
-      const result = await services.projectModels(request);
+      const pendingProjection = services.projectModels(request);
+      try {
+        await vi.waitFor(() => expect(observations).toBe(2));
+      } finally {
+        releaseFirstObservation();
+        await pendingProjection;
+      }
+      const result = await pendingProjection;
       expect(result.status).toBe('success');
       if (result.status !== 'success') throw new Error('Expected native account projection');
       const group = result.groups.find(group => group.rows.some(row =>

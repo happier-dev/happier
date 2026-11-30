@@ -45,6 +45,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     active?: boolean;
     connectionId: string;
     targets: readonly ProviderSettingsMachineRowV1[];
+    detailTarget?: ProviderSettingsMachineRowV1['target'] | null;
 }>) {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const [state, setState] = React.useState<ProviderConnectionMachineViewsState>({
@@ -60,6 +61,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     activeRef.current = input.active !== false;
     const targetsRef = React.useRef(input.targets);
     targetsRef.current = input.targets;
+    const detailTargetKey = input.detailTarget ? providerSettingsMachineRowKey(input.detailTarget) : null;
     const targetsKey = JSON.stringify(
         input.targets
             .map((row) => [providerSettingsMachineRowKey(row.target), row.serverId] as const)
@@ -146,7 +148,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
         return () => registration?.dispose();
     }, [accountLifetime]);
 
-    const read = React.useCallback(async (requestedTargetKeys?: ReadonlySet<string>) => {
+    const read = React.useCallback(async (requestedTargetKeys?: ReadonlySet<string>, opening = false) => {
         if (!activeRef.current) return;
         const requestGeneration = generation.current;
         const requestStillCurrent = (): boolean => (
@@ -213,8 +215,14 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 }) });
             }
             try {
-                const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey,
-                    providerConnectionCheckQueryKey(machineId, input.connectionId)) : null;
+                const queryKey = providerConnectionCheckQueryKey(machineId, input.connectionId);
+                if (opening && key === detailTargetKey && binding.credentialKey
+                    && !isProviderConnectionCheckReadRequired(binding.scope, binding.credentialKey, queryKey)) {
+                    const current = getProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, queryKey);
+                    if (current) return settle(key, { status: 'success',
+                        connection: current.connections.find(connection => connection.connectionId === input.connectionId) ?? null });
+                }
+                const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, queryKey) : null;
                 const result = await describeProviderConnections({
                     machineId, serverId: row.serverId, connectionId: input.connectionId,
                 }, { signal: requestControllers.get(key)!.signal });
@@ -231,7 +239,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
                 }) });
             }
         }));
-    }, [accountLifetime, accountScopesByTargetKey, credentialStates, describeProviderConnections, input.connectionId, input.enabled, ready, scopeKey, targetsKey]);
+    }, [accountLifetime, accountScopesByTargetKey, credentialStates, describeProviderConnections, detailTargetKey, input.connectionId, input.enabled, ready, scopeKey, targetsKey]);
 
     React.useEffect(() => {
         if (input.active === false || !scopeEnabled) return;
@@ -245,7 +253,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     }, [credentialStates, input.active, input.connectionId, read, scopeEnabled, snapshots]);
 
     React.useEffect(() => {
-        void read();
+        void read(undefined, true);
         return () => {
             generation.current += 1;
             for (const controller of latestReadByTarget.current.values()) controller.abort();

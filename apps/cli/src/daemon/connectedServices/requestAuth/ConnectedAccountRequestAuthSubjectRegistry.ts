@@ -19,6 +19,7 @@ import {
 
 type SubjectRecord = {
     subject: ConnectedAccountRequestAuthSubject;
+    principal?: ConnectedAccountRequestAuthSubject;
     descriptor: ConnectedAccountRequestAuthCapabilityDescriptor;
     materializedRootDir: string;
     authorityCurrent: boolean;
@@ -283,7 +284,7 @@ export function createConnectedAccountRequestAuthSubjectRegistry(
             && record.authorityCurrent
             && record.subject.isCurrent()
         );
-        return Object.freeze({
+        return record.principal ??= Object.freeze({
             subjectId: record.subject.subjectId,
             ...(record.subject.bindingAuthority ? { bindingAuthority: record.subject.bindingAuthority } : {}),
             ...(record.subject.parentSessionId ? { parentSessionId: record.subject.parentSessionId } : {}),

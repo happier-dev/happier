@@ -9,6 +9,7 @@ import { registerQualifiedConnectedAccountCredentialRoutesV4 } from './registerQ
 import { createQualifiedConnectedAccountIdentityDigest } from './identity';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import {
+    listAllQualifiedConnectedAccountsForLegacyProjectionInTx,
     listAllQualifiedConnectedAccountsInTx,
     listQualifiedConnectedAccountsInTx,
     listQualifiedConnectedAccountSourceOffersInTx,
@@ -130,6 +131,11 @@ describe('qualified Connected Account list payload admission', () => {
             .toEqual(all.map(profile => expect.objectContaining({ ref: profile.ref, label: profile.ref.service.localId === 'other' ? 'Other' : 'Accounts' })));
         expect(readColumns).toHaveLength(3);
         expect(readColumns.flat().filter(column => column === 'token' || column === 'configurationContent')).toHaveLength(0);
+        const beforeLegacyProjection = readColumns.length;
+        const legacy = await listAllQualifiedConnectedAccountsForLegacyProjectionInTx(storage, { accountId: account.id });
+        expect(legacy.map(entry => entry.account)).toEqual(all);
+        expect(readColumns.slice(beforeLegacyProjection)).toHaveLength(1);
+        expect(readColumns.slice(beforeLegacyProjection).flat()).not.toContain('token');
     });
 
     it('selects an explicit service set in one body-free statement, including an empty set', async () => {

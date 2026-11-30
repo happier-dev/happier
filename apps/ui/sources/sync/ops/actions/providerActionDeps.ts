@@ -9,8 +9,7 @@ import { PROVIDER_DECLARATION_CONTEXT_SECTIONS, providerDeclarationContext, read
 import { loadDaemonMergedProjectionInputs } from '@/agents/backendCatalog/loadDaemonMergedProjectionInputs';
 import { readProviderCatalogForMutationInContext,
   writeProviderCatalogAndPublishInContext } from '@/sync/api/account/apiProviderCatalog';
-import { refreshProviderCatalog } from '@/sync/engine/settings/providerCatalogEngine';
-import { getProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import { readProviderCatalogForAction } from '@/sync/engine/settings/providerCatalogEngine';
 import { machineRpcWithServerScope } from '@/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc';
 import { createMachineRpcReadAdmission } from '@/sync/runtime/orchestration/serverScopedRpc/machineRpcReadAdmission';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
@@ -82,9 +81,9 @@ export function createUiProviderActionExecuteV1(account: LazyActionAccountContex
             return readProviderCatalogForMutationInContext(account, context.signal);
           }
           const scope = { serverId: account.serverId, accountId: account.accountId };
-          await refreshProviderCatalog(scope);
+          const catalog = await readProviderCatalogForAction(scope, context.signal);
           context.signal?.throwIfAborted(); account.assertCurrent();
-          return getProviderCatalogSnapshot(scope)?.catalog ?? { status: 'unavailable', reason: 'authority-not-confirmed' };
+          return catalog;
         },
         writeCatalog: input => writeProviderCatalogAndPublishInContext(account, input, context.signal),
         readDefinitions: async () => readAccountProviderDeclarations(providerDeclarationContext(machineId, await readDeclarationProjection())),

@@ -34,6 +34,8 @@ export type ScopedSnapshotLoader<TTarget extends ScopedLoadTarget> = Readonly<{
     retain: (target: TTarget) => Readonly<{ isRetained: () => boolean; release: () => void }>;
     /** Explicit retry. Coalesces with an in-flight load for the same target. */
     refresh: (target: TTarget, signal?: AbortSignal) => Promise<void>;
+    /** Finite read that reuses a settled snapshot while its invalidation subscription is current. */
+    readIfNeeded: (target: TTarget, signal?: AbortSignal) => Promise<void>;
     /** Invalidates now and awaits the newest load, including a required trailing reload. */
     invalidate: (target: TTarget) => Promise<void>;
     /** A cursor read shares its observed sequence's cancellation lifetime. */
@@ -614,6 +616,12 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
             };
         },
         refresh,
+        async readIfNeeded(target, signal) {
+            throwIfAborted(signal);
+            if (retainedTargets.has(target.key) && !revalidateOnNextObserve.has(target.key)
+                && !inFlight.has(target.key) && !params.shouldLoadOnObserve(target)) return;
+            await refresh(target, signal);
+        },
         async invalidate(target) {
             await withFiniteDemand(target, () => invalidate(target));
         },

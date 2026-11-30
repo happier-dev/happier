@@ -746,26 +746,32 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
           : undefined;
         const groups: DaemonProviderModelProjectionGroupV1[] = [];
         const { connectedServices: _selectedServices, ...sourceRequest } = request;
-        for (const source of sources) {
-          const projection = await awaitWithinProviderOperation(projectConnectedAccountCatalog({
+        const providerSettings = snapshot?.providerConnectionsCatalog?.status === 'ready'
+          ? readProviderSettingsForCli(snapshot).settings
+          : snapshot ? composeProviderSettingsV1(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
+            snapshot.settings.providerDefaultModelSelectionsByAgentTargetKeyV1) : DEFAULT_PROVIDER_SETTINGS_V1;
+        const observeModels = invokeNative || observe ? createConnectedAccountModelObserver({ registry,
+          invoke: invokeNative, observe, resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) : undefined;
+        const projections = await awaitWithinProviderOperation(Promise.allSettled(sources.map(async source => {
+          const projection = await projectConnectedAccountCatalog({
             request: { ...sourceRequest, connectedAccountTarget: source.target }, registry,
             agentPurpose: source.agentPurpose, provider: source.provider,
             sessionPurpose: source.sessionPurpose, purpose: source.catalogPurpose ?? source.sessionPurpose?.purpose,
             ...(adapter ? { support: adapter.support, adapterVersion: adapter.adapter.adapterVersion } : {}),
-            providerSettings: snapshot?.providerConnectionsCatalog?.status === 'ready'
-              ? readProviderSettingsForCli(snapshot).settings
-              : snapshot ? composeProviderSettingsV1(DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
-                snapshot.settings.providerDefaultModelSelectionsByAgentTargetKeyV1) : DEFAULT_PROVIDER_SETTINGS_V1,
-            resolveSelection, signal: operationLifetime.signal,
+            providerSettings, resolveSelection, signal: operationLifetime.signal, observeModels,
             ...(catalogCustodianMachineId ? { catalogCustodianMachineId, readModelProjection: input.readModelProjection } : {}),
-            ...(invokeNative || observe ? { observeModels: createConnectedAccountModelObserver({ registry, invoke: invokeNative, observe,
-              resolveContributedCatalogParsers: leasedCatalogParserResolver(lease) }) } : {}),
-          }), operationLifetime);
+          });
+          return { projection, current: !projection.error && projection.groups.length > 0 && await projection.isCurrent() };
+        })), operationLifetime);
+        for (const result of projections) {
+          if (result.status === 'rejected') throw result.reason;
+          const { projection, current } = result.value;
           if (projection.error) return { status: 'error', error: projection.error };
-          if (projection.groups.length === 0
-            || !await awaitWithinProviderOperation(projection.isCurrent(), operationLifetime) || !await isAccountCurrent()
-            || (accountContext && !sourceProjection && !isAccountSnapshotCurrent())) return unavailable();
+          if (!current) return unavailable();
           groups.push(...projection.groups);
+        }
+        if (sources.length > 0 && (!await isAccountCurrent() || (accountContext && !sourceProjection && !isAccountSnapshotCurrent()))) {
+          return unavailable();
         }
         return DaemonProviderModelProjectionResponseV1Schema.parse({
           status: 'success', agentTargetKey: request.agentTargetKey,

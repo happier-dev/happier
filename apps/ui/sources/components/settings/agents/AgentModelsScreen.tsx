@@ -28,7 +28,7 @@ import {
     buildProviderModelVisibilityChanges,
     type ProviderModelManagerSourceGrouping,
 } from '@/providers/models/ProviderModelManager';
-import { useProviderSettingsForServer } from '@/providers/hooks/useProviderSettings';
+import { useProviderDefaultModelSelections } from '@/providers/hooks/useProviderSettings';
 import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { providerDeclarationContext, readProviderConnectionPickerKind } from '@/providers/catalog/accountProviderDeclarations';
@@ -60,10 +60,13 @@ function AgentSourceVisibility(props: Readonly<{
     connectionId: string;
     kind: ProviderModelPickerSourceKind;
     serverId: string | null;
+    selectedOverride: boolean | null;
     readOnly: boolean;
     onStateChange: (connectionId: string, error: unknown, reviewCurrentState: () => Promise<void>) => void;
 }>) {
-    const visibility = useProviderModelPickerVisibility(props.connectionId, { kind: props.kind, serverId: props.serverId });
+    const visibility = useProviderModelPickerVisibility(props.connectionId, {
+        kind: props.kind, serverId: props.serverId, selectedOverride: props.selectedOverride,
+    });
     const error = visibility?.error ?? null;
     const reviewCurrentState = visibility?.reviewCurrentState;
     React.useEffect(() => {
@@ -128,7 +131,7 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     const serverId = administration.projectionScope?.serverId
         ?? (administrationTargetSelection.selectedTarget === null ? accountScope?.serverId ?? null : null);
     const { mutateProviderModelSettings, setProviderDefaultModelSelection } = useProviderActionClient(serverId);
-    const providerCatalog = useProviderCatalogForServer(serverId);
+    const providerCatalog = useProviderCatalogForServer(serverId, undefined, { enabled: focused && enabled });
     const modelConnectionIds = React.useMemo(() => providerCatalog?.data?.connections.map(connection => connection.id) ?? [],
         [providerCatalog?.data?.connections]);
     const resolveCurrentExecutionTarget = React.useCallback(() => {
@@ -153,11 +156,11 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
     );
     const providerSettings = settingsAccess.settings;
     const modelVisibilityByRef = providerCatalog?.data?.modelVisibilityByRef ?? providerSettings.modelVisibilityByRef;
-    const defaultSelection = useProviderSettingsForServer(serverId).defaultsByAgentTargetKey[props.agentTargetKey] ?? null;
     const [favorites, setFavorites] = useCurrentFavoriteModelSelectionsV1Mutable();
     // Favorites are Account settings: they are read and written only for the Account's own Home.
     const favoritesInScope = Boolean(accountScope && serverId
         && areServerProfileIdentifiersEquivalent(accountScope.serverId, serverId));
+    const defaultSelection = useProviderDefaultModelSelections(favoritesInScope ? accountScope : null)[props.agentTargetKey] ?? null;
     const favoriteRefs = React.useMemo(() => favoritesInScope
         ? getV1FavoriteModelRefs(favorites).filter(ref => ref.agentTargetKey === props.agentTargetKey)
         : [], [favorites, favoritesInScope, props.agentTargetKey]);
@@ -229,11 +232,15 @@ function AgentModelsContent(props: AgentModelsScreenProps & Readonly<{
             icon={icon} size={markSize} color={theme.colors.text.secondary} />;
     }, [declarationContext, markSize, providerSettings.connections, theme.colors.text.secondary]);
     const renderSourceAccessory = React.useCallback((connectionId: string) => {
-        const kind = readProviderConnectionPickerKind(providerSettings.connections.find(item => item.id === connectionId)?.source, declarationContext);
-        return kind
-            ? <AgentSourceVisibility connectionId={connectionId} kind={kind} serverId={serverId} readOnly={!settingsAccess.writable} onStateChange={handleSourceVisibilityState} />
+        const connection = providerSettings.connections.find(item => item.id === connectionId);
+        const kind = readProviderConnectionPickerKind(connection?.source, declarationContext);
+        return connection && kind
+            ? <AgentSourceVisibility connectionId={connection.id} kind={kind} serverId={serverId}
+                selectedOverride={providerCatalog?.data?.modelPickerVisibilityByConnectionId?.[connection.id] ?? null}
+                readOnly={!settingsAccess.writable} onStateChange={handleSourceVisibilityState} />
             : null;
-    }, [declarationContext, handleSourceVisibilityState, providerSettings.connections, serverId, settingsAccess.writable]);
+    }, [declarationContext, handleSourceVisibilityState, providerCatalog?.data?.modelPickerVisibilityByConnectionId,
+        providerSettings.connections, serverId, settingsAccess.writable]);
     const reviewCurrentState = React.useCallback(async (): Promise<void> => {
         if (!accountLifetime?.isCurrent() || !serverId
             || !areServerProfileIdentifiersEquivalent(accountLifetime.scope.serverId, serverId)) return;

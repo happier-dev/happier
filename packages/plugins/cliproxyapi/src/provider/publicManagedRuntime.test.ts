@@ -356,13 +356,14 @@ async function spawnManagedWrapper(input: Readonly<{
   });
   const exit = awaitChildExit(child);
   let disposed = false;
+  let ready = false;
   const snapshot = (): ManagedServiceSnapshot => Object.freeze({
     id: 'cliproxyapi-managed',
-    state: 'healthy',
+    state: ready ? 'healthy' : 'running',
     mode: 'spawn',
     baseUrl,
     startedAtMs: 1,
-    lastHealthyAtMs: 1,
+    lastHealthyAtMs: ready ? 1 : null,
     diagnostics: Object.freeze([]),
     diagnosticsTruncated: false,
   } satisfies ManagedServiceSnapshot);
@@ -400,7 +401,10 @@ async function spawnManagedWrapper(input: Readonly<{
             signal: options?.signal,
           });
           await response.body?.cancel();
-          if (response.status === 200) return snapshot();
+          if (response.status === 200) {
+            ready = true;
+            return snapshot();
+          }
         } catch (error) {
           if (options?.signal?.aborted) throw error;
         }
@@ -557,6 +561,7 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
   it('preserves a typed readiness refusal when releasing the managed service also fails', async () => {
     const refusal = new PluginError({ code: 'plugin_managed_server_health_timeout' });
     const service = { ...managedService(['openai-upstream']),
+      snapshot: () => ({ ...healthySnapshot, state: 'running' as const, lastHealthyAtMs: null }),
       waitUntilHealthy: vi.fn().mockRejectedValue(refusal),
       dispose: vi.fn().mockRejectedValue(new Error('Managed process cleanup failed')),
     };
@@ -571,6 +576,48 @@ describe('CLIProxyAPI managed runtime bound-purpose launch snapshot', () => {
       phase: 'providers.cliproxyapi.readiness', errorCode: refusal.code,
     });
     expect(service.dispose).toHaveBeenCalledOnce();
+  });
+
+  it('uses one authenticated identity read and no startup probes on an already healthy runtime', async () => {
+    const bound = ['openai-upstream'] as const;
+    const service = managedService(bound);
+    await expect(CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
+      reason: 'explicitStartLocal', connectionId: 'gateway-warm', connectionRevision: 1,
+      endpointTemplateIds: [...requestedEndpointTemplateIds],
+    }, {
+      connectedAccounts: connectedAccounts(bound).service,
+      managedServices: { dependencies: {} as never, supervise: async () => service },
+      signal: new AbortController().signal,
+    })).resolves.toMatchObject({ service });
+    expect(service.request).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      method: 'GET', pathAndQuery: '/healthz',
+    }));
+    expect(service.waitUntilHealthy).not.toHaveBeenCalled();
+  });
+
+  it('starts all exact binding reads before the first family settles', async () => {
+    const bound = ['openai-upstream'] as const;
+    const services = connectedAccounts(bound);
+    const original = services.getBinding.getMockImplementation()!;
+    let release!: () => void;
+    const firstBinding = new Promise<void>(resolve => { release = resolve; });
+    services.getBinding.mockImplementationOnce(async (...args) => {
+      await firstBinding;
+      return original(...args);
+    });
+    const supervise = vi.fn<ManagedServices['supervise']>(async () => managedService(bound));
+    const pending = CLIPROXYAPI_PUBLIC_MANAGED_PROVIDER_RUNTIME.start({
+      reason: 'sessionDemand', connectionId: 'gateway-one', connectionRevision: 1,
+      endpointTemplateIds: [...requestedEndpointTemplateIds],
+    }, {
+      connectedAccounts: services.service,
+      managedServices: { dependencies: {} as never, supervise },
+      signal: new AbortController().signal,
+    });
+    const bindingReadsBeforeFirstSettlement = services.getBinding.mock.calls.map(([purpose]) => purpose);
+    release();
+    await expect(pending).resolves.toMatchObject({ service: expect.any(Object) });
+    expect(bindingReadsBeforeFirstSettlement).toEqual(CLIPROXYAPI_MANAGED_PURPOSE_FAMILIES.map(family => family.purpose));
   });
 
   it('G1 declares stable physical purpose families and consumer-scoped authority', async () => {

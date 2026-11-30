@@ -49,6 +49,10 @@ const loader = createScopedSnapshotLoader<Target>({
 });
 export function observeProviderCatalog(scope: ServerAccountScope): () => void { return loader.observe(targetFor(scope)); }
 export function refreshProviderCatalog(scope: ServerAccountScope): Promise<void> { return loader.refresh(targetFor(scope)); }
+export async function readProviderCatalogForAction(scope: ServerAccountScope, signal?: AbortSignal) {
+    await loader.readIfNeeded(targetFor(scope), signal);
+    return getProviderCatalogSnapshot(scope)?.catalog ?? { status: 'unavailable', reason: 'authority-not-confirmed' } as const;
+}
 export function invalidateProviderCatalogAfterAcknowledgedMutation(scope: ServerAccountScope, assertCurrent: () => void): Promise<void> {
     try { assertCurrent(); } catch { return Promise.resolve(); }
     const target = targetFor(scope);

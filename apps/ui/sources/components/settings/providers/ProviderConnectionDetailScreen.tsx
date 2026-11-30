@@ -820,6 +820,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
         active: focused && advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
+        detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? targetSelection.selectedTarget : null,
     });
     // The machine already says "gateway" while the Account's saved row is still arriving: hold the
     // older managed-service controls back rather than show them for a moment.

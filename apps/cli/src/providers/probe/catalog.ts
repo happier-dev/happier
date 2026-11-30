@@ -221,6 +221,20 @@ function managedProbeRequestFingerprint(
   });
 }
 
+function fingerprintManagedCatalog(
+  sources: ReturnType<typeof resolveManagedCatalogSources>,
+  probeRequestFingerprints: readonly ReturnType<typeof createProviderManagedProbeRequestFingerprintV1>[],
+  fallback: ProviderCatalogCommandFallbackV1 | undefined,
+) {
+  if (fallback && !sources.byEndpointTemplateId.has(fallback.endpointTemplateId)) {
+    throw new TypeError('Managed Provider catalog fallback references another endpoint template');
+  }
+  return createProviderCatalogFingerprintV1({
+    probeRequestFingerprints,
+    ...(fallback ? { managedCatalogFallback: fallback } : {}),
+  });
+}
+
 export function createProviderCatalogRefreshFingerprint(input: Readonly<{
   endpoints: readonly ProviderProbeEndpoint[];
   probes: readonly ProviderCatalogProbeV1[];
@@ -232,14 +246,7 @@ export function createProviderCatalogRefreshFingerprint(input: Readonly<{
     const sources = resolveManagedCatalogSources(input.managedSources);
     const probeRequestFingerprints = input.probes.map((probe) =>
       managedProbeRequestFingerprint(managedSourceForProbe(sources, probe), probe));
-    if (input.catalogFallback
-      && !sources.byEndpointTemplateId.has(input.catalogFallback.endpointTemplateId)) {
-      throw new TypeError('Managed Provider catalog fallback references another endpoint template');
-    }
-    return createProviderCatalogFingerprintV1({
-      probeRequestFingerprints,
-      ...(input.catalogFallback ? { managedCatalogFallback: input.catalogFallback } : {}),
-    });
+    return fingerprintManagedCatalog(sources, probeRequestFingerprints, input.catalogFallback);
   }
   return resolveProviderProbeRequests(input).catalogFingerprint;
 }
@@ -390,12 +397,8 @@ export function createProviderCatalogService<TTicket, TCredentialRef>(dependenci
           };
           return { source, probe, request, probeRequestFingerprint };
         });
-        const catalogFingerprint = createProviderCatalogRefreshFingerprint({
-          endpoints: [],
-          probes: input.probes,
-          ...(input.catalogFallback ? { catalogFallback: input.catalogFallback } : {}),
-          managedSources: input.managedSources,
-        });
+        const catalogFingerprint = fingerprintManagedCatalog(sources,
+          requests.map(request => request.probeRequestFingerprint), input.catalogFallback);
         const authorizations: Array<Readonly<{
           source: ProviderManagedCatalogSource;
           probe: ProviderCatalogProbeV1;

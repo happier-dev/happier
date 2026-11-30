@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import * as securityFingerprints from '@happier-dev/protocol/providers/securityFingerprintsV1';
 
 import {
   createProviderErrorV1,
@@ -827,7 +828,8 @@ describe('provider catalog service', () => {
       createObservationId: () => 'managed-observation',
     });
 
-    await expect(service.refresh({
+    const fingerprint = vi.spyOn(securityFingerprints, 'createProviderManagedProbeRequestFingerprintV1');
+    const result = await service.refresh({
       connectionId,
       machineId,
       endpoints: [],
@@ -837,7 +839,11 @@ describe('provider catalog service', () => {
         parser: 'openai-models',
       }],
       managedSources: [managedSource],
-    })).resolves.toMatchObject({
+    }).then(result => {
+      expect(fingerprint).toHaveBeenCalledTimes(1);
+      return result;
+    }).finally(() => fingerprint.mockRestore());
+    expect(result).toMatchObject({
       status: 'success',
       models: [{ id: 'gpt-5-codex' }],
     });

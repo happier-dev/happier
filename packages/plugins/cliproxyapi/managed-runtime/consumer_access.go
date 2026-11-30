@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -61,11 +62,7 @@ func validConsumerToken(token string) bool {
 	return err == nil && len(decoded) == 32 && base64.RawURLEncoding.EncodeToString(decoded) == token
 }
 
-func readConsumerAccess(path string) ([]consumerAccess, error) {
-	data, err := readPrivateFile(path, 0)
-	if err != nil {
-		return nil, err
-	}
+func decodeConsumerAccess(data []byte) ([]consumerAccess, error) {
 	var document consumerAccessDocument
 	if err := decodeStrictJSON(data, &document); err != nil || document.V != 1 || document.Consumers == nil {
 		return nil, fmt.Errorf("consumer access document is invalid")
@@ -151,12 +148,45 @@ type consumerAccessOwner struct {
 	mu             sync.Mutex
 	inflight       map[string]map[*consumerInflightRequest]struct{}
 	models         *consumerModelRegistrations
+	// Protected by mu, which also orders admission with settlement.
+	accessSnapshot privateFileSnapshot
+	consumerAccess []consumerAccess
 }
 
 func newConsumerAccessOwner(config Config, manager *coreauth.Manager) *consumerAccessOwner {
 	return &consumerAccessOwner{path: config.ConsumerAccessPath, physicalBearer: config.DownstreamBearer, entries: config.AuthEntries,
 		models:   &consumerModelRegistrations{entries: config.AuthEntries, manager: manager, registered: make(map[string]consumerModelRegistration)},
 		inflight: make(map[string]map[*consumerInflightRequest]struct{})}
+}
+
+// The host publishes its census by atomic replacement. Inspect the live path
+// on every admission or settlement so replacement withdraws the old authority.
+func (o *consumerAccessOwner) readConsumerAccess() ([]consumerAccess, error) {
+	snapshot, err := inspectPrivateFile(o.path)
+	if err == nil && o.accessSnapshot.path != nil &&
+		os.SameFile(snapshot.parent, o.accessSnapshot.parent) &&
+		os.SameFile(snapshot.path, o.accessSnapshot.path) &&
+		snapshot.path.ModTime().Equal(o.accessSnapshot.path.ModTime()) &&
+		snapshot.path.Size() == o.accessSnapshot.path.Size() {
+		return o.consumerAccess, nil
+	}
+
+	o.accessSnapshot = privateFileSnapshot{}
+	o.consumerAccess = nil
+	if err != nil {
+		return nil, err
+	}
+	data, err := readInspectedPrivateFile(o.path, snapshot, 0)
+	if err != nil {
+		return nil, err
+	}
+	consumers, err := decodeConsumerAccess(data)
+	if err != nil {
+		return nil, err
+	}
+	o.accessSnapshot = snapshot
+	o.consumerAccess = consumers
+	return consumers, nil
 }
 
 func exactBearer(request *http.Request) (string, bool) {
@@ -190,7 +220,7 @@ func (o *consumerAccessOwner) middleware() gin.HandlerFunc {
 		// Admission and settlement share this lock so a request cannot enroll
 		// after a released consumer has been observed fully settled.
 		o.mu.Lock()
-		consumers, err := readConsumerAccess(o.path)
+		consumers, err := o.readConsumerAccess()
 		if err != nil {
 			o.mu.Unlock()
 			c.AbortWithStatus(http.StatusServiceUnavailable)
@@ -256,7 +286,7 @@ func (o *consumerAccessOwner) settle(c *gin.Context) {
 		return
 	}
 	o.mu.Lock()
-	consumers, err := readConsumerAccess(o.path)
+	consumers, err := o.readConsumerAccess()
 	if err != nil {
 		o.mu.Unlock()
 		c.AbortWithStatus(http.StatusServiceUnavailable)

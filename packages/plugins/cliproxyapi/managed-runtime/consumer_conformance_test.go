@@ -170,7 +170,78 @@ func TestConsumerSettlementClosesOpenEndedWebSocketAccess(t *testing.T) {
 	}
 }
 
-func writeConsumerAccess(t *testing.T, path string, consumers ...map[string]any) {
+func TestConsumerAdmissionObservesAtomicReplacementWithSameSizeAndTime(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "consumers.json")
+	replacement := filepath.Join(root, "replacement.json")
+	entry := testAuthEntry("codex", ProviderCodex, "openai-upstream")
+	oldToken, newToken := testCapability(90), testCapability(91)
+	consumer := func(token string) map[string]any {
+		return map[string]any{"token": token, "capabilityPath": filepath.Join(root, "capability.json"), "purposes": []QualifiedPurpose{entry.Purpose}}
+	}
+	writeConsumerAccess(t, path, consumer(oldToken))
+	owner := newConsumerAccessOwner(Config{ConsumerAccessPath: path, AuthEntries: []AuthEntry{entry}}, coreauth.NewManager(nil, nil, nil))
+	defer owner.models.close()
+	router := gin.New()
+	router.Use(owner.middleware())
+	router.POST("/v1/responses", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	status := func(token string) int {
+		request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		request.Header.Set("Authorization", "Bearer "+token)
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		return response.Code
+	}
+	if got := status(oldToken); got != http.StatusNoContent {
+		t.Fatalf("original admission returned %d", got)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeConsumerAccess(t, replacement, consumer(newToken))
+	if err := os.Chtimes(replacement, info.ModTime(), info.ModTime()); err != nil {
+		t.Fatal(err)
+	}
+	next, err := os.Stat(replacement)
+	if err != nil || next.Size() != info.Size() || !next.ModTime().Equal(info.ModTime()) {
+		t.Fatalf("expected a replacement with the same size and modification time: %v", err)
+	}
+	if err := os.Rename(replacement, path); err != nil {
+		t.Fatal(err)
+	}
+	if got := status(oldToken); got != http.StatusUnauthorized {
+		t.Fatalf("withdrawn admission returned %d", got)
+	}
+	if got := status(newToken); got != http.StatusNoContent {
+		t.Fatalf("replacement admission returned %d", got)
+	}
+}
+
+func BenchmarkUnchangedConsumerAdmission(b *testing.B) {
+	root := b.TempDir()
+	path := filepath.Join(root, "consumers.json")
+	entry := testAuthEntry("codex", ProviderCodex, "openai-upstream")
+	token := testCapability(90)
+	writeConsumerAccess(b, path, map[string]any{"token": token, "capabilityPath": filepath.Join(root, "capability.json"), "purposes": []QualifiedPurpose{entry.Purpose}})
+	owner := newConsumerAccessOwner(Config{ConsumerAccessPath: path, AuthEntries: []AuthEntry{entry}}, coreauth.NewManager(nil, nil, nil))
+	defer owner.models.close()
+	router := gin.New()
+	router.Use(owner.middleware())
+	router.POST("/v1/responses", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	request := httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+	request.Header.Set("Authorization", "Bearer "+token)
+	b.ReportAllocs()
+	for b.Loop() {
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request.Clone(request.Context()))
+		if response.Code != http.StatusNoContent {
+			b.Fatalf("consumer admission returned %d", response.Code)
+		}
+	}
+}
+
+func writeConsumerAccess(t testing.TB, path string, consumers ...map[string]any) {
 	t.Helper()
 	if consumers == nil {
 		consumers = []map[string]any{}

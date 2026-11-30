@@ -14,11 +14,55 @@ import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedSer
 import { createBrokerProviderRegistry } from '@/providers/broker/providerBroker.testkit';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 
-import { projectConnectedAccountCatalog, readConnectedAccountModelCatalog } from './connectedAccountCatalog';
+import { projectConnectedAccountCatalog, readConnectedAccountCatalogSources, readConnectedAccountModelCatalog } from './connectedAccountCatalog';
 import { projectDaemonProviderTeamCredentialRequestPolicySupportV1 } from './runtimeServices';
 import { createConnectedAccountModelObserver } from './connectedAccountModelObservation';
 
 afterEach(() => vi.restoreAllMocks());
+
+it('resolves matching catalog families in one wave and keeps the valid sibling of an unavailable family', async () => {
+  const service = { pluginId: 'acme.managed-run', localId: 'accounts' };
+  const base = createBrokerProviderRegistry();
+  const [key, provider] = [...base.providersByContributionKey][0]!;
+  const definition = ProviderContributionV1Schema.parse({ ...provider.definition,
+    connectedAccounts: ['a-missing', 'b-available'].map(purpose => ({
+      purpose, service, endpointTemplateIds: [provider.definition.endpointTemplates[0]!.id],
+    })),
+  });
+  const registry = { ...base, providersByContributionKey: new Map([[key, { ...provider, definition,
+    connectedAccountDeclarations: resolveProviderConnectedAccountDeclarationsV1({ identity: provider.identity, definition }),
+  }]]) };
+  const account = { service, accountId: 'source-account' };
+  const unavailable = async (): Promise<never> => { throw new Error('Unexpected catalog effect'); };
+  const started: string[] = [];
+  let targetReads = 0;
+  let release!: () => void;
+  const firstPending = new Promise<void>(resolve => { release = resolve; });
+  const purposes = createConnectedAccountPurposeBindingOwner({
+    store: { read: async () => ({ v: 1, bindings: [] }), update: unavailable, subscribe: () => ({ dispose() {} }) },
+    selectTarget: unavailable, materializeAccount: unavailable, projectTargetAccounts: unavailable,
+    assertTargetAccountMaterializable: unavailable,
+    resolveTarget: async target => {
+      if (++targetReads === 1) {
+        await firstPending;
+        return null;
+      }
+      return target.kind === 'account' ? { account: target.account, displayName: 'Exact source' } : null;
+    },
+  });
+  const reading = readConnectedAccountCatalogSources({ registry, target: { kind: 'account', account },
+    resolveSelection: input => {
+      started.push(input.purpose.purpose);
+      return purposes.resolveBindingIntentSelection(input);
+    } });
+  try {
+    expect(started).toEqual(['a-missing', 'b-available']);
+  } finally {
+    release();
+    await reading;
+  }
+  expect((await reading).map(source => source.family.purpose)).toEqual(['b-available']);
+});
 
 it('replaces static membership with one exact current account observation across route applications', async () => {
   const service = { pluginId: 'acme.managed-run', localId: 'accounts' };

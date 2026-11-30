@@ -30,14 +30,18 @@ export function useProviderModelPickerVisibility(connectionId: string | null, ow
     kind: ProviderModelPickerSourceKind;
     serverId?: string | null;
     enabled?: boolean;
+    /** Set by a caller already observing this connection's canonical Account catalog. */
+    selectedOverride?: boolean | null;
 }>): ProviderModelPickerVisibility | null {
     const serverId = owner?.serverId;
+    const selectedOverride = owner?.selectedOverride;
     const selectVisibility = React.useCallback((snapshot: ProviderCatalogSnapshot | null) => {
+        if (selectedOverride !== undefined) return selectedOverride;
         const connection = snapshot?.data?.connections.find(connection => connection.id === connectionId);
         return connection ? snapshot?.data?.modelPickerVisibilityByConnectionId?.[connection.id] ?? null : undefined;
-    }, [connectionId]);
+    }, [connectionId, selectedOverride]);
     const visibilityOverride = useProviderCatalogForServer(serverId, selectVisibility,
-        { enabled: owner?.enabled !== false && Boolean(connectionId && owner) });
+        { enabled: selectedOverride === undefined && owner?.enabled !== false && Boolean(connectionId && owner) });
     const [operation, setOperation] = React.useState<Readonly<{
         scope: object;
         busy: boolean;
