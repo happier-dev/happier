@@ -147,13 +147,25 @@ function renderSemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionTh
 
 function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadProps, 'fallback'>): ReactElement {
   const [draft, setDraft] = useState('');
-  const external = input.externalComment;
+  // The host's footer choice on an item with an external side: Internal | the source, opening on the source.
+  const [mode, setMode] = useState<'internal' | 'external'>('external');
+  const external = mode === 'external' ? input.externalComment : undefined;
   const name = `Comments on ${input.anchor.entryId}${input.audience === 'internal' && !external ? ', internal' : ''}${input.readOnly ? ', read only' : ''}`;
   const sendLabel = external?.sendLabel ?? 'Send';
   return (
     <View role="group" aria-label={name}>
       {input.readOnly ? null : <>
         <TextInput aria-label="Comment" placeholder={external?.placeholder} value={draft} onChangeText={setDraft} />
+        {input.externalComment === undefined ? null : (
+          <View role="radiogroup" aria-label="Where this comment goes">
+            {(['internal', 'external'] as const).map((option) => (
+              <Pressable key={option} role="radio" aria-checked={mode === option}
+                aria-label={option === 'internal' ? 'Internal' : input.sourceName ?? 'Public'} onPress={() => setMode(option)}>
+                <NativeText>{option === 'internal' ? 'Internal' : input.sourceName ?? 'Public'}</NativeText>
+              </Pressable>
+            ))}
+          </View>
+        )}
         <Pressable role="button" aria-label={sendLabel} disabled={external?.disabled || external?.pending} onPress={() => {
           if (external) {
             void external.onSend(draft).then(sent => { if (sent) setDraft(''); });
@@ -162,6 +174,7 @@ function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadPr
             input.onPosted?.();
           }
         }}><NativeText>{sendLabel}</NativeText></Pressable>
+        {external?.unavailableReason ? <NativeText>{external.unavailableReason}</NativeText> : null}
       </>}
     </View>
   );

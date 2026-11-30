@@ -24,6 +24,7 @@ import {
   setActiveServerId,
   upsertServerProfile,
 } from '@/sync/domains/server/serverProfiles';
+import { clearPersistenceStorage } from '@/sync/domains/state/persistenceStorage';
 import { storage } from '@/sync/domains/state/storage';
 import { clearDiscussionRepositoryRegistryForTests } from '@/sync/ops/discussions/discussionRepositoryRegistry';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
@@ -100,6 +101,7 @@ afterEach(() => {
   resetSessionDraftRepositoryForTests();
   storage.setState(storage.getInitialState(), true);
   resetServerFeaturesClientForTests();
+  clearPersistenceStorage();
   vi.clearAllMocks();
 });
 
@@ -213,29 +215,118 @@ function composerInput(screen: Awaited<ReturnType<typeof renderScreen>>) {
   return input!;
 }
 
+const ISSUE: TriageEntryRefV1 = {
+  source: { pluginId: 'fixture.github', localId: 'issues' },
+  kindId: 'issue',
+  collisionScope: 'acme/web',
+  entryId: '127',
+} as TriageEntryRefV1;
+const CHOICE = 'session-discussion-composer-audience';
+
+function external(onSend: (text: string) => Promise<boolean>) {
+  return { placeholder: 'Reply on GitHub…', sendLabel: 'Post to GitHub', destination: 'acme/web#127',
+    pending: false, disabled: false, onSend };
+}
+
+function noteText(screen: Awaited<ReturnType<typeof renderScreen>>): string | null {
+  const note = screen.findByTestId(`${ID}.note`);
+  if (!note) return null;
+  const read = (node: unknown): string => typeof node === 'string' ? node
+    : Array.isArray(node) ? node.map(read).join('')
+    : node && typeof node === 'object' && 'children' in node ? read((node as { children: unknown }).children) : '';
+  return read(note);
+}
+
 describe('ItemDiscussionThread', () => {
-  it('keeps a draft on the mounted editor when changing destination and sends it only to the chosen source', async () => {
+  it('chooses Internal or the source in the composer’s footer on one mounted editor, keeping its text', async () => {
     discussionApi.list.mockImplementation(() => listed([]));
     const onSend = vi.fn(async () => true);
-    const externalComment = { placeholder: 'Write a public comment', sendLabel: 'Publish comment', pending: false, disabled: false, onSend };
-    const { screen, scope } = await mount({ audience: 'internal', externalComment });
+    const { screen } = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(onSend) });
     const input = composerInput(screen);
+    // An external item opens on its source, the choice it names in the footer.
+    expect(input.props.placeholder).toBe('Reply on GitHub…');
+    expect(screen.findByTestId(`${CHOICE}:external`)).not.toBeNull();
+    const publicNote = noteText(screen);
+    expect(publicNote).toBe(t('session.collaboration.discussion.controls.externalAudienceAt', { destination: 'acme/web#127', source: 'GitHub' }));
     await act(async () => { changeTextTestInstance(input, 'Keep this draft'); });
-    const changeAudience = (external: boolean) => screen.update(<AppPaneProvider>
-      <ItemDiscussionThread serverId={scope.serverId} anchor={TASK} audience="internal"
-        externalComment={external ? externalComment : undefined} />
-    </AppPaneProvider>);
-    await changeAudience(false);
+
+    await screen.pressByTestIdAsync(`${CHOICE}:internal`);
+    await flushHookEffects(2);
     expect(composerInput(screen)).toBe(input);
     expect(composerInput(screen).props.value).toBe('Keep this draft');
-    await changeAudience(true);
+    expect(composerInput(screen).props.placeholder).toBe(t('session.collaboration.discussion.controls.itemCommentPlaceholder'));
+    expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.internalAudiencePersonal'));
+
+    await screen.pressByTestIdAsync(`${CHOICE}:external`);
+    await flushHookEffects(2);
     expect(composerInput(screen)).toBe(input);
     expect(composerInput(screen).props.value).toBe('Keep this draft');
+    expect(noteText(screen)).toBe(publicNote);
+  });
+
+  it('sends to the chosen target: the source’s comment for the source, the item’s internal thread for Internal', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    discussionApi.create.mockResolvedValue({ kind: 'failed', errorCode: 'discussion_invalid_content' });
+    const onSend = vi.fn(async () => true);
+    const { screen } = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(onSend) });
+    await act(async () => { changeTextTestInstance(composerInput(screen), 'Public words'); });
     await screen.pressByTestIdAsync('new-session-composer-send');
     await flushHookEffects(4);
-    expect(onSend).toHaveBeenCalledExactlyOnceWith('Keep this draft');
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('Public words');
     expect(discussionApi.create).not.toHaveBeenCalled();
     expect(composerInput(screen).props.value).toBe('');
+
+    await screen.pressByTestIdAsync(`${CHOICE}:internal`);
+    await act(async () => { changeTextTestInstance(composerInput(screen), 'Private words'); });
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects(4);
+    expect(onSend).toHaveBeenCalledOnce();
+    expect(discussionApi.create).toHaveBeenCalledOnce();
+    expect(discussionApi.create.mock.calls[0]![0]).toMatchObject({ anchor: { kind: 'task', entry: ISSUE } });
+  });
+
+  it('keeps the last choice for each item, on this device', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const first = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(async () => true) });
+    await first.screen.pressByTestIdAsync(`${CHOICE}:internal`);
+    await first.screen.unmount();
+
+    const again = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(async () => true) });
+    expect(composerInput(again.screen).props.placeholder).toBe(t('session.collaboration.discussion.controls.itemCommentPlaceholder'));
+    await again.screen.unmount();
+
+    const other = await mount({ anchor: { ...ISSUE, entryId: '128' } as TriageEntryRefV1, audience: 'internal', sourceName: 'GitHub',
+      externalComment: external(async () => true) });
+    expect(composerInput(other.screen).props.placeholder).toBe('Reply on GitHub…');
+  });
+
+  it('notes that a Happier agent mentioned in a source comment is not notified there, and still sends it', async () => {
+    discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
+    const onSend = vi.fn(async () => true);
+    const { screen, scope } = await mount({ anchor: ISSUE, audience: 'internal', sourceName: 'GitHub', externalComment: external(onSend) });
+    const ref = 'session:reviewer-session';
+    const token = formatInlineReferenceTokenV1({ ref, label: 'Claude' });
+    await act(async () => {
+      seedDiscussionDraft({
+        scope,
+        address: { kind: 'discussion', discussionId: 'thread-1' },
+        text: `Ask ${token} to fix it`,
+        mentions: [{ kind: MENTION_KIND_V1.session, ref, label: 'Claude', tokenText: token, start: 4, end: 4 + token.length }],
+      });
+    });
+    await flushHookEffects(2);
+    expect(noteText(screen)).toContain(t('session.collaboration.discussion.controls.externalMentionNotNotified', { name: 'Claude', source: 'GitHub' }));
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects(4);
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('Ask Claude to fix it');
+  });
+
+  it('offers no choice on an item without an external side, and its note says who reads it', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const { screen } = await mount();
+    expect(screen.findByTestId(`${CHOICE}:internal`)).toBeNull();
+    expect(screen.findByTestId(`${CHOICE}:external`)).toBeNull();
+    expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.taskAudience'));
   });
 
   it('finds the item’s one thread through the exact item filter and draws the Discussion page', async () => {
@@ -342,25 +433,22 @@ describe('ItemDiscussionThread', () => {
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
   });
 
-  it('tells an Internal thread’s writer that an addressed agent answers only here, and shows personal-only audience only before the thread exists', async () => {
+  it('tells an Internal thread’s writer who reads it, and that an addressed agent answers only here', async () => {
     discussionApi.list.mockImplementation(() => listed([]));
     const uncreated = await mount({
       audience: 'internal',
       sourceName: 'Linear',
     });
-    expect(uncreated.screen.findByTestId(`${ID}.audience`)).not.toBeNull();
-    expect(uncreated.screen.findByTestId(`${ID}.agentGuard`)).toBeNull();
+    expect(noteText(uncreated.screen)).toBe(t('session.collaboration.discussion.controls.internalAudiencePersonal'));
     await uncreated.screen.unmount();
 
-    discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
+    discussionApi.list.mockImplementation(() => listed([{ ...thread('thread-1'), sharedWithTeamScope: 'team' }]));
     const { screen, scope } = await mount({
       audience: 'internal',
       sourceName: 'Linear',
     });
-    // Once mounted in DiscussionDetailsView, real Discussion sharing/audience state owns the audience display.
-    expect(screen.findByTestId(`${ID}.audience`)).toBeNull();
     expect(screen.findByTestId(`${ID}.timeline`)).not.toBeNull();
-    expect(screen.findByTestId(`${ID}.agentGuard`)).toBeNull();
+    expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.internalAudienceShared', { source: 'Linear' }));
     const ref = 'session:reviewer-session';
     const token = formatInlineReferenceTokenV1({ ref, label: 'Reviewer' });
     await act(async () => {
@@ -381,7 +469,7 @@ describe('ItemDiscussionThread', () => {
       });
     });
     await flushHookEffects(2);
-    expect(screen.findByTestId(`${ID}.agentGuard`)).not.toBeNull();
+    expect(noteText(screen)).toBe(t('session.collaboration.discussion.controls.internalAgentGuard', { source: 'Linear' }));
   });
 
   it('seeds DiscussionDetailsView from list({ anchorTask }) without re-fetching get or standalone settings', async () => {

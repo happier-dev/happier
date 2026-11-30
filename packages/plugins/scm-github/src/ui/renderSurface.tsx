@@ -3184,13 +3184,14 @@ function GithubCommentComposer({
       editable: true as const,
     }));
   }, [edits]);
-  const webUrl = input.observation.locator.webUrl;
+  const { webUrl, displayPath } = input.observation.locator;
   return (
     <TriageSourceCommentComposer
       action={GITHUB_COMMENT_CREATE_ACTION}
       buildInput={buildInput}
       sourceName="GitHub"
       {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}
+      {...(displayPath === undefined ? {} : { destination: displayPath })}
       readResult={readGithubCommentCreateSettlementV1}
       unavailableReason={githubOperationCapabilityReason(text, capabilities, 'commentCreate')}
       onPublished={onPublished}

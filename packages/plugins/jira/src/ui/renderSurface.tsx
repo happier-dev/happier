@@ -39,6 +39,7 @@ function Overview({ input }: { input: TriageDetailSurfaceInputV1 }): React.React
         <Text value={result.body || text('plugins.jira.detail.noDescription', 'No description')} />
         <Metadata entries={result.fields} />
         <TriageSourceCommentComposer action={commentAction} sourceName="Jira" {...(webUrl === undefined ? {} : { sourceUrl: webUrl })}
+            {...(input.observation.locator.displayPath === undefined ? {} : { destination: input.observation.locator.displayPath })}
             buildInput={(body) => {
                 const entry = TriageSourceConnectedAccountInputsV1.get.safeParse({ v: 1, ...request });
                 return entry.success ? { entry: entry.data, body } : null;

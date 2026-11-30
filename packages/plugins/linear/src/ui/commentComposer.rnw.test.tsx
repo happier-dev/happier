@@ -310,7 +310,7 @@ describe('the Linear comment composer', () => {
     await expect(page.fixture.getByText('Earlier note')).resolves.toBeDefined();
     await vi.waitFor(() =>
       expect(page.publishControl()?.presentation).toMatchObject({
-        title: 'Publish comment',
+        title: 'Post to Linear',
         disabled: true,
       }),
     );

@@ -71,6 +71,7 @@ function DetailSection({ input, section }: { input: TriageDetailSurfaceInputV1; 
   const composer = section !== 'comments' ? null : <TriageSourceCommentComposer action={commentAction}
     buildInput={(body) => { const parsed = LinearCommentInputSchema.safeParse({ v: 1, ...request, body }); return parsed.success ? parsed.data : null; }}
     sourceName="Linear" {...(webUrl === undefined ? {} : { sourceUrl: webUrl })} onPublished={() => load()}
+    {...(input.observation.locator.displayPath === undefined ? {} : { destination: input.observation.locator.displayPath })}
     internal={{ anchor: input.observation.entryRef }} />;
   if (section === 'comments') return <LinearActivity state={state} load={load} composer={composer} />;
   return <>

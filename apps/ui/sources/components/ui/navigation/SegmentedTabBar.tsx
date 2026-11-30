@@ -245,6 +245,11 @@ export type SegmentedTabBarProps<T extends string = string> = Readonly<{
      * Selection, keyboard and the thumb's travel are unchanged. Segmented presentation only.
      */
     valueSource?: 'set' | 'inherited';
+    /**
+     * A pointer press leaves focus where it was (a composer's own choice beside its text, whose caret must stay put),
+     * as `HappierPressable`'s `preserveFocusOnPress` does. Keyboard traversal into the bar is unchanged.
+     */
+    preserveFocusOnPress?: boolean;
 }>;
 
 type TabRect = Readonly<{ x: number; width: number }>;
@@ -616,8 +621,9 @@ function SlidingThumb(props: Readonly<{
  */
 const SegmentedTabPressable = React.forwardRef<React.ElementRef<typeof Pressable>, PressableProps & Readonly<{
     style: StyleProp<ViewStyle>;
+    preserveFocusOnPress?: boolean;
 }>>(function SegmentedTabPressable(props, ref) {
-    const { style, children, onLayout, ...rest } = props;
+    const { style, children, onLayout, preserveFocusOnPress, ...rest } = props;
     const hitArea = useHappierHitArea({
         restingStyle: () => style,
         hitTarget: HAPPIER_DEFAULT_MINIMUM_INTERACTIVE_TARGET_SIZE,
@@ -629,7 +635,8 @@ const SegmentedTabPressable = React.forwardRef<React.ElementRef<typeof Pressable
         onLayout?.(event);
     }, [measure, onLayout]);
     return (
-        <Pressable ref={ref} {...rest} hitSlop={hitArea.hitSlop} onLayout={measure || onLayout ? handleLayout : undefined} style={style}>
+        <Pressable ref={ref} {...rest} hitSlop={hitArea.hitSlop} onLayout={measure || onLayout ? handleLayout : undefined} style={style}
+            {...(Platform.OS === 'web' && preserveFocusOnPress ? { onPointerDown: (event: Readonly<{ preventDefault(): void }>) => event.preventDefault() } as object : {})}>
             {hitArea.frame}
             {children as React.ReactNode}
         </Pressable>
@@ -932,6 +939,7 @@ function SegmentedTabBarInner<T extends string>(controlled: SegmentedTabBarProps
                                 else tabRefs.current.delete(tab.id);
                             }}
                             testID={tab.testID ?? (props.testIDPrefix ? `${props.testIDPrefix}:${tab.id}` : undefined)}
+                            preserveFocusOnPress={props.preserveFocusOnPress}
                             disabled={tabDisabled}
                             onPress={() => {
                                 if (tabDisabled) return;

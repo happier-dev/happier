@@ -52,51 +52,26 @@ async function mount(element: React.ReactElement): Promise<PluginUiTestkit> {
   return fixture;
 }
 
-describe('TriageSourceCommentComposer Internal switch', () => {
-  it('starts public, moves to the item’s internal host thread, and is public again after an Internal send', async () => {
+describe('TriageSourceCommentComposer', () => {
+  it('opens on the source in the host’s one composer and names where Send posts', async () => {
     const fixture = await mount(
       <TriageSourceCommentComposer
         action={ACTION}
         sourceName="GitHub"
+        destination="acme/web#2490"
         buildInput={(body) => ({ body })}
         internal={{ anchor: ISSUE }}
       />,
     );
-    const toggle = await fixture.getByRole('switch', { name: 'Internal' });
-    expect(toggle.state?.checked).toBe(false);
-    expect(
-      await fixture.getByRole('textbox', { name: 'Comment' }),
-    ).toBeTruthy();
-    expect(
-      await fixture.queryByRole('group', {
-        name: 'Comments on 2490, internal',
-      }),
-    ).toBeUndefined();
-
-    await act(async () => {
-      await fixture.press(toggle);
-    });
-    expect(
-      await fixture.getByRole('group', { name: 'Comments on 2490, internal' }),
-    ).toBeTruthy();
-    expect(
-      await fixture.queryByRole('button', { name: 'Publish comment' }),
-    ).toBeUndefined();
-
-    await act(async () => {
-      await fixture.press(await fixture.getByRole('button', { name: 'Send' }));
-    });
-    expect(
-      (await fixture.getByRole('switch', { name: 'Internal' })).state?.checked,
-    ).toBe(false);
-    expect(
-      await fixture.queryByRole('group', {
-        name: 'Comments on 2490, internal',
-      }),
-    ).toBeUndefined();
+    expect((await fixture.getByRole('radio', { name: 'GitHub' })).state?.checked).toBe(true);
+    expect(await fixture.getByRole('button', { name: 'Post to GitHub' })).toBeTruthy();
+    expect(await fixture.queryByRole('switch', { name: 'Internal' })).toBeUndefined();
+    expect(await fixture.queryByRole('button', { name: 'Publish comment' })).toBeUndefined();
+    expect(await fixture.queryByRole('textbox', { name: 'Comment' })).toBeTruthy();
+    expect(document.querySelectorAll('[role="textbox"], textarea, input')).toHaveLength(1);
   });
 
-  it('keeps the same input and draft across both audience changes', async () => {
+  it('keeps the same input and draft across both choices, and Internal posts to the item’s thread', async () => {
     const fixture = await mount(
       <TriageSourceCommentComposer
         action={ACTION}
@@ -112,15 +87,19 @@ describe('TriageSourceCommentComposer Internal switch', () => {
       Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, 'Keep this draft');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    for (const checked of [true, false]) {
-      await act(async () => fixture.press(await fixture.getByRole('switch', { name: 'Internal' })));
-      expect((await fixture.getByRole('switch', { name: 'Internal' })).state?.checked).toBe(checked);
+    for (const choice of ['Internal', 'GitHub']) {
+      await act(async () => fixture.press(await fixture.getByRole('radio', { name: choice })));
       expect(document.querySelector('[role="textbox"], textarea, input')).toBe(input);
       expect(input.value).toBe('Keep this draft');
     }
+    await act(async () => fixture.press(await fixture.getByRole('radio', { name: 'Internal' })));
+    expect(await fixture.getByRole('group', { name: 'Comments on 2490, internal' })).toBeTruthy();
+    // The choice stays where the person put it after an Internal send.
+    await act(async () => fixture.press(await fixture.getByRole('button', { name: 'Send' })));
+    expect((await fixture.getByRole('radio', { name: 'Internal' })).state?.checked).toBe(true);
   });
 
-  it('shows the public source’s reason when it disables Publish comment', async () => {
+  it('says why the source cannot take a comment and disables posting to it', async () => {
     const fixture = await mount(
       <TriageSourceCommentComposer
         action={ACTION}
@@ -130,20 +109,7 @@ describe('TriageSourceCommentComposer Internal switch', () => {
         internal={{ anchor: ISSUE }}
       />,
     );
-    expect((await fixture.getByRole('button', { name: 'Publish comment' })).state?.disabled).toBe(true);
+    expect((await fixture.getByRole('button', { name: 'Post to GitHub' })).state?.disabled).toBe(true);
     await expect(fixture.getByText('GitHub needs comment permissions')).resolves.toBeDefined();
-  });
-
-  it('offers no switch where the source names no entry for private comments', async () => {
-    const fixture = await mount(
-      <TriageSourceCommentComposer
-        action={ACTION}
-        sourceName="GitHub"
-        buildInput={(body) => ({ body })}
-      />,
-    );
-    expect(
-      await fixture.queryByRole('switch', { name: 'Internal' }),
-    ).toBeUndefined();
   });
 });

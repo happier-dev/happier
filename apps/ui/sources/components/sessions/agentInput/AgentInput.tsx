@@ -305,6 +305,7 @@ import {
     buildComposerAfterSendShortcutLabel,
     buildComposerSendShortcutLabels,
 } from '@/keyboard/composer';
+import { withShortcut } from '@/keyboard/withShortcut';
 import { useKeyboardShortcutHandlers, type KeyboardShortcutHandlers } from '@/keyboard';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
@@ -4361,7 +4362,9 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
-            submitTooltipLabel={props.submitTooltipLabel}
+            // A named Send says its key too ("Post to GitHub (⌘↵)"): the second send key, as the person bound it.
+            submitTooltipLabel={props.submitTooltipLabel === undefined ? undefined
+                : withShortcut(props.submitTooltipLabel, sendMenuShortcuts[props.alternateSendMode ?? 'agent_queue'])}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
             isStopping={isAborting}

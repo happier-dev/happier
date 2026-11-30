@@ -255,13 +255,14 @@ export function seedDiscussionDraft(input: DiscussionComposerValue & Readonly<{
 }
 
 /**
- * Narrow selector for whether a Discussion draft currently addresses a Session mention.
- * Plain-text keystrokes leave `composer.mentions` unchanged, so subscribers do 0 Zod parses and 0 re-renders.
+ * Narrow selector for the Session (agent) a Discussion draft addresses first, by its label: `null` while the
+ * draft addresses none. Plain-text keystrokes leave `composer.mentions` unchanged, so subscribers do 0 Zod parses
+ * and 0 re-renders.
  */
-export function useDiscussionDraftHasSessionMention(params: Readonly<{
+export function useDiscussionDraftSessionMentionLabel(params: Readonly<{
     scope: ServerAccountScope;
     address: DiscussionDraftAddress;
-}>): boolean {
+}>): string | null {
     const scope = React.useMemo<ServerAccountScope>(() => ({
         serverId: params.scope.serverId,
         accountId: params.scope.accountId,
@@ -272,22 +273,25 @@ export function useDiscussionDraftHasSessionMention(params: Readonly<{
         (listener: () => void) => subscribeSessionDraft(scope, address, listener),
         [address, scope],
     );
-    const readHasSessionMention = React.useMemo(() => {
+    const readSessionMentionLabel = React.useMemo(() => {
         let cachedField: unknown;
-        let cachedResult = false;
+        let cachedResult: string | null = null;
         return () => {
             const next = readDiscussionComposerSnapshot(scope, address);
             const mentionsField = next?.composer.mentions;
             if (mentionsField === cachedField) return cachedResult;
             cachedField = mentionsField;
             const raw = mentionsField?.value;
-            cachedResult = Array.isArray(raw) && raw.some(
+            const mention = Array.isArray(raw) ? raw.find(
                 (entry) => entry !== null && typeof entry === 'object' && 'kind' in entry && entry.kind === MENTION_KIND_V1.session,
-            );
+            ) : undefined;
+            cachedResult = mention === undefined ? null
+                : mention !== null && typeof mention === 'object' && 'label' in mention && typeof mention.label === 'string' && mention.label.trim()
+                    ? mention.label.trim().replace(/^@/, '') : '';
             return cachedResult;
         };
     }, [address, scope]);
-    return React.useSyncExternalStore(subscribe, readHasSessionMention, readHasSessionMention);
+    return React.useSyncExternalStore(subscribe, readSessionMentionLabel, readSessionMentionLabel);
 }
 
 /**

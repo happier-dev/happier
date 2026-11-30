@@ -7,8 +7,9 @@ export type AnchoredDiscussionThreadProps = Readonly<{
   /** The item the comments are about: a Task or a source entry, by its complete qualified reference. */
   anchor: TriageEntryRefV1;
   /**
-   * `internal`: private comments beside an external item's public ones (the Activity's Internal switch). The host
-   * says who can read them and that agents asked here reply only here. Default `thread`: the item's own comments.
+   * `internal`: private comments beside an external item's public ones. With `externalComment` the host's one
+   * composer offers Internal | `sourceName` in its footer, keeps the person's last choice per item, and says under
+   * it who will read what is sent. Default `thread`: the item's own comments (a Happier task), with no choice.
    */
   audience?: 'thread' | 'internal';
   /** The source's name for the Internal copy ("nothing here is posted to GitHub"). */
@@ -21,14 +22,19 @@ export type AnchoredDiscussionThreadProps = Readonly<{
   /** An external item's public destination for the same editor. The source owns its write and result. */
   externalComment?: Readonly<{
     placeholder: string;
+    /** Send's name and tooltip while the source is chosen ("Post to GitHub"). */
     sendLabel: string;
+    /** Where the comment lands, as the source names the item ("acme/web#127"), for the line under the composer. */
+    destination?: string;
+    /** Why this person cannot post to the source here, as the source states it; it replaces that line. */
+    unavailableReason?: string;
     pending: boolean;
     disabled: boolean;
     onSend: (text: string) => Promise<boolean>;
     /** The public editor when this host cannot provide a Discussion composer. */
     fallback?: ReactNode;
   }>;
-  /** A comment was committed (an Internal switch turns itself off after a send). */
+  /** A comment was committed to the item's Happier thread. */
   onPosted?: () => void;
   testID?: string;
   /** Shown by hosts without Happier's Discussions (an isolated web frame). */
