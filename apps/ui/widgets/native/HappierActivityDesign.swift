@@ -1,0 +1,234 @@
+// The one design language of Happier's native system surfaces: the Live Activity
+// (HappierFocusLiveActivityView.swift) and the Home Screen and Lock Screen widgets
+// (HappierActivityWidgets.swift). Colour, type, the work phase and the identity mark live here once.
+// Design basis: .project/tmp/ios-la-audit-1129/design/spec.md §0 and §1.
+
+import SwiftUI
+import UIKit
+import WidgetKit
+
+// MARK: - Colour
+
+/// The island, the Lock Screen banner and the widgets are one ink object, so one palette serves both appearances.
+enum ActivityInk {
+  static let primary = Color.white
+  static let secondary = Color.white.opacity(0.62)
+  static let tertiary = Color.white.opacity(0.40)
+  /// PLANET_ATTENTION_HEX.dark (packages/brand/planet.mjs): amber means the Session needs you.
+  static let attention = Color(red: 0xE0 / 255, green: 0xB6 / 255, blue: 0x5A / 255)
+  /// state.danger, dark text and mark (apps/ui/sources/theme): rose means failed.
+  static let dangerText = Color(red: 0xF5 / 255, green: 0x8B / 255, blue: 0x89 / 255)
+  static let dangerMark = Color(red: 0xEE / 255, green: 0x6E / 255, blue: 0x6C / 255)
+  /// overlay.stageImmersive, the desktop notch's ink plane.
+  static let planeSolid = Color(red: 0x0C / 255, green: 0x0B / 255, blue: 0x0B / 255)
+  static let plane = planeSolid.opacity(0.88)
+  static let island = Color.black
+  static let onPrimary = planeSolid
+  static let secondaryFill = Color.white.opacity(0.10)
+  static let secondaryStroke = Color.white.opacity(0.18)
+  /// PLANET_LIGHT_RAMP (packages/brand/planet.mjs), the planet mark's atmosphere.
+  static let planetRamp: [Color] = [
+    Color(red: 0xFF / 255, green: 0xB1 / 255, blue: 0x4A / 255),
+    Color(red: 0xF5 / 255, green: 0x8B / 255, blue: 0xA8 / 255),
+    Color(red: 0xA9 / 255, green: 0x8C / 255, blue: 0xF5 / 255),
+    Color(red: 0x6D / 255, green: 0x94 / 255, blue: 0xFF / 255),
+  ]
+}
+
+/// The colours a surface draws text and glyphs with. On the ink plane they are ActivityInk; where the
+/// system tints or makes the surface vibrant (accented, clear and Lock Screen widgets) hue is dropped,
+/// so meaning rests on the dot and the words, never on amber or rose alone.
+struct ActivityPalette {
+  let primary: Color
+  let secondary: Color
+  let tertiary: Color
+  let attention: Color
+  let dangerText: Color
+  let dangerMark: Color
+
+  static let ink = ActivityPalette(
+    primary: ActivityInk.primary,
+    secondary: ActivityInk.secondary,
+    tertiary: ActivityInk.tertiary,
+    attention: ActivityInk.attention,
+    dangerText: ActivityInk.dangerText,
+    dangerMark: ActivityInk.dangerMark
+  )
+
+  static let monochrome = ActivityPalette(
+    primary: .primary,
+    secondary: .secondary,
+    tertiary: Color.primary.opacity(0.5),
+    attention: .primary,
+    dangerText: .primary,
+    dangerMark: .primary
+  )
+
+  /// The state word is coloured only when it asks something of the person: amber needs you, rose failed.
+  func stateColor(for phase: ActivityPhase) -> Color {
+    switch phase {
+    case .needsYou: return attention
+    case .failed: return dangerText
+    default: return secondary
+    }
+  }
+
+  /// Settled phases say so with one glyph; live phases keep their time instead.
+  func glyph(for phase: ActivityPhase) -> (symbol: String, color: Color)? {
+    switch phase {
+    case .finished: return ("checkmark", secondary)
+    case .failed: return ("exclamationmark.triangle.fill", dangerMark)
+    case .offline: return ("wifi.slash", tertiary)
+    default: return nil
+    }
+  }
+}
+
+// MARK: - Type (SF Pro; Rounded for titles and numerals)
+
+enum ActivityType {
+  static let compactNumber = Font.system(size: 15, weight: .semibold, design: .rounded)
+  static let title = Font.system(.callout, design: .rounded).weight(.semibold)
+  static let stateLine = Font.system(.footnote).weight(.medium)
+  static let reading = Font.system(.subheadline)
+  static let button = Font.system(.subheadline, design: .rounded).weight(.semibold)
+  static let timer = Font.system(.subheadline, design: .rounded).weight(.semibold)
+  static let smallTitle = Font.system(.footnote, design: .rounded).weight(.semibold)
+  static let smallLine = Font.system(.caption).weight(.medium)
+  static let standByTimer = Font.system(size: 34, weight: .semibold, design: .rounded)
+  static let glyph = Font.system(size: 14, weight: .semibold)
+  /// A list row's Session name in a widget: one step under the hero title.
+  static let rowTitle = Font.system(.subheadline, design: .rounded).weight(.semibold)
+  /// The hero count in an empty or Lock Screen widget.
+  static let heroNumber = Font.system(.title2, design: .rounded).weight(.semibold)
+}
+
+// MARK: - Reading text
+
+/// The ask or the latest line. An ask reads in primary ink; anything else is secondary.
+struct ActivityReadingText: View {
+  let text: String
+  let isAsk: Bool
+  var lineLimit: Int = 2
+  var palette: ActivityPalette = .ink
+
+  var body: some View {
+    Text(Self.attributed(text))
+      .font(ActivityType.reading)
+      .foregroundStyle(isAsk ? palette.primary : palette.secondary)
+      .lineLimit(lineLimit)
+      .lineSpacing(2)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  /// Inline code in an ask ("Run `pnpm test`") reads as code; nothing else is interpreted.
+  static func attributed(_ text: String) -> AttributedString {
+    let options = AttributedString.MarkdownParsingOptions(interpretedSyntax: .inlineOnlyPreservingWhitespace)
+    return (try? AttributedString(markdown: text, options: options)) ?? AttributedString(text)
+  }
+}
+
+// MARK: - Shared snapshot facts
+
+struct ActivityIdentity: Decodable, Hashable {
+  let kind: String?
+  let assetKey: String?
+}
+
+/// The Awareness work status the snapshot carries (readSessionAwarenessWorkStatusV1); the surface
+/// never re-derives it from raw session state.
+struct ActivityWork: Decodable, Hashable {
+  let bucket: String?
+  let tone: String?
+
+  var phase: ActivityPhase {
+    if tone == "danger" { return .failed }
+    switch bucket {
+    case "needs_you": return .needsYou
+    case "working": return .working
+    case "finished": return .finished
+    case "offline": return .offline
+    default: return .idle
+    }
+  }
+}
+
+enum ActivityPhase {
+  case needsYou, working, finished, failed, offline, idle
+}
+
+// MARK: - Identity mark
+
+/// Who: the agent mark (or the Happier planet), with the one amber needs-you dot anchored to the slot.
+struct ActivityMark: View {
+  let identity: ActivityIdentity?
+  let slot: CGFloat
+  let showsDot: Bool
+  let ring: Color
+  var dimmed: Bool = false
+  /// False where the system tints or makes the surface vibrant: the planet loses its atmosphere and the
+  /// dot keeps its shape on its accent layer.
+  var fullColor: Bool = true
+
+  private var assetName: String? {
+    guard identity?.kind == "agent", let key = identity?.assetKey, !key.isEmpty else { return nil }
+    let name = "agent-mark-\(key)"
+    return UIImage(named: name) == nil ? nil : name
+  }
+
+  var body: some View {
+    ZStack(alignment: .bottomTrailing) {
+      Group {
+        if let assetName {
+          Image(assetName)
+            .renderingMode(.template)
+            .resizable()
+            .scaledToFit()
+            .foregroundStyle(fullColor ? ActivityInk.primary : Color.primary)
+            .frame(width: slot * 0.72, height: slot * 0.72)
+        } else {
+          ActivityPlanetMark(fullColor: fullColor)
+            .frame(width: slot * 0.68, height: slot * 0.68)
+        }
+      }
+      .frame(width: slot, height: slot)
+      .opacity(dimmed ? 0.6 : 1)
+
+      if showsDot {
+        Circle()
+          .fill(fullColor ? ActivityInk.attention : Color.primary)
+          .frame(width: 8, height: 8)
+          .padding(2)
+          .background(Circle().fill(ring))
+          .widgetAccentable()
+          .transition(.opacity)
+      }
+    }
+    .frame(width: slot, height: slot)
+  }
+}
+
+/// The Happier planet: a lit sphere in the brand atmosphere, or a plain disc where hue is dropped.
+struct ActivityPlanetMark: View {
+  var fullColor: Bool = true
+
+  var body: some View {
+    if fullColor {
+      Circle()
+        .fill(LinearGradient(colors: ActivityInk.planetRamp, startPoint: .topLeading, endPoint: .bottomTrailing))
+        .overlay(
+          Circle().fill(
+            RadialGradient(
+              colors: [Color.white.opacity(0.35), Color.clear, Color.black.opacity(0.45)],
+              center: UnitPoint(x: 0.32, y: 0.28),
+              startRadius: 0,
+              endRadius: 18
+            )
+          )
+        )
+    } else {
+      Circle().strokeBorder(Color.primary, lineWidth: 1.5)
+        .overlay(Circle().fill(Color.primary.opacity(0.35)).padding(4))
+    }
+  }
+}

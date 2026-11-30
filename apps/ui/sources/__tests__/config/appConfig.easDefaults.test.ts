@@ -728,7 +728,7 @@ describe('app.config.js', () => {
         expect(pluginNames).not.toContain('expo-calendar');
     });
 
-    it('configures expo-widgets with the canonical public widget and live-activity kinds', () => {
+    it('draws both widgets and the Live Activity natively from one shared set of Swift sources', () => {
         const exp = withCleanEnv(() => getPublicConfig());
         const widgetPlugin = (exp.plugins ?? []).find((entry: any) => Array.isArray(entry) && entry[0] === 'expo-widgets');
 
@@ -739,17 +739,22 @@ describe('app.config.js', () => {
                     expect.objectContaining({
                         name: 'HappierFocusWidget',
                         displayName: 'Happier Focus',
+                        entryView: 'HappierFocusWidgetView',
                     }),
                     expect.objectContaining({
                         name: 'HappierSessionsWidget',
                         displayName: 'Happier Sessions',
-                    }),
-                    expect.objectContaining({
-                        name: 'HappierFocusLiveActivity',
-                        displayName: 'Happier Focus Live',
-                        supportedFamilies: ['accessoryRectangular'],
+                        entryView: 'HappierSessionsWidgetView',
                     }),
                 ],
+                liveActivity: expect.objectContaining({
+                    widgetName: 'HappierFocusLiveActivityWidget',
+                    sourceFiles: [
+                        './widgets/native/HappierActivityDesign.swift',
+                        './widgets/native/HappierFocusLiveActivityView.swift',
+                        './widgets/native/HappierActivityWidgets.swift',
+                    ],
+                }),
             }),
         ]);
     });

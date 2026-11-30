@@ -1,0 +1,604 @@
+// Native renderer for the Home Screen and Lock Screen widgets (Happier Focus, Happier Sessions).
+// They draw the ActivitySurfaceSnapshot that
+// `apps/ui/sources/activity/presentation/activitySurfaceSnapshot.ts` builds. The runtime hands it to
+// expo-widgets `updateSnapshot`, expo-widgets stores it as the widget timeline, and its
+// WidgetsTimelineProvider reads it back into the entry these views receive (the expo-widgets
+// `entryView` option swaps them in for the JavaScript-evaluated entry view).
+// The snapshot owns state, copy, privacy and routes; this file only decides how they look.
+// Design basis: .project/tmp/ios-la-audit-1129/design/spec.md §1 and §3.8.
+
+import SwiftUI
+import WidgetKit
+internal import ExpoWidgets
+
+// MARK: - Snapshot (decoded timeline props; every field optional so an older snapshot still renders)
+
+struct WidgetSurfaceSession: Decodable, Hashable, Identifiable {
+  let sessionId: String
+  let title: String?
+  let subtitle: String?
+  let contextLine: String?
+  let previewText: String?
+  let statusText: String?
+  let route: String?
+  let work: ActivityWork?
+  let identity: ActivityIdentity?
+  /// The ask's wait start while the Session needs you, else its turn start.
+  let sinceMs: Double?
+
+  var id: String { sessionId }
+  var phase: ActivityPhase { work?.phase ?? .idle }
+  var context: String? { contextLine ?? subtitle }
+}
+
+struct WidgetSurfaceCounts: Decodable, Hashable {
+  let attentionCount: Int?
+  let runningCount: Int?
+  let permissionCount: Int?
+}
+
+struct WidgetSurfaceLabels: Decodable, Hashable {
+  let focusTitle: String?
+  let sessionsTitle: String?
+  let emptyTitle: String?
+  let emptyLine: String?
+  let inboxLabel: String?
+  let attentionLabel: String?
+  let runningLabel: String?
+  let staleLabel: String?
+}
+
+struct WidgetSurfaceSnapshot: Decodable, Hashable {
+  let summaryCounts: WidgetSurfaceCounts?
+  let primary: WidgetSurfaceSession?
+  let sessions: [WidgetSurfaceSession]?
+  let labels: WidgetSurfaceLabels?
+  let staleAt: Double?
+  let defaultRoute: String?
+  let inboxRoute: String?
+
+  static let empty = WidgetSurfaceSnapshot(
+    summaryCounts: nil, primary: nil, sessions: nil, labels: nil, staleAt: nil, defaultRoute: nil, inboxRoute: nil
+  )
+
+  static func decode(_ props: [String: Any]?) -> WidgetSurfaceSnapshot {
+    guard let props, JSONSerialization.isValidJSONObject(props),
+          let data = try? JSONSerialization.data(withJSONObject: props),
+          let snapshot = try? JSONDecoder().decode(WidgetSurfaceSnapshot.self, from: data) else { return .empty }
+    return snapshot
+  }
+}
+
+// MARK: - Presentation model (pure mapping from snapshot facts to visual roles)
+
+struct WidgetSurfaceModel {
+  let snapshot: WidgetSurfaceSnapshot
+  let date: Date
+  let palette: ActivityPalette
+  let fullColor: Bool
+
+  init(snapshot: WidgetSurfaceSnapshot, date: Date, fullColor: Bool) {
+    self.snapshot = snapshot
+    self.date = date
+    self.fullColor = fullColor
+    palette = fullColor ? .ink : .monochrome
+  }
+
+  var sessions: [WidgetSurfaceSession] { snapshot.sessions ?? [] }
+  var primary: WidgetSurfaceSession? { snapshot.primary ?? sessions.first }
+  /// The Sessions after the primary, in the snapshot's order.
+  var others: [WidgetSurfaceSession] { sessions.filter { $0.sessionId != primary?.sessionId } }
+
+  var isStale: Bool {
+    guard let staleAt = snapshot.staleAt else { return false }
+    return date >= Date(timeIntervalSince1970: staleAt / 1000)
+  }
+
+  /// Times are bounded by staleAt, so a frozen widget stops counting on its own.
+  private var timerEnd: Date {
+    if let staleAt = snapshot.staleAt { return Date(timeIntervalSince1970: staleAt / 1000) }
+    return date.addingTimeInterval(8 * 3600)
+  }
+
+  func showsDot(_ session: WidgetSurfaceSession) -> Bool { session.phase == .needsYou }
+
+  /// The words the snapshot gives; a stale widget says so once, on its lead Session, and every other
+  /// row keeps its last words without colour.
+  func stateWord(_ session: WidgetSurfaceSession) -> String {
+    if isStale, session.sessionId == primary?.sessionId, let stale = staleLabel { return stale }
+    let word = session.statusText ?? ""
+    // Under status_only the title is the state word itself (resolveViewModelTitle); say it once.
+    if let title = session.title, !word.isEmpty, title.caseInsensitiveCompare(word) == .orderedSame { return "" }
+    return word
+  }
+
+  var staleLabel: String? { isStale ? snapshot.labels?.staleLabel : nil }
+
+  func stateColor(_ session: WidgetSurfaceSession) -> Color {
+    isStale ? palette.secondary : palette.stateColor(for: session.phase)
+  }
+
+  /// Live phases carry their time (amber while it waits on the person); settled ones one glyph.
+  func trailing(_ session: WidgetSurfaceSession, timedPhases: Set<ActivityPhase>) -> WidgetTrailing {
+    if let glyph = palette.glyph(for: session.phase) {
+      return .glyph(symbol: glyph.symbol, color: glyph.color, label: stateWord(session))
+    }
+    guard timedPhases.contains(session.phase), let sinceMs = session.sinceMs else { return .none }
+    let start = min(Date(timeIntervalSince1970: sinceMs / 1000), timerEnd)
+    let color = session.phase == .needsYou && !isStale ? palette.attention : palette.secondary
+    return .timer(start: start, end: timerEnd, color: color, accent: session.phase == .needsYou)
+  }
+
+  var needsYouCount: Int { snapshot.summaryCounts?.attentionCount ?? sessions.filter { $0.phase == .needsYou }.count }
+  var runningCount: Int { snapshot.summaryCounts?.runningCount ?? 0 }
+
+  /// The whole widget opens what the snapshot says it opens; an empty widget opens the Inbox.
+  var defaultURL: URL? {
+    let route = primary == nil ? snapshot.inboxRoute : (snapshot.defaultRoute ?? primary?.route)
+    return route.flatMap(URL.init(string:))
+  }
+
+  var inboxURL: URL? { (snapshot.inboxRoute ?? snapshot.defaultRoute).flatMap(URL.init(string:)) }
+
+  func url(_ session: WidgetSurfaceSession) -> URL? { session.route.flatMap(URL.init(string:)) }
+
+  func accessibilitySummary(_ session: WidgetSurfaceSession) -> String {
+    [session.title ?? "", stateWord(session), session.context ?? ""].filter { !$0.isEmpty }.joined(separator: ", ")
+  }
+}
+
+enum WidgetTrailing {
+  case timer(start: Date, end: Date, color: Color, accent: Bool)
+  case glyph(symbol: String, color: Color, label: String)
+  case none
+}
+
+// MARK: - Entry views (what the expo-widgets `entryView` option names)
+
+struct HappierFocusWidgetView: View {
+  let entry: WidgetsTimelineEntry
+  @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetRenderingMode) private var renderingMode
+
+  init(entry: WidgetsTimelineEntry) { self.entry = entry }
+
+  var body: some View {
+    HappierFocusWidgetBody(
+      model: WidgetSurfaceModel(snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor),
+      family: family
+    )
+    .widgetSurfaceBackground(family: family)
+  }
+}
+
+struct HappierSessionsWidgetView: View {
+  let entry: WidgetsTimelineEntry
+  @Environment(\.widgetFamily) private var family
+  @Environment(\.widgetRenderingMode) private var renderingMode
+
+  init(entry: WidgetsTimelineEntry) { self.entry = entry }
+
+  var body: some View {
+    HappierSessionsWidgetBody(
+      model: WidgetSurfaceModel(snapshot: .decode(entry.props), date: entry.date, fullColor: renderingMode == .fullColor),
+      family: family
+    )
+    .widgetSurfaceBackground(family: family)
+  }
+}
+
+// MARK: - Happier Focus: the one Session that matters now
+
+struct HappierFocusWidgetBody: View {
+  let model: WidgetSurfaceModel
+  let family: WidgetFamily
+
+  var body: some View {
+    Group {
+      if let primary = model.primary {
+        switch family {
+        case .accessoryCircular: WidgetCircularView(model: model, session: primary)
+        case .accessoryInline: WidgetInlineView(model: model, session: primary)
+        case .accessoryRectangular: WidgetRectangularView(model: model, session: primary)
+        case .systemSmall: focusSmall(primary)
+        default: focusWide(primary)
+        }
+      } else {
+        WidgetEmptyView(model: model, family: family)
+      }
+    }
+    .widgetURL(model.defaultURL)
+  }
+
+  /// Who and how long on top, what at the bottom: the eye lands on the mark, reads up from the edge.
+  private func focusSmall(_ session: WidgetSurfaceSession) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(alignment: .top, spacing: 8) {
+        WidgetSessionMark(model: model, session: session, slot: 28)
+        Spacer(minLength: 0)
+        WidgetTrailingView(trailing: model.trailing(session, timedPhases: [.needsYou, .working]))
+      }
+      Spacer(minLength: 8)
+      Text(session.title ?? "")
+        .font(ActivityType.title)
+        .foregroundStyle(model.palette.primary)
+        .lineLimit(2)
+      WidgetStateLine(model: model, session: session, showsContext: false)
+        .padding(.top, 2)
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(model.accessibilitySummary(session))
+  }
+
+  /// Medium and large: the banner grid. Header, the ask or latest line, then who else is waiting.
+  private func focusWide(_ session: WidgetSurfaceSession) -> some View {
+    let isLarge = family == .systemLarge || family == .systemExtraLarge
+    let rows = isLarge ? Array(model.others.prefix(4)) : []
+    return VStack(alignment: .leading, spacing: 0) {
+      WidgetHeaderRow(model: model, session: session, slot: 28)
+      if let reading = session.previewText, !reading.isEmpty {
+        ActivityReadingText(text: reading, isAsk: false, lineLimit: isLarge ? 4 : 2, palette: model.palette)
+          .padding(.top, 8)
+      }
+      if !isLarge { Spacer(minLength: 12) }
+      if !rows.isEmpty {
+        VStack(alignment: .leading, spacing: 12) {
+          ForEach(rows) { other in WidgetSessionRow(model: model, session: other) }
+        }
+        .padding(.top, 20)
+      }
+      // Who else needs you and has no row: their marks, as the island's "more need you" line.
+      let rest = model.others.dropFirst(rows.count).filter { $0.phase == .needsYou }
+      if !rest.isEmpty {
+        WidgetOverflowStack(model: model, sessions: rest)
+          .padding(.top, isLarge ? 16 : 0)
+      }
+      if isLarge { Spacer(minLength: 0) }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+}
+
+// MARK: - Happier Sessions: who needs you, in order
+
+struct HappierSessionsWidgetBody: View {
+  let model: WidgetSurfaceModel
+  let family: WidgetFamily
+
+  private var rowLimit: Int {
+    switch family {
+    case .systemSmall: return 3
+    case .systemMedium: return 3
+    default: return 6
+    }
+  }
+
+  var body: some View {
+    let rows = Array(model.sessions.prefix(rowLimit))
+    let remaining = model.sessions.count - rows.count
+    Group {
+      if rows.isEmpty {
+        WidgetEmptyView(model: model, family: family)
+      } else if family == .systemSmall {
+        VStack(alignment: .leading, spacing: 10) {
+          ForEach(rows) { session in WidgetCompactRow(model: model, session: session) }
+          Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      } else {
+        VStack(alignment: .leading, spacing: 0) {
+          HStack(alignment: .firstTextBaseline) {
+            Text(model.staleLabel ?? model.snapshot.labels?.sessionsTitle ?? "")
+              .font(ActivityType.stateLine)
+              .foregroundStyle(model.palette.secondary)
+              .lineLimit(1)
+            Spacer(minLength: 8)
+            if remaining > 0 {
+              Text("+\(remaining)")
+                .font(ActivityType.stateLine)
+                .monospacedDigit()
+                .foregroundStyle(model.palette.tertiary)
+            }
+          }
+          VStack(alignment: .leading, spacing: family == .systemMedium ? 10 : 14) {
+            ForEach(rows) { session in WidgetSessionRow(model: model, session: session) }
+          }
+          .padding(.top, 10)
+          Spacer(minLength: 0)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      }
+    }
+    // A list opens the Inbox; each row opens its own Session where the family allows links.
+    .widgetURL(rows.count == 1 ? model.url(rows[0]) : (model.inboxURL ?? model.defaultURL))
+  }
+}
+
+// MARK: - Shared pieces
+
+struct WidgetSessionMark: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+  let slot: CGFloat
+
+  var body: some View {
+    ActivityMark(
+      identity: session.identity,
+      slot: slot,
+      showsDot: model.showsDot(session),
+      ring: model.fullColor ? ActivityInk.planeSolid : Color.clear,
+      dimmed: model.isStale,
+      fullColor: model.fullColor
+    )
+  }
+}
+
+struct WidgetStateLine: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+  var showsContext: Bool = true
+  var font: Font = ActivityType.stateLine
+
+  var body: some View {
+    if !model.stateWord(session).isEmpty || (showsContext && !(session.context ?? "").isEmpty) {
+      line.font(font).lineLimit(1)
+    }
+  }
+
+  private var line: Text {
+    let wordText = model.stateWord(session)
+    let word = Text(wordText).foregroundColor(model.stateColor(session))
+    guard showsContext, let context = session.context, !context.isEmpty else { return word }
+    if wordText.isEmpty { return Text(context).foregroundColor(model.palette.secondary) }
+    return word + Text(" · \(context)").foregroundColor(model.palette.secondary)
+  }
+}
+
+/// Mark, title over state line, trailing time: the banner's header row.
+struct WidgetHeaderRow: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+  let slot: CGFloat
+
+  var body: some View {
+    HStack(alignment: .top, spacing: 12) {
+      WidgetSessionMark(model: model, session: session, slot: slot)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(session.title ?? "")
+          .font(ActivityType.title)
+          .foregroundStyle(model.palette.primary)
+          .lineLimit(1)
+        WidgetStateLine(model: model, session: session)
+      }
+      Spacer(minLength: 8)
+      WidgetTrailingView(trailing: model.trailing(session, timedPhases: [.needsYou, .working]))
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(model.accessibilitySummary(session))
+  }
+}
+
+/// One Session in a list: a link to it, with the same mark, words and time as everywhere else.
+struct WidgetSessionRow: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+
+  var body: some View {
+    let row = HStack(alignment: .center, spacing: 10) {
+      WidgetSessionMark(model: model, session: session, slot: 24)
+      VStack(alignment: .leading, spacing: 1) {
+        Text(session.title ?? "")
+          .font(ActivityType.rowTitle)
+          .foregroundStyle(model.palette.primary)
+          .lineLimit(1)
+        WidgetStateLine(model: model, session: session)
+      }
+      Spacer(minLength: 8)
+      // Only a wait is timed in a list; working rows stay quiet.
+      WidgetTrailingView(trailing: model.trailing(session, timedPhases: [.needsYou]))
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(model.accessibilitySummary(session))
+
+    if let url = model.url(session) {
+      Link(destination: url) { row }
+    } else {
+      row
+    }
+  }
+}
+
+/// The small family's row: mark and two short lines, no time.
+struct WidgetCompactRow: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+
+  var body: some View {
+    HStack(alignment: .center, spacing: 8) {
+      WidgetSessionMark(model: model, session: session, slot: 20)
+      VStack(alignment: .leading, spacing: 0) {
+        Text(session.title ?? "")
+          .font(ActivityType.smallTitle)
+          .foregroundStyle(model.palette.primary)
+          .lineLimit(1)
+        WidgetStateLine(model: model, session: session, showsContext: false, font: ActivityType.smallLine)
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(model.accessibilitySummary(session))
+  }
+}
+
+/// Who else needs you: up to three marks and the count beyond them, like the notch's rest stack.
+struct WidgetOverflowStack: View {
+  let model: WidgetSurfaceModel
+  let sessions: [WidgetSurfaceSession]
+
+  var body: some View {
+    let shown = Array(sessions.prefix(3))
+    HStack(spacing: 8) {
+      // Marks stand on their own with no tile, so they sit side by side rather than overlap.
+      HStack(spacing: 4) {
+        ForEach(shown) { session in
+          WidgetSessionMark(model: model, session: session, slot: 20)
+        }
+      }
+      if sessions.count > shown.count {
+        Text("+\(sessions.count - shown.count)")
+          .font(ActivityType.stateLine)
+          .monospacedDigit()
+          .foregroundStyle(model.palette.secondary)
+      }
+      Spacer(minLength: 0)
+    }
+    // Bare marks have no words of their own, so the stack names whose Sessions they are.
+    .accessibilityElement(children: .ignore)
+    .accessibilityLabel(sessions.compactMap(\.title).joined(separator: ", "))
+  }
+}
+
+struct WidgetTrailingView: View {
+  let trailing: WidgetTrailing
+
+  var body: some View {
+    switch trailing {
+    case let .timer(start, end, color, accent):
+      Text(timerInterval: start...end, countsDown: false)
+        .font(ActivityType.timer)
+        .monospacedDigit()
+        .foregroundStyle(color)
+        .multilineTextAlignment(.trailing)
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        // A timer's text is greedy, so the slot is a fixed, trailing-aligned width.
+        .frame(width: 56, alignment: .trailing)
+        .widgetAccentable(accent)
+    case let .glyph(symbol, color, label):
+      Image(systemName: symbol)
+        .font(ActivityType.glyph)
+        .symbolRenderingMode(.monochrome)
+        .foregroundStyle(color)
+        .accessibilityLabel(label)
+    case .none:
+      EmptyView()
+    }
+  }
+}
+
+/// Nothing to show: the planet, the calm line, and how much is running. Opens the Inbox.
+struct WidgetEmptyView: View {
+  let model: WidgetSurfaceModel
+  let family: WidgetFamily
+
+  private var line: String { model.snapshot.labels?.emptyLine ?? model.snapshot.labels?.emptyTitle ?? "" }
+
+  var body: some View {
+    switch family {
+    case .accessoryCircular:
+      ZStack {
+        AccessoryWidgetBackground()
+        ActivityMark(identity: nil, slot: 28, showsDot: false, ring: .clear, fullColor: false)
+      }
+    case .accessoryInline:
+      Text(line)
+    case .accessoryRectangular:
+      HStack(spacing: 8) {
+        ActivityMark(identity: nil, slot: 20, showsDot: false, ring: .clear, fullColor: false)
+        Text(line).font(ActivityType.rowTitle).lineLimit(2)
+        Spacer(minLength: 0)
+      }
+    default:
+      VStack(alignment: .leading, spacing: 0) {
+        ActivityMark(identity: nil, slot: family == .systemLarge ? 44 : 28, showsDot: false, ring: ActivityInk.planeSolid, dimmed: model.isStale, fullColor: model.fullColor)
+        Spacer(minLength: 8)
+        Text(line)
+          .font(ActivityType.title)
+          .foregroundStyle(model.palette.primary)
+          .lineLimit(2)
+        if model.runningCount > 0, let running = model.snapshot.labels?.runningLabel {
+          (Text(running).foregroundColor(model.palette.secondary)
+            + Text("  \(model.runningCount)").foregroundColor(model.palette.secondary).monospacedDigit())
+            .font(ActivityType.stateLine)
+            .lineLimit(1)
+            .padding(.top, 2)
+        }
+      }
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+  }
+}
+
+// MARK: - Lock Screen accessory families
+
+/// Mark + title / state + wait / the ask: three monochrome lines.
+struct WidgetRectangularView: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 0) {
+      HStack(spacing: 6) {
+        ActivityMark(identity: session.identity, slot: 16, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false)
+        Text(session.title ?? "").font(ActivityType.rowTitle).lineLimit(1)
+      }
+      HStack(spacing: 4) {
+        Text(model.stateWord(session)).font(ActivityType.stateLine).lineLimit(1)
+        if case let .timer(start, end, _, _) = model.trailing(session, timedPhases: [.needsYou, .working]) {
+          Text("·").font(ActivityType.stateLine)
+          Text(timerInterval: start...end, countsDown: false)
+            .font(ActivityType.stateLine)
+            .monospacedDigit()
+            .lineLimit(1)
+        }
+      }
+      .foregroundStyle(.secondary)
+      if let reading = session.previewText, !reading.isEmpty {
+        Text(reading).font(ActivityType.stateLine).foregroundStyle(.secondary).lineLimit(1)
+      }
+    }
+    .frame(maxWidth: .infinity, alignment: .leading)
+    .accessibilityElement(children: .combine)
+    .accessibilityLabel(model.accessibilitySummary(session))
+  }
+}
+
+/// Who, with the dot when it needs you.
+struct WidgetCircularView: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+
+  var body: some View {
+    ZStack {
+      AccessoryWidgetBackground()
+      ActivityMark(identity: session.identity, slot: 30, showsDot: model.showsDot(session), ring: .clear, dimmed: model.isStale, fullColor: false)
+    }
+    .accessibilityLabel(model.accessibilitySummary(session))
+  }
+}
+
+struct WidgetInlineView: View {
+  let model: WidgetSurfaceModel
+  let session: WidgetSurfaceSession
+
+  var body: some View {
+    let word = model.stateWord(session)
+    Text(word.isEmpty ? (session.title ?? "") : "\(word) · \(session.title ?? "")")
+  }
+}
+
+// MARK: - Background
+
+private extension View {
+  /// The ink plane on the Home Screen; the system's own vibrant ground on the Lock Screen. The system
+  /// removes the plane itself in accented and clear modes.
+  @ViewBuilder
+  func widgetSurfaceBackground(family: WidgetFamily) -> some View {
+    let accessory = family == .accessoryCircular || family == .accessoryInline || family == .accessoryRectangular
+    if #available(iOS 17.0, *) {
+      self.containerBackground(for: .widget) { accessory ? Color.clear : ActivityInk.planeSolid }
+    } else {
+      self.background(accessory ? Color.clear : ActivityInk.planeSolid)
+    }
+  }
+}

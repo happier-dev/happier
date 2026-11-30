@@ -111,7 +111,6 @@
     "sources/activity/adapters/ios/liveActivities/resolveLiveActivityPushSupport.ts",
     "sources/activity/adapters/ios/liveActivities/resolveLiveActivityReconciliationState.ts",
     "sources/activity/adapters/ios/liveActivities/resolveLiveActivityUpdateBudget.ts",
-    "sources/activity/adapters/ios/presentation/activitySurfacePresentation.tsx",
     "sources/activity/adapters/ios/runtime/ActivitySurfacesRuntime.tsx",
     "sources/activity/adapters/ios/runtime/iosActivityWidgetModules.ts",
     "sources/activity/adapters/ios/runtime/liveActivityRemoteTargetRuntime.ts",
