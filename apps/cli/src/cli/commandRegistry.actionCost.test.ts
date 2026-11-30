@@ -139,6 +139,11 @@ describe('Action command admission cost', () => {
     expect(eager.filter(path => path.endsWith('/actions/actionSpecs.ts'))).toEqual([]);
   }, 60_000);
 
+  it('keeps plugin command admission out of the full Action CLI compiler', async () => {
+    const eager = await readEagerStaticGraph('src/cli/commands/plugins.ts');
+    expect(eager.filter(path => path.endsWith('/actions/compiledCommands.ts'))).toEqual([]);
+  }, 60_000);
+
   it('keeps publishedHelp, compileSingleCommand, commandRegistry, and executeCommand static import graphs decoupled from monolithic protocol actionSpecs and runtime executors', async () => {
     const [publishedHelpEager, compileSingleEager, commandRegistryEager, executeCommandEager] = await Promise.all([
       readEagerStaticGraph('src/cli/actions/publishedHelp.ts'),

@@ -9,8 +9,7 @@ import {
   buildWindowsCmdCommand,
 } from '@happier-dev/agents/process/shellCommand';
 
-import type { CommandContext } from '@/cli/commandRegistry';
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from '@/cli/actions/compiledCommands';
+import { resolveAdmittedActionCliCommand, type CommandContext } from '@/cli/commandRegistry';
 import { runCompiledActionCliCommand, type ActionCliExecutionDeps } from '@/cli/actions/executeCommand';
 import {
   hasFlag,
@@ -35,11 +34,7 @@ import { createNpmRegistryProfileService } from '@/plugins/distribution/npm/prof
 import { createNpmRegistryProfileProbe } from '@/plugins/distribution/npm/profiles/probe';
 import { isInteractiveTerminal, promptSecretInput } from '@/terminal/prompts/promptInput';
 import { handlePluginsRegistryCommand, type PluginsRegistryCommandDeps } from './pluginsRegistry';
-import {
-  handlePluginsSettingsCommand,
-  pluginSettingsHelpRows,
-  type PluginsSettingsCommandDeps,
-} from './pluginsSettings';
+import type { PluginsSettingsCommandDeps } from './pluginsSettings';
 import { controlDaemonPluginDevelopment, listDaemonPluginChanges, readDaemonPluginCatalog } from '@/daemon/controlClient';
 import type { DaemonPluginDevelopmentStatus } from '@/plugins/daemon/developmentRoots';
 import type { PluginPendingChangeEntry } from '@/plugins/daemon/changeContract';
@@ -52,8 +47,6 @@ import {
   type PluginInvocationLogMachineTarget,
   type PluginInvocationLogTargetResolution,
 } from './pluginInvocationLogsMachine';
-import { packLocalPlugin } from '@/plugins/packaging/pack';
-import { scaffoldLocalPlugin } from '@/plugins/scaffold/scaffold';
 import {
   isPluginAuthorRootMaterialized,
   normalizePluginSdkRegistryOrigin,
@@ -70,7 +63,6 @@ import {
   type PackedPluginTestDiagnostic,
   type PackedPluginTestResult,
 } from '@/plugins/authoring/packedTest';
-import { runPluginAuthorDoctor } from '@/plugins/authoring/doctor';
 import {
   diagnoseInstalledPluginGenerations,
   type InstalledPluginGenerationReport,
@@ -81,7 +73,6 @@ import {
   type UserPluginChangeStatusResult,
 } from '@/plugins/daemon/changeClient';
 import type { PluginChangePendingReviewResult } from '@happier-dev/protocol/marketplace/internal';
-import { PluginScaffoldTemplateSchema, PluginScaffoldUiModeSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import type { PluginScaffoldUiMode } from '@happier-dev/protocol';
 import { parseThemeProfileFile } from '@happier-dev/protocol/account/settings/themeProfileFile';
 
@@ -96,7 +87,7 @@ type PluginsCommandDeps = Readonly<{
     sdkRegistryOrigin?: string | null;
     prerequisiteLocators?: readonly string[];
   }>) => Promise<PackedPluginTestResult>;
-  runPluginAuthorDoctor?: typeof runPluginAuthorDoctor;
+  runPluginAuthorDoctor?: typeof import('@/plugins/authoring/doctor').runPluginAuthorDoctor;
   diagnoseInstalledPluginGenerations?: typeof diagnoseInstalledPluginGenerations;
   controlPluginDevelopment?: typeof controlDaemonPluginDevelopment;
   readPluginChangeStatus?: typeof readUserPluginChangeStatus;
@@ -755,6 +746,7 @@ async function runPluginsCreateCommand(args: readonly string[]): Promise<void> {
     console.log(usage());
     return;
   }
+  const { PluginScaffoldTemplateSchema, PluginScaffoldUiModeSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
   const { slug, displayName } = normalizePluginCreateName(targetDir);
   const uiValue = readFlagValue(args, '--ui');
   const ui = uiValue?.startsWith('--') ? null : uiValue;
@@ -826,6 +818,7 @@ async function runPluginsCreateCommand(args: readonly string[]): Promise<void> {
     }
     return;
   }
+  const { scaffoldLocalPlugin } = await import('@/plugins/scaffold/scaffold');
   const result = await scaffoldLocalPlugin({
     targetDir,
     pluginId: readFlagValue(args, '--id') ?? `local.${slug}`,
@@ -1347,6 +1340,7 @@ async function runPluginsPackCommand(args: readonly string[]): Promise<void> {
   }
 
   const sdkRegistryOrigin = readFlagValue(args, '--sdk-registry');
+  const { packLocalPlugin } = await import('@/plugins/packaging/pack');
   const result = await packLocalPlugin({
     locator,
     outPath: readFlagValue(args, '--out'),
@@ -1492,7 +1486,8 @@ async function runPluginsDoctorCommand(
     return;
   }
   const locator = readCommandPositionals(args, { startIndex: 1 })[0] ?? process.cwd();
-  const result = await (deps.runPluginAuthorDoctor ?? runPluginAuthorDoctor)({ locator });
+  const runDoctor = deps.runPluginAuthorDoctor ?? (await import('@/plugins/authoring/doctor')).runPluginAuthorDoctor;
+  const result = await runDoctor({ locator });
   if (wantsJson(args)) {
     if (!result.ok) {
       await printJsonEnvelope({
@@ -1648,7 +1643,7 @@ export async function handlePluginsCommand(
     || (args[0] === 'marketplace' && args[1] === 'install');
   if (actionOwnedMutation) {
     const argv = ['plugins', ...args];
-    const command = findCompiledActionCliCommand(argv, listCompiledActionCliCommands());
+    const command = await resolveAdmittedActionCliCommand(argv);
     if (!command) throw new Error('Plugin mutation Action command is unavailable.');
     await runCompiledActionCliCommand({ command, argv,
       ...(deps.actionExecutionDeps ? { deps: deps.actionExecutionDeps } : {}),
@@ -1703,6 +1698,7 @@ export async function handlePluginsCommand(
   }
 
   if (subcommand === 'settings') {
+    const { handlePluginsSettingsCommand } = await import('./pluginsSettings');
     await handlePluginsSettingsCommand(args.slice(1), {
       ...(deps.pluginSettings ?? {}),
       ...(deps.resolvePluginInvocationLogTarget
