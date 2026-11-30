@@ -17,7 +17,7 @@ import {
 } from "@/app/teams/actorContext";
 import { hasActiveTeamPlan, readHostedTeamOffer } from "@/app/teams/memberships/teamGrowth";
 import { createTeamRouteApp } from "@/app/teams/teamRouteApp";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readTransactionDatabaseTime } from "@/storage/transactionDatabaseTime";
 
 import { PolarRequestError, type PolarTeamClient } from "./polarClient";
@@ -71,7 +71,7 @@ export function registerTeamBillingRoutes(
         const env = await readHomeEffectiveEnv({ env: input.env, request });
         if (!isServerFeatureEnabledForRequest("plans", env)) return reply.code(503).send({ error: "teams_unavailable" });
         const { teamId } = request.body;
-        const result = await inTx(async tx => {
+        const result = await inReadSnapshot(async tx => {
             const qualified = await qualifyTeamBillingOwnerInTx(tx, {
                 teamId, actorAccountId: request.userId, authentication: readTeamOperationAuthenticationFromRequest(request, env),
             });

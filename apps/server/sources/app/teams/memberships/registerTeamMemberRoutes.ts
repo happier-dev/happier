@@ -27,7 +27,7 @@ import {
     readMembershipSessionDataKeyEnvelopePage,
     MEMBERSHIP_SESSION_DATA_KEY_ENVELOPE_ERROR_RESPONSES,
 } from "@/app/session/encryption/membershipSessionDataKeyEnvelopeService";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readSessionAccessAuthenticationFromRequest } from "@/app/session/access/sessionAccessAuthentication";
 
 import {
@@ -113,7 +113,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamMembersForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => listTeamMembersForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -135,7 +135,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         // this the framework's own validation body would be serialized against the
         // declared 400 schema, fail, and surface as a 500 for a plain client mistake.
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => getTeamMemberForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => getTeamMemberForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -154,7 +154,7 @@ export function registerTeamMemberRoutes(app: Fastify) {
         },
     }, async (request, reply) => {
         if (request.validationError) return fail(reply, "invalid_team_input");
-        const result = await inTx((tx) => listTeamMemberGroupsForActorInTx(tx, {
+        const result = await inReadSnapshot((tx) => listTeamMemberGroupsForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             authentication: readTeamOperationAuthenticationFromRequest(request),

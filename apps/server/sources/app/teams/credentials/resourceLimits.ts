@@ -14,6 +14,7 @@ import {
     type TeamCredentialUsageLimitUpsertInputV1,
     type TeamCredentialUsageCapabilitiesV1,
 } from '@happier-dev/protocol/teams';
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import type { Tx } from '@/storage/inTx';
 import { acquireTeamMutationAccountAdmissionInTx } from '../memberships/sessionAccessEffects';
 import type { Prisma } from '@prisma/client';
@@ -88,19 +89,41 @@ async function resolveReadableResourceInTx(
     return { ok: true as const, resource, manager: false as const, membershipId: actor.membership.id };
 }
 
-async function validateSubjectInTx(tx: Tx, resource: { teamId: string }, limit: TeamCredentialUsageLimitUpsertInputV1['limit']): Promise<LimitError | null> {
-    if (limit.subjectKind === 'team_group') {
-        const group = await tx.teamGroup.findFirst({ where: { id: limit.subjectId, teamId: resource.teamId }, select: { id: true } });
-        return group ? null : 'subject_not_in_team';
+type UsageLimitSubject = Pick<TeamCredentialUsageLimitUpsertInputV1['limit'], 'subjectKind' | 'subjectId'>;
+type UsageLimitSubjects = Readonly<{
+    team_group: ReadonlySet<string>;
+    team_member: ReadonlySet<string>;
+}>;
+
+/** Resolve existence only. Limit subjects may be inactive, unlike credential audience grants. */
+export async function readTeamCredentialUsageLimitSubjectsInTx(
+    tx: Tx,
+    teamId: string,
+    limits: readonly UsageLimitSubject[],
+): Promise<UsageLimitSubjects> {
+    const groupIds = new Set<string>();
+    const accountIds = new Set<string>();
+    for (const { subjectKind, subjectId } of limits) {
+        if (subjectKind === 'team_group') groupIds.add(subjectId);
+        if (subjectKind === 'team_member') accountIds.add(subjectId);
     }
-    if (limit.subjectKind === 'team_member') {
-        const member = await tx.teamMembership.findUnique({
-            where: { teamId_accountId: { teamId: resource.teamId, accountId: limit.subjectId } },
-            select: { id: true },
+
+    const groups = new Set<string>();
+    const members = new Set<string>();
+    // Team equality and Prisma's OFFSET consume two additional binds.
+    for (const chunk of portableQueryChunks({ values: [...groupIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.teamGroup.findMany({
+            where: { teamId, id: { in: [...chunk] } }, select: { id: true },
         });
-        return member ? null : 'subject_not_in_team';
+        for (const { id } of rows) groups.add(id);
     }
-    return null;
+    for (const chunk of portableQueryChunks({ values: [...accountIds], bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.teamMembership.findMany({
+            where: { teamId, accountId: { in: [...chunk] } }, select: { accountId: true },
+        });
+        for (const { accountId } of rows) members.add(accountId);
+    }
+    return { team_group: groups, team_member: members };
 }
 
 export async function validateTeamCredentialUsageLimitDraftInTx(
@@ -109,6 +132,7 @@ export async function validateTeamCredentialUsageLimitDraftInTx(
         teamId: string;
         limit: TeamCredentialUsageLimitUpsertInputV1['limit'];
         usageCapabilities?: TeamCredentialUsageCapabilitiesV1;
+        subjects?: UsageLimitSubjects;
     }>,
 ): Promise<Readonly<{ ok: true; maximum: string }> | Readonly<{ ok: false; error: LimitError }>> {
     if (!input.usageCapabilities || input.usageCapabilities.limitCoverage !== 'brokered_only') {
@@ -122,8 +146,11 @@ export async function validateTeamCredentialUsageLimitDraftInTx(
         && input.usageCapabilities.costUsd !== 'available') {
         return { ok: false, error: 'cost_limit_unavailable' };
     }
-    const subjectError = await validateSubjectInTx(tx, { teamId: input.teamId }, input.limit);
-    if (subjectError) return { ok: false, error: subjectError };
+    const { subjectKind, subjectId } = input.limit;
+    if (subjectKind === 'team_group' || subjectKind === 'team_member') {
+        const subjects = input.subjects ?? await readTeamCredentialUsageLimitSubjectsInTx(tx, input.teamId, [input.limit]);
+        if (!subjects[subjectKind].has(subjectId)) return { ok: false, error: 'subject_not_in_team' };
+    }
     const maximum = canonicalUsageLimitMaximum(input.limit.maximum, input.limit.metric);
     return maximum === null ? { ok: false, error: 'invalid_limit' } : { ok: true, maximum };
 }

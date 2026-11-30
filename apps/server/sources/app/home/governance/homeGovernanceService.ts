@@ -67,6 +67,10 @@ import {
     type HomeGovernanceAccountFacts,
 } from "./homeCapabilities";
 
+function homeGovernanceSqlIdentifier(name: string, provider: ReturnType<typeof getDbProviderFromEnv>) {
+    return prismaRuntime.raw(provider === "mysql" ? `\`${name}\`` : `"${name}"`);
+}
+
 /** One server-authoritative answer for the empty Personal Home affordance. */
 export async function readHomeEmptinessInTx(tx: Tx, input: Readonly<{ actorAccountId: string }>): Promise<
     Readonly<{ status: "ok"; isEmpty: boolean }> | Readonly<{ status: "forbidden" }>
@@ -75,12 +79,18 @@ export async function readHomeEmptinessInTx(tx: Tx, input: Readonly<{ actorAccou
     if (actor.status === "rejected") return { status: "forbidden" };
     // Invitations belong to Teams, so an existing Team already makes the Home
     // nonempty regardless of whether its invitations are pending or accepted.
-    const [session, otherAccount, team] = await Promise.all([
-        tx.session.findFirst({ select: { id: true } }),
-        tx.account.findFirst({ where: { id: { not: input.actorAccountId } }, select: { id: true } }),
-        tx.team.findFirst({ select: { id: true } }),
-    ]);
-    return { status: "ok", isEmpty: !session && !otherAccount && !team };
+    const provider = getDbProviderFromEnv(process.env, "postgres");
+    const identifier = (name: string) => homeGovernanceSqlIdentifier(name, provider);
+    const [presence] = await tx.$queryRaw<readonly Readonly<{
+        has_session: boolean | number | bigint;
+        has_other_account: boolean | number | bigint;
+        has_team: boolean | number | bigint;
+    }>[]>(prismaRuntime.sql`
+        SELECT EXISTS (SELECT 1 FROM ${identifier("Session")}) AS has_session,
+            EXISTS (SELECT 1 FROM ${identifier("Account")} WHERE ${identifier("id")} <> ${input.actorAccountId}) AS has_other_account,
+            EXISTS (SELECT 1 FROM ${identifier("Team")}) AS has_team
+    `);
+    return { status: "ok", isEmpty: !presence.has_session && !presence.has_other_account && !presence.has_team };
 }
 
 /** Every rejection these services can produce, as the wire already names them. */
@@ -556,7 +566,7 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
     const sql = prismaRuntime.sql;
     const provider = getDbProviderFromEnv(process.env, "postgres");
     const postgres = provider === "postgres" || provider === "pglite";
-    const identifier = (name: string) => prismaRuntime.raw(provider === "mysql" ? `\`${name}\`` : `"${name}"`);
+    const identifier = (name: string) => homeGovernanceSqlIdentifier(name, provider);
     // Match the display-label owner's JavaScript trim, including whitespace-only
     // names falling back to username. SQL TRIM's default only removes spaces.
     const whitespace = "\u0009\u000a\u000b\u000c\u000d\u0020\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000\ufeff";
@@ -614,8 +624,16 @@ export async function listHomeAccountsInTx(tx: Tx, input: Readonly<{
     });
 
     const last = positions.length > limit ? positions[limit - 1] : undefined;
-    const activeOwnerCount = await countActiveHomeOwnersInTx(tx);
-    const total = await tx.account.count();
+    // PostgreSQL enums need an explicit cast when compared to bound strings.
+    const censusColumn = (column: string) => postgres ? sql`CAST(${identifier(column)} AS TEXT)` : identifier(column);
+    const [census] = await tx.$queryRaw<readonly Readonly<{ total: bigint; active_owners: bigint }>[]>(sql`
+        SELECT COUNT(*) AS total,
+            COUNT(CASE WHEN ${censusColumn("homeRole")} = ${ACTIVE_HOME_OWNER_WHERE.homeRole}
+                AND ${censusColumn("status")} = ${ACTIVE_HOME_OWNER_WHERE.status} THEN 1 END) AS active_owners
+        FROM ${identifier("Account")}
+    `);
+    const total = Number(census.total);
+    const activeOwnerCount = Number(census.active_owners);
     const teamOwnership = actorAuthority.eraseAccounts
         ? await readTeamOwnershipErasureDecisionsInTx(tx, { accountIds: page.map((row) => row.id) })
         : null;

@@ -23,7 +23,7 @@ import { AccountStatus } from "@/storage/enums.generated";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
 import { publishTeamChangedInTx } from "../teamChanges";
-import { resolveTeamCredentialEntitlementInTx } from "./resourceAccess";
+import { resolveTeamCredentialEntitlementInTx, type TeamCredentialEntitlementDecision } from "./resourceAccess";
 import {
     recordTeamCredentialExternalApiKeyActivityInTx,
     type TeamCredentialActivityActor,
@@ -107,15 +107,18 @@ function digestMatches(storedDigest: string, suppliedSecret: string): boolean {
     return sha256SecretDigestMatches(storedDigest, suppliedSecret);
 }
 
-async function project(tx: Tx, row: ExternalApiKeyRow, actorAccountId: string, env = process.env): Promise<TeamCredentialExternalApiKeySummaryV1 | null> {
+async function project(
+    tx: Tx,
+    row: ExternalApiKeyRow,
+    actorAccountId: string,
+    ownEntitlement: TeamCredentialEntitlementDecision | null,
+    env = process.env,
+): Promise<TeamCredentialExternalApiKeySummaryV1 | null> {
     const qualification = await qualifyTeamAuthenticationInTx(tx, {
         env, team: row.resource.team, accountId: row.membership.accountId,
         verifiedCredentialEvidence: parseAuthenticationEvidenceSnapshot(row.authenticationEvidence)?.evidence,
         operationContext: { kind: "account_automation" },
     });
-    const entitlement = row.membership.accountId === actorAccountId
-        ? await resolveTeamCredentialEntitlementInTx(tx, { resourceId: row.resourceId, accountId: actorAccountId })
-        : null;
     const label = projectTeamCredentialExternalApiKeyLabelForRecipient({
         serialized: row.label,
         recipientAccountId: actorAccountId,
@@ -131,7 +134,7 @@ async function project(tx: Tx, row: ExternalApiKeyRow, actorAccountId: string, e
         lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
         expiresAt: row.expiresAt?.toISOString() ?? null,
         authenticationStatus: qualification.status,
-        canAuthorize: entitlement?.ok === true && entitlement.mayBroker
+        canAuthorize: row.membership.accountId === actorAccountId && ownEntitlement?.ok === true && ownEntitlement.mayBroker
             && (row.expiresAt === null || row.expiresAt > new Date()),
     });
 }
@@ -274,7 +277,7 @@ export async function createTeamCredentialExternalApiKeyInTx(
         label: label.label,
     });
     await publishTeamChangedInTx(tx, { teamId: resource.teamId, additionalAccountIds: [resource.custodianAccountId, actorAccountId, membership.accountId], discussions: 'unchanged' });
-    const key = await project(tx, row, actorAccountId, authentication.env);
+    const key = await project(tx, row, actorAccountId, entitlement, authentication.env);
     if (key === null) throw new Error('Validated external API-key label failed recipient projection');
     return { ok: true, token: formatTeamCredentialExternalApiKeyV1({ keyId, secret }), key };
 }
@@ -291,8 +294,9 @@ export async function listTeamCredentialExternalApiKeysInTx(
     const managerQualification = actor !== null && resolveTeamCredentialCapabilities({ ...actor, teamArchivedAt: actor.team.archivedAt }).manageCredentials
         ? await qualifyTeamCredentialOperationInTx(tx, actor, input.authentication) : null;
     const manager = managerQualification?.ok === true;
+    let entitlement: TeamCredentialEntitlementDecision | null = null;
     if (!manager) {
-        const entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
+        entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
         if (!entitlement.ok || !entitlement.mayBroker) return { ok: false, error: managerQualification?.ok === false
             ? managerQualification.error : "resource_forbidden" };
     }
@@ -301,7 +305,10 @@ export async function listTeamCredentialExternalApiKeysInTx(
         orderBy: [{ createdAt: "desc" }, { id: "desc" }],
         select: SUMMARY_SELECT,
     });
-    const keys = await Promise.all(rows.map(row => project(tx, row, input.actorAccountId, input.authentication.env)));
+    if (manager && rows.some(row => row.membership.accountId === input.actorAccountId)) {
+        entitlement = await resolveTeamCredentialEntitlementInTx(tx, { resourceId: resource.id, accountId: input.actorAccountId });
+    }
+    const keys = await Promise.all(rows.map(row => project(tx, row, input.actorAccountId, entitlement, input.authentication.env)));
     return keys.some((key) => key === null)
         ? { ok: false, error: 'resource_corrupt' }
         : { ok: true, keys: keys.filter((key): key is TeamCredentialExternalApiKeySummaryV1 => key !== null) };
@@ -342,7 +349,7 @@ export async function authorizeTeamCredentialExternalApiKeyInTx(
     const authenticationEvidence = evidence.length > 0
         ? AuthTokenAuthenticationEvidenceSnapshotV1Schema.parse({ v: 1, evidence })
         : null;
-    const key = await project(tx, { ...row, authenticationEvidence }, actorAccountId, authentication.env);
+    const key = await project(tx, { ...row, authenticationEvidence }, actorAccountId, entitlement, authentication.env);
     if (key === null) return { ok: false, error: 'resource_corrupt' };
 
     await tx.teamCredentialExternalApiKey.update({

@@ -7,7 +7,7 @@ import {
     createServerFeatureGatePreHandler,
 } from "@/app/features/catalog/serverFeatureGate";
 import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import type { Fastify } from "@/app/api/types";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { readTeamOperationAuthenticationFromRequest } from "../actorContext";
@@ -255,7 +255,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
         },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
-        const result = await inTx(async (tx) => listTeamInvitationsForActorInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => listTeamInvitationsForActorInTx(tx, {
             teamId: request.body.teamId,
             actorAccountId: request.userId,
             cursor: request.body.cursor,
@@ -411,7 +411,7 @@ export function registerTeamInvitationRoutes(app: Fastify, deps: TeamInvitationR
     }, async (request, reply) => {
         if (request.validationError) return reply.send({ outcome: "unavailable" });
         const home = await deps.resolveJoinScreenHomeIdentity();
-        const result = await inTx(async (tx) => previewTeamInvitationByTokenInTx(tx, {
+        const result = await inReadSnapshot(async (tx) => previewTeamInvitationByTokenInTx(tx, {
             token: request.body.token,
             home,
         }));

@@ -1225,7 +1225,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialResourceActivityReadInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => readTeamCredentialActivityInTx(tx, {
+        const result = await inReadSnapshot(tx => readTeamCredentialActivityInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             cursor: body.data.cursor,
@@ -1243,7 +1243,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_limit");
         const body = TeamCredentialUsageLimitListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_limit");
-        const result = await inTx(tx => listTeamCredentialUsageLimitsInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamCredentialUsageLimitsInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             cursor: body.data.cursor,
@@ -1369,7 +1369,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialExternalApiKeyListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(tx => listTeamCredentialExternalApiKeysInTx(tx, {
+        const result = await inReadSnapshot(tx => listTeamCredentialExternalApiKeysInTx(tx, {
             actorAccountId: request.userId,
             resourceId: body.data.resourceId,
             authentication: readTeamOperationAuthenticationFromRequest(request),

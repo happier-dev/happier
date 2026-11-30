@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { Prisma, TeamDirectorySource } from "@prisma/client";
 import { db, isPrismaErrorCode } from "@/storage/db";
-import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { parseTeamIdentityConnectionDocuments } from "@/app/auth/providers/managed/identityProviderDocuments";
 import { resolveStoredGitHubDirectoryReadiness } from "@/app/integrations/github/githubManagedDirectory";
 import { readHomeGovernancePolicyInTx } from "@/app/home/governance/governancePolicy";
@@ -20,7 +20,7 @@ import {
     WORKOS_DIRECTORY_SYNC_TARGET_MS,
 } from "./directorySourceProjection";
 import { acquireExternalSourceAccountAdmissionInTx, revokeExternalSourceFactsInTx } from "../memberships/externalFacts";
-import { isDirectorySourceAllowedInTx, isDirectorySourceKindAllowedInTx } from "./directorySourcePolicy";
+import { isDirectorySourceAllowedInTx, isDirectorySourceKindAllowedInTx, readAllowedDirectorySourceKindsInTx } from "./directorySourcePolicy";
 import type { ExpectedDirectorySourceCurrentness } from "./directorySourcePolicy";
 import { publishTeamChangedInTx } from "../teamChanges";
 import { acquireTeamMutationLockInTx } from "../actorContext";
@@ -361,12 +361,8 @@ export async function findNextDirectorySourceDueForSync(params: Readonly<{
 }> = {}): Promise<Readonly<{ id: string; mode: "full" | "incremental" }> | null> {
     const now = params.now ?? new Date();
     const fullReconcileDueBefore = new Date(now.getTime() - DIRECTORY_FULL_RECONCILE_TARGET_MS);
-    const candidate = await inTx(async (tx) => {
-        const allowedKinds = DIRECTORY_SOURCE_KINDS;
-        const runnableKinds: typeof allowedKinds[number][] = [];
-        for (const kind of allowedKinds) {
-            if (await isDirectorySourceKindAllowedInTx(tx, kind)) runnableKinds.push(kind);
-        }
+    const candidate = await inReadSnapshot(async (tx) => {
+        const runnableKinds = await readAllowedDirectorySourceKindsInTx(tx, DIRECTORY_SOURCE_KINDS);
         if (runnableKinds.length === 0) return null;
         return await tx.teamDirectorySource.findFirst({
             where: directorySourceDueWhere(now, runnableKinds),

@@ -1,6 +1,7 @@
 import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { observePrismaReads } from "@/testkit/observePrismaReads";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { computeTeamCredentialSourceMemberKeyV1 } from "@happier-dev/protocol/teams";
 import { ProviderConnectionIdSchema } from "@happier-dev/protocol/providers";
 import {
@@ -86,9 +87,25 @@ describe("Team credential external API key owner", () => {
             label: { content: { t: "encrypted" } },
         });
 
+        let parseCalls: Parameters<typeof JSON.parse>[] = [];
+        let stringifyCalls: unknown[][] = [];
+        const parse = vi.spyOn(JSON, "parse");
+        const stringify = vi.spyOn(JSON, "stringify");
         const activity = await inTx(tx => readTeamCredentialActivityInTx(tx, {
             actorAccountId: manager.id, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
-        }));
+        })).finally(() => {
+            parseCalls = [...parse.mock.calls];
+            stringifyCalls = [...stringify.mock.calls];
+            parse.mockRestore();
+            stringify.mockRestore();
+        });
+        // Prisma also serializes its own request and response. Match only the
+        // exact stored label and its surrounding activity snapshot.
+        expect(parseCalls.filter(([value]) =>
+            value === stored.label || value === storedActivity.subjectDisplayName)).toHaveLength(1);
+        expect(stringifyCalls.filter(([value]) =>
+            value && typeof value === "object" && "content" in value
+            && JSON.stringify(value) === stored.label)).toHaveLength(0);
         expect(activity).toMatchObject({
             ok: true,
             page: { items: [{
@@ -98,6 +115,59 @@ describe("Team credential external API key owner", () => {
             }] },
         });
         expect(JSON.stringify(activity)).not.toContain("E2EE automation key");
+    });
+
+    it("resolves entitlement once for several keys and only for the viewer's own keys", async () => {
+        const manager = await db.account.create({ data: { encryptionMode: "plain" } });
+        const member = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "External-key entitlement cost" } });
+        const managerMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: manager.id, role: "owner" } });
+        const memberMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: member.id, role: "member" } });
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: manager.id, displayName: storedPlainPrivateLabel("Provider"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "key-cost",
+                connectionSecurityFingerprint: "connection-security:v1:key-cost", credentialSlotId: "apiKey" }),
+            allMembersDeliveryMode: "brokered",
+        } });
+        const createKey = async (teamMembershipId: string) => {
+            const keyId = crypto.randomUUID();
+            const result = await inTx(tx => createTeamCredentialExternalApiKeyInTx(tx, {
+                actorAccountId: manager.id, resourceId: resource.id, teamMembershipId,
+                authentication: TEST_AUTHENTICATION, keyId, label: plainPrivateLabel("Key"), expiresAt: null,
+            }));
+            expect(result).toMatchObject({ ok: true });
+            return keyId;
+        };
+        const list = (actorAccountId: string) => inTx(async tx => {
+            const observed = observePrismaReads(tx, ["teamCredentialResource"]);
+            const result = await listTeamCredentialExternalApiKeysInTx(observed.tx, {
+                actorAccountId, resourceId: resource.id, authentication: TEST_AUTHENTICATION,
+            });
+            return { result, reads: observed.reads.filter(read => read === "teamCredentialResource.findUnique").length - 1 };
+        });
+        const memberKey = await createKey(memberMembership.id);
+        await createKey(memberMembership.id);
+        const withoutSelf = await list(manager.id);
+        expect(withoutSelf.result).toMatchObject({ ok: true, keys: [{ canAuthorize: false }, { canAuthorize: false }] });
+        expect(withoutSelf.reads).toBe(0);
+        await createKey(managerMembership.id);
+        await createKey(managerMembership.id);
+        const memberList = await list(member.id);
+        const managerList = await list(manager.id);
+        expect(memberList.result).toMatchObject({ ok: true, keys: [{ canAuthorize: true }, { canAuthorize: true }] });
+        expect(managerList.result.ok && managerList.result.keys.filter(key => key.canAuthorize)).toHaveLength(2);
+        const authorizationReads = await inTx(async tx => {
+            const observed = observePrismaReads(tx, ["teamCredentialResource"]);
+            expect(await authorizeTeamCredentialExternalApiKeyInTx(observed.tx, {
+                actorAccountId: member.id, resourceId: resource.id, keyId: memberKey, authentication: TEST_AUTHENTICATION,
+            })).toMatchObject({ ok: true, key: { canAuthorize: true } });
+            // The identity read acquires the mutation admission. The remaining
+            // reads load the resource and grant facts for entitlement.
+            return observed.reads.filter(read => read === "teamCredentialResource.findUnique").length - 1;
+        });
+        expect({ member: memberList.reads, manager: managerList.reads, authorize: authorizationReads })
+            .toEqual({ member: 1, manager: 1, authorize: 1 });
     });
 
     it("creates one-time resource-scoped material, lists only safe metadata, and verifies by digest", async () => {

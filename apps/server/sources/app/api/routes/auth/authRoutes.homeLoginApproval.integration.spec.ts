@@ -3,6 +3,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 import { HOME_LOGIN_APPROVAL_DECISION_HTTP_PATH_V1, HOME_LOGIN_APPROVALS_HTTP_PATH_V1 } from "@happier-dev/protocol";
 
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { auth } from "@/app/auth/auth";
@@ -478,12 +479,19 @@ describe("Home login approval (gate + routes) (integration)", () => {
             authRoutes(app);
             await app.ready();
 
+            let projectedColumns = 0;
+            const stop = observeSqliteRequests({ after: ({ model, action }, rows) => {
+                if (model === "AuthPairingSession" && action === "findMany" && Array.isArray(rows)) {
+                    projectedColumns = Object.keys(rows[0] ?? {}).length;
+                }
+            } });
             const res = await app.inject({
                 method: "GET",
                 url: "/v1/auth/home-login/approvals",
                 headers: { authorization: `Bearer ${token}` },
-            });
+            }).finally(stop);
             expect(res.statusCode).toBe(200);
+            expect(projectedColumns).toBe(7);
             const body = res.json();
             expect(body).toEqual([
                 {

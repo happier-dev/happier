@@ -14,7 +14,7 @@ import {
 } from "@/app/home/settings/homeSettings";
 import { readRequestHomeMailConfig } from "@/app/home/settings/requestHomeEnv";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 
@@ -47,7 +47,7 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const read = await inTx(async (tx) => await readHomeSettingsProjectionInTx(tx, { actorAccountId: request.userId }));
+            const read = await inReadSnapshot(async (tx) => await readHomeSettingsProjectionInTx(tx, { actorAccountId: request.userId }));
             if (read.status === "forbidden") return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
             return await reply.send(read.projection);
         },
@@ -91,10 +91,10 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const read = await inTx(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
+            const read = await inReadSnapshot(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
                 actorAccountId: request.userId,
                 request: { operation: "view" },
-            })).status !== "rejected");
+            })).status !== "rejected", { singleStatementRead: true });
             if (!read) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
             const { env, passwordUnreadable } = await readRequestHomeMailConfig(request);
             const facts = await readAuthEmailReadinessFacts(env);
@@ -114,10 +114,10 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const recipient = normalizeVerifiedEmail(request.body.to);
             if (!recipient) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const admitted = await inTx(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
+            const admitted = await inReadSnapshot(async (tx) => (await authorizeHomeGovernanceMutationInTx(tx, {
                 actorAccountId: request.userId,
                 request: { operation: "manage_home_settings" },
-            })).status !== "rejected");
+            })).status !== "rejected", { singleStatementRead: true });
             if (!admitted) return await reply.code(FORBIDDEN_STATUS).send({ error: "home_governance_forbidden" as const });
             const { env, passwordUnreadable } = await readRequestHomeMailConfig(request);
             if (passwordUnreadable) return await reply.send({ status: "failed" as const, reason: "password_unreadable" as const });

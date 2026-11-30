@@ -52,10 +52,11 @@ export function projectTeamCredentialResourceDisplayNameForRecipient(params: Rea
  * their ciphertext to the immutable key id rather than the resource id.
  */
 export function projectTeamCredentialExternalApiKeyLabelForRecipient(params: Readonly<{
-    serialized: string;
     recipientAccountId: string;
-}>): PrivateLabelReadV1 | null {
-    return projectTeamCredentialResourceDisplayNameForRecipient(params);
+}> & ({ serialized: string } | { stored: PrivateLabelStoredV1 })): PrivateLabelReadV1 | null {
+    return 'stored' in params
+        ? projectPrivateLabelForRecipientV1(params)
+        : projectTeamCredentialResourceDisplayNameForRecipient(params);
 }
 
 export function readTeamCredentialExternalApiKeyLabelStored(serialized: string): PrivateLabelStoredV1 | null {

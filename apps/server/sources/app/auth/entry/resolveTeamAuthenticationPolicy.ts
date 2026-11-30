@@ -1,6 +1,6 @@
 import { normalizeAuthMethodId } from '@happier-dev/protocol/auth/providers';
 import { normalizeTeamAuthenticationPolicyV1, TeamAuthenticationPolicyV1Schema, type TeamAcceptedAuthenticationV1 } from '@happier-dev/protocol/auth/entry';
-import { resolveEffectiveHomeAuthMethodsInTx, type HomeAuthenticationAvailabilityCapture } from "@/app/auth/methods/effectiveHomeAuthMethods";
+import { captureHomeAuthenticationAvailabilityInTx, type HomeAuthenticationAvailabilityCapture } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import { resolveAuthMethodRegistry } from "@/app/auth/methods/registry";
 import { listProviderDescriptorsInTx } from "@/app/auth/providers/identityProviderCatalog";
 import { readIdentityProviderInstancePresentationsByIdsInTx } from "@/app/auth/providers/managed/identityProviderInstanceLifecycle";
@@ -187,8 +187,8 @@ export async function resolveTeamAuthenticationPolicyInTx(
         choice.reference.kind === "home_method" ? [normalizeAuthMethodId(choice.reference.methodId)] : []);
     const acceptedConnectionIds = structural.choices.flatMap((choice) =>
         choice.reference.kind === "team_connection" ? [choice.reference.connectionId] : []);
-    const [effectiveHome, connectionReads, homeDescriptors, teamDescriptors, instances] = await Promise.all([
-        input.homeAvailability?.effectiveHome ?? resolveEffectiveHomeAuthMethodsInTx(tx, {
+    const [homeAvailability, connectionReads, teamDescriptors, instances] = await Promise.all([
+        input.homeAvailability ?? captureHomeAuthenticationAvailabilityInTx(tx, {
             env: input.env,
             ...(input.admission ? { admission: input.admission } : {}),
             ...(input.emailDeliveryReady === undefined
@@ -198,10 +198,10 @@ export async function resolveTeamAuthenticationPolicyInTx(
         readTeamIdentityConnectionsByIdInTx(tx, {
             references: acceptedConnectionIds.map((id) => ({ id, teamId: input.teamId })),
         }),
-        input.homeAvailability?.providerDescriptors ?? listProviderDescriptorsInTx(tx, input.env),
         listProviderDescriptorsInTx(tx, input.env, { kind: "team", teamId: input.teamId }),
         readIdentityProviderInstancePresentationsByIdsInTx(tx, { ids: acceptedHomeMethodIds }),
     ]);
+    const { effectiveHome, providerDescriptors: homeDescriptors } = homeAvailability;
     if (effectiveHome.status !== "ready") {
         const resolution: ResolvedTeamAuthenticationPolicy = { status: "unavailable" };
         return {

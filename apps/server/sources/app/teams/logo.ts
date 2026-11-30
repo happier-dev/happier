@@ -4,7 +4,7 @@ import { type TeamSummaryV1 } from '@happier-dev/protocol/teams/projections';
 import { deletePublicFile, writePublicFile } from "@/storage/blob/files";
 import { isServerFeatureEnabledForHome } from "@/app/features/catalog/serverFeatureGate";
 import { tryProcessImage } from "@/storage/blob/processImage";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { acquireTeamMutationAccountAdmissionInTx } from "./memberships/sessionAccessEffects";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { randomKey } from "@/utils/keys/randomKey";
@@ -81,7 +81,7 @@ export async function setTeamLogo(input: Readonly<{
     env?: NodeJS.ProcessEnv;
     authentication?: TeamOperationAuthenticationContext;
 }>): Promise<TeamLogoResult> {
-    const authorized = await inTx(async (tx) => authorizeLogoMutationInTx(tx, input));
+    const authorized = await inReadSnapshot(tx => checkLogoAuthorityInTx(tx, input));
     if (authorized !== null) return { ok: false, error: authorized };
 
     const decoded = decodeTeamLogoSourceV1(input.image);
@@ -171,25 +171,24 @@ export async function removeTeamLogo(input: Readonly<{
     return { ok: true, team: committed.team };
 }
 
-/**
- * The one branding authorization. `manageSettings` covers Team metadata and
- * branding through a single decision, and an archived Team accepts no branding
- * change except restore.
- */
-async function authorizeLogoMutationInTx(
-    tx: Tx,
-    input: Readonly<{
-        teamId: string;
-        actorAccountId: string;
-        env?: NodeJS.ProcessEnv;
-        authentication?: TeamOperationAuthenticationContext;
-    }>,
-): Promise<TeamLogoError | null> {
+type LogoAuthorityInput = Readonly<{
+    teamId: string;
+    actorAccountId: string;
+    env?: NodeJS.ProcessEnv;
+    authentication?: TeamOperationAuthenticationContext;
+}>;
+
+async function authorizeLogoMutationInTx(tx: Tx, input: LogoAuthorityInput): Promise<TeamLogoError | null> {
     const recheckAdmission = await acquireTeamMutationAccountAdmissionInTx(tx, {
         teamId: input.teamId, accountIds: [input.actorAccountId], discussions: 'unchanged',
     });
     await acquireTeamMutationLockInTx(tx, input.teamId);
     await recheckAdmission();
+    return checkLogoAuthorityInTx(tx, input);
+}
+
+/** Branding is a Team settings capability and requires current Team authentication. */
+async function checkLogoAuthorityInTx(tx: Tx, input: LogoAuthorityInput): Promise<TeamLogoError | null> {
     if (!await isServerFeatureEnabledForHome("teams", { tx, env: input.env })) return "teams_unavailable";
     const context = await resolveTeamActorContextInTx(tx, input);
     const viewer = toTeamViewer(context);

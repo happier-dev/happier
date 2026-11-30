@@ -7,6 +7,7 @@ import type { AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/au
 
 import {
     resolveEffectiveHomeAuthMethods,
+    captureHomeAuthenticationAvailabilityInTx,
     resolveEffectiveHomeAuthMethodsInTx,
     type EffectiveHomeAuthMethodsResult,
 } from '@/app/auth/methods/effectiveHomeAuthMethods';
@@ -545,15 +546,11 @@ async function resolveTeamAuthEntry(
     return await inTx(async (tx) => {
         const teamContext = await resolveTeamAuthEntryContextInTx(tx, { teamId });
         if (teamContext === null) return unavailableTeamProjection('entry_not_available');
-        const [policy, homeMethods] = await Promise.all([
-            resolveTeamAuthenticationPolicyInTx(tx, {
-                env,
-                teamId,
-                policy: teamContext.authenticationPolicy,
-                emailDeliveryReady,
-            }),
-            resolveEffectiveHomeAuthMethodsInTx(tx, { env, emailDeliveryReady }),
-        ]);
+        const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady });
+        const homeMethods = homeAvailability.effectiveHome;
+        const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
+            env, teamId, policy: teamContext.authenticationPolicy, emailDeliveryReady, homeAvailability,
+        });
         if (!hasUsableTeamAuthentication(policy)) {
             return unavailableTeamProjection(
                 teamEntryPolicyRefusalReason(policy, principal, teamContext.admissionMode),
@@ -654,20 +651,12 @@ async function resolveInvitationAuthEntryInTx(
     preview?: TeamInvitationPreviewV1,
 ): Promise<AuthEntryProjectionV1> {
     const admission = { kind: 'team_invitation' as const };
-    const [policy, homeMethods] = await Promise.all([
-        resolveTeamAuthenticationPolicyInTx(tx, {
-            env,
-            teamId: invitation.team.teamId,
-            policy: invitation.authenticationPolicy,
-            admission,
-            emailDeliveryReady,
-        }),
-        resolveEffectiveHomeAuthMethodsInTx(tx, {
-            env,
-            emailDeliveryReady,
-            admission,
-        }),
-    ]);
+    const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady, admission });
+    const homeMethods = homeAvailability.effectiveHome;
+    const policy = await resolveTeamAuthenticationPolicyInTx(tx, {
+        env, teamId: invitation.team.teamId, policy: invitation.authenticationPolicy,
+        admission, emailDeliveryReady, homeAvailability,
+    });
     const account = await resolveAuthenticatedAccountPresentationInTx(tx, principal);
 
     if (await resolveEffectiveTeamMemberInTx(tx, {

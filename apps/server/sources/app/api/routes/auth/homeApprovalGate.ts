@@ -174,6 +174,15 @@ export function registerHomeLoginApprovalRoutes(app: Fastify): void {
                 requesterIssuerSubjectId: { not: null },
             },
             orderBy: { createdAt: "asc" },
+            select: {
+                id: true,
+                accountId: true,
+                requestedPublicKey: true,
+                requesterIssuerServerIdentityId: true,
+                requesterIssuerSubjectId: true,
+                requestedDeviceLabel: true,
+                expiresAt: true,
+            },
         });
         return reply.send(rows.flatMap((row) => {
             if (

@@ -2,7 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { DiscussionSettingsV1Schema, DiscussionSettingsV1StoredSchema, type DiscussionSettingsV1,
     type DiscussionSettingsResponseV1 } from '@happier-dev/protocol/discussions/settings';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { prepareDiscussionMutationAccounts, resolveDiscussionContextInTx } from './access';
 import { markDiscussionReadersChangedInTx } from './changes';
 import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
@@ -20,7 +20,7 @@ export async function readDiscussionSettingsInTx(tx: Tx, discussionId: string): 
 
 /** Settings are operational facts, readable with live resource access without a content key. */
 export async function getDiscussionSettings(input: SettingsActor): Promise<DiscussionResult<DiscussionSettingsResponseV1>> {
-    return inTx(async tx => {
+    return inReadSnapshot(async tx => {
         const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
             accountId: input.actorAccountId, authentication: input.authentication });
         if (!context) return discussionFailure('discussion_not_found');

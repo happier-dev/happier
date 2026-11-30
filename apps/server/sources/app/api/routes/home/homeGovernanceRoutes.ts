@@ -73,7 +73,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const result = await inTx(async (tx) => await readHomeEmptinessInTx(tx, { actorAccountId: request.userId }));
+            const result = await inReadSnapshot(async (tx) => await readHomeEmptinessInTx(tx, { actorAccountId: request.userId }));
             if (result.status === "forbidden") {
                 return await reply.code(403).send({ error: "home_governance_forbidden" as const });
             }
@@ -98,11 +98,11 @@ export function homeGovernanceRoutes(app: Fastify): void {
             const requestedProjection = request.body.projection;
             const projection = await (async () => {
                 if (requestedProjection === 'session_defaults') {
-                    return inTx(tx => readHomeGovernanceProjectionInTx(tx, { viewerAccountId, projection: requestedProjection }));
+                    return inReadSnapshot(tx => readHomeGovernanceProjectionInTx(tx, { viewerAccountId, projection: requestedProjection }));
                 }
                 const env = await readRequestHomeEnv(request);
                 const emailDeliveryReady = await isAuthEmailDeliveryReady({ env });
-                return inTx(tx => readHomeGovernanceProjectionInTx(tx, {
+                return inReadSnapshot(tx => readHomeGovernanceProjectionInTx(tx, {
                     viewerAccountId, projection: requestedProjection, teamsEnabled: teamsEnabled(env), env, emailDeliveryReady,
                 }));
             })();
@@ -132,7 +132,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const eligibility = await inTx(async (tx) => await readHomeGovernanceEligibilityInTx(tx, {
+            const eligibility = await inReadSnapshot(async (tx) => await readHomeGovernanceEligibilityInTx(tx, {
                 viewerAccountId: request.userId,
                 teamsEnabled: teamsEnabled(requestHomeEnv),
             }));
@@ -186,7 +186,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
         async (request, reply) => {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const search = await inTx(async (tx) => await searchHomeAccountsInTx(tx, {
+            const search = await inReadSnapshot(async (tx) => await searchHomeAccountsInTx(tx, {
                 actorAccountId: request.userId,
                 query: request.body.query,
                 scope: request.body.scope,
@@ -217,7 +217,7 @@ export function homeGovernanceRoutes(app: Fastify): void {
             const requestHomeEnv = await readRequestHomeEnv(request);
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             const emailDeliveryReady = await isAuthEmailDeliveryReady({ env: requestHomeEnv });
-            const outcome = await inTx(async (tx) => await readHomeAccountDetailInTx(tx, {
+            const outcome = await inReadSnapshot(async (tx) => await readHomeAccountDetailInTx(tx, {
                 actorAccountId: request.userId,
                 accountId: request.body.accountId,
                 env: requestHomeEnv,

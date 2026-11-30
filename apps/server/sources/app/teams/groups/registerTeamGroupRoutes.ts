@@ -103,7 +103,7 @@ export function registerTeamGroupRoutes(app: Fastify) {
     teamsApp.get('/v2/teams/label-envelopes', {
         preHandler: app.authenticate,
         schema: { response: { 200: TeamLabelEnvelopeWorkV1Schema, ...TEAM_ERROR_RESPONSES } },
-    }, async (request, reply) => reply.send(await inTx(tx => readTeamLabelEnvelopeWorkInTx(tx,
+    }, async (request, reply) => reply.send(await inReadSnapshot(tx => readTeamLabelEnvelopeWorkInTx(tx,
         request.userId, readTeamOperationAuthenticationFromRequest(request)))));
 
     teamsApp.patch('/v2/teams/label-envelopes', {

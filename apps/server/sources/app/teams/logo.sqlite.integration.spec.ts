@@ -1,6 +1,7 @@
 import sharp from "sharp";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { readPublicFile } from "@/storage/blob/files";
@@ -68,11 +69,14 @@ describe("Team logo custody (SQLite integration)", () => {
     it("publishes a square, re-encoded object under the Team's own prefix", async () => {
         const { owner, teamId } = await ownedTeam();
 
-        const result = await setTeamLogo({
-            actorAccountId: owner.id,
-            teamId,
-            image: { mimeType: "image/jpeg", dataBase64: await jpegBase64(1200, 600) },
-        });
+        const image = { mimeType: "image/jpeg" as const, dataBase64: await jpegBase64(1200, 600) };
+        const writerTransactions = new Set<string>();
+        const primaryClient: unknown = Reflect.get(db, "_requestHandler").client;
+        const stop = observeSqliteRequests({ before: ({ client, transactionId }) => {
+            if (client === primaryClient && transactionId) writerTransactions.add(transactionId);
+        } });
+        const result = await setTeamLogo({ actorAccountId: owner.id, teamId, image }).finally(stop);
+        expect(writerTransactions.size).toBe(1);
 
         expect(result.ok).toBe(true);
         if (!result.ok) return;

@@ -7,6 +7,7 @@ import { HomeAccountListResultV1Schema } from "@happier-dev/protocol/home/govern
 import { auth } from "@/app/auth/auth";
 import { HOME_GOVERNANCE_POLICY_ID } from "@/app/home/governance/governancePolicy";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -169,7 +170,13 @@ describe("Home governance routes", () => {
         let cursor: string | null = null;
         const seen = new Set<string>();
         do {
-            const response = await post(app, "/v1/home/accounts/list", owner.token, { limit: 1, cursor });
+            let censusQueries = 0;
+            const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+                if (model === "Account" && action === "aggregate"
+                    || action === "queryRaw" && /COUNT\(.*Account/is.test(JSON.stringify(args))) censusQueries++;
+            } });
+            const response = await post(app, "/v1/home/accounts/list", owner.token, { limit: 1, cursor }).finally(stop);
+            expect(censusQueries).toBe(1);
             expect(response.statusCode, response.body).toBe(200);
             const page = response.json();
             expect(page.total).toBe(4);
@@ -185,7 +192,17 @@ describe("Home governance routes", () => {
         const owner = await createAccount("owner");
         const read = async () => await post(app, "/v1/home/emptiness/get", owner.token, {});
 
-        expect((await read()).json()).toEqual({ isEmpty: true });
+        let emptinessQueries = 0;
+        const writerTransactions = new Set<string>();
+        const primaryClient: unknown = Reflect.get(db, "_requestHandler").client;
+        const stop = observeSqliteRequests({ before: ({ model, action, args, client, transactionId }) => {
+            if (action === "findFirst" && (model === "Session" || model === "Account" || model === "Team")
+                || action === "queryRaw" && /EXISTS.*Session/is.test(JSON.stringify(args))) emptinessQueries++;
+            if (client === primaryClient && transactionId) writerTransactions.add(transactionId);
+        } });
+        const empty = await read().finally(stop);
+        expect(empty.json()).toEqual({ isEmpty: true });
+        expect({ emptinessQueries, writerTransactions: writerTransactions.size }).toEqual({ emptinessQueries: 1, writerTransactions: 0 });
 
         const session = await db.session.create({ data: {
             accountId: owner.accountId,

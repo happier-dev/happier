@@ -1,5 +1,6 @@
 import { plainPrivateLabel, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
@@ -9,6 +10,7 @@ import { deleteTeamCredentialResourceInTx } from "./resourceDelete";
 import { updateTeamCredentialResourceInTx } from "./resourceUpdate";
 import { readTeamCredentialSourceResourceAdministrationInTx } from "./resourceRead";
 import { deleteMachinePool } from "@/app/machines/pools/machinePoolService";
+import { TeamCredentialSessionUsePolicyV1Schema } from "@happier-dev/protocol/teams/credentials/resourceV1";
 import { TeamCredentialSourceBindingV1Schema, TeamCredentialSourceLocatorV1Schema, type TeamCredentialBrokerPlacementV1 } from "@happier-dev/protocol/teams";
 
 const TEST_AUTHENTICATION = {
@@ -36,10 +38,10 @@ describe("Team credential resource lifecycle", () => {
         const team = await db.team.create({ data: { name: "Placement selection authority" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const ownedPool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Empty repairable Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Empty repairable Pool"),
         } });
         const foreignPool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: foreign.id, name: "Foreign Pool",
+            id: crypto.randomUUID(), accountId: foreign.id, name: storedPlainPrivateLabel("Foreign Pool"),
         } });
         const machine = await db.machine.create({ data: {
             id: crypto.randomUUID(), accountId: custodian.id, metadata: "{}", active: false,
@@ -120,7 +122,7 @@ describe("Team credential resource lifecycle", () => {
         const team = await db.team.create({ data: { name: "Placement repair" } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: custodian.id, role: "owner" } });
         const pool = await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Retained Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Retained Pool"),
         } });
         const source = TeamCredentialSourceBindingV1Schema.parse({
             v: 1, kind: "provider_connection", connectionId: "placement-repair",
@@ -541,7 +543,7 @@ describe("Team credential resource lifecycle", () => {
             operationProtocolCapabilitiesRevision: 1,
         } });
         const pool = placementState === "deleted_pool" ? await db.machinePool.create({ data: {
-            id: crypto.randomUUID(), accountId: custodian.id, name: "Withdrawn broker Pool",
+            id: crypto.randomUUID(), accountId: custodian.id, name: storedPlainPrivateLabel("Withdrawn broker Pool"),
             members: { create: { machineId: broker.id, priorityTier: 0, enabled: true } },
         } }) : null;
         const resource = await db.teamCredentialResource.create({ data: {
@@ -778,6 +780,33 @@ describe("Team credential resource lifecycle", () => {
         }))).resolves.toEqual({ ok: false, error: "resource_forbidden" });
     });
 
+    it("uses the admitted supplied request and session policies without decoding identical persisted bytes", async () => {
+        const actor = await db.account.create({ data: { encryptionMode: "plain" } });
+        const team = await db.team.create({ data: { name: "Patch policy cost" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: actor.id, role: "owner" } });
+        const requestPolicy = { allowedProtocolKinds: null, allowedModelIds: ["model"], reasoningEffort: null };
+        const requestPolicyJson = JSON.stringify(requestPolicy);
+        const resource = await db.teamCredentialResource.create({ data: {
+            teamId: team.id, custodianAccountId: actor.id, displayName: storedPlainPrivateLabel("Credential"),
+            disclosureCeiling: "brokered_only", sessionUsePolicy: "personal_allowed",
+            sourceBindingJson: JSON.stringify({ v: 1, kind: "provider_connection", connectionId: "patch-cost",
+                connectionSecurityFingerprint: "connection-security:v1:patch-cost", credentialSlotId: "apiKey" }),
+            requestPolicyJson,
+        } });
+        const parse = vi.spyOn(JSON, "parse");
+        const sessionParse = vi.spyOn(TeamCredentialSessionUsePolicyV1Schema, "safeParse");
+        const observed = await inTx(async tx => {
+            const result = await updateTeamCredentialResourceInTx(tx, {
+                actorAccountId: actor.id, authentication: TEST_AUTHENTICATION,
+                patch: { resourceId: resource.id, expectedRevision: 0, requestPolicy,
+                    sessionUsePolicy: "personal_allowed", deliveryPolicy: { preferredAllowedModes: ["brokered"] } },
+            });
+            return { result, jsonParses: parse.mock.calls.filter(([value]) => value === requestPolicyJson).length,
+                sessionParses: sessionParse.mock.calls.length };
+        }).finally(() => { parse.mockRestore(); sessionParse.mockRestore(); });
+        expect(observed).toEqual({ result: { ok: true, resourceId: resource.id, revision: 0 }, jsonParses: 0, sessionParses: 0 });
+    });
+
     it("replaces the complete resource document and a bounded limit delta at one CAS revision", async () => {
         const custodian = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
         const recipient = await db.account.create({ data: { encryptionMode: "plain", publicKey: null } });
@@ -822,6 +851,9 @@ describe("Team credential resource lifecycle", () => {
                 upserts: [
                     { id: changedLimit.id, subjectKind: "resource" as const, subjectId: "", period: "week" as const, metric: "inference_requests" as const, maximum: "15", enabled: true },
                     { subjectKind: "team_member" as const, subjectId: recipient.id, period: "month" as const, metric: "inference_requests" as const, maximum: "30", enabled: true },
+                    { subjectKind: "team_member" as const, subjectId: recipient.id, period: "week" as const, metric: "inference_requests" as const, maximum: "30", enabled: true },
+                    { subjectKind: "team_group" as const, subjectId: group.id, period: "month" as const, metric: "inference_requests" as const, maximum: "40", enabled: true },
+                    { subjectKind: "team_group" as const, subjectId: group.id, period: "week" as const, metric: "inference_requests" as const, maximum: "40", enabled: true },
                 ],
                 deleteIds: [deletedLimit.id],
             },
@@ -832,10 +864,24 @@ describe("Team credential resource lifecycle", () => {
             },
         };
 
+        let groupReads = 0;
+        let memberReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action, args }) => {
+            if (!args || typeof args !== "object") return;
+            const where: unknown = Reflect.get(args, "where");
+            const select: unknown = Reflect.get(args, "select");
+            if (!where || typeof where !== "object" || !select || typeof select !== "object") return;
+            if (model === "TeamGroup" && (action === "findFirst" || action === "findMany")
+                && "id" in where && "teamId" in where && !("archivedAt" in where)) groupReads++;
+            if (model === "TeamMembership" && (action === "findUnique" && "teamId_accountId" in where && "id" in select && Object.keys(select).length === 1
+                || action === "findMany" && "teamId" in where && "accountId" in where && "accountId" in select
+                    && Object.keys(select).length === 1)) memberReads++;
+        } });
         await expect(inTx(tx => updateTeamCredentialResourceInTx(tx, {
             actorAccountId: custodian.id, authentication: TEST_AUTHENTICATION,
             patch: { resourceId: resource.id, expectedRevision: 0, replacement },
-        }))).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
+        })).finally(stop)).resolves.toEqual({ ok: true, resourceId: resource.id, revision: 1 });
+        expect({ groupReads, memberReads }).toEqual({ groupReads: 1, memberReads: 1 });
         await expect(db.teamCredentialResource.findUniqueOrThrow({ where: { id: resource.id } })).resolves.toMatchObject({
             enabled: false, displayName: storedPlainPrivateLabel("After"), revision: 1, sourceBindingJson: JSON.stringify(nextSource),
             disclosureCeiling: JSON.stringify({ policy: { preferredAllowedModes: ["brokered"] } }), sessionUsePolicy: "team_context_required",

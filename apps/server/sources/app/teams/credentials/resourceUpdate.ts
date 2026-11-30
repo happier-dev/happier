@@ -1,7 +1,7 @@
 import { deleteTeamCredentialUsageCountersInTx } from './teamCredentialUsageCounters';
 import { isDeepStrictEqual } from "node:util";
 import { z } from 'zod/mini';
-import { TeamCredentialDeliveryPolicyV1Schema, TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialBrokerPlacementV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
+import { TeamCredentialSessionUsePolicyV1Schema, TeamCredentialRequestPolicyV1Schema, TeamCredentialResourceReplacementV1Schema, TeamCredentialResourceUpdateInputV1Schema, type TeamCredentialDeliveryPolicyV1, type TeamCredentialResourceUpdateInputV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 import { narrowTeamCredentialAudience, readTeamCredentialAudience, readTeamCredentialDeliveryConfiguration, serializeTeamCredentialAudience } from './resourceDeliveryRead';
 import { TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
@@ -17,7 +17,7 @@ import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
 import { validateTeamCredentialAudienceDraftInTx } from "./resourceAudience";
 import { retainEntitledTeamCredentialRecipientMaterialInTx } from "./recipientMaterial";
-import { validateTeamCredentialUsageLimitDraftInTx } from "./resourceLimits";
+import { readTeamCredentialUsageLimitSubjectsInTx, validateTeamCredentialUsageLimitDraftInTx } from "./resourceLimits";
 import {
     findTeamCredentialUsageLimitCapabilityRefusal,
     resolveCurrentTeamCredentialUsageCapabilitiesForResource,
@@ -351,6 +351,7 @@ async function applyResourceReplacementInTx(
         ...storedNextAudience,
         sessionUsePolicy: replacement.sessionUsePolicy,
     });
+    const limitSubjects = await readTeamCredentialUsageLimitSubjectsInTx(tx, resource.teamId, replacement.usageLimitDelta.upserts);
     for (const limit of replacement.usageLimitDelta.upserts) {
         const identity = limitIdentity(limit);
         if (seenUpsertIdentities.has(identity) || (limit.id !== undefined && seenUpsertIds.has(limit.id))) {
@@ -369,6 +370,7 @@ async function applyResourceReplacementInTx(
             teamId: resource.teamId,
             limit,
             usageCapabilities,
+            subjects: limitSubjects,
         });
         if (!validated.ok) {
             if (validated.error === "subject_not_in_team") {
@@ -513,10 +515,7 @@ export async function updateTeamCredentialResourceInTx(
     const parsedPatch = TeamCredentialResourceUpdateInputV1Schema.safeParse(input.patch);
     if (!parsedPatch.success) return { ok: false, error: "invalid_resource_input" };
     const patch = parsedPatch.data;
-    if (!Number.isSafeInteger(patch.expectedRevision) || patch.expectedRevision < 0
-        || (patch.deliveryPolicy !== undefined && !TeamCredentialDeliveryPolicyV1Schema.safeParse(patch.deliveryPolicy).success)
-        || (patch.sessionUsePolicy !== undefined && !TeamCredentialSessionUsePolicyV1Schema.safeParse(patch.sessionUsePolicy).success)
-        || (patch.requestPolicy !== undefined && !z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(patch.requestPolicy).success)) {
+    if (!Number.isSafeInteger(patch.expectedRevision) || patch.expectedRevision < 0) {
         return { ok: false, error: "invalid_resource_input" };
     }
     const resourceIdentity = await tx.teamCredentialResource.findUnique({ where: { id: patch.resourceId }, select: { custodianAccountId: true, teamId: true } });
@@ -583,15 +582,31 @@ export async function updateTeamCredentialResourceInTx(
     const storedDisplayName = readTeamCredentialResourceDisplayNameStored(resource.displayName);
     if (storedDisplayName === null) return { ok: false, error: 'resource_corrupt' };
     const storedDelivery = readTeamCredentialDeliveryConfiguration(resource.disclosureCeiling);
-    const sessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(patch.sessionUsePolicy ?? resource.sessionUsePolicy);
-    const storedRequestPolicy = (() => {
-        if (resource.requestPolicyJson === null) return null;
-        try { return JSON.parse(resource.requestPolicyJson) as unknown; } catch { return undefined; }
-    })();
-    const requestPolicy = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(
-        patch.requestPolicy === undefined ? storedRequestPolicy : patch.requestPolicy,
-    );
-    if (!storedDelivery.success || !sessionPolicy.success || !requestPolicy.success) return { ok: false, error: "resource_corrupt" };
+    if (!storedDelivery.success) return { ok: false, error: "resource_corrupt" };
+    let sessionUsePolicy = patch.sessionUsePolicy;
+    if (sessionUsePolicy === undefined) {
+        const storedSessionPolicy = TeamCredentialSessionUsePolicyV1Schema.safeParse(resource.sessionUsePolicy);
+        if (!storedSessionPolicy.success) return { ok: false, error: "resource_corrupt" };
+        sessionUsePolicy = storedSessionPolicy.data;
+    }
+
+    let requestPolicy = patch.requestPolicy;
+    let requestPolicyChanged: boolean;
+    if (requestPolicy === undefined) {
+        const storedRequestPolicy = parseJson(resource.requestPolicyJson);
+        const parsed = z.nullable(TeamCredentialRequestPolicyV1Schema).safeParse(storedRequestPolicy);
+        if (!parsed.success) return { ok: false, error: "resource_corrupt" };
+        requestPolicy = parsed.data;
+        requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy, requestPolicy);
+    } else if (requestPolicy === null) {
+        requestPolicyChanged = resource.requestPolicyJson !== null
+            && !/^[\t\r\n ]*null[\t\r\n ]*$/.test(resource.requestPolicyJson);
+    } else {
+        // Identical admitted bytes are already valid. Noncanonical historical
+        // JSON still needs structural equality for no-op revision semantics.
+        requestPolicyChanged = resource.requestPolicyJson !== JSON.stringify(requestPolicy)
+            && !isDeepStrictEqual(parseJson(resource.requestPolicyJson), requestPolicy);
+    }
     const nextDeliveryPolicy = patch.deliveryPolicy ?? storedDelivery.data.policy;
     const deliveryPolicyChanged = !isDeepStrictEqual(storedDelivery.data.policy, nextDeliveryPolicy);
     if (!withdrawsRouteConsent(storedDelivery.data.policy, nextDeliveryPolicy)) {
@@ -605,19 +620,18 @@ export async function updateTeamCredentialResourceInTx(
     const currentAudience = readTeamCredentialAudience({ allMembersDeliveryMode: resource.allMembersDeliveryMode,
         groupGrants: currentGroups, memberGrants: currentMembers });
     if (!currentAudience.success) return { ok: false, error: 'resource_corrupt' };
-    if (sessionPolicy.data !== resource.sessionUsePolicy) {
+    if (sessionUsePolicy !== resource.sessionUsePolicy) {
         const limits = await tx.teamCredentialUsageLimit.findMany({ where: { resourceId: resource.id }, select: { metric: true, enabled: true } });
         const limitRefusal = findTeamCredentialUsageLimitCapabilityRefusal(limits, resolveCurrentTeamCredentialUsageCapabilitiesForResource({
             allMembersDeliveryMode: resource.allMembersDeliveryMode,
             groupGrants: currentGroups,
             memberGrants: currentMembers,
-            sessionUsePolicy: sessionPolicy.data,
+            sessionUsePolicy,
         }));
         if (limitRefusal) return { ok: false, error: limitRefusal };
     }
-    const requestPolicyChanged = !isDeepStrictEqual(storedRequestPolicy, requestPolicy.data);
-    let nextRequestPolicy = requestPolicy.data;
-    if (requestPolicyChanged && requestPolicy.data !== null) {
+    let nextRequestPolicy = requestPolicy;
+    if (requestPolicyChanged && requestPolicy !== null) {
         const storedSource = readTeamCredentialSourceBinding(resource.sourceBindingJson);
         if (!storedSource.success) return { ok: false, error: "resource_corrupt" };
         const currentSource = await resolveTeamCredentialResourceSourceInTx(tx, {
@@ -632,7 +646,7 @@ export async function updateTeamCredentialResourceInTx(
                 sourceCurrentness: currentSource.requestPolicyCurrentness,
             })
             ? normalizeTeamCredentialRequestPolicyForPersistence({
-                policy: requestPolicy.data,
+                policy: requestPolicy,
                 models: input.requestPolicySupport.models,
             })
             : null;
@@ -663,12 +677,9 @@ export async function updateTeamCredentialResourceInTx(
     const storedNextAudience = serializeTeamCredentialAudience(nextAudience);
     const storedPlacement = readTeamCredentialBrokerPlacement(resource);
     if (!storedPlacement.ok) return { ok: false, error: "resource_corrupt" };
-    const parsedPlacement = z.nullable(TeamCredentialBrokerPlacementV1Schema).safeParse(
-        patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement,
-    );
-    if (!parsedPlacement.success) return { ok: false, error: "resource_corrupt" };
-    const brokerMachineId = parsedPlacement.data?.kind === "machine" ? parsedPlacement.data.machineId : null;
-    const brokerPoolId = parsedPlacement.data?.kind === "machine_pool" ? parsedPlacement.data.poolId : null;
+    const nextPlacement = patch.brokerPlacement === undefined ? storedPlacement.placement : patch.brokerPlacement;
+    const brokerMachineId = nextPlacement?.kind === "machine" ? nextPlacement.machineId : null;
+    const brokerPoolId = nextPlacement?.kind === "machine_pool" ? nextPlacement.poolId : null;
     const existingBrokerAudience = nextAudience.allMembersAllowedRoutes?.includes('brokered') === true
         || nextAudience.groupGrants.some(grant => grant.allowedRoutes.includes('brokered'))
         || nextAudience.memberGrants.some(grant => grant.allowedRoutes.includes('brokered'));
@@ -685,7 +696,7 @@ export async function updateTeamCredentialResourceInTx(
     const reducesAuthorityOnly = keepsStoredPlacement
         && !isWideningDisclosure
         && !(patch.enabled === true && !resource.enabled)
-        && sessionPolicy.data === resource.sessionUsePolicy
+        && sessionUsePolicy === resource.sessionUsePolicy
         && !requestPolicyChanged
         && (patch.enabled === false || isLoweringDisclosure);
     if (!reducesAuthorityOnly) {
@@ -693,7 +704,7 @@ export async function updateTeamCredentialResourceInTx(
         if (!keepsStoredPlacement || existingBrokerAudience) {
             const placement = await validateTeamCredentialBrokerPlacementForSaveInTx(tx, {
                 custodianAccountId: resource.custodianAccountId,
-                placement: parsedPlacement.data,
+                placement: nextPlacement,
             });
             if (!placement.ok) return placement;
         }
@@ -710,7 +721,7 @@ export async function updateTeamCredentialResourceInTx(
     // See applyResourceReplacementInTx: only authority facts advance `revision`.
     const authorityChanged = (patch.enabled !== undefined && patch.enabled !== resource.enabled)
         || deliveryPolicyChanged
-        || sessionPolicy.data !== resource.sessionUsePolicy
+        || sessionUsePolicy !== resource.sessionUsePolicy
         || requestPolicyChanged
         || brokerMachineId !== resource.brokerMachineId
         || brokerPoolId !== resource.brokerPoolId;
@@ -718,7 +729,7 @@ export async function updateTeamCredentialResourceInTx(
     const updated = await tx.teamCredentialResource.updateMany({ where: { id: resource.id, revision: patch.expectedRevision }, data: {
         ...(patch.displayName === undefined ? {} : { displayName: displayName.serialized }),
         ...(patch.enabled === undefined ? {} : { enabled: patch.enabled }),
-        disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }), sessionUsePolicy: sessionPolicy.data,
+        disclosureCeiling: JSON.stringify({ ...storedDelivery.data, policy: nextDeliveryPolicy }), sessionUsePolicy,
         requestPolicyJson: nextRequestPolicy === null ? null : JSON.stringify(nextRequestPolicy),
         brokerMachineId, brokerPoolId, revision: nextRevision,
         allMembersDeliveryMode: storedNextAudience.allMembersDeliveryMode,

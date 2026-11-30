@@ -160,7 +160,7 @@ export async function readTeamCredentialActivityInTx(
             const snapshot = readTeamCredentialExternalApiKeyActivitySnapshotV1(row.subjectDisplayName);
             if (snapshot === null) return { ok: false, error: 'resource_corrupt' };
             const subjectDisplayName = projectTeamCredentialExternalApiKeyLabelForRecipient({
-                serialized: serializePrivateLabelStoredV1(snapshot.label),
+                stored: snapshot.label,
                 recipientAccountId: input.actorAccountId,
             });
             if (subjectDisplayName === null) return { ok: false, error: 'resource_corrupt' };

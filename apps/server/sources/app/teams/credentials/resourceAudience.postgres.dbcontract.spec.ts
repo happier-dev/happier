@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { validateTeamCredentialAudienceDraftInTx } from "./resourceAudience";
+import { readTeamCredentialUsageLimitSubjectsInTx } from "./resourceLimits";
 import { resolveTeamMembershipContextInTx } from "../memberships/effectiveMembership";
 import { createDbMaintenanceClient, onDbClientQuery, type PrismaClientType } from "@/storage/prisma";
 
@@ -116,5 +117,31 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== "postgres")("Team credential
         expect((await validate(f.team.id, ids)).result).toEqual({ ok: true });
         await client.teamMembership.update({ where: { id: ids.at(-1)! }, data: { status: "suspended" } });
         expect((await validate(f.team.id, ids)).result).toEqual({ ok: false, error: "invalid_audience" });
+    });
+
+    it("uses one limit subject query per populated kind and retains members beyond a bind chunk", async () => {
+        const { team, members } = await fixture(1_001);
+        const foreign = await fixture(1);
+        const groups = await Promise.all(["Team group one", "Team group two"].map(name => client.teamGroup.create({
+            data: { teamId: team.id, name: storedPlainPrivateLabel(name) },
+        })));
+        const groupSubjects = groups.map(group => ({ subjectKind: "team_group" as const, subjectId: group.id }));
+        const memberSubjects = members.map(member => ({ subjectKind: "team_member" as const, subjectId: member.accountId }));
+        const foreignSubject = { subjectKind: "team_member" as const, subjectId: foreign.members[0]!.accountId };
+
+        selects = 0;
+        const small = await client.$transaction(tx => readTeamCredentialUsageLimitSubjectsInTx(tx, team.id, [
+            ...groupSubjects, ...memberSubjects.slice(0, 2), foreignSubject,
+        ]));
+        expect(small.team_group).toEqual(new Set(groups.map(group => group.id)));
+        expect(small.team_member).toEqual(new Set(members.slice(0, 2).map(member => member.accountId)));
+        expect(selects).toBe(2);
+
+        selects = 0;
+        const large = await client.$transaction(tx => readTeamCredentialUsageLimitSubjectsInTx(tx, team.id, [
+            ...memberSubjects, foreignSubject,
+        ]));
+        expect(large.team_member).toEqual(new Set(members.map(member => member.accountId)));
+        expect(selects).toBe(2);
     });
 });

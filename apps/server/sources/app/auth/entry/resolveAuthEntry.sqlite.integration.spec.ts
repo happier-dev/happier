@@ -7,6 +7,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryRoute';
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
 import { createTeamInvitationInTx } from '@/app/teams/invitations/invitationLifecycle';
@@ -204,6 +205,10 @@ describe('resolveAuthEntry', () => {
             },
         });
 
+        let policyReads = 0;
+        const stop = observeSqliteRequests({ before: ({ model, action }) => {
+            if (model === "HomeGovernancePolicy" && action === "findUnique") policyReads++;
+        } });
         const projection = await resolveAuthEntry(
             { v: 1, scope: { kind: 'team', teamId: team.id } },
             {
@@ -212,7 +217,8 @@ describe('resolveAuthEntry', () => {
                     HAPPIER_FEATURE_AUTH_EMAIL_PASSWORD__ENABLED: '1',
                 },
             },
-        );
+        ).finally(stop);
+        expect(policyReads).toBe(1);
 
         expect(projection).toMatchObject({
             v: 1,
