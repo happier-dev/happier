@@ -106,30 +106,31 @@ it('matches a Machine subject from the admitted external target', async () => {
   expect(selection.before.map(row => row.automationId)).toEqual(['own']);
 });
 
-it('reopens an unavailable Action index on the next admission without retrying the failed request', async () => {
-  const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine' };
-  const row = { automationId: 'new-automation', triggerId: 'new-trigger', triggerRevision: 1,
-    workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'actor', actionIds: ['machines.command.run'],
-    phase: 'before', mode: 'wait', onFailure: 'ask', subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject) };
-  let reads = 0;
-  const port = createActionAutomationHttpPortV1({ accountId: 'actor', request: async () => {
-    if (++reads === 1) throw Object.assign(new Error('Home cannot acquire a transaction'), { code: 'database_connection_unavailable' });
-    return { v: 1, rows: [row] };
-  } });
-  const args = { actionId: 'machines.command.run', input: { command: 'printf d14' },
-    context: { authority: 'account_automation' as const, serverIdentityId: subject.serverId,
-      externalActionTarget: { kind: 'machine' as const, machineId: subject.machineId } } };
+it.each(['database_connection_unavailable', 'server_unreachable', 'action_account_scope_changed'])(
+  'reopens the Action index on the next admission after %s without retrying the failed request', async reason => {
+    const subject = { kind: 'machine' as const, serverId: 'home', machineId: 'machine' };
+    const row = { automationId: 'new-automation', triggerId: 'new-trigger', triggerRevision: 1,
+      workflowId: 'workflow', workflowRevision: 1, ownerAccountId: 'actor', actionIds: ['deployments.environments.create'],
+      phase: 'before', mode: 'wait', onFailure: 'ask', subjectKind: subject.kind, subjectKey: automationSubjectKeyV1(subject) };
+    let reads = 0;
+    const port = createActionAutomationHttpPortV1({ accountId: 'actor', request: async () => {
+      if (++reads === 1) throw Object.assign(new Error('Action index read failed'), { code: reason });
+      return { v: 1, rows: [row] };
+    } });
+    const args = { actionId: 'deployments.environments.create', input: { serverId: subject.serverId },
+      context: { authority: 'account_automation' as const, serverIdentityId: subject.serverId,
+        externalActionTarget: { kind: 'machine' as const, machineId: subject.machineId } } };
 
-  expect(await port.select(args)).toMatchObject({ status: 'unavailable', before: [], notices: [{
-    code: 'action_automations_not_checked', reason: 'database_connection_unavailable',
-  }] });
-  expect(reads).toBe(1);
-  for (const selection of await Promise.all([port.select(args), port.select(args)])) {
-    expect(selection).toMatchObject({ status: 'ready', before: [row], notices: [] });
-  }
-  expect(await port.select(args)).toMatchObject({ status: 'ready', before: [row] });
-  expect(reads).toBe(2);
-});
+    expect(await port.select(args)).toMatchObject({ status: 'unavailable', before: [], notices: [{
+      code: 'action_automations_not_checked', reason,
+    }] });
+    expect(reads).toBe(1);
+    for (const selection of await Promise.all([port.select(args), port.select(args)])) {
+      expect(selection).toMatchObject({ status: 'ready', before: [row], notices: [] });
+    }
+    expect(await port.select(args)).toMatchObject({ status: 'ready', before: [row] });
+    expect(reads).toBe(2);
+  });
 
 it('keeps the refused admission unavailable while a concurrent admission reopens the index', async () => {
   let finishRecovery: (() => void) | undefined;

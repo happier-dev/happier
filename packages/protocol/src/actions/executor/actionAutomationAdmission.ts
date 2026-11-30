@@ -503,8 +503,10 @@ export function createActionAutomationPortV1(options: Readonly<{
     });
     try {
       if (indexEnabled && !featuresVerified && !await indexEnabled(signal, showChecking)) return { status: 'disabled' };
-      // Home can recover transaction acquisition while the socket stays connected.
-      if (state === 'unavailable' && failureReason === 'database_connection_unavailable') loading = undefined;
+      // A new invocation can recover transport or Home availability and has its own credential.
+      // Callers already awaiting the failed read still receive that read's refusal.
+      if (state === 'unavailable' && (failureReason === 'database_connection_unavailable'
+        || failureReason === 'server_unreachable' || failureReason === 'action_account_scope_changed')) loading = undefined;
       if (state === 'unavailable' && loading === undefined) resetIndex();
       if (state === 'ready') {
         if (fullRefreshPending) {
