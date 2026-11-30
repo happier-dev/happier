@@ -1,7 +1,7 @@
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 
 import { readProjectEffectiveDefinition } from '@/workspaces/projectSetup/projectEffectiveDefinition';
-import { prepareProjectLaunchEnvironment } from '@/workspaces/projectSetup/projectLaunchEnvironment';
+import { readProjectDotenvEnvironment } from '@/workspaces/projectSetup/projectDotenv';
 import { resolveProjectSetupAcceptedWorkspace } from '@/workspaces/projectSetup/projectSetupAcceptedWorkspace';
 import { validatePath } from '@/rpc/handlers/pathSecurity';
 import { projectRuntimeAccountRowsInput } from '@/workspaces/projectAccountRows';
@@ -4712,11 +4712,12 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 const root = accepted.workspace.rootPath;
                 const { effectiveDefinition } = await readProjectEffectiveDefinition({ root, account,
                     project: accepted.project, serverHttpBaseUrl, signal: seed.signal });
-                const requirements = effectiveDefinition.effectiveManifest?.environmentVariables ?? [];
-                const input = await prepareProjectLaunchEnvironment({ workspace: accepted.workspace, originalEnvironment: {},
-                    requirements: variable === undefined ? requirements : requirements.filter(requirement => requirement.name === variable) });
+                const declaredNames = (effectiveDefinition.effectiveManifest?.environmentVariables ?? [])
+                    .filter(requirement => requirement.kind === 'config' && (variable === undefined || requirement.name === variable))
+                    .map(requirement => requirement.name);
+                const input = await readProjectDotenvEnvironment({ root, declaredNames });
                 seed.signal.throwIfAborted();
-                return input.kind === 'prepared' ? input.launchInput : undefined;
+                return input.kind === 'ready' ? input : undefined;
             } catch {
                 seed.signal.throwIfAborted();
                 return undefined;
@@ -4725,7 +4726,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
         return {
             async readDotenv(input) {
                 const selected = await readDeclaredDotenv(input, input.variable);
-                if (selected?.provenance.some(source => source.name === input.variable && source.file === input.path)) {
+                if (selected?.sources.some(source => source.name === input.variable && source.file === input.path)) {
                     return selected.environment[input.variable];
                 }
                 return undefined;
@@ -4733,8 +4734,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
             async listDotenv(scope) {
                 const selected = await readDeclaredDotenv(scope);
                 return selected ? {
-                    candidates: selected.provenance.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
-                    filesRead: selected.dotenvFilesRead,
+                    candidates: selected.sources.map(({ name, file }) => ({ path: file, variable: name, value: selected.environment[name] })),
+                    filesRead: selected.filesRead,
                 } : undefined;
             },
             async resolveExistingFile({ path, ...scope }) {
