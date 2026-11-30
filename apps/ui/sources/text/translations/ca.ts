@@ -8825,7 +8825,7 @@ settingsSession: {
                 },
             idleStop: {
                 title: 'Sessions inactives',
-                footer: 'Atura una sessió després d\'estar inactiva aquest temps i n\'allibera la memòria. La conversa es conserva i el teu proper missatge la reactiva. Les sessions que esperen el restabliment d\'un límit d\'ús o una altra recuperació automàtica continuen funcionant.',
+                footer: 'Atura una sessió després d\'estar inactiva aquest temps i n\'allibera la memòria. La conversa es conserva, i un missatge nou la reprèn segons el teu ajust de represa de sessions inactives. Les sessions que esperen el restabliment d\'un límit d\'ús o una altra recuperació automàtica continuen funcionant.',
                 triggerTitle: 'Atura les sessions inactives després de',
                 off: 'Mai',
                 minutes: ({ count }: { count: number }) => `${count} minuts`,

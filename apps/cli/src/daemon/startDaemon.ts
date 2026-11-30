@@ -6149,7 +6149,13 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
           }),
           stopSession: async (sessionId) => {
             logger.infoFile('[DAEMON IDLE STOP] Stopping idle session', { sessionId });
-            return await stopSession(sessionId, { source: { surface: 'daemon_idle_stop' }, transport: 'internal' });
+            const result = await stopSession(sessionId, { source: { surface: 'daemon_idle_stop' }, transport: 'internal' });
+            // Like a manual Stop, an incomplete stop keeps its stop marker (the ready-runner gate relies
+            // on it), so the idle path does not retry it; make the outcome visible instead.
+            if (result.status === 'incomplete') {
+              logger.warn('[DAEMON IDLE STOP] Idle stop incomplete', { sessionId, reason: result.reason });
+            }
+            return result;
           },
           onError: (sessionId, error) => logger.warn('[DAEMON IDLE STOP] Idle check failed', {
             sessionId,

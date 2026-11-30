@@ -198,6 +198,19 @@ describe('SessionResumeSettingsView', () => {
         expect(settingsState.values.sessionIdleStopMinutes).toBe(60);
     });
 
+    it('shows a synced idle-stop value that is not one of the presets', async () => {
+        settingsState.values.sessionIdleStopMinutes = 90;
+        const mod = await import('./SessionResumeSettingsView');
+        const screen = await renderSettingsView(React.createElement(mod.default));
+        const menu = screen.findAll((node) => (
+            node.props?.itemTrigger?.title === 'settingsSession.idleStop.triggerTitle'
+        ))[0]!;
+
+        expect(menu.props.selectedId).toBe('90');
+        expect(menu.props.items.map((item: { id: string }) => item.id)).toEqual(['0', '30', '60', '90', '120', '240', '480', '1440']);
+        expect(menu.props.items[3].title).toBe('settingsSession.idleStop.minutes(count=90)');
+    });
+
     it('does not render the recent-messages control that cannot affect any outcome', async () => {
         const mod = await import('./SessionResumeSettingsView');
         const screen = await renderSettingsView(React.createElement(mod.default));

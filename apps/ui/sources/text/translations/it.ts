@@ -9734,7 +9734,7 @@ settingsSession: {
           },
       idleStop: {
           title: 'Sessioni inattive',
-          footer: 'Arresta una sessione dopo che è rimasta inattiva così a lungo, liberandone la memoria. La conversazione viene conservata e il tuo prossimo messaggio la riattiva. Le sessioni in attesa del ripristino di un limite di utilizzo o di un altro recupero automatico restano attive.',
+          footer: 'Arresta una sessione dopo che è rimasta inattiva così a lungo, liberandone la memoria. La conversazione viene conservata e un nuovo messaggio la riprende secondo la tua impostazione di ripresa delle sessioni inattive. Le sessioni in attesa del ripristino di un limite di utilizzo o di un altro recupero automatico restano attive.',
           triggerTitle: 'Arresta le sessioni inattive dopo',
           off: 'Mai',
           minutes: ({ count }: { count: number }) => `${count} minuti`,

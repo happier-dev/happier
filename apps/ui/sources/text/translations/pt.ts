@@ -9519,7 +9519,7 @@ settingsSession: {
           },
       idleStop: {
           title: 'Sessões inativas',
-          footer: 'Para uma sessão depois de ficar inativa por este tempo, liberando sua memória. A conversa é mantida e sua próxima mensagem a reativa. Sessões aguardando a redefinição de um limite de uso ou outra recuperação automática continuam em execução.',
+          footer: 'Para uma sessão depois de ficar inativa por este tempo, liberando sua memória. A conversa é mantida, e uma nova mensagem a retoma de acordo com sua configuração de retomada de sessões inativas. Sessões aguardando a redefinição de um limite de uso ou outra recuperação automática continuam em execução.',
           triggerTitle: 'Parar sessões inativas após',
           off: 'Nunca',
           minutes: ({ count }: { count: number }) => `${count} minutos`,

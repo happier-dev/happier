@@ -1,3 +1,5 @@
+import type { StopSessionResult } from '../stopSessionContract';
+
 export type IdleStopTrackedSession = {
   sessionId: string | null;
   activeTurnId?: string;
@@ -11,7 +13,7 @@ export type IdleSessionStopSupervisorDeps = Readonly<{
   listTrackedSessions: () => Iterable<IdleStopTrackedSession>;
   /** One server read: true only when the canonical Session row confirms it is idle and stoppable. */
   confirmIdle: (sessionId: string) => Promise<boolean>;
-  stopSession: (sessionId: string) => Promise<unknown>;
+  stopSession: (sessionId: string) => Promise<StopSessionResult>;
   onError?: (sessionId: string, error: unknown) => void;
 }>;
 
@@ -29,43 +31,74 @@ export type IdleSessionStopSupervisor = Readonly<{
  */
 export function createIdleSessionStopSupervisor(deps: IdleSessionStopSupervisorDeps): IdleSessionStopSupervisor {
   const lastActivityAtMs = new Map<string, number>();
+  // Bumped on every activity, so a confirmation that raced a turn can be recognised as stale.
+  const activityVersion = new Map<string, number>();
+  // A failed signal leaves the Stop ownership marker set. Retry only stops started here.
+  const retryingStop = new Set<string>();
   const inFlight = new Set<string>();
 
   const recordActivity = (sessionId: string): void => {
     lastActivityAtMs.set(sessionId, deps.nowMs());
+    activityVersion.set(sessionId, (activityVersion.get(sessionId) ?? 0) + 1);
+  };
+
+  const enabledMinutes = (): number | null => {
+    const minutes = deps.readIdleStopMinutes();
+    return minutes && minutes > 0 ? minutes : null;
+  };
+
+  /** Re-read just before Stop: still tracked, still idle locally, setting still on, no new activity. */
+  const stillEligible = (sessionId: string, version: number): boolean => {
+    if (!enabledMinutes() || activityVersion.get(sessionId) !== version) return false;
+    for (const tracked of deps.listTrackedSessions()) {
+      if (tracked.sessionId?.trim() !== sessionId) continue;
+      return !tracked.activeTurnId && (!tracked.stopRequested || retryingStop.has(sessionId));
+    }
+    return false;
   };
 
   const tick = async (): Promise<void> => {
-    const minutes = deps.readIdleStopMinutes();
+    const minutes = enabledMinutes();
     const now = deps.nowMs();
     const seen = new Set<string>();
-    const due: string[] = [];
+    const due: Array<Readonly<{ sessionId: string; version: number }>> = [];
     for (const tracked of deps.listTrackedSessions()) {
       const sessionId = tracked.sessionId?.trim();
       if (!sessionId) continue;
       seen.add(sessionId);
       const last = lastActivityAtMs.get(sessionId);
       if (last === undefined || tracked.activeTurnId) {
-        lastActivityAtMs.set(sessionId, now);
+        recordActivity(sessionId);
         continue;
       }
-      if (!minutes || minutes <= 0 || tracked.stopRequested || inFlight.has(sessionId)) continue;
-      if (now - last >= minutes * 60_000) due.push(sessionId);
+      if (!minutes || (tracked.stopRequested && !retryingStop.has(sessionId)) || inFlight.has(sessionId)) continue;
+      if (now - last >= minutes * 60_000) due.push({ sessionId, version: activityVersion.get(sessionId) ?? 0 });
     }
     for (const sessionId of lastActivityAtMs.keys()) {
-      if (!seen.has(sessionId)) lastActivityAtMs.delete(sessionId);
+      if (!seen.has(sessionId)) {
+        lastActivityAtMs.delete(sessionId);
+        activityVersion.delete(sessionId);
+        retryingStop.delete(sessionId);
+      }
     }
-    for (const sessionId of due) {
+    for (const { sessionId, version } of due) {
       inFlight.add(sessionId);
       try {
-        if (await deps.confirmIdle(sessionId)) {
-          lastActivityAtMs.delete(sessionId);
-          await deps.stopSession(sessionId);
-        } else {
-          lastActivityAtMs.set(sessionId, deps.nowMs());
+        if (!stillEligible(sessionId, version)) continue;
+        if (await deps.confirmIdle(sessionId) && stillEligible(sessionId, version)) {
+          const result = await deps.stopSession(sessionId);
+          if (result.status === 'incomplete' && result.reason === 'runner_signal_incomplete') {
+            retryingStop.add(sessionId);
+          } else {
+            retryingStop.delete(sessionId);
+            lastActivityAtMs.delete(sessionId);
+            activityVersion.delete(sessionId);
+          }
+        } else if (activityVersion.get(sessionId) === version) {
+          recordActivity(sessionId);
         }
       } catch (error) {
-        lastActivityAtMs.set(sessionId, deps.nowMs());
+        recordActivity(sessionId);
         deps.onError?.(sessionId, error);
       } finally {
         inFlight.delete(sessionId);

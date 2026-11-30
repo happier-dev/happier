@@ -8932,7 +8932,7 @@ settingsSession: {
           },
           idleStop: {
               title: 'Sessions inactives',
-              footer: 'Arrête une session restée inactive aussi longtemps, ce qui libère sa mémoire. La conversation est conservée et votre prochain message la réveille. Les sessions qui attendent la réinitialisation d\'une limite d\'utilisation ou une autre reprise automatique continuent de tourner.',
+              footer: 'Arrête une session restée inactive aussi longtemps, ce qui libère sa mémoire. La conversation est conservée, et un nouveau message la reprend selon votre réglage de reprise des sessions inactives. Les sessions qui attendent la réinitialisation d\'une limite d\'utilisation ou une autre reprise automatique continuent de tourner.',
               triggerTitle: 'Arrêter les sessions inactives après',
               off: 'Jamais',
               minutes: ({ count }: { count: number }) => `${count} minutes`,

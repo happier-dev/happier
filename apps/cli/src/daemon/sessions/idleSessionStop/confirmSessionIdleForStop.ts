@@ -52,6 +52,8 @@ export async function confirmSessionIdleForStop(params: Readonly<{
   const activity = detectSessionTurnActivityFromProjection(row);
   if (!activity || activity.turnInFlight) return false;
   if (hasPendingUsageLimitRecovery(params.credentials, row)) return false;
+  // A daemon recovery may have started while the row was being read; Stop would cancel it.
+  if (params.hasPendingDaemonRecovery?.(params.sessionId)) return false;
 
   const agentState = typeof row.agentState === 'string' ? row.agentState.trim() : '';
   if (!agentState) return true;
@@ -61,6 +63,8 @@ export async function confirmSessionIdleForStop(params: Readonly<{
       ctx: resolveSessionEncryptionContextFromCredentials(params.credentials, row),
       value: agentState,
     });
+    // An unreadable payload decrypts to null or a non-object; its control state is unknown.
+    if (!decrypted || typeof decrypted !== 'object' || Array.isArray(decrypted)) return false;
     return isIdle(summarizeAgentState(decrypted));
   } catch {
     return false;

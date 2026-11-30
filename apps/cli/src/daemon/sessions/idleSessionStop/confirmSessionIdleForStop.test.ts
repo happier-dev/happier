@@ -61,13 +61,28 @@ describe('confirmSessionIdleForStop', () => {
     expect(await confirm(idleRow({ metadata: JSON.stringify({ path: '/x' }) }))).toBe(true);
   });
 
-  it('refuses while the daemon holds another automatic recovery for the session', async () => {
+  it('refuses while the daemon holds another automatic recovery for the session, including one that starts during the read', async () => {
     expect(await confirmSessionIdleForStop({
       credentials,
       sessionId: 's1',
       fetchSessionById: async () => idleRow() as never,
       hasPendingDaemonRecovery: () => true,
     })).toBe(false);
+    let recoveryPending = false;
+    expect(await confirmSessionIdleForStop({
+      credentials,
+      sessionId: 's1',
+      fetchSessionById: async () => {
+        recoveryPending = true;
+        return idleRow() as never;
+      },
+      hasPendingDaemonRecovery: () => recoveryPending,
+    })).toBe(false);
+  });
+
+  it('refuses agent state it cannot read', async () => {
+    expect(await confirm(idleRow({ agentState: '{' }))).toBe(false);
+    expect(await confirm(idleRow({ agentState: '"text"' }))).toBe(false);
   });
 
   it('refuses archived, inactive, missing or unreadable sessions', async () => {

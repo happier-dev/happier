@@ -8976,7 +8976,7 @@ settingsSession: {
           },
           idleStop: {
               title: 'Idle sessions',
-              footer: 'Stops a session after it has been idle this long, freeing its memory. The conversation is kept, and your next message wakes it. Sessions waiting on a usage-limit reset or another automatic recovery keep running.',
+              footer: 'Stops a session after it has been idle this long, freeing its memory. The conversation is kept, and a new message resumes it according to your inactive-session resume setting. Sessions waiting on a usage-limit reset or another automatic recovery keep running.',
               triggerTitle: 'Stop idle sessions after',
               off: 'Never',
               minutes: ({ count }: { count: number }) => `${count} minutes`,

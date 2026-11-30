@@ -60,6 +60,13 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
     const [openReplayMenu, setOpenReplayMenu] = React.useState(false);
     const [sessionIdleStopMinutes, setSessionIdleStopMinutes] = useSettingMutable('sessionIdleStopMinutes');
     const [openIdleStopMenu, setOpenIdleStopMenu] = React.useState(false);
+    // A value synced from another client may not be a preset; keep it visible and selected.
+    const idleStopOptionMinutes = React.useMemo(() => {
+        const current = typeof sessionIdleStopMinutes === 'number' ? sessionIdleStopMinutes : 0;
+        return (SESSION_IDLE_STOP_PRESET_MINUTES as readonly number[]).includes(current)
+            ? SESSION_IDLE_STOP_PRESET_MINUTES
+            : [...SESSION_IDLE_STOP_PRESET_MINUTES, current].sort((a, b) => a - b);
+    }, [sessionIdleStopMinutes]);
     const [sessionReplayMaxSeedCharsDraft, setSessionReplayMaxSeedCharsDraft] = React.useState(() =>
         formatIntegerSettingValue(sessionReplayMaxSeedChars),
     );
@@ -137,7 +144,7 @@ export const SessionResumeSettingsView = React.memo(function SessionResumeSettin
                         title: t('settingsSession.idleStop.triggerTitle'),
                         icon: <Icon name="moon" size={29} color={theme.colors.state.success.foreground} />,
                     }}
-                    items={SESSION_IDLE_STOP_PRESET_MINUTES.map((minutes) => ({
+                    items={idleStopOptionMinutes.map((minutes) => ({
                         id: String(minutes),
                         title: formatIdleStopMinutes(minutes),
                     }))}

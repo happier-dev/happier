@@ -8945,7 +8945,7 @@ settingsSession: {
           },
           idleStop: {
               title: 'Inaktive Sitzungen',
-              footer: 'Beendet eine Sitzung, nachdem sie so lange inaktiv war, und gibt ihren Speicher frei. Die Unterhaltung bleibt erhalten, und deine nächste Nachricht weckt sie wieder. Sitzungen, die auf das Zurücksetzen eines Nutzungslimits oder eine andere automatische Wiederherstellung warten, laufen weiter.',
+              footer: 'Beendet eine Sitzung, nachdem sie so lange inaktiv war, und gibt ihren Speicher frei. Die Unterhaltung bleibt erhalten, und eine neue Nachricht setzt sie gemäß deiner Einstellung zum Fortsetzen inaktiver Sitzungen fort. Sitzungen, die auf das Zurücksetzen eines Nutzungslimits oder eine andere automatische Wiederherstellung warten, laufen weiter.',
               triggerTitle: 'Inaktive Sitzungen beenden nach',
               off: 'Nie',
               minutes: ({ count }: { count: number }) => `${count} Minuten`,
