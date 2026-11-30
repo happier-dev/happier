@@ -304,16 +304,22 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         ) {
           executionResult = targetActionReplayFailure('approval_stale');
         } else {
-          const authorization = preparedSource?.authorization ?? origin.externalActionExecutionAuthorization;
+          const storedAuthorization = origin.externalActionExecutionAuthorization;
+          // Reopened requester custody carries private ports on the original object.
+          // A plain stored receipt needs its own immutable authorization carrier.
+          const authorization = preparedSource?.authorization ?? Object.freeze({
+            ...storedAuthorization,
+            binding: Object.freeze({
+              ...storedAuthorization.binding,
+              target: Object.freeze({ ...storedAuthorization.binding.target }),
+            }),
+          });
           const externalActionCredential = 'grant' in authorization.binding && origin.principalId && origin.credentialId ? Object.freeze({
             accountId: origin.accountId,
             principalId: origin.principalId,
             credentialId: origin.credentialId,
             grant: authorization.binding.grant,
           }) : undefined;
-          // The canonical prepared carrier is immutable and owns non-enumerable
-          // requester ports. Spreading it would silently discard that custody.
-          const externalActionExecutionAuthorization = authorization;
           const externalActionTarget = Object.freeze({ ...origin.target });
           externalActionContext = Object.freeze<PluginExternalActionContext>({
             authority: 'account_automation',
@@ -321,11 +327,11 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
             serverIdentityId: origin.serverIdentityId,
             actionRequestId: origin.requestId,
             ...(externalActionCredential ? { externalActionCredential } : {}),
-            externalActionExecutionAuthorization,
+            externalActionExecutionAuthorization: authorization,
             externalActionTarget,
             signExternalActionApprovalInput: ({ actionId, input: actionInput, target, requesterConfirmation, sessionTargetsV1 }) =>
               signExternalActionApprovalInputV1({
-                authorizationToken: externalActionExecutionAuthorization.token,
+                authorizationToken: authorization.token,
                 actionId,
                 target,
                 input: actionInput,
