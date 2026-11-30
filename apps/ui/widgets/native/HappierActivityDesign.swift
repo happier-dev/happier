@@ -383,10 +383,10 @@ struct ActivitySeal: Hashable {
   /// One bar per finding (capped), blocking first: the tally's weight.
   let tally: [ActivityNodeState]
 
-  /// A review queue's seal on a widget: owed while a verdict waits, else the count inside.
-  init(owed: Bool, findings: Int) {
+  /// A review queue's seal on a widget: owed while a verdict waits, else the count inside; stamped once nothing is owed.
+  init(owed: Bool, findings: Int, stamped: Bool = false) {
     self.owed = owed
-    stamped = false
+    self.stamped = stamped && !owed
     self.findings = findings
     blocking = 0
     tally = []
@@ -585,10 +585,10 @@ struct ActivityRailView: View {
 
   private func positions(width: CGFloat) -> [CGFloat] {
     guard rail.total > 1 else { return [node / 2] }
-    // Duration rail: the gap between two nodes is the two steps' mean length, so a long step reads long. The ends stay
-    // on the content edges and nodes never touch.
+    // Duration rail: the gap leading into a node is that step's length, so a long step reads long as itself. The ends
+    // stay on the content edges and nodes never touch.
     if let weights = rail.weights, weights.reduce(0, +) > 0 {
-      let gaps = zip(weights, weights.dropFirst()).map { ($0 + $1) / 2 }
+      let gaps = Array(weights.dropFirst())
       let floor = Double(node + 6)
       let span = Double(width - node)
       let raw = gaps.reduce(0, +)
@@ -627,13 +627,34 @@ struct ActivityNodeView: View {
       case .held:
         Circle().strokeBorder(palette.primary, lineWidth: 1.5)
       case .failed:
-        Circle().fill(palette.dangerMark).frame(width: size * 0.7, height: size * 0.7)
+        ActivityCrossedNode(color: palette.dangerMark)
       case .ahead:
         // Faint and filled: hollow is kept for what waits on you.
         Circle().fill(palette.tertiary).frame(width: size * 0.4, height: size * 0.4)
       }
     }
     .frame(width: size, height: size)
+  }
+}
+
+/// The failed node: a filled disc with the cross cut out of it, so failure reads in shape on tinted, clear and
+/// Lock Screen surfaces where rose turns to ink.
+struct ActivityCrossedNode: View {
+  let color: Color
+
+  var body: some View {
+    GeometryReader { proxy in
+      let side = min(proxy.size.width, proxy.size.height)
+      Circle()
+        .fill(color)
+        .overlay {
+          Image(systemName: "xmark")
+            .font(.system(size: max(side * 0.5, 4), weight: .black))
+            .blendMode(.destinationOut)
+        }
+        .compositingGroup()
+        .frame(width: side, height: side)
+    }
   }
 }
 
@@ -656,10 +677,15 @@ struct ActivitySegmentedRing: View {
         let state = rail.states.indices.contains(index) ? rail.states[index] : .ahead
         Circle()
           .trim(from: start, to: max(end, start))
-          .stroke(color(state), style: StrokeStyle(lineWidth: state == .held ? max(lineWidth * 0.45, 1) : lineWidth, lineCap: .butt))
+          .stroke(color(state), style: stroke(state))
           .rotationEffect(.degrees(-90))
       }
-      if showsNumber {
+      if showsNumber, rail.states.contains(.failed) {
+        // A failure reads without hue: the step's segment breaks and the centre is crossed.
+        Image(systemName: "xmark")
+          .font(.system(size: size * 0.3, weight: .heavy))
+          .foregroundStyle(palette.dangerMark)
+      } else if showsNumber {
         Text("\(rail.position)")
           .font(.system(size: size * 0.42, weight: .semibold, design: .rounded))
           .monospacedDigit()
@@ -671,6 +697,14 @@ struct ActivitySegmentedRing: View {
     .frame(width: size, height: size)
     .accessibilityElement(children: .ignore)
     .accessibilityLabel(rail.words)
+  }
+
+  private func stroke(_ state: ActivityNodeState) -> StrokeStyle {
+    switch state {
+    case .held: return StrokeStyle(lineWidth: max(lineWidth * 0.45, 1), lineCap: .butt)
+    case .failed: return StrokeStyle(lineWidth: lineWidth, lineCap: .butt, dash: [max(lineWidth * 0.7, 1.5), max(lineWidth * 0.7, 1.5)])
+    default: return StrokeStyle(lineWidth: lineWidth, lineCap: .butt)
+    }
   }
 
   private func color(_ state: ActivityNodeState) -> Color {

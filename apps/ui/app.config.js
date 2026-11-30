@@ -585,6 +585,8 @@ const baseExpoConfig = {
                 }
             ],
             "./plugins/withLiveActivityStrings.js",
+            // The extension's accent is ink, so the configuration picker is not tinted system blue.
+            "./plugins/withWidgetAccentColor.js",
             "expo-mail-composer",
             "expo-secure-store",
             "expo-web-browser",
