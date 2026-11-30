@@ -8,6 +8,7 @@ import { readDeploymentAccountChangeV1 } from '@happier-dev/protocol/deployments
 import { readDeploymentReceiptCompletionWakeV1, type DeploymentReceiptCompletionV1 } from '@happier-dev/protocol/plugins/events/hostReferencesV1';
 import { WorkflowDefinitionIdV1Schema } from '@happier-dev/protocol/workflows/workflowIdsV1';
 import { readSavedSecretDisclosureActivityEntityIdV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { parseProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { SessionListRowMembershipFacets } from '@/sync/domains/session/listing/sessionListQuerySelection';
 import {
     areCredentialsEqual,
@@ -255,6 +256,7 @@ const homeAccountChangeObservers = new Map<HomeAccountChangeObserver, Readonly<{
     usageSourcesMachineIds?: readonly string[];
     reconnect?: HomeAccountReconnectClass;
     artifactKinds?: readonly string[];
+    projectAccountRows?: true;
 }>>();
 const homeAccountChangeDemandListeners = new Set<() => void>();
 
@@ -416,6 +418,8 @@ export function subscribeHomeAccountChange(
         usageSourcesMachineIds?: readonly string[];
         /** Exact Artifact kind hints selected by this reader; recovery and absent hints stay coarse. */
         artifactKinds?: readonly string[];
+        /** This reader consumes personal Project row changes. */
+        projectAccountRows?: true;
         /** This observer's primary-reconnect class; omitted means its data is covered by the changes catch-up. */
         reconnect?: HomeAccountReconnectClass;
     }>,
@@ -427,6 +431,7 @@ export function subscribeHomeAccountChange(
             ? { usageSourcesMachineIds: [...new Set(options.usageSourcesMachineIds)] } : {}),
         ...(options?.artifactKinds !== undefined ? { artifactKinds: [...new Set(options.artifactKinds)] } : {}),
         ...(options?.reconnect !== undefined ? { reconnect: options.reconnect } : {}),
+        ...(options?.projectAccountRows ? { projectAccountRows: true as const } : {}),
     };
     homeAccountChangeObservers.set(observer, subscription);
     if (subscription.serverIds.length > 0) {
@@ -543,13 +548,16 @@ export function publishHomeAccountChangeForRouting(
         && entityIds.every(id => readSavedSecretDisclosureActivityEntityIdV1(id) !== null);
     const workflowRunOnly = (details?.source === 'catch-up-pending' || details?.source === 'socket')
         && isWorkflowRunOnlyAccountChange(rawKinds, entityIds);
-    // Only a single-kind Account wake pairs every id with its kind. Ask the
-    // incumbent planner what these content-free keys mean; no cursor or hint
-    // is inferred and this is never materialization/checkpoint evidence.
-    const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket')
-        && rawKinds !== undefined && rawKinds.length > 0 && rawKinds.every(kind => kind === 'account')
-        && entityIds !== undefined && entityIds.length > 0
-        ? planSyncActionsFromChanges(entityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })))
+    // Only a single-kind Account delivery pairs every id with its kind. A
+    // Project row's address is sufficient for routing. Its durable hint is
+    // still required before the feed can read the row or checkpoint it.
+    const accountEntityIds = rawKinds?.length && rawKinds.every(kind => kind === 'account')
+        && entityIds?.length ? entityIds : undefined;
+    const otherAccountEntityIds = accountEntityIds?.filter(id => parseProjectAccountRowPhysicalKeyV1(id) === null);
+    const projectAccountRowsOnly = otherAccountEntityIds?.length === 0
+        && details?.source !== 'connected' && details?.source !== 'snapshot';
+    const accountWakePlan = (details?.source === 'catch-up-pending' || details?.source === 'socket') && otherAccountEntityIds
+        ? planSyncActionsFromChanges(otherAccountEntityIds.map(entityId => ({ kind: 'account', entityId, cursor: 0, changedAt: 0 })))
         : null;
     // Generic self/unknown keys need both incumbent readers. Authority changes
     // also retain the coarse wake that withdraws Session-record access; the
@@ -704,7 +712,8 @@ export function publishHomeAccountChangeForRouting(
         ...(details?.deletedWorkflowDefinitionIds ? { deletedWorkflowDefinitionIds: Object.freeze([...new Set(details.deletedWorkflowDefinitionIds)]) } : {}),
         ...(details?.deletedArtifactTitles ? { deletedArtifactTitles: Object.freeze({ ...details.deletedArtifactTitles }) } : {}),
     });
-    for (const [observer, { includeCatchUpPending, serverIds, usageSourcesMachineIds, reconnect, artifactKinds }] of [...homeAccountChangeObservers]) {
+    for (const [observer, { includeCatchUpPending, serverIds, usageSourcesMachineIds, reconnect, artifactKinds, projectAccountRows }] of [...homeAccountChangeObservers]) {
+        if (projectAccountRowsOnly && !projectAccountRows) continue;
         if (serverIds.length > 0 && !serverIds.some(serverId => areServerProfileIdentifiersEquivalent(serverId, event.serverId))) continue;
         if (event.source === 'catch-up-pending' && !includeCatchUpPending) continue;
         if (includeCatchUpPending === 'recovery' && ((event.source === 'catch-up-pending' && event.entityIds !== undefined)

@@ -1026,9 +1026,25 @@ describe('sync AccountChange catch-up projection', () => {
         changesResponse.mockResolvedValueOnce({ changes: [{ cursor: 9, changedAt: 2, kind: 'account',
             entityId: buildProjectAccountRowPhysicalKeyV1(laterKey), hint: ProjectAccountRowChangeHintV1Schema.parse({
                 projectAccountRow: true, key: laterKey, revision: 2 }) }], nextCursor: 9 });
+        const { subscribeHomeAccountChange } = await import('./runtime/orchestration/homeAccountChange');
+        const unrelatedWakes: unknown[] = [];
+        const stop = subscribeHomeAccountChange(event => unrelatedWakes.push(event),
+            { serverIds: [scope.serverId], includeCatchUpPending: true });
+        const projectLabels: Array<string | undefined> = [];
+        const stopProject = subscribeHomeAccountChange(() => {
+            projectLabels.push(storage.getState().projectAccountRows?.workspaceRefs.find(ref => ref.id === refs[0]!.id)?.label);
+        }, { serverIds: [scope.serverId], projectAccountRows: true });
         listReads = 0;
-        await runtime.handleUpdate(accountChangeWake('project-later-page'));
-        await runtime.resumeInFlight;
+        changesResponse.mockClear();
+        try {
+            await runtime.handleUpdate({ ...accountChangeWake('project-later-page'), body: {
+                t: 'account-change', changeKinds: ['account'], entityIds: [buildProjectAccountRowPhysicalKeyV1(laterKey)],
+            } });
+            await runtime.resumeInFlight;
+            expect(changesResponse).toHaveBeenCalledTimes(1);
+            expect(unrelatedWakes).toEqual([]);
+            expect(projectLabels).toEqual(['Later']);
+        } finally { stopProject(); stop(); }
         expect(storage.getState().projectAccountRows?.workspaceRefs.find(ref => ref.id === refs[0]!.id)?.label).toBe('Later');
         expect(runtime.changesCursor).toBe('9');
         expect(listReads).toBe(0);

@@ -6,6 +6,7 @@ import { log } from '@/log';
 import { ACCOUNT_IDENTITIES_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/changes';
 import { NOTIFICATION_CHANNELS_ACCOUNT_KV_KEY_V1 } from '@happier-dev/protocol/account/settings/notificationChannelRecordV1';
 import { buildSessionDraftAccountChangeEntityIdV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
+import { buildProjectAccountRowPhysicalKeyV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import {
     getHomeAccountChangeDemandedServerIds,
     isHomeAdministrationAccountChange,
@@ -57,6 +58,28 @@ describe('Home Account change subscriptions', () => {
             expect(observer).toHaveBeenCalledTimes(8);
         } finally { dispose(); }
     });
+    it('delivers an addressed Project row on a secondary Home only to subscribing consumers', () => {
+        const projectId = buildProjectAccountRowPhysicalKeyV1({ kind: 'relationship-graph' });
+        const catalog = vi.fn();
+        const project = vi.fn();
+        const releaseCatalog = subscribeHomeAccountChange(catalog, { serverIds: ['secondary-home'] });
+        const releaseProject = subscribeHomeAccountChange(project, { serverIds: ['secondary-home'], projectAccountRows: true });
+        try {
+            const wake = { t: 'account-change' as const, changeKinds: ['account' as const], entityIds: [projectId] };
+            const event = publishHomeAccountChangeWake('secondary-home', wake, 'socket');
+            expect(event).toMatchObject({ sessionListQueryAffects: false, accountSettingsAffects: false });
+            expect(catalog).toHaveBeenCalledTimes(0);
+            expect(project).toHaveBeenCalledTimes(1);
+            expect(project).toHaveBeenCalledWith(expect.objectContaining({ entityIds: [projectId] }));
+
+            // The Project key does not hide independently committed changes.
+            publishHomeAccountChangeWake('secondary-home', { ...wake, entityIds: [projectId, 'self'] }, 'socket');
+            publishHomeAccountChange('secondary-home', undefined, { source: 'snapshot' });
+            expect(catalog).toHaveBeenCalledTimes(2);
+            expect(project).toHaveBeenCalledTimes(3);
+        } finally { releaseProject(); releaseCatalog(); }
+    });
+
     it('routes a primary reconnect wake by each observer\'s reconnect class, and a secondary Home reconnect to all', () => {
         // A current app: one covered reader, one reader of data outside the changes feed, one reader whose
         // last read is current. A primary reconnect's changes catch-up delivers what changed while away.

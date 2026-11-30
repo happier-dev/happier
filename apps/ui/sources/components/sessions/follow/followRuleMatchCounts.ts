@@ -105,7 +105,7 @@ export function useFollowRuleMatchCounts(
     const unsubscribe = subscribeHomeAccountChange(event => {
       if (isCurrent() && areServerProfileIdentifiersEquivalent(event.serverId, serverId)
         && !isAccountFollowConfigurationChangeRelevant(event) && isSessionFollowAccountChangeRelevant(event)) read();
-    });
+    }, { projectAccountRows: true });
     read();
     return () => { controller.abort(); retirement.dispose(); unsubscribe(); };
     // Equal rule arrays retain their useful read; only scope/definition changes retire it.

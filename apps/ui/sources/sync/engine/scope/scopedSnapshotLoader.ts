@@ -122,6 +122,8 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
     prepareWake?: (event: HomeAccountChangeEvent, target: TTarget) => boolean;
     /** Revalidate from the socket wake even while detailed catch-up is unavailable. */
     observeCatchUpPending?: boolean;
+    /** This loader observes addressed personal Project rows. */
+    projectAccountRows?: true;
     /**
      * Handles credential replacement/removal at this same refcounted lifecycle owner. Returning
      * true schedules a refresh; false retains the domain state established by the callback.
@@ -506,7 +508,7 @@ export function createScopedSnapshotLoader<TTarget extends ScopedLoadTarget>(par
             unsubscribeWake = subscribeHomeAccountChange((event) => {
                 if (params.matchesWake && !params.matchesWake(event)) return;
                 handleWake(event);
-            }, { includeCatchUpPending: params.observeCatchUpPending ?? 'recovery', reconnect: {
+            }, { includeCatchUpPending: params.observeCatchUpPending ?? 'recovery', projectAccountRows: params.projectAccountRows, reconnect: {
                 readNotCurrent: () => [...observed.values()].some(({ target }) => params.shouldLoadOnObserve(target)),
             } });
         }

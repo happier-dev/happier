@@ -135,7 +135,12 @@ export async function applyPlannedChangeActions(params: {
     const workflowRunEntities = new Set(planned.workflowRunIdsToRefresh.map(runId => `workflow-run:${runId}`));
     const isWorkflowRunChange = (change: ApiChangeEntry) => change.kind === 'account' && workflowRunEntities.has(change.entityId);
     const workflowRunChanges = planned.changes.filter(isWorkflowRunChange);
-    const earlyChanges = workflowRunChanges.length === 0 ? planned.changes : planned.changes.filter(change => !isWorkflowRunChange(change));
+    const projectAccountRowKeys = new Set(planned.projectAccountRowKeys);
+    const isProjectRowChange = (change: ApiChangeEntry) => change.kind === 'account' && projectAccountRowKeys.has(change.entityId);
+    const projectRowChanges = planned.changes.filter(isProjectRowChange);
+    const earlyChanges = workflowRunChanges.length || projectRowChanges.length
+        ? planned.changes.filter(change => !isWorkflowRunChange(change) && !isProjectRowChange(change))
+        : planned.changes;
     if (earlyChanges.length > 0) {
         if (savedSecretResourcesRefresh) params.publishAccountChanges?.(earlyChanges, { savedSecretResourcesRefreshStarted: true });
         else params.publishAccountChanges?.(earlyChanges);
@@ -451,11 +456,15 @@ export async function applyPlannedChangeActions(params: {
         });
     }
 
-    if (planned.projectAccountRowKeys?.length) {
+    if (projectRowChanges.length > 0) {
         tasks.push(async () => {
             completedProjectAccountRowKeys = await materializeProjectAccountRowPage(
-                planned.projectAccountRowKeys ?? [], params.materializeProjectAccountRows,
+                [...projectAccountRowKeys], params.materializeProjectAccountRows,
             );
+            // Follow previews read the Project projection from the store.
+            // Publish only the rows this pass applied, after they are visible.
+            if (params.shouldContinue?.() === false || completedProjectAccountRowKeys.size === 0) return;
+            params.publishAccountChanges?.(projectRowChanges.filter(change => completedProjectAccountRowKeys.has(change.entityId)));
         });
     }
 

@@ -85,6 +85,7 @@ export function useProjectSessionDefaults(input: ProjectSessionDefaultsGetInputV
             shouldLoadOnObserve: () => true,
             invalidateServer: () => {},
             invalidateTarget: () => publish(previous => ({ ...previous, status: previous.data ? 'refreshing' : 'loading' })),
+            projectAccountRows: true,
             prepareWake: event => !event.entityIds || event.entityIds.some(id => id === rowKey
                 || id === HOME_GOVERNANCE_ACCOUNT_CHANGE_ENTITY_ID_V1 || id === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1
                 || Boolean(selected.sourceRef && id === PROJECT_SOURCES_ACCOUNT_CHANGE_ENTITY_ID_V1)),
