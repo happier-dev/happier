@@ -905,8 +905,10 @@ and execution still require their machine authority. A successful Account write
 does not prove runtime access or endpoint health.
 
 Provider settings read the Account projection independently before requesting
-selected-machine facts. A typed machine failure stays in the machine section;
-the Account connection and its editor remain available. The rail, header and
+selected-machine facts. The open Machines section lists the Home's selectable
+Machines and reads the connection on the selected Machine. Selecting a peer
+loads that Machine's own result. A typed Machine failure stays in the section,
+while the Account connection and its editor remain available. The rail, header and
 Models summary show the Account static/manual catalog's shown and total counts,
 independently of machine runtime model counts.
 The shared Account catalog projection owns that merge and visibility policy.
@@ -2667,7 +2669,10 @@ end-to-end broker, direct-delivery, selection, usage, recovery, and revocation j
 
 The source Account keeps credential custody. A Team resource stores a typed reference to the
 current source plus audience and use policy; it does not copy a Provider definition or create a
-second credential store.
+second credential store. In the credential editor, choose a computer to see
+the Provider Connections its daemon can offer. The editor keeps the Home's
+other computers available for selection and uses the chosen offer's exact
+Machine when reading its model catalog.
 
 For a brokered Team model, pass the current entitled catalog row's
 `selection` as the Run's top-level `teamCredentialModel` and omit

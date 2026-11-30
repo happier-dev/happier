@@ -1,9 +1,11 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { ProviderConnectionSecurityFingerprintV1Schema } from '@happier-dev/protocol/providers/fingerprints';
 
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { renderHook, renderScreen, standardCleanup, teamCapabilitiesFixture, teamCredentialSourceCandidateFixture, teamCredentialViewerFixture, teamSummaryFixture } from '@/dev/testkit';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
@@ -45,11 +47,14 @@ afterEach(async () => {
     await account.reset();
 });
 
-it('offers the administered Provider when the Team uses the portable Home identity and its daemon uses the local profile id', async () => {
+it('reads the selected source Machine, then offers the peer’s exact Provider inside the Team’s portable Home', async () => {
     const serverIdentityId = 'srv_team_provider_home_alias';
     const { serverId } = await account.restore({
         serverIdentityId,
-        machines: [createMachineFixture({ id: 'machine-provider', activeAt: Date.now() })],
+        machines: [
+            createMachineFixture({ id: 'machine-provider', activeAt: Date.now() }),
+            createMachineFixture({ id: 'machine-peer', activeAt: Date.now() }),
+        ],
         features: createRootLayoutFeaturesResponse({
             capabilities: { serverIdentity: { serverIdentityId } },
             features: {
@@ -73,24 +78,53 @@ it('offers the administered Provider when the Team uses the portable Home identi
         candidates: [teamCredentialSourceCandidateFixture()], supportedKinds: ['connected_pool', 'provider_connection'],
         brokerPresentation: { selectedTarget: null, eligibleTargets: [], selectedPool: null, eligiblePools: [] },
     } });
-    daemon.setResponse(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, createProviderConnectionsDescribeFixture({
-        connections: [createProviderConnectionViewFixture({
-            connectionId: 'pc_owned',
-            teamCredentialSourceOffer: {
-                connectionId: ProviderConnectionIdSchema.parse('pc_owned'),
-                connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:owned'),
-                credentialSlotId: 'apiKey', label: 'Owned local Provider',
-            },
-        })],
-    }));
+    const policySupportPath = '/v1/teams/credential-resources/request-policy-support/get';
+    account.home.answer(serverId, policySupportPath, { body: { status: 'unavailable', reason: 'model_catalog_unavailable' } });
+    daemon.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async request => {
+        const { machineId } = request.payload as { machineId: string };
+        return createProviderConnectionsDescribeFixture({
+            connections: [createProviderConnectionViewFixture({
+                connectionId: 'pc_owned',
+                teamCredentialSourceOffer: {
+                    connectionId: ProviderConnectionIdSchema.parse('pc_owned'),
+                    connectionSecurityFingerprint: ProviderConnectionSecurityFingerprintV1Schema.parse('connection-security:v1:' + machineId),
+                    credentialSlotId: 'apiKey',
+                    label: machineId === 'machine-peer' ? 'Studio Provider' : 'Laptop Provider',
+                },
+            })],
+        });
+    });
 
     const screen = await renderScreen(<TeamCredentialCreateScreen serverId={serverIdentityId} teamId="team-1" />);
     await waitForHomeGovernance(() => {
         expect(screen.findByTestId('team-credential-create-source')).toBeTruthy();
         expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true);
     });
+    const describedMachines = () => daemon.state.requests
+        .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+        .map(request => request.machineId);
+    expect(describedMachines()).toEqual(['machine-provider']);
+    const machinePicker = screen.findAllByType(DropdownMenu)
+        .find(menu => menu.props.testID === 'team-credential-source-machine');
+    expect(machinePicker?.props.items.map((row: { id: string }) => row.id))
+        .toEqual(expect.arrayContaining(['machine-provider', 'machine-peer']));
+    await act(async () => { machinePicker!.props.onSelect('machine-peer'); });
+    await waitForHomeGovernance(() => {
+        expect(describedMachines()).toEqual(['machine-provider', 'machine-peer']);
+        expect(screen.findByTestId('team-credential-create-source')?.props.disabled).not.toBe(true);
+    });
     await screen.pressByTestIdAsync('team-credential-create-source');
     const picker = shownModals.find(modal => modal.chrome?.testID === 'team-credential-source-picker:modal');
-    const step = picker?.props?.rootStep as { sections: { options: { label: string }[] }[] } | undefined;
-    expect(step?.sections.flatMap(section => section.options.map(option => option.label))).toContain('Owned local Provider');
+    const step = picker?.props?.rootStep as { sections: { options: { id: string; label: string }[] }[] } | undefined;
+    const studioOffer = step?.sections.flatMap(section => section.options).find(row => row.label === 'Studio Provider');
+    expect(studioOffer).toBeDefined();
+    await act(async () => { (picker?.props?.onSelect as (id: string) => void)(studioOffer!.id); });
+    await waitForHomeGovernance(() => expect(account.home.requestsFor(policySupportPath).at(-1)?.input).toMatchObject({
+        scope: 'source_draft',
+        source: {
+            kind: 'provider_connection',
+            connectionId: 'pc_owned',
+            connectionSecurityFingerprint: 'connection-security:v1:machine-peer',
+        },
+    }));
 });

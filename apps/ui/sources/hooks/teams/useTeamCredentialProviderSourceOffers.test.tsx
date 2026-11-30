@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import {
     createProviderErrorV1} from '@happier-dev/protocol/providers/errors';
@@ -17,6 +18,7 @@ import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 const providerHarness = createProviderSettingsHarness();
 installProviderSettingsRpcBoundary(providerHarness);
+await loadSyncSingletonForTests();
 const account = createProviderSettingsAccountHarness();
 let serverId = '';
 
@@ -99,7 +101,7 @@ describe('useTeamCredentialProviderSourceOffers', () => {
         await account.reset();
     });
 
-    it('retains every exact Machine offer while preserving the first typed failure', async () => {
+    it('describes one visible Machine and preserves its typed failure', async () => {
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async (request) => {
             const machineId = (request.payload as { machineId: string }).machineId;
             if (machineId === 'machine-a') {
@@ -117,11 +119,15 @@ describe('useTeamCredentialProviderSourceOffers', () => {
         }));
         await flushHookEffects({ cycles: 2, turns: 3 });
 
-        expect(rendered.getCurrent().offers.map((offer) => offer.machineId)).toEqual(['machine-b', 'machine-c']);
+        const describedMachines = providerHarness.state.requests
+            .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+            .map(request => request.machineId);
+        expect(describedMachines).toEqual(['machine-a']);
+        expect(rendered.getCurrent().offers).toEqual([]);
         expect(rendered.getCurrent().error?.code).toBe('provider_connection_changed');
     });
 
-    it('treats thrown failures from every target as failure and keeps last-known offers through retry', async () => {
+    it('treats a thrown failure from its selected target as failure and keeps last-known offers through retry', async () => {
         let fail = false;
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async (request) => {
             const machineId = (request.payload as { machineId: string }).machineId;
@@ -134,7 +140,7 @@ describe('useTeamCredentialProviderSourceOffers', () => {
             machines: [row('machine-a'), row('machine-b')],
         }));
         await flushHookEffects({ cycles: 2, turns: 3 });
-        expect(rendered.getCurrent().offers).toHaveLength(2);
+        expect(rendered.getCurrent().offers).toHaveLength(1);
 
         fail = true;
         let refreshed: readonly { machineId: string }[] | null | undefined;
@@ -143,7 +149,7 @@ describe('useTeamCredentialProviderSourceOffers', () => {
         });
 
         expect(refreshed).toBeNull();
-        expect(rendered.getCurrent().offers).toHaveLength(2);
+        expect(rendered.getCurrent().offers).toHaveLength(1);
         expect(rendered.getCurrent().error).toMatchObject({ code: 'agent_error', machineId: 'machine-a' });
         expect(JSON.stringify(rendered.getCurrent().error)).not.toContain('transport unavailable');
         expect(rendered.getCurrent().loading).toBe(false);

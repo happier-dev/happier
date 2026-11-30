@@ -3986,13 +3986,13 @@ async function readNativePullRequestUpdate(input: Readonly<{
   const memberIds = input.obligation.payload.prBatchMemberIds;
   if (memberIds === undefined || !pluginJsonValuesEqual(pullRequestUpdateWithoutAuthorLabels(update), settledPullRequestUpdate(update))) return update;
   const collection = requireChannelsAccountStorage(input.context).collection(CHANNEL_STATE_COLLECTION);
-  const originals = [input.ingress];
-  for (const rowId of memberIds) {
+  // The persisted association was admitted through the collection's batch limit.
+  const members = await Promise.all(memberIds.map(async rowId => {
     const member = asIngressObligation(readStateRow(await collection.get(rowId, { signal: input.context.signal })) ?? null);
     if (member === undefined) throw pluginError('channels_pr_batch_member_invalid', 'A retained PR input member is unavailable.');
-    originals.push(await readPreparedIngressForObligation({ context: input.context, obligation: member.value }));
-  }
-  return { ...update, events: originals.map(ingress => {
+    return await readPreparedIngressForObligation({ context: input.context, obligation: member.value });
+  }));
+  return { ...update, events: [input.ingress, ...members].map(ingress => {
     const event = fullTextObservation(ingress)?.pullRequestUpdate?.event;
     if (event === undefined) throw pluginError('channels_pr_batch_invalid', 'Retained PR occurrence content is unavailable.');
     return event;
@@ -6536,14 +6536,16 @@ async function freezeClassifiedPullRequestBatches(input: Readonly<{
       if (expanded.has(obligation.id)) return;
       expanded.add(obligation.id);
       candidates.set(obligation.id, unclassifiedPullRequestMember(member));
-      for (const id of obligation.payload.prBatchMemberIds ?? []) {
-        let original = known.get(id);
-        if (original === undefined) {
-          const retained = asIngressObligation(readStateRow(await collection.get(id, { signal: input.context.signal })) ?? null);
-          if (retained === undefined) throw pluginError('channels_pr_batch_member_invalid', 'A retained PR input member is unavailable.');
-          original = { obligation: retained, ingress: await readPreparedIngressForObligation({ context: input.context, obligation: retained.value }) };
-        }
-        candidates.set(id, unclassifiedPullRequestMember(original));
+      const memberIds = obligation.payload.prBatchMemberIds ?? [];
+      const originals = await Promise.all(memberIds.map(async id => {
+        const original = known.get(id);
+        if (original !== undefined) return original;
+        const retained = asIngressObligation(readStateRow(await collection.get(id, { signal: input.context.signal })) ?? null);
+        if (retained === undefined) throw pluginError('channels_pr_batch_member_invalid', 'A retained PR input member is unavailable.');
+        return { obligation: retained, ingress: await readPreparedIngressForObligation({ context: input.context, obligation: retained.value }) };
+      }));
+      for (const [index, original] of originals.entries()) {
+        candidates.set(memberIds[index]!, unclassifiedPullRequestMember(original));
       }
       return;
     }

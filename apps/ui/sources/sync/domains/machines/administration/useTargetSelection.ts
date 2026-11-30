@@ -448,3 +448,42 @@ export function useMachineAdministrationTargetSelection(
         resolveScopedTarget,
     ]);
 }
+
+/**
+ * Acquire `choices` demand only while a chooser is actually open, through the canonical
+ * selection owner, and release it when the chooser closes. Callers that already supply
+ * `rows: 'choices'` or a custom selection object keep it without attaching a second hook.
+ */
+export function useOpenTargetSelectionChoices(
+    selection: MachineAdministrationTargetSelectionV1,
+    options?: Readonly<{ enabled: boolean; accountScope?: ServerAccountScope }>,
+): MachineAdministrationTargetSelectionV1 {
+    const source = options?.enabled === false ? undefined : selection.choicesSource;
+    const accountScope = options?.accountScope ?? source?.accountScope;
+    const opened = useMachineAdministrationTargetSelection(source?.selectionKey ?? '', {
+        enabled: source !== undefined,
+        rows: 'choices',
+        ...(accountScope !== undefined ? { accountScope } : {}),
+        ...(source?.explicitSelection !== undefined ? { explicitSelection: source.explicitSelection } : {}),
+        ...(source?.allowSoleCandidate !== undefined ? { allowSoleCandidate: source.allowSoleCandidate } : {}),
+        ...(source?.initialTarget !== undefined ? { initialTarget: source.initialTarget } : {}),
+    });
+    const onTargetCommitted = source?.onTargetCommitted;
+    const selectFromChoices = opened.selectTarget;
+    const selectTarget = React.useCallback((target: MachineAdministrationTargetV1) => {
+        const result = selectFromChoices(target) as unknown;
+        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+            void (result as PromiseLike<unknown>).then(() => onTargetCommitted?.());
+        } else {
+            onTargetCommitted?.();
+        }
+    }, [onTargetCommitted, selectFromChoices]);
+    return React.useMemo(() => (
+        source === undefined
+            ? selection
+            : {
+                ...opened,
+                selectTarget,
+            }
+    ), [opened, selectTarget, selection, source]);
+}

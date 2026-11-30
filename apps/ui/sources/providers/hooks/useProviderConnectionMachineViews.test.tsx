@@ -214,7 +214,7 @@ describe('useProviderConnectionMachineViews', () => {
         const hook = await renderHook(({ open }: { open: boolean }) => ({
             detail: useProviderConnections({ enabled: true, machineId: 'machine-a', serverId, connectionId: 'pc_a' }),
             peers: useProviderConnectionMachineViews({ enabled: true, active: open, connectionId: 'pc_a',
-                targets, detailTarget: targets[0].target }),
+                targets, selectedTarget: targets[0].target, detailTarget: targets[0].target }),
         }), { initialProps: { open: false } });
         const readMachineIds = () => providerHarness.state.requests
             .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
@@ -223,7 +223,7 @@ describe('useProviderConnectionMachineViews', () => {
         expect(readMachineIds()).toEqual(['machine-a']);
         await hook.rerender({ open: true });
         await waitForHomeGovernance(() => expect(hook.getCurrent().peers.loading).toBe(false));
-        expect(readMachineIds()).toEqual(['machine-a', 'machine-b']);
+        expect(readMachineIds()).toEqual(['machine-a']);
         expect(hook.getCurrent().peers.byTargetKey['srv_a\u0000machine-a']?.status).toBe('success');
     });
 
@@ -446,6 +446,21 @@ describe('useProviderConnectionMachineViews', () => {
 
         expect(providerHarness.state.requests).toEqual([]);
         expect(rendered.getCurrent().byTargetKey).toEqual({});
+    });
+
+    it('describes only the selected machine and waits for selection before reading a peer', async () => {
+        const { useProviderConnectionMachineViews } = await import('./useProviderConnectionMachineViews');
+        const targets = [row('srv_a', 'machine-a', serverId), row('srv_a', 'machine-b', serverId)];
+        const rendered = await renderHook(({ selected }: { selected: number }) => useProviderConnectionMachineViews({
+            enabled: true, connectionId: 'pc_a', targets, selectedTarget: targets[selected]!.target,
+        }), { initialProps: { selected: 0 } });
+        const describedMachines = () => providerHarness.state.requests
+            .filter(request => request.method === RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE)
+            .map(request => (request.payload as { machineId: string }).machineId);
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().loading).toBe(false));
+        expect(describedMachines()).toEqual(['machine-a']);
+        await rendered.rerender({ selected: 1 });
+        await waitForHomeGovernance(() => expect(describedMachines()).toEqual(['machine-a', 'machine-b']));
     });
 
     it('requests peers only while focused with a visible machine section, preserving rows on blur', async () => {

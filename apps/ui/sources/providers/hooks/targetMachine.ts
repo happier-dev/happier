@@ -11,12 +11,14 @@ import {
     readMachineAdministrationTargetRouteParams,
 } from '@/sync/domains/machines/administration/targetSelection';
 import {
+    useOpenTargetSelectionChoices,
     useMachineAdministrationTargetSelection,
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import {
     captureActiveServerAccountScopeLifetime,
 } from '@/sync/domains/scope/activeServerAccountScope';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 
@@ -81,6 +83,36 @@ export function providerSettingsMachineRowKey(target: MachineAdministrationTarge
     return `${target.serverIdentityId}\u0000${target.machineId}`;
 }
 
+function useProviderSettingsMachineRows(
+    pickerRows: MachineAdministrationTargetSelectionV1['pickerRows'],
+    serverIdentityId: string | null,
+): readonly ProviderSettingsMachineRowV1[] {
+    return React.useMemo(() => {
+        if (!serverIdentityId) return NO_MACHINE_ROWS;
+        const rows = (pickerRows ?? [])
+            .filter((row) => areServerProfileIdentifiersEquivalent(row.candidate.target.serverIdentityId, serverIdentityId))
+            .map((row) => Object.freeze({
+                target: row.candidate.target,
+                serverId: row.serverId,
+                displayName: row.candidate.displayName,
+                online: isMachineAdministrationCandidateSelectable(row.candidate),
+            }));
+        return rows.length === 0 ? NO_MACHINE_ROWS : Object.freeze(rows);
+    }, [pickerRows, serverIdentityId]);
+}
+
+export function useProviderSettingsMachineChoices(
+    selection: MachineAdministrationTargetSelectionV1,
+    scope: ServerAccountScope | null,
+) {
+    const choices = useOpenTargetSelectionChoices(selection, {
+        enabled: scope !== null,
+        ...(scope ? { accountScope: scope } : {}),
+    });
+    const rows = useProviderSettingsMachineRows(choices.pickerRows, scope?.serverId ?? null);
+    return { rows, selectTarget: choices.selectTarget };
+}
+
 /**
  * One Provider Settings target owner. Every Provider route reads the same
  * Account-portable Machine Administration selection, so index, detail,
@@ -118,18 +150,7 @@ export function useProviderSettingsTarget(
     const homeServerId = homeIdentifier ? getServerProfileById(homeIdentifier)?.id ?? homeIdentifier : null;
     const selectedServerIdentityId = selection.selectedTarget?.serverIdentityId ?? homeServerId;
     const pickerRows = selection.pickerRows;
-    const machineRows = React.useMemo<readonly ProviderSettingsMachineRowV1[]>(() => {
-        if (!selectedServerIdentityId) return NO_MACHINE_ROWS;
-        const rows = (pickerRows ?? [])
-            .filter((row) => areServerProfileIdentifiersEquivalent(row.candidate.target.serverIdentityId, selectedServerIdentityId))
-            .map((row) => Object.freeze({
-                target: row.candidate.target,
-                serverId: row.serverId,
-                displayName: row.candidate.displayName,
-                online: isMachineAdministrationCandidateSelectable(row.candidate),
-            }));
-        return rows.length === 0 ? NO_MACHINE_ROWS : Object.freeze(rows);
-    }, [pickerRows, selectedServerIdentityId]);
+    const machineRows = useProviderSettingsMachineRows(pickerRows, selectedServerIdentityId);
     // Identity, not object identity: the candidate projection rebuilds on every
     // machine heartbeat, and a resolver that churned with it would restart the
     // mutation scope — discarding the result of a write already in flight.

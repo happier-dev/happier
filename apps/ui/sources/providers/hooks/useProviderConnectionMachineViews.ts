@@ -54,6 +54,7 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     open?: boolean;
     connectionId: string;
     targets: readonly ProviderSettingsMachineRowV1[];
+    selectedTarget?: ProviderSettingsMachineRowV1['target'] | null;
     detailTarget?: ProviderSettingsMachineRowV1['target'] | null;
 }>) {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
@@ -69,25 +70,28 @@ export function useProviderConnectionMachineViews(input: Readonly<{
     const active = input.active !== false && input.open !== false;
     const activeRef = React.useRef(active);
     activeRef.current = active;
-    const targetsRef = React.useRef(input.targets);
-    targetsRef.current = input.targets;
     const detailTargetKey = input.detailTarget ? providerSettingsMachineRowKey(input.detailTarget) : null;
+    const selectedTargetKey = input.selectedTarget ? providerSettingsMachineRowKey(input.selectedTarget) : null;
+    const demandedTargets = input.selectedTarget === undefined ? input.targets
+        : input.targets.filter(row => providerSettingsMachineRowKey(row.target) === selectedTargetKey);
+    const targetsRef = React.useRef(demandedTargets);
+    targetsRef.current = demandedTargets;
     const targetsKey = JSON.stringify(
-        input.targets
+        demandedTargets
             .map((row) => [providerSettingsMachineRowKey(row.target), row.serverId] as const)
             .sort((left, right) => (left[0] < right[0] ? -1 : left[0] > right[0] ? 1 : 0)),
     );
-    const { describeProviderConnections, ready, pendingApproval, scopeStates: credentialStates, scopeKey: actionScopeKey } = useProviderActionClient(input.targets.map(row => row.serverId));
+    const { describeProviderConnections, ready, pendingApproval, scopeStates: credentialStates, scopeKey: actionScopeKey } = useProviderActionClient(demandedTargets.map(row => row.serverId));
     const scopeKey = JSON.stringify([input.enabled, input.connectionId, targetsKey, actionScopeKey]);
     const accountScopesByTargetKey = React.useMemo(() => {
         const scopes: Record<string, ServerAccountScope> = {};
-        for (const row of input.targets) {
+        for (const row of targetsRef.current) {
             const resolution = credentialStates.get(resolveServerProfileScopeIdForIdentifier(row.serverId))?.resolution;
             if (resolution?.kind === 'bound') scopes[providerSettingsMachineRowKey(row.target)] = resolution.scope;
         }
         return scopes;
     }, [credentialStates, targetsKey]);
-    const scopeEnabled = input.enabled && input.targets.length > 0;
+    const scopeEnabled = input.enabled && demandedTargets.length > 0;
     const stateMatchesScope = state.scopeKey === scopeKey
         && state.accountLifetime === accountLifetime;
     const stateMatchesPeerAccounts = Object.keys(state.byTargetKey).every(key => sameAccountScope(

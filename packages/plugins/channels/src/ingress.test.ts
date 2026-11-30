@@ -538,7 +538,7 @@ type IngressHarnessOptions = Readonly<{
   getAutomationEventAdmitResult?: (input: JsonValue) => JsonValue | Promise<JsonValue>;
   pollExecutionOrigin?: PluginMachineExecutionOriginV1;
   getPollExecutionOrigin?: () => PluginMachineExecutionOriginV1;
-  beforeCollectionGet?: (input: Readonly<{ rowId: string }>) => void;
+  beforeCollectionGet?: (input: Readonly<{ rowId: string }>) => void | Promise<void>;
   beforeCollectionQuery?: (input: Readonly<{ index: string }>) => void;
   afterCollectionQuery?: (input: Readonly<{ index: string; rowIds: readonly string[] }>) => void;
   beforeCollectionPut?: (input: Readonly<{ value: Readonly<Record<string, unknown>> }>) => void;
@@ -1032,7 +1032,8 @@ function createIngressHarness(options: IngressHarnessOptions = {}) {
 
   const collection = {
     async get(rowId: string): Promise<StoredStateRow | null> {
-      options.beforeCollectionGet?.({ rowId });
+      const beforeGet = options.beforeCollectionGet?.({ rowId });
+      if (beforeGet) await beforeGet;
       const row = rows.get(rowId);
       return row?.deleted === true ? null : row ?? null;
     },
@@ -7304,7 +7305,17 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
     let polls = 0;
     let archived = true;
     const selectedQueries: string[][] = [];
+    let replayMembers: ReadonlySet<string> | undefined;
+    let activeMemberReads = 0;
+    let peakMemberReads = 0;
+    let sends = 0;
     const harness = createIngressHarness({
+      beforeCollectionGet: ({ rowId }) => {
+        if (!replayMembers?.has(rowId)) return;
+        activeMemberReads += 1;
+        peakMemberReads = Math.max(peakMemberReads, activeMemberReads);
+        return Promise.resolve().then(() => { activeMemberReads -= 1; });
+      },
       notificationSend: async () => ({ deliveries: [{ deliveryId: 'push-1', channelId: 'expo_push',
         status: 'failed', code: 'native_unavailable', retryable: true }], replayed: false }),
       sessionSummary: id => ({ id, address: { sessionId: id, serverId: 'srv_home', serverUrl: 'https://home.example' },
@@ -7316,8 +7327,12 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
       pollExecution: async (): Promise<JsonValue> => ++polls === 1 ? { kind: 'checkpointOnly', checkpointAfterBatch: { cursor: 'baseline' } }
         : { kind: 'batch', observations: mode === 'autoFix' && polls > 2 ? [entries[2]!] : entries,
           checkpointAfterBatch: { cursor: 'classified' } },
-      sessionSendResults: [{ status: 'outcomeUnknown', code: 'transport_lost', localId: 'pending-cycle' },
-        { status: 'alreadyAccepted', localId: 'pending-cycle' }],
+      sessionSend: async () => {
+        replayMembers = undefined;
+        return ++sends === 1
+          ? { status: 'outcomeUnknown', code: 'transport_lost', localId: 'pending-cycle' }
+          : { status: 'alreadyAccepted', localId: 'pending-cycle' };
+      },
       execute: async (actionId): Promise<JsonValue> => {
         if (actionId === 'session.unarchive') { archived = false; return { ok: true }; }
         if (actionId === 'session.input.result.get') return { ok: true, sessionId: 'session-1', localId: 'pending-cycle', result: { kind: 'pending' } };
@@ -7395,9 +7410,11 @@ expectedConnectionAuthorityEpoch: 1, pairingRequestId: 'pairing-request-1',
         author: { ...event.author, label: author.label } })) } } : {}),
       lifecycle: { ...record(retryPayload.lifecycle), dueAt: retryAt },
     } }, retry.revision));
+    if (mode === 'address') replayMembers = new Set(retryPayload.prBatchMemberIds as string[]);
     if (mode === 'autoFix') await runConversationCheckpointedPollForInvocation({ connectionId: 'connection-1', waitMs: 0 }, harness.context);
     else await runConversationIngressDueWorkForInvocation({ now: retryAt }, harness.context);
     expect(harness.send).toHaveBeenCalledTimes(2);
+    if (mode === 'address') expect(peakMemberReads).toBe(3);
     expect(sentUserTextRequest(harness.send.mock.calls[1]?.[0]).idempotencyKey).toBe(request.idempotencyKey);
     expect(sentUserTextRequest(harness.send.mock.calls[1]?.[0]).forgeEvidence).toEqual(request.forgeEvidence);
     expect(sentUserTextRequest(harness.send.mock.calls[1]?.[0]).text).toBe(request.text);

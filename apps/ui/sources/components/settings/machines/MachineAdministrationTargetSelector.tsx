@@ -33,7 +33,7 @@ import {
     type MachineAdministrationTargetStateV1,
 } from '@/sync/domains/machines/administration/targetSelection';
 import {
-    useMachineAdministrationTargetSelection,
+    useOpenTargetSelectionChoices,
     type MachineAdministrationTargetSelectionV1,
 } from '@/sync/domains/machines/administration/useTargetSelection';
 import { t } from '@/text';
@@ -299,43 +299,6 @@ function useTargetChange(intent: MachineAdministrationTargetSelectionV1['changeI
             fireAndForget(result, { tag: 'MachineAdministrationTargetSelector.changeTarget' });
         }
     }, [intent]);
-}
-
-/**
- * Acquire `choices` demand only while a chooser is actually open, through the canonical
- * selection owner, and release it when the chooser closes. Callers that already supply
- * `rows: 'choices'` or a custom selection object keep it without attaching a second hook.
- */
-function useOpenTargetSelectionChoices(
-    selection: MachineAdministrationTargetSelectionV1,
-): MachineAdministrationTargetSelectionV1 {
-    const source = selection.choicesSource;
-    const opened = useMachineAdministrationTargetSelection(source?.selectionKey ?? '', {
-        enabled: source !== undefined,
-        rows: 'choices',
-        ...(source?.accountScope !== undefined ? { accountScope: source.accountScope } : {}),
-        ...(source?.explicitSelection !== undefined ? { explicitSelection: source.explicitSelection } : {}),
-        ...(source?.allowSoleCandidate !== undefined ? { allowSoleCandidate: source.allowSoleCandidate } : {}),
-        ...(source?.initialTarget !== undefined ? { initialTarget: source.initialTarget } : {}),
-    });
-    const onTargetCommitted = source?.onTargetCommitted;
-    const selectFromChoices = opened.selectTarget;
-    const selectTarget = React.useCallback((target: MachineAdministrationTargetV1) => {
-        const result = selectFromChoices(target) as unknown;
-        if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
-            void (result as PromiseLike<unknown>).then(() => onTargetCommitted?.());
-        } else {
-            onTargetCommitted?.();
-        }
-    }, [onTargetCommitted, selectFromChoices]);
-    return React.useMemo(() => (
-        source === undefined
-            ? selection
-            : {
-                ...opened,
-                selectTarget,
-            }
-    ), [opened, selectTarget, selection, source]);
 }
 
 function MachineTargetInlinePicker(props: Readonly<{

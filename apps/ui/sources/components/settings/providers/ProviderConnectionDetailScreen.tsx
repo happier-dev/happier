@@ -5,7 +5,6 @@ import { PROVIDER_DETAIL_SETTINGS } from './providersSettings';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { areProviderContributionKeysEqualV1, parseProviderContributionIdentityV1 } from '@happier-dev/protocol/providers/contribution-identity';
-import type { MachineAdministrationTargetV1 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
 import type { ProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { ProviderUsageSourceV1 } from '@happier-dev/protocol/providers/contributions';
 import type { QualifiedConnectedAccountPurposeBindingTargetV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
@@ -62,6 +61,7 @@ import { ProviderConnectionUsageSection } from '@/components/settings/providers/
 import { providerConnectionUsageAuthority } from '@/providers/hooks/useProviderConnectionUsage';
 import {
     providerSettingsMachineRowKey,
+    useProviderSettingsMachineChoices,
     useProviderSettingsTarget,
 } from '@/providers/hooks/targetMachine';
 import {
@@ -251,13 +251,6 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     // shared selector writes, so no Provider route keeps a second preference.
     const targetSelection = providerTarget.selection;
     const selectedMachineId = targetSelection.selectedTarget?.machineId ?? null;
-    const readableMachineRows = React.useMemo(
-        () => machineRows.filter((row) => row.online || (row.target.machineId === selectedMachineId && machineGrantTargetReady)),
-        [machineGrantTargetReady, machineRows, selectedMachineId],
-    );
-    const selectTargetMachine = React.useCallback((target: MachineAdministrationTargetV1) => {
-        targetSelection.selectTarget(target);
-    }, [targetSelection]);
     const focused = useIsFocused();
     const query = useProviderConnections({ enabled: enabled && accountAddressAvailable, active: focused, machineId, serverId, connectionId: props.connectionId });
     const connection = query.data?.connections.find((item) => item.connectionId === props.connectionId) ?? null;
@@ -815,11 +808,19 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
     // the rest of Advanced (Machines, sharing, endpoints) stays behind its toggle.
     const availabilityRepair = accountGrantStale && availabilityVisible;
     const advancedShown = advancedAvailable && (advancedOpen || (advancedNeedsAttention && !availabilityRepair));
+    const machineChoices = useProviderSettingsMachineChoices(targetSelection,
+        advancedShown && machineSectionVisible ? addressedScope : null);
+    const listedMachineRows = machineChoices.rows.length > 0 ? machineChoices.rows : machineRows;
+    const readableMachineRows = React.useMemo(
+        () => listedMachineRows.filter((row) => row.online || (row.target.machineId === selectedMachineId && machineGrantTargetReady)),
+        [machineGrantTargetReady, listedMachineRows, selectedMachineId],
+    );
     const machineViews = useProviderConnectionMachineViews({
         enabled,
         active: focused, open: advancedShown && machineSectionVisible,
         connectionId: props.connectionId,
         targets: readableMachineRows,
+        selectedTarget: targetSelection.selectedTarget,
         detailTarget: machineId && selectedTargetServerMatchesActiveAccount ? targetSelection.selectedTarget : null,
     });
     // The machine already says "gateway" while the Account's saved row is still arriving: hold the
@@ -1804,7 +1805,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                                 />}
                                             rightElementOutsidePressable
                                             showChevron={!selected}
-                                            onPress={!selected ? () => selectTargetMachine(row.target) : undefined}
+                                            onPress={!selected ? () => machineChoices.selectTarget(row.target) : undefined}
                                         />
                                         {machineError ? (
                                             <ProviderErrorItems

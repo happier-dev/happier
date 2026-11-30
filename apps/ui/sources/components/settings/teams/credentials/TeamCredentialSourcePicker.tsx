@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
+import type { TeamCredentialProviderSourceOffersProjection } from '@/hooks/teams/useTeamCredentialProviderSourceOffers';
 import { Item } from '@/components/ui/lists/Item';
 import type { TeamCredentialSourceCandidatePresentationV1 } from '@/hooks/teams/composeTeamCredentialProviderSourceOffer';
 import {
@@ -83,6 +85,33 @@ function candidateSelectable(
 ): boolean {
     return row.candidate.offeredByResourceId === null
         || row.candidate.offeredByResourceId === reselectableResourceId;
+}
+
+export function TeamCredentialSourceMachinePicker({ offers, disabled }: Readonly<{
+    offers: TeamCredentialProviderSourceOffersProjection;
+    disabled: boolean;
+}>) {
+    const [open, setOpen] = React.useState(false);
+    if (offers.machines.length < 2) return null;
+    return (
+        <DropdownMenu
+            testID="team-credential-source-machine"
+            open={open}
+            onOpenChange={setOpen}
+            variant="selectable"
+            items={offers.machines.map(row => ({
+                id: row.target.machineId,
+                title: row.displayName,
+                disabled: !row.online,
+            }))}
+            selectedId={offers.selectedMachine?.target.machineId ?? null}
+            onSelect={offers.selectMachine}
+            itemTrigger={{
+                title: t('settingsProvidersCollection.gateway.computerTitle'),
+                itemProps: { disabled },
+            }}
+        />
+    );
 }
 
 export const TeamCredentialSourcePicker = React.memo(function TeamCredentialSourcePicker(props: Readonly<{

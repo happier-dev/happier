@@ -111,7 +111,7 @@ function createThreadListingExec(
     updatedAt: 1_768_000_100,
     cwd: '/repo/native',
   }],
-  nativeHistory?: { items: Record<string, unknown>[]; onLaunch?: (spec: unknown) => void; onDispose?: () => Promise<void>; readFailure?: Error; onThreadRead?: (threadId: string, includeTurns: unknown) => void; threadReadFailure?: Error; threadReadResult?: unknown },
+  nativeHistory?: { items: Record<string, unknown>[]; onLaunch?: (spec: unknown) => void; onDispose?: () => Promise<void>; readFailure?: Error; onThreadRead?: (threadId: string, includeTurns: unknown) => void | Promise<void>; threadReadFailure?: Error; threadReadResult?: unknown },
 ): ExecService {
   const never = new Promise<PluginProcessResult>(() => undefined);
   const client: PluginJsonRpcClient = {
@@ -133,7 +133,7 @@ function createThreadListingExec(
       }
       if (method === 'thread/read') {
         const input = value as { threadId: string; includeTurns?: boolean };
-        nativeHistory?.onThreadRead?.(input.threadId, input.includeTurns);
+        await nativeHistory?.onThreadRead?.(input.threadId, input.includeTurns);
         if (nativeHistory?.threadReadFailure) throw nativeHistory.threadReadFailure;
         return nativeHistory?.threadReadResult ?? { thread: threads.find((thread) => thread.id === input.threadId) ?? { id: input.threadId } };
       }
@@ -331,8 +331,17 @@ describe('Codex public Agent External Sessions contribution', () => {
       const requests: string[] = [];
       const launches: unknown[] = [];
       const reads: string[] = [];
+      let inFlight = 0;
+      let peak = 0;
       const boundary = { items: [] as Record<string, unknown>[], onLaunch: (spec: unknown) => launches.push(spec),
-        onThreadRead: (id: string, includeTurns: unknown) => { expect(includeTurns).toBe(false); reads.push(id); },
+        onThreadRead: async (id: string, includeTurns: unknown) => {
+          expect(includeTurns).toBe(false);
+          reads.push(id);
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          await Promise.resolve();
+          inFlight -= 1;
+        },
         threadReadFailure: undefined as Error | undefined, threadReadResult: undefined as unknown };
       const exec = createThreadListingExec(requests, threads, boundary);
       const contribution = createCodexExternalSessionsContribution({ env: { CODEX_HOME: home } });
@@ -344,6 +353,7 @@ describe('Codex public Agent External Sessions contribution', () => {
       expect(launches).toHaveLength(1);
       expect(launches[0]).toMatchObject({ kind: 'jsonRpc', framing: 'webSocket', launch: { args: ['app-server', 'proxy'] } });
       expect(reads).toEqual(['thread-119', 'thread-117']);
+      expect(peak).toBe(2);
       expect(requests.filter((method) => method === 'initialize')).toHaveLength(1);
       expect(requests).not.toContain('thread/list');
       threads[119]!.name = 'Renamed native session';

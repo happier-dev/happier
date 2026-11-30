@@ -31,7 +31,9 @@ export type TeamCredentialProviderSourceOfferV1 =
 export type TeamCredentialProviderSourceOffersProjection = Readonly<{
     offers: readonly TeamCredentialProviderSourceOfferV1[];
     loading: boolean;
-    /** The first refusal, kept beside whatever the other computers did answer. */
+    machines: readonly ProviderSettingsMachineRowV1[];
+    selectedMachine: ProviderSettingsMachineRowV1 | null;
+    selectMachine: (machineId: string) => void;
     error: ProviderConnectionsError | null;
     refresh: () => Promise<readonly TeamCredentialProviderSourceOfferV1[] | null>;
 }>;
@@ -46,12 +48,6 @@ type OffersState = Readonly<{
     loading: boolean;
 }>;
 
-function machineScopeKey(machines: readonly ProviderSettingsMachineRowV1[]): string {
-    return JSON.stringify(machines
-        .map((row) => [row.target.serverIdentityId, row.serverId, row.target.machineId] as const)
-        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))));
-}
-
 function offerRouteKey(offer: TeamCredentialProviderSourceOfferV1): string {
     return JSON.stringify([
         offer.serverId,
@@ -62,28 +58,28 @@ function offerRouteKey(offer: TeamCredentialProviderSourceOfferV1): string {
     ]);
 }
 
-function machineRouteKey(input: Readonly<{ serverId: string | null; machineId: string }>): string {
-    return JSON.stringify([input.serverId, input.machineId]);
-}
-
-/**
- * Every Provider Connection the creator may currently offer, across the
- * computers this Account administers under one server identity.
- *
- * Asking only the selected Provider Settings target would make a connection
- * whose credential lives on another computer unreachable from Team Settings —
- * a person would have to change a global preference to finish an unrelated
- * flow. A source binding may be identical on two computers, but the offer is
- * not: each exact daemon route stays available so later reads cannot bind the
- * wrong Machine incarnation.
- */
+/** Reads offerability on the Machine selected in this Team credential editor. */
 export function useTeamCredentialProviderSourceOffers(input: Readonly<{
     enabled: boolean;
     machines: readonly ProviderSettingsMachineRowV1[];
+    preferredMachineId?: string | null;
 }>): TeamCredentialProviderSourceOffersProjection {
     const accountLifetime = captureActiveServerAccountScopeLifetime();
     const { enabled, machines } = input;
-    const scopeKey = JSON.stringify([enabled, machineScopeKey(machines)]);
+    const [selection, setSelection] = React.useState<{
+        lifetime: ActiveServerAccountScopeLifetime | null;
+        machineId: string;
+    } | null>(null);
+    const selectedMachineId = selection?.lifetime === accountLifetime ? selection?.machineId : null;
+    const selectedMachine = machines.find(row => row.target.machineId === selectedMachineId)
+        ?? machines.find(row => row.online && row.target.machineId === input.preferredMachineId)
+        ?? machines.find(row => row.online)
+        ?? null;
+    const selectMachine = React.useCallback((machineId: string) => {
+        setSelection({ lifetime: accountLifetime, machineId });
+    }, [accountLifetime]);
+    const scopeKey = JSON.stringify([enabled, selectedMachine?.target.serverIdentityId,
+        selectedMachine?.serverId, selectedMachine?.target.machineId, selectedMachine?.online]);
     const [state, setState] = React.useState<OffersState>({
         scopeKey: null,
         accountLifetime: null,
@@ -95,13 +91,12 @@ export function useTeamCredentialProviderSourceOffers(input: Readonly<{
     const pendingRead = React.useRef<AbortController | null>(null);
     const currentAccountLifetimeRef = React.useRef(accountLifetime);
     currentAccountLifetimeRef.current = accountLifetime;
-    // The rows themselves rebuild on every machine heartbeat; only their
-    // identity may restart a read in flight.
-    const machinesRef = React.useRef(machines);
-    machinesRef.current = machines;
+    // A heartbeat can rebuild the row without changing its addressed Machine.
+    const machineRef = React.useRef(selectedMachine);
+    machineRef.current = selectedMachine;
 
     const stateMatchesScope = state.scopeKey === scopeKey && state.accountLifetime === accountLifetime;
-    const active = enabled && machines.length > 0;
+    const active = enabled && selectedMachine?.online === true;
 
     React.useEffect(() => {
         const registration = accountLifetime?.onRetire(() => {
@@ -124,7 +119,8 @@ export function useTeamCredentialProviderSourceOffers(input: Readonly<{
             && requestGeneration === generation.current
         );
         if (!requestStillCurrent()) return null;
-        if (!enabled || machinesRef.current.length === 0) {
+        const row = machineRef.current;
+        if (!enabled || !row?.online) {
             setState({ scopeKey, accountLifetime, offers: NO_OFFERS, error: null, loading: false });
             return NO_OFFERS;
         }
@@ -134,88 +130,46 @@ export function useTeamCredentialProviderSourceOffers(input: Readonly<{
             ? { ...current, loading: true }
             : { scopeKey, accountLifetime, offers: NO_OFFERS, error: null, loading: true });
 
-        const targets = machinesRef.current;
-        const answers = await Promise.all(targets.map(async (row) => {
-            try {
-                const response = await describeProviderConnections({
-                    machineId: row.target.machineId,
-                    serverId: row.serverId,
-                    signal: controller.signal,
-                });
-                return { row, response } as const;
-            } catch (caught) {
-                return {
-                    row,
-                    response: {
-                        status: 'error',
-                        error: providerErrorFromRpcFailure(caught, { machineId: row.target.machineId }),
-                    },
-                } as const;
-            }
+        const machineId = row.target.machineId;
+        const response = await describeProviderConnections({
+            machineId,
+            serverId: row.serverId,
+            signal: controller.signal,
+        }).catch((caught: unknown) => ({
+            status: 'error' as const,
+            error: providerErrorFromRpcFailure(caught, { machineId }),
         }));
         if (pendingRead.current === controller) pendingRead.current = null;
         if (!requestStillCurrent()) return null;
 
-        const freshOffers: TeamCredentialProviderSourceOfferV1[] = [];
-        const successfulMachines = new Set<string>();
-        let error: ProviderConnectionsError | null = null;
-        for (const { row, response } of answers) {
-            if (response.status !== 'success') {
-                error = error ?? response.error;
-                continue;
-            }
-            successfulMachines.add(machineRouteKey({ serverId: row.serverId, machineId: row.target.machineId }));
-            for (const connection of response.connections) {
-                const offer = connection.teamCredentialSourceOffer;
-                if (!offer) continue;
-                freshOffers.push(Object.freeze({
-                    ...offer,
-                    machineId: row.target.machineId,
-                    serverId: row.serverId,
-                    machineDisplayName: row.displayName?.trim() || null,
-                }));
-            }
-        }
-        if (successfulMachines.size === 0) {
-            setState((current) => ({
+        if (response.status !== 'success') {
+            setState(current => ({
                 scopeKey,
                 accountLifetime,
                 offers: current.scopeKey === scopeKey && current.accountLifetime === accountLifetime
                     ? current.offers
                     : NO_OFFERS,
-                error,
+                error: response.error,
                 loading: false,
             }));
             return null;
         }
 
-        const freshSeen = new Set<string>();
-        const distinctFreshOffers = freshOffers.filter((offer) => {
+        const offers = new Map<string, TeamCredentialProviderSourceOfferV1>();
+        for (const connection of response.connections) {
+            if (!connection.teamCredentialSourceOffer) continue;
+            const offer = Object.freeze({
+                ...connection.teamCredentialSourceOffer,
+                machineId,
+                serverId: row.serverId,
+                machineDisplayName: row.displayName?.trim() || null,
+            });
             const key = offerRouteKey(offer);
-            if (freshSeen.has(key)) return false;
-            freshSeen.add(key);
-            return true;
-        });
-        setState((current) => {
-            const retained = current.scopeKey === scopeKey && current.accountLifetime === accountLifetime
-                ? current.offers.filter((offer) => !successfulMachines.has(machineRouteKey(offer)))
-                : NO_OFFERS;
-            const seen = new Set(distinctFreshOffers.map(offerRouteKey));
-            const resolved = [...distinctFreshOffers, ...retained.filter((offer) => {
-                const key = offerRouteKey(offer);
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-            })];
-            return {
-                scopeKey,
-                accountLifetime,
-                offers: resolved.length === 0 ? NO_OFFERS : Object.freeze(resolved),
-                error,
-                loading: false,
-            };
-        });
-        return distinctFreshOffers.length === 0 ? NO_OFFERS : Object.freeze(distinctFreshOffers);
+            if (!offers.has(key)) offers.set(key, offer);
+        }
+        const freshOffers = offers.size === 0 ? NO_OFFERS : Object.freeze([...offers.values()]);
+        setState({ scopeKey, accountLifetime, offers: freshOffers, error: null, loading: false });
+        return freshOffers;
     }, [accountLifetime, enabled, scopeKey]);
 
     React.useEffect(() => {
@@ -234,5 +188,8 @@ export function useTeamCredentialProviderSourceOffers(input: Readonly<{
         loading: active && (!stateMatchesScope || state.loading),
         error: stateMatchesScope ? state.error : null,
         refresh,
-    }), [active, refresh, state.error, state.loading, state.offers, stateMatchesScope]);
+        machines,
+        selectedMachine,
+        selectMachine,
+    }), [active, machines, refresh, selectedMachine, selectMachine, state.error, state.loading, state.offers, stateMatchesScope]);
 }

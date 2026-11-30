@@ -53,7 +53,7 @@ import {
     projectTeamCredentialRequestPolicyEditorSupport,
     TeamCredentialRequestPolicyEditorSection,
 } from './TeamCredentialRequestPolicyEditorSection';
-import { TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
+import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
 
 async function prepareCredentialEditDisplayName(input: Readonly<{
     scope: TeamSectionContext['scope'];
@@ -120,6 +120,7 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
     const providerSources = useTeamCredentialProviderSourceOffers({
         enabled: showFull && resource?.source != null,
         machines: providerMachines,
+        preferredMachineId: providerTarget.machineId,
     });
     const sourceCandidates = useTeamCredentialSourceCandidates({
         scope: context.scope,
@@ -367,6 +368,8 @@ const CredentialEditor = React.memo(function CredentialEditor(props: Readonly<{
                     title={t('teams.credentials.detail.sourceLabel')}
                     description={noSources ? undefined : sourceRefusal?.message}
                 >
+                    {sourceCandidates.supportedKinds.includes('provider_connection')
+                        ? <TeamCredentialSourceMachinePicker offers={providerSources} disabled={busy} /> : null}
                     <TeamCredentialSourcePicker
                         candidates={sourceCandidates.candidates}
                         // Choosing a replacement must be reversible: this

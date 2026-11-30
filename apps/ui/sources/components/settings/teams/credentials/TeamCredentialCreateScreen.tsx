@@ -32,7 +32,7 @@ import { teamCredentialCreatePath, teamCredentialDetailPath } from '../teamsRout
 import { credentialApprovalFailureMessage, credentialDirectExportFailureMessage, credentialFailureMessage, deliveryModeLabel, limitMetricLabel, limitPeriodLabel, limitSubjectKindLabel, presentCredentialListReadFailure, presentCredentialSourceReadFailure, requestProtocolKindLabel, sessionUsePolicyLabel, sourceKindLabel } from './teamCredentialPresentation';
 import { TeamCredentialAudiencePicker } from './TeamCredentialAudiencePicker';
 import { useOpenedTeamCredentialBrokerPoolNames } from './teamCredentialPrivateLabels';
-import { TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
+import { TeamCredentialSourceMachinePicker, TeamCredentialSourcePicker } from './TeamCredentialSourcePicker';
 import { confirmTeamCredentialDisclosure, confirmTeamCredentialDisclosureWidening, EMPTY_TEAM_CREDENTIAL_LIMIT_DRAFT, EMPTY_TEAM_CREDENTIAL_RESOURCE_DRAFT, narrowTeamCredentialResourceDraftToBrokeredOnly, offeredDeliveryModes, reconcileTeamCredentialPolicyDraftForModelCatalog, TEAM_CREDENTIAL_LIMIT_PERIODS, TEAM_CREDENTIAL_LIMIT_SUBJECT_KINDS, TeamCredentialBrokerPlacementSection, teamCredentialBrokerPlacementDraftLabel, TeamCredentialDeliveryModeChooser, teamCredentialLimitMaximumValid, teamCredentialLimitSubjectSelected, teamCredentialPolicyFromDraft, teamCredentialResourceDraftFingerprint, useTeamCredentialResourceDraft, withAudienceEntry, type TeamCredentialResourceDraft } from './teamCredentialEditorDraft';
 import { useUnsavedDraftNavigationGuard } from '@/utils/navigation/useUnsavedDraftNavigationGuard';
 import {
@@ -61,17 +61,16 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
     const managesResources = projection.viewer?.manageCredentials === true;
     const providerTarget = useProviderSettingsTarget({ rows: 'choices' });
     const machineAdministrationRows = useMachineAdministrationTargetPickerRows();
-    // Every computer this Account administers under the selected server
-    // identity, not only the one Provider Settings is pointed at: a connection
-    // whose credential lives elsewhere is still this creator's to offer, and
-    // changing a global preference is not part of this flow.
     const providerMachines = providerTarget.selectedTargetServerMatchesActiveAccount
         && areServerProfileIdentifiersEquivalent(providerTarget.serverId, context.scope.serverId)
         ? providerTarget.machineRows
         : NO_PROVIDER_MACHINES;
+    const hintedMachineId = props.sourceHint?.kind === 'provider_connection' ? props.sourceHint.machineId : null;
     const providerConnections = useTeamCredentialProviderSourceOffers({
         enabled: featureEnabled && mayOffer,
         machines: providerMachines,
+        preferredMachineId: providerMachines.some(row => row.online && row.target.machineId === hintedMachineId)
+            ? hintedMachineId : providerTarget.machineId,
     });
     const providerSourceOffers = providerConnections.offers;
     const readFailureAction = useTeamReadFailureAction(context.address);
@@ -368,6 +367,8 @@ const CredentialCreator = React.memo(function CredentialCreator(props: Readonly<
         <ItemGroup description={sources.hasObservation && sources.supportedKinds.length < 3
             ? t('teams.credentials.create.sourceUnsupported')
             : t('teams.credentials.subtitle')}>
+            {sources.supportedKinds.includes('provider_connection')
+                ? <TeamCredentialSourceMachinePicker offers={providerConnections} disabled={busy} /> : null}
             <TeamCredentialSourcePicker
                 candidates={sources.candidates}
                 selected={selected}
