@@ -18,6 +18,7 @@ import { createServerRpcForwarder } from '@/app/api/socket/serverRpcForwarder';
 import { buildRpcMethodRoom } from '@/app/api/socket/rpc/rpcMethodRoom';
 import { qualifyCurrentAccountStoredContentSocket } from '@/app/api/testkit/accountStoredContentCompatibility';
 import { evaluateAccountStoredContentCompatibility } from '@/app/clientCompatibility/accountStoredContentCompatibility';
+import { captureSqliteTransactionModes, observeSqliteRequests } from '@/testkit/observeSqliteRequests';
 import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import {
@@ -91,45 +92,25 @@ import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prisma';
 async function observeAdmission<T>(
     operation: () => Promise<T>,
     expectedReads: { account: number; session: number; transactions?: number } = { account: 1, session: 1 },
+    mode: 'write' | 'read' = 'write',
 ): Promise<T> {
-    const originalTransaction = db.$transaction;
+    const writer = Reflect.get(Reflect.get(db, '_requestHandler'), 'client');
     const reads = { account: 0, session: 0 };
-    let transactions = 0;
-    db.$transaction = new Proxy(originalTransaction, { apply(target, receiver, args) {
-        const callback: unknown = args[0];
-        if (typeof callback !== 'function') return Reflect.apply(target, receiver, args);
-        transactions += 1;
-        const observed = new Proxy(callback, { apply(fn, context, callbackArgs) {
-            const native = callbackArgs[0];
-            const counted = new Proxy(native, { get(client, property) {
-                const model = Reflect.get(client, property, client);
-                if (property !== 'account' && property !== 'session') return model;
-                return new Proxy(model, { get(delegate, method) {
-                    const query = Reflect.get(delegate, method, delegate);
-                    if (method !== 'findUnique') return query;
-                    return (...queryArgs: unknown[]) => {
-                        const input = queryArgs[0];
-                        if (input && typeof input === 'object' && 'select' in input
-                            && input.select && typeof input.select === 'object'
-                            && (property === 'account' ? 'tokenEpoch' in input.select : 'latestTurnStatus' in input.select)) {
-                            reads[property] += 1;
-                        }
-                        return Reflect.apply(query, delegate, queryArgs);
-                    };
-                } });
-            } });
-            return Reflect.apply(fn, context, [counted, ...callbackArgs.slice(1)]);
-        } });
-        return Reflect.apply(target, receiver, [observed, ...args.slice(1)]);
+    const transactions = new Set<string>();
+    const stop = observeSqliteRequests({ before: request => {
+        if (request.transactionId === undefined || (request.client === writer ? 'write' : 'read') !== mode) return;
+        transactions.add(request.transactionId);
+        if (request.action !== 'findUnique' || !request.args || typeof request.args !== 'object'
+            || !('select' in request.args) || !request.args.select || typeof request.args.select !== 'object') return;
+        if (request.model === 'Account' && 'tokenEpoch' in request.args.select) reads.account += 1;
+        if (request.model === 'Session' && 'latestTurnStatus' in request.args.select) reads.session += 1;
     } });
     try {
         const result = await operation();
         expect(reads).toEqual({ account: expectedReads.account, session: expectedReads.session });
-        if (expectedReads.transactions !== undefined) expect(transactions).toBe(expectedReads.transactions);
+        if (expectedReads.transactions !== undefined) expect(transactions.size).toBe(expectedReads.transactions);
         return result;
-    } finally {
-        db.$transaction = originalTransaction;
-    }
+    } finally { stop(); }
 }
 
 const TEST_AUTHENTICATION = {
@@ -740,8 +721,10 @@ describe('Team credential Provider broker admission', () => {
                 expectedResourceRevision: resource.revision,
                 verifyAuthority: (candidate: SignedProviderBrokerModelRouteGrantV1) => candidate.payload.grantId === opened.authority.payload.grantId,
             };
-            await expect(authorizeTeamCredentialProviderModelCatalog(authorityInput))
-                .resolves.toEqual({ ok: true });
+            const { result: catalog, readSnapshots, writeTransactions } = await captureSqliteTransactionModes(undefined,
+                () => authorizeTeamCredentialProviderModelCatalog(authorityInput));
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
+            expect(catalog).toEqual({ ok: true });
             expect(sink).not.toHaveBeenCalled();
             // Both admitted catalog and request reads use job activity only;
             // presence is observed during the open above.
@@ -1233,7 +1216,7 @@ describe('Team credential Provider broker admission', () => {
         rpcCalls = 0;
         presenceReads = 0;
         for (const operation of [admit, admit]) {
-            await expect(observeAdmission(() => operation(), { account: 1, session: 0 })).resolves.toEqual({ ok: true });
+            await expect(observeAdmission(() => operation(), { account: 1, session: 0, transactions: 1 }, 'read')).resolves.toEqual({ ok: true });
         }
         expect({ rpcCalls, presenceReads }).toEqual({ rpcCalls: 0, presenceReads: 0 });
         await expect(admit({ actorAccountId: fixture.custodian.id })).resolves.toEqual({ ok: false, reasonCode: 'resource_forbidden' });

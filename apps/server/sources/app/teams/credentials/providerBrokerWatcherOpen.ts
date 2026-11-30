@@ -23,7 +23,7 @@ import { classifyMachineDaemonPresence } from '@/app/machines/machineDaemonPrese
 import { signProviderBrokerRouteGrantV1, verifyProviderBrokerRouteGrantSignatureV1 } from '@/app/machines/peer/mediation/signProviderBrokerRouteGrantV1';
 import { admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx } from '@/app/providers/brokerConsumerAdmission';
 import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagnostic';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 
 import { brokerFailureForBindingRejection } from './brokerBindingFailure';
 import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx } from './brokerPlacementResolver';
@@ -209,7 +209,7 @@ export async function openTeamCredentialWatcherBroker(input: WatcherOpenInput): 
     // The presence and Pool reads above are outside admission. Like the ordinary
     // broker open, place only against the admitted authority revision: a
     // withdrawal or retarget committed meanwhile advanced it.
-    const placement = await inTx(async tx => {
+    const placement = await inReadSnapshot(async tx => {
         const current = await tx.teamCredentialResource.findUnique({ where: { id: resource.id }, select: { revision: true } });
         if (current?.revision !== binding.resourceRevision) return {
             ok: false as const, error: 'resource_changed' as const, refusalReason: 'prepared_resource_revision_changed',

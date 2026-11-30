@@ -25,7 +25,7 @@ import {
     resolvePlannedRunnerCredentialSelectionBindingInTx,
     validatePlannedSessionTeamCredentialResourceInTx,
 } from "@/app/teams/credentials/sessionBinding";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readRunnerCreatorCurrentnessInTx, reconcileRunnerActivationCurrentnessInTx } from "./activationCurrentness";
 import {
     StoredRunnerCredentialSelectionV1Schema,
@@ -293,7 +293,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
     readPoolSourceEligibility: TeamCredentialPoolSourceEligibilityReader;
     signal: AbortSignal;
 }>): Promise<RunnerBrokerMachineSelection> {
-    const resource = await inTx(tx => tx.teamCredentialResource.findUnique({
+    const resource = await inReadSnapshot(tx => tx.teamCredentialResource.findUnique({
         where: { id: input.request.selection.resourceId },
         select: {
             id: true,
@@ -334,7 +334,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
         brokerMachineId: resource.brokerMachineId,
         brokerPoolId: resource.brokerPoolId,
     };
-    const candidates = await inTx(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
+    const candidates = await inReadSnapshot(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
         resource: placementResource,
         presence,
         requestKey,
@@ -360,7 +360,7 @@ async function selectRunnerBrokerMachine(input: Readonly<{
         return { ok: false, reason: "broker_unavailable" };
     }
     if (input.signal.aborted) return { ok: false, reason: "broker_unavailable" };
-    const selected = await inTx(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
+    const selected = await inReadSnapshot(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
         resource: placementResource,
         presence,
         requestKey,

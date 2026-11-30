@@ -3,7 +3,7 @@ import { type TeamCredentialSourceBindingV1 } from '@happier-dev/protocol/teams/
 import { readTeamCredentialSourceBinding } from './sourceBindingRead';
 
 import type { MachineDaemonPresenceInventory } from "@/app/machines/machineDaemonPresence";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { verifyTeamCredentialExternalApiKeyInTx, type VerifyTeamCredentialExternalApiKeyResult } from "./externalApiKey";
 import {
     resolveTeamCredentialBrokerPlacementInTx,
@@ -216,7 +216,7 @@ export async function resolveTeamCredentialExternalBrokerPlacement(input: Readon
         };
     };
 
-    const candidates = await inTx((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
+    const candidates = await inReadSnapshot((tx) => resolveTeamCredentialBrokerPlacementInTx(tx, {
         resource,
         presence: initialPresence,
         requestKey,

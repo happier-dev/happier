@@ -16,7 +16,7 @@ import type {
     TeamCredentialUsageQueryResultV1,
 } from '@happier-dev/protocol/teams';
 import type { PrivateLabelReadV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
 import type { TeamOperationAuthenticationContext } from '../actorContext';
 import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
@@ -291,7 +291,7 @@ export async function queryTeamCredentialUsage(
     input: TeamCredentialUsageQueryInputV1,
     authentication: TeamOperationAuthenticationContext,
 ): Promise<TeamCredentialUsageQueryResultV1 | { ok: false; error: 'not_found_or_not_visible' | 'forbidden' | 'invalid_resource_input' | 'team_authentication_required' | 'team_authentication_policy_unavailable' | 'cost_limit_unavailable' }> {
-    return await inTx<TeamCredentialUsageQueryResultV1 | { ok: false; error: 'not_found_or_not_visible' | 'forbidden' | 'invalid_resource_input' | 'team_authentication_required' | 'team_authentication_policy_unavailable' | 'cost_limit_unavailable' }>(async (tx) => {
+    return await inReadSnapshot<TeamCredentialUsageQueryResultV1 | { ok: false; error: 'not_found_or_not_visible' | 'forbidden' | 'invalid_resource_input' | 'team_authentication_required' | 'team_authentication_policy_unavailable' | 'cost_limit_unavailable' }>(async (tx) => {
         const auth = await authorizeTeamCredentialUsageSubjectInTx(tx, accountId, input, authentication);
         if (!auth.ok) return auth;
         const resourceIds = auth.resourceIds === null ? null : new Set(auth.resourceIds);

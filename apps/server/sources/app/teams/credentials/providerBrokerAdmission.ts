@@ -21,7 +21,7 @@ import { reportBrokerAdmissionFailure } from '@/app/providers/brokerRefusalDiagn
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
 import { readAvailableMachineIrohEndpointAuthority } from '@/app/machines/machineStateGuards';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, TransactionReplayRequiredError, type Tx } from '@/storage/inTx';
 import { acquireAccountChangePublicationLocksInTx } from '@/app/changes/markAccountChanged';
 import { readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { readTeamCredentialBrokerPresenceDemand, resolveTeamCredentialBrokerPlacementInTx, resolveTeamCredentialBrokerPlacementFingerprint, resolveTeamCredentialBrokerJobFingerprint, type TeamCredentialBrokerPlacementResolution } from './brokerPlacementResolver';
@@ -301,7 +301,7 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
         }
         executionRun = current;
     }
-    return await inTx(async tx => {
+    return await inReadSnapshot(async tx => {
         const grant = authority.data.payload;
         if (grant.target.custodianAccountId !== input.authenticatedBrokerAccountId) {
             return closedFailure('resource_forbidden', 'broker_custodian_mismatch');
@@ -316,7 +316,7 @@ async function authorizeTeamCredentialProviderModelCatalogUnreported(
         });
         return job.ok ? { ok: true, ...(job.requestPolicySnapshot
             ? { requestPolicySnapshot: job.requestPolicySnapshot } : {}) } : job;
-    }, { isolationLevel: "ReadCommitted" /* Signed admitted-job currentness is one indexed read. */ });
+    });
 }
 
 type CurrentExecutionRun = Extract<
@@ -780,7 +780,7 @@ async function preauthorizeTeamCredentialProviderBrokerOpen(
     // foreign resource cannot be used to trigger or observe external work.
     if (request.consumer.kind === 'execution_run') {
         if (input.runnerPrincipal) return closedFailure('resource_forbidden', 'runner_selection_missing');
-        const entitlement = await inTx(tx => resolveTeamCredentialEntitlementInTx(tx, {
+        const entitlement = await inReadSnapshot(tx => resolveTeamCredentialEntitlementInTx(tx, {
             resourceId: request.resourceId,
             accountId: input.actorAccountId,
         }));

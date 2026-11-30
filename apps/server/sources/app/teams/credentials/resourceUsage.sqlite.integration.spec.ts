@@ -1,3 +1,4 @@
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { db } from '@/storage/db';
@@ -38,9 +39,11 @@ describe('Team credential resource usage query', () => {
         disclosureCeiling: 'brokered_only', sessionUsePolicy: 'personal_allowed', sourceBindingJson: '{}',
         allMembersDeliveryMode: 'brokered',
       } });
-      const result = await queryTeamCredentialUsage(manager.id, {
-        resourceId: resource.id, startMs: 0, endMs: Date.now(), granularity: 'day', costMode, breakdown: 'model',
-      }, TEST_AUTHENTICATION);
+      const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('UsageEvent', () =>
+        queryTeamCredentialUsage(manager.id, {
+          resourceId: resource.id, startMs: 0, endMs: Date.now(), granularity: 'day', costMode, breakdown: 'model',
+        }, TEST_AUTHENTICATION));
+      expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
       if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
       const transported = TeamCredentialUsageQueryResultV1Schema.parse(JSON.parse(JSON.stringify(result)));
       expect(transported.totals).toMatchObject({ eventCount: 0, requestCount: 0,

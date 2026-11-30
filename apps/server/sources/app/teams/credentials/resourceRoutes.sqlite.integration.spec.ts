@@ -1,6 +1,7 @@
 import { plainPrivateLabel, prepareE2eePrivateLabelForAccount, storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { projectTeamCredentialResourceDisplayNameForRecipient } from "./privateLabels";
+import { captureSqliteTransactionModes } from '@/testkit/observeSqliteRequests';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { TeamCredentialSourceCandidateListOutputV1Schema } from "@happier-dev/protocol/teams";
 import tweetnacl from 'tweetnacl';
@@ -346,7 +347,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
             deliveryPolicy: { preferredAllowedModes: ['brokered', 'direct'] }, sessionUsePolicy: 'personal_allowed',
             brokerPlacement: null, requestPolicy: null, allMembersAllowedRoutes: null,
             groupGrants: [], memberGrants: [], usageLimits: [] };
-        const candidates = await post('/v1/teams/credential-resources/sources/list', owner.id, { teamId: team.id });
+        const { result: candidates, readSnapshots, writeTransactions } = await captureSqliteTransactionModes('Team', () =>
+            post('/v1/teams/credential-resources/sources/list', owner.id, { teamId: team.id }));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect(candidates.statusCode, candidates.body).toBe(200);
         expect(candidates.json()).toMatchObject({ candidates: [{ directExportSupport: 'supported', directExportFailure }] });
         const refused = await post('/v1/teams/credential-resources/create', owner.id, draft);

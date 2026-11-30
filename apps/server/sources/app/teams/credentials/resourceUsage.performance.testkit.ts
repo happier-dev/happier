@@ -79,6 +79,9 @@ export function defineResourceUsagePerformanceContract(input: Readonly<{
             input.queries.length = 0;
             const result = await queryTeamCredentialUsage(manager.id, query, authentication);
             statements.push(input.queries.filter(event => /^\s*(?:SELECT|WITH)\b/i.test(event.query)).length);
+            if (input.provider === 'postgres') {
+                expect(input.queries.filter(event => /^SET TRANSACTION READ ONLY\b/i.test(event.query))).toHaveLength(1);
+            }
             if ('ok' in result) throw new Error(`Usage refused: ${result.error}`);
             expect(result.totals.tokens.total).toBe(resourceCount);
             expect(result.limits).toEqual([]);

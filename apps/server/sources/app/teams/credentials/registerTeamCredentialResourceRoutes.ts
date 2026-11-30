@@ -221,7 +221,7 @@ async function projectTeamCredentialBrokerAdministrationReadiness(
         if (resource.custodianAccountId === viewerAccountId && resource.source !== null) {
             return { visible: resource, sourceView: resource, revealPlacement: true } as const;
         }
-        const projected = await inTx(tx => projectTeamCredentialResourceSummaryInTx(
+        const projected = await inReadSnapshot(tx => projectTeamCredentialResourceSummaryInTx(
             tx,
             resource.id,
             resource.custodianAccountId,
@@ -871,7 +871,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialSourceCandidateListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const result = await inTx(async tx => {
+        const result = await inReadSnapshot(async tx => {
             const sources = await listTeamCredentialSourceCandidatesInTx(tx, {
                 actorAccountId: request.userId, teamId: body.data.teamId,
                 authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -908,7 +908,7 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const body = TeamCredentialSourceResourceListInputV1Schema.safeParse(request.body);
         if (!body.success) return fail(reply, "invalid_resource_input");
-        const sourceRows = await inTx(tx => readTeamCredentialSourceResourceAdministrationInTx(tx, {
+        const sourceRows = await inReadSnapshot(tx => readTeamCredentialSourceResourceAdministrationInTx(tx, {
             actorAccountId: request.userId,
             source: body.data.source,
             ...(body.data.cursor ? { cursor: body.data.cursor } : {}),
@@ -975,7 +975,7 @@ export function registerTeamCredentialResourceRoutes(
         const sendResult = (result: z.infer<typeof TeamCredentialTestActionOutputV1Schema>) => reply.send(
             TeamCredentialTestActionOutputV1Schema.parse({ ...result, requestId: result.requestId ?? request.id }),
         );
-        const authorized = await inTx(tx => authorizeTeamCredentialResourceTestInTx(tx, {
+        const authorized = await inReadSnapshot(tx => authorizeTeamCredentialResourceTestInTx(tx, {
             actorAccountId: request.userId,
             ...body.data,
             authentication: readTeamOperationAuthenticationFromRequest(request),
@@ -991,7 +991,7 @@ export function registerTeamCredentialResourceRoutes(
             io: app.machineDaemonPresence,
             machineIds: await readTeamCredentialBrokerPresenceDemand({ resource: authorized.authorization }),
         });
-        const prepared = await inTx(tx => resolveAuthorizedTeamCredentialResourceTestPlacementInTx(tx, {
+        const prepared = await inReadSnapshot(tx => resolveAuthorizedTeamCredentialResourceTestPlacementInTx(tx, {
             authorization: authorized.authorization,
             actorAccountId: request.userId,
             brokerPresence,
@@ -1031,7 +1031,7 @@ export function registerTeamCredentialResourceRoutes(
                 io: app.machineDaemonPresence,
                 machineIds: snapshot.candidateMachineIds,
             });
-            const selection = await inTx(tx => selectAuthorizedTeamCredentialResourceTestBrokerInTx(tx, {
+            const selection = await inReadSnapshot(tx => selectAuthorizedTeamCredentialResourceTestBrokerInTx(tx, {
                 authorization: authorized.authorization,
                 actorAccountId: request.userId,
                 brokerPresence: currentPresence,

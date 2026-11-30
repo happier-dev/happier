@@ -6,7 +6,7 @@ import type { TeamCredentialResourceReadinessV1 } from '@happier-dev/protocol/te
 
 import type { Fastify } from '@/app/api/types';
 import { getMachineDaemonPresenceInventory, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { getMachinePoolCandidateSnapshots, type MachinePoolCandidateSnapshot } from '@/app/machines/pools/machinePoolService';
 
 import { readTeamCredentialBrokerPlacement, resolveTeamCredentialBrokerPlacementInTx,
@@ -124,7 +124,7 @@ export async function readTeamCredentialBrokerReadiness(
         for (const [poolId, snapshot] of snapshots) poolSnapshots.set(`${accountId}\u0000${poolId}`, snapshot);
     }));
     if (demands.length === 0) return { unavailable, presenceByAccount, poolSnapshots, candidateMachineIds };
-    await inTx(async tx => {
+    await inReadSnapshot(async tx => {
         for (const { resource, group } of demands) {
             const placement = await resolveTeamCredentialBrokerPlacementInTx(tx, {
                 resource, presence: presenceByAccount.get(resource.custodianAccountId) ?? { state: 'unavailable' },

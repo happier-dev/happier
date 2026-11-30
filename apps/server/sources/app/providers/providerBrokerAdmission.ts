@@ -12,7 +12,7 @@ import { auth } from '@/app/auth/auth';
 import { reportBrokerAdmissionFailure } from './brokerRefusalDiagnostic';
 import { readEligibleBrokerMachineInTx } from '@/app/teams/credentials/brokerMachineEligibility';
 import { classifyMachineDaemonPresence, type MachineDaemonPresenceInventory } from '@/app/machines/machineDaemonPresence';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
 import { signRouteGrantPayload } from '@/app/machines/peer/mediation/mintDirectRouteGrantV1';
 import { acquireProviderBrokerConsumerAdmissionInTx, admitProviderBrokerConsumerInTx, admitProviderBrokerTopology, readProviderBrokerInitiatorEndpointInTx, type ProviderBrokerConsumerCurrentness } from './brokerConsumerAdmission';
@@ -212,7 +212,7 @@ export async function admitAccountConnectionProviderBroker(input: Common & Reado
         // Machines. Its executor owns cancellation; a later application request
         // checks only the Account credential, without asking the Run to re-admit.
         // Grant expiry bounds new carrier streams, not work already admitted.
-        return await inTx(async tx => await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: payload.initiatorTokenEpoch })
+        return await inReadSnapshot(async tx => await auth.isSignedCredentialCurrent(tx, { accountId: input.actorAccountId, tokenEpoch: payload.initiatorTokenEpoch })
             ? { ok: true } as const : { ok: false, reasonCode: 'operation_not_current' } as const);
     }
     const result = await withCurrentMachines<Extract<ProviderBrokerAccountAdmissionResponseV2, { ok: true }>>({ ...input, tokenEpoch: payload.initiatorTokenEpoch,
