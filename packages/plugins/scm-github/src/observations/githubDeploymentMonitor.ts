@@ -126,8 +126,7 @@ export async function readGithubDeploymentReviewCandidateV1(input: Readonly<{
       for (const runId of deploymentCensusDemand(previous, pages).runIds) runIds.add(runId);
     }
   }
-  const runs = new Map<string, GithubDeploymentRunReadV1>();
-  for (const runId of runIds) {
+  const runResults = await Promise.all([...runIds].map(async (runId): Promise<readonly [string, GithubDeploymentRunReadV1]> => {
     context.signal.throwIfAborted();
     try {
       const runResult = await requestGithubCiJson(client, `${root}/${runId}`);
@@ -144,13 +143,14 @@ export async function readGithubDeploymentReviewCandidateV1(input: Readonly<{
         environmentName: approval.environment.name, eligible: approval.eligible,
         ...(approval.waitUntilMs === undefined ? {} : { waitUntilMs: approval.waitUntilMs }),
         ...(approval.reviewers === undefined ? {} : { reviewers: approval.reviewers }) }));
-      runs.set(runId, { kind: 'value', pending: facts });
+      return [runId, { kind: 'value', pending: facts }] as const;
     } catch (error) {
       context.signal.throwIfAborted();
-      runs.set(runId, { kind: 'failed', error });
+      return [runId, { kind: 'failed', error }] as const;
     }
-  }
+  }));
   context.signal.throwIfAborted();
+  const runs = new Map<string, GithubDeploymentRunReadV1>(runResults);
   return input.deliveredRunId === undefined
     ? { kind: 'census', waitingPages: pages, responseHeaders, runs }
     : { kind: 'exactRun', runId: readGithubPositiveDecimal(input.deliveredRunId, 'run ID'), responseHeaders, runs };

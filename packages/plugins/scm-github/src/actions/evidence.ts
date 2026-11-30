@@ -57,26 +57,45 @@ export async function readGithubFailureContext(client: GithubApiMediaClientV1, i
     cursor = page.value.continuation ?? undefined;
   } while (cursor !== undefined);
   if (input.jobs?.some(id => !jobs.some(job => job.ref.jobId === id))) return githubCiUnavailable('github_failure_job_selection_invalid');
+  const jobEvidence = await Promise.all(jobs.map(async job => {
+    const readLog = async () => {
+      try {
+        const log = await acquireLog(client, job);
+        return log.kind === 'available'
+          ? buildForgeCiLogIndexV1({ log, steps: job.steps.kind === 'available' ? job.steps.values : [] })
+          : undefined;
+      } catch {
+        /* The shared summary reports this exact job's unavailable log and keeps readable peers. */
+        return undefined;
+      }
+    };
+    const readAnnotations = async () => {
+      const jobAnnotations: ForgeCiAnnotationV1[] = [];
+      const jobUnavailable: string[] = [];
+      if (job.checkRunId !== undefined && job.annotationsCount !== 0) {
+        let annotationCursor: string | undefined;
+        do {
+          try {
+            const page = await readGithubCiAnnotationsPage(client, job, { cursor: annotationCursor }, repositoryId);
+            if (page.kind !== 'value') { jobUnavailable.push(`${job.ref.jobId}:annotations_unavailable`); break; }
+            jobAnnotations.push(...page.value.rows);
+            if (page.value.incomplete !== null || page.value.omittedRowCount > 0) jobUnavailable.push(`${job.ref.jobId}:annotations_incomplete`);
+            annotationCursor = page.value.continuation ?? undefined;
+          } catch { jobUnavailable.push(`${job.ref.jobId}:annotations_unavailable`); break; }
+        } while (annotationCursor !== undefined);
+      }
+      return { jobAnnotations, jobUnavailable };
+    };
+    const [log, annotationResult] = await Promise.all([readLog(), readAnnotations()]);
+    return { log, ...annotationResult };
+  }));
   const logs = [];
   const annotations: ForgeCiAnnotationV1[] = [];
   const unavailable: string[] = [];
-  for (const job of jobs) {
-    try {
-      const log = await acquireLog(client, job);
-      if (log.kind === 'available') logs.push(buildForgeCiLogIndexV1({ log, steps: job.steps.kind === 'available' ? job.steps.values : [] }));
-    } catch { /* The shared summary reports this exact job's unavailable log and keeps readable peers. */ }
-    if (job.checkRunId !== undefined && job.annotationsCount !== 0) {
-      let annotationCursor: string | undefined;
-      do {
-        try {
-          const page = await readGithubCiAnnotationsPage(client, job, { cursor: annotationCursor }, repositoryId);
-          if (page.kind !== 'value') { unavailable.push(`${job.ref.jobId}:annotations_unavailable`); break; }
-          annotations.push(...page.value.rows);
-          if (page.value.incomplete !== null || page.value.omittedRowCount > 0) unavailable.push(`${job.ref.jobId}:annotations_incomplete`);
-          annotationCursor = page.value.continuation ?? undefined;
-        } catch { unavailable.push(`${job.ref.jobId}:annotations_unavailable`); break; }
-      } while (annotationCursor !== undefined);
-    }
+  for (const entry of jobEvidence) {
+    if (entry.log !== undefined) logs.push(entry.log);
+    annotations.push(...entry.jobAnnotations);
+    unavailable.push(...entry.jobUnavailable);
   }
   // This is typed evidence only. L05A's configured handoff and canonical prompt
   // renderer own framing and delivery; this Action cannot send or start a Session.

@@ -36,10 +36,12 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
       if (delay > 0) await sleepWithSignal(delay, signal);
       continue;
     }
-    for (const item of result.items) {
+    const publishItem = (
+      entryRef: { source: typeof instance.instance.source } & (typeof result.items)[number]['localRef'],
+      item: (typeof result.items)[number],
+    ) => {
       signal.throwIfAborted();
-      const entryRef = { source: instance.instance.source, ...item.localRef };
-      await publishTriageAttentionV1({ services: context.services, signal }, {
+      return publishTriageAttentionV1({ services: context.services, signal }, {
         entryRef, reason: item.reason, notice: {
           clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention',
           title: item.title, type: item.type, resolved: item.resolved,
@@ -47,7 +49,16 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
           page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) },
         },
       });
+    };
+    const itemChains = new Map<string, Promise<unknown>>();
+    for (const item of result.items) {
+      signal.throwIfAborted();
+      const entryRef = { source: instance.instance.source, ...item.localRef };
+      const key = `${buildTriageEntryRouteSegmentV1(entryRef)}\0${item.reason}`;
+      const previous = itemChains.get(key);
+      itemChains.set(key, previous ? previous.then(() => publishItem(entryRef, item)) : publishItem(entryRef, item));
     }
+    await Promise.all(itemChains.values());
     feed.cursor = result.cursor;
     if (result.nextPage) continue;
     if (result.pollIntervalMs === undefined) return;
@@ -70,6 +81,14 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
         signal: context.signal, accountDataSources: readAccountDataSourceRecordsV1(sources),
       });
       const current = new Set<string>();
+      const pendingStarts: Array<{
+        id: string;
+        record: (typeof configured.records)[number];
+        operation: Operation;
+        occurrenceId: string | undefined;
+        cursor: Feed['cursor'];
+      }> = [];
+      const retiring: Array<Promise<void> | undefined> = [];
       for (const record of configured.records) {
         const contribution = sources.get(record.value.sourceQualifiedId);
         const operation = contribution?.operations.readAttention;
@@ -80,18 +99,23 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
         const existing = feeds.get(id);
         const unchanged = existing?.revision === record.revision && existing.occurrenceId === occurrenceId;
         if (unchanged && existing.running) continue;
-        if (existing) { existing.controller.abort(); await existing.running; }
-        context.signal.throwIfAborted();
-        const controller = new AbortController();
-        const feed: Feed = { revision: record.revision, occurrenceId, controller,
-          cursor: unchanged ? existing.cursor : undefined };
-        feed.running = followFeed(context, record.value.configured, operation, feed).catch(() => {
-          if (!controller.signal.aborted) context.services.logger.warn('Triage attention feed stopped', { sourceInstanceId: id });
-        }).finally(() => { feed.running = undefined; });
-        feeds.set(id, feed);
+        if (existing) { existing.controller.abort(); retiring.push(existing.running); }
+        pendingStarts.push({ id, record, operation, occurrenceId, cursor: unchanged ? existing.cursor : undefined });
       }
+      const removedIds: string[] = [];
       for (const [id, feed] of feeds) if (!current.has(id)) {
-        feed.controller.abort(); await feed.running; feeds.delete(id);
+        feed.controller.abort(); retiring.push(feed.running); removedIds.push(id);
+      }
+      if (retiring.length > 0) await Promise.all(retiring);
+      for (const id of removedIds) feeds.delete(id);
+      context.signal.throwIfAborted();
+      for (const start of pendingStarts) {
+        const controller = new AbortController();
+        const feed: Feed = { revision: start.record.revision, occurrenceId: start.occurrenceId, controller, cursor: start.cursor };
+        feed.running = followFeed(context, start.record.value.configured, start.operation, feed).catch(() => {
+          if (!controller.signal.aborted) context.services.logger.warn('Triage attention feed stopped', { sourceInstanceId: start.id });
+        }).finally(() => { feed.running = undefined; });
+        feeds.set(start.id, feed);
       }
     },
   });
@@ -102,14 +126,17 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
     onError: () => { if (!context.signal.aborted) context.services.logger.warn('Review attention unavailable'); },
     drain: async () => {
       const ids = [...reviewIds]; reviewIds.clear();
-      for (const reviewId of ids) {
+      await Promise.all(ids.map(async reviewId => {
+        context.signal.throwIfAborted();
         const item = await readOneReviewAttentionV1(reviewId, context);
-        await publishTriageAttentionV1(context, { entryRef: { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef }, reason: item.reason,
+        context.signal.throwIfAborted();
+        const entryRef = { source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef };
+        await publishTriageAttentionV1(context, { entryRef, reason: item.reason,
           notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
             type: item.type, resolved: item.resolved,
             ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
-            page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1({ source: REVIEW_TRIAGE_SOURCE_V1, ...item.localRef }) } } });
-      }
+            page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
+      }));
     },
   });
   const changed = context.services.events.host.subscribe({ eventId: '@happier/account/entities-invalidated', scope: { kind: 'account' } }, event => {

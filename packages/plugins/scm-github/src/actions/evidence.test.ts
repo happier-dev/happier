@@ -157,3 +157,83 @@ it('pages completed original log bytes without whole-log serialization or retent
   expect(original).toBe(text);
   } finally { stringify.mockRestore(); }
 });
+
+it('fetches failure logs and annotations across independent jobs in parallel while preserving deterministic job order', async () => {
+  const createDeferred = <T,>() => {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>(res => { resolve = res; });
+    return { promise, resolve };
+  };
+  type StubResponse = ReturnType<Parameters<typeof createStubGithubTransport>[0]['respond']>;
+  const gates = new Map<string, ReturnType<typeof createDeferred<StubResponse>>>();
+  const startedUrls: string[] = [];
+  const jobs = [
+    {
+      id: 91, run_id: 81, run_attempt: 2, head_sha: sha, name: 'job-91', status: 'completed', conclusion: 'failure',
+      check_run_url: 'https://api.github.com/repos/octo-org/example-app/check-runs/101',
+      steps: [{ number: 1, name: 'test-91', status: 'completed', conclusion: 'failure' }],
+    },
+    {
+      id: 92, run_id: 81, run_attempt: 2, head_sha: sha, name: 'job-92', status: 'completed', conclusion: 'failure',
+      check_run_url: 'https://api.github.com/repos/octo-org/example-app/check-runs/102',
+      steps: [{ number: 1, name: 'test-92', status: 'completed', conclusion: 'failure' }],
+    },
+  ];
+  const transport = createStubGithubTransport({
+    respond: request => {
+      if (request.url.endsWith('/actions/runs/81/attempts/2')) return { status: 200, body: nativeRun };
+      if (request.url.includes('/attempts/2/jobs')) return { status: 200, body: { total_count: jobs.length, jobs } };
+      if (request.url.endsWith('/logs') || request.url.includes('/annotations')) {
+        const key = new URL(request.url).pathname;
+        startedUrls.push(key);
+        const gate = createDeferred<StubResponse>();
+        gates.set(key, gate);
+        return gate.promise;
+      }
+      return undefined;
+    },
+  });
+  const client = await createTestGithubApiClient(transport);
+  const reading = readGithubFailureContext(client, {
+    repository,
+    selection: selectedAttempt,
+    excerpt: { contextLines: 0, tailLines: 2, failedOnly: true },
+    maxSerializedBytes: 20_000,
+  });
+
+  await new Promise<void>(resolve => setTimeout(resolve, 0));
+
+  // Both jobs' log reads and annotation reads must all be in flight before any settles.
+  expect(startedUrls).toEqual([
+    '/repos/octo-org/example-app/actions/jobs/91/logs',
+    '/repos/octo-org/example-app/check-runs/101/annotations',
+    '/repos/octo-org/example-app/actions/jobs/92/logs',
+    '/repos/octo-org/example-app/check-runs/102/annotations',
+  ]);
+
+  // Settle out of order: job 92 first, then job 91.
+  gates.get('/repos/octo-org/example-app/check-runs/102/annotations')!.resolve({
+    status: 200,
+    body: [{ path: 'src/b.ts', start_line: 2, end_line: 2, annotation_level: 'failure', message: 'error-92' }],
+  });
+  gates.get('/repos/octo-org/example-app/actions/jobs/92/logs')!.resolve({
+    status: 200,
+    rawBody: new TextEncoder().encode('job-92 failure line\n'),
+  });
+  gates.get('/repos/octo-org/example-app/check-runs/101/annotations')!.resolve({
+    status: 503,
+    body: { message: 'unavailable' },
+  });
+  gates.get('/repos/octo-org/example-app/actions/jobs/91/logs')!.resolve({
+    status: 200,
+    rawBody: new TextEncoder().encode('job-91 failure line\n'),
+  });
+
+  const result = await reading;
+  expect(result.kind).toBe('value');
+  if (result.kind !== 'value') throw new Error('Expected value');
+  expect(result.value.jobs.map(job => job.job.jobId)).toEqual(['91', '92']);
+  expect(result.value.excerpts.map(excerpt => excerpt.job.jobId)).toEqual(['91', '92']);
+  expect(result.value.annotations.map(a => a.message)).toEqual(['error-92']);
+  expect(result.value.missing).toContain('91:annotations_unavailable');
+});

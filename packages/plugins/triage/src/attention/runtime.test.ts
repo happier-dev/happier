@@ -8,6 +8,14 @@ import { TRIAGE_PLUGIN } from '../manifest.js';
 import { createTestkitCorpusCollections } from '../corpus/testkit/corpusCollections.test-support.js';
 import { toCorpusStoredValue } from '../corpus/collections/rowCodec.js';
 import { CORPUS_SOURCE_INSTANCE_LIFECYCLE } from '../corpus/collections/ids.js';
+import { REVIEW_ACCOUNT_DATA_INSTANCE_V1 } from '../reviews/source.js';
+
+function createDeferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason?: unknown) => void;
+  const promise = new Promise<T>((res, rej) => { resolve = res; reject = rej; });
+  return { promise, resolve, reject };
+}
 
 type Notice = Parameters<PluginInvocationContext['services']['notifications']['send']>[0];
 
@@ -157,6 +165,210 @@ describe('attention feed recovery', () => {
       expect(reads).toBe(4);
     } finally {
       controller.abort(); await running; await kit.dispose(); vi.useRealTimers();
+    }
+  });
+});
+
+describe('attention parallel fan-out', () => {
+  it('publishes distinct feed items in parallel while preserving order for same-entry transitions', async () => {
+    const fixture = createTriageSourceV1Fixture();
+    const { control, watchableCollections } = createTestkitCorpusCollections();
+    control.sourceInstances.seed(toCorpusStoredValue({
+      instanceTag: `a${'0'.repeat(42)}`,
+      sourceQualifiedId: 'happier.example.source/example-forge',
+      lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+      configuredAtMs: 1,
+      configured: fixture.configuredInstance,
+    }));
+    const controller = new AbortController();
+    const gates = new Map<string, ReturnType<typeof createDeferred>>();
+    const startedTitles: string[] = [];
+    const settledTitles: string[] = [];
+    const kit = await createPluginTestkit({ manifest: TRIAGE_PLUGIN.manifest, module: TRIAGE_PLUGIN });
+    const refA = { ...fixture.getInput.localRef, entryId: 'entry-a' };
+    const refB = { ...fixture.getInput.localRef, entryId: 'entry-b' };
+    const refC = { ...fixture.getInput.localRef, entryId: 'entry-c' };
+    const context = {
+      signal: controller.signal,
+      surface: 'background',
+      plugin: { id: 'happier.triage', version: '0.0.0' },
+      services: {
+        events: { host: { subscribe: () => ({ dispose() {} }) } },
+        storage: { account: { collection: () => watchableCollections.sourceInstances } },
+        targetedContributions: {
+          observeForSelf: () => ({
+            readCurrent: async () => ({
+              contributions: [{
+                descriptor: fixture.descriptor,
+                contributor: {
+                  pluginId: fixture.configuredInstance.instance.source.pluginId,
+                  contributionId: fixture.configuredInstance.instance.source.localId,
+                },
+                operations: { readAttention: { role: 'readAttention' } },
+              }],
+            }),
+            dispose() {},
+          }),
+        },
+        actions: {
+          executeAdmittedTargetedOperation: async () => ({
+            kind: 'page',
+            items: [
+              { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-open', resolved: false },
+              { localRef: refB, reason: 'reviewRequested', type: 'decision', title: 'B-open', resolved: false },
+              { localRef: refC, reason: 'reviewRequested', type: 'decision', title: 'C-open', resolved: false },
+              { localRef: refA, reason: 'reviewRequested', type: 'decision', title: 'A-resolved', resolved: true },
+            ],
+            nextPage: false,
+          }),
+        },
+        notifications: {
+          send: async (notice: Notice) => {
+            startedTitles.push(notice.title);
+            const gate = createDeferred();
+            gates.set(notice.title, gate);
+            await gate.promise;
+            settledTitles.push(notice.title);
+            return { deliveries: [], replayed: false };
+          },
+        },
+        logger: { warn() {} },
+      },
+    } as unknown as BackgroundServiceContext;
+    const runner = kit.registration('backgroundServices', 'attention');
+    if (!runner) throw new Error('Missing real attention registration');
+    const running = runner(context);
+    try {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      // Distinct entries A, B, C must all start concurrently before any settles,
+      // while the second transition for A waits for A-open to settle.
+      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open']);
+      gates.get('C-open')!.resolve();
+      gates.get('B-open')!.resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open']);
+      gates.get('A-open')!.resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(startedTitles).toEqual(['A-open', 'B-open', 'C-open', 'A-resolved']);
+      gates.get('A-resolved')!.resolve();
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(settledTitles).toEqual(['C-open', 'B-open', 'A-open', 'A-resolved']);
+    } finally {
+      controller.abort();
+      for (const gate of gates.values()) gate.resolve();
+      await running;
+      await kit.dispose();
+    }
+  });
+
+  it('reads and publishes invalidated review attention items in parallel', async () => {
+    const fixture = createTriageSourceV1Fixture();
+    const { control, watchableCollections } = createTestkitCorpusCollections();
+    const reviewConfigured = {
+      ...fixture.configuredInstance,
+      instance: {
+        ...fixture.configuredInstance.instance,
+        sourceInstanceId: REVIEW_ACCOUNT_DATA_INSTANCE_V1.sourceInstanceId,
+      },
+    };
+    control.sourceInstances.seed(toCorpusStoredValue({
+      instanceTag: `b${'0'.repeat(42)}`,
+      sourceQualifiedId: 'happier.example.source/example-forge',
+      lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active,
+      configuredAtMs: 1,
+      configured: reviewConfigured,
+    }));
+    const controller = new AbortController();
+    let emitInvalidated: ((event: { payload: { reviewIds?: string[] } }) => void) | undefined;
+    const reviewGates = new Map<string, ReturnType<typeof createDeferred>>();
+    const startedReviewReads: string[] = [];
+    const notices: Notice[] = [];
+    const kit = await createPluginTestkit({ manifest: TRIAGE_PLUGIN.manifest, module: TRIAGE_PLUGIN });
+    const context = {
+      signal: controller.signal,
+      surface: 'background',
+      plugin: { id: 'happier.triage', version: '0.0.0' },
+      services: {
+        events: {
+          host: {
+            subscribe: (spec: { eventId: string }, handler: (event: { payload: { reviewIds?: string[] } }) => void) => {
+              if (spec.eventId === '@happier/account/entities-invalidated') emitInvalidated = handler;
+              return { dispose() {} };
+            },
+          },
+        },
+        storage: { account: { collection: () => watchableCollections.sourceInstances } },
+        targetedContributions: {
+          observeForSelf: () => ({
+            readCurrent: async () => ({
+              contributions: [{
+                descriptor: fixture.descriptor,
+                contributor: {
+                  pluginId: reviewConfigured.instance.source.pluginId,
+                  contributionId: reviewConfigured.instance.source.localId,
+                },
+                operations: { readAttention: { role: 'readAttention' } },
+              }],
+            }),
+            dispose() {},
+          }),
+        },
+        actions: {
+          executeAdmittedTargetedOperation: async () => ({ kind: 'page', items: [], nextPage: false }),
+          execute: async (actionId: string, input: { reviewId?: string; artifactIds?: string[] }) => {
+            if (actionId === 'review.get') {
+              if (controller.signal.aborted) throw new Error('aborted');
+              const reviewId = input.reviewId!;
+              startedReviewReads.push(reviewId);
+              const gate = createDeferred();
+              reviewGates.set(reviewId, gate);
+              await gate.promise;
+              if (controller.signal.aborted) throw new Error('aborted');
+              return {
+                review: { reviewId, subjectKind: 'plan', createdAt: 1, updatedAt: 2, currentRoundOrdinal: 1 },
+                human: { needsYou: { reviewId, needsYou: true, reason: 'reviewRequested', requestedVerdict: 'approve' } },
+              };
+            }
+            if (actionId === 'artifact.list') {
+              return {
+                items: (input.artifactIds ?? []).map(artifactId => ({
+                  artifactId,
+                  header: { title: `Review ${artifactId}` },
+                })),
+              };
+            }
+            throw new Error(`Unexpected action ${actionId}`);
+          },
+        },
+        notifications: {
+          send: async (notice: Notice) => {
+            notices.push(notice);
+            return { deliveries: [], replayed: false };
+          },
+        },
+        logger: { warn() {} },
+      },
+    } as unknown as BackgroundServiceContext;
+    const runner = kit.registration('backgroundServices', 'attention');
+    if (!runner) throw new Error('Missing real attention registration');
+    const running = runner(context);
+    try {
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      expect(emitInvalidated).toBeTypeOf('function');
+      emitInvalidated!({ payload: { reviewIds: ['rev-1', 'rev-2', 'rev-3'] } });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      // All three review reads must start concurrently before any settles.
+      expect(startedReviewReads).toEqual(['rev-1', 'rev-2', 'rev-3']);
+      reviewGates.get('rev-3')!.resolve();
+      reviewGates.get('rev-1')!.resolve();
+      reviewGates.get('rev-2')!.resolve();
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(notices.map(notice => notice.title).sort()).toEqual(['Review rev-1', 'Review rev-2', 'Review rev-3']);
+    } finally {
+      controller.abort();
+      for (const gate of reviewGates.values()) gate.resolve();
+      await running;
+      await kit.dispose();
     }
   });
 });
