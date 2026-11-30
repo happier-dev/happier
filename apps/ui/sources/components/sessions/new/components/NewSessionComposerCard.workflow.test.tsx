@@ -623,6 +623,8 @@ describe('new session composer offline cause', () => {
             layout="embedded" attachments={false} voiceAffordance="none" />;
         const screen = await renderScreen(element(true));
         try {
+            const slot = screen.findByTestId('session-isolation-outcome-slot');
+            expect(slot).toBeTruthy();
             expect(screen.findByTestId('session-isolation-outcome')).not.toBeNull();
             expect(screen.findByTestId('agent-input-connection-status-text')).toBeNull();
             if (deleted) {
@@ -631,6 +633,8 @@ describe('new session composer offline cause', () => {
             }
             // Without the line saying it (the Machine's state is unknown, so the line is quiet), the status line keeps the cause.
             await screen.update(element(false));
+            expect(screen.findByTestId('session-isolation-outcome-slot')).toBe(slot);
+            expect(screen.findByTestId('session-isolation-outcome')).toBeNull();
             expect(screen.findByTestId('agent-input-connection-status-text')).not.toBeNull();
         } finally { await screen.unmount(); }
     });

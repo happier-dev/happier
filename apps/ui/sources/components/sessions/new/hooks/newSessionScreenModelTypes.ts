@@ -95,6 +95,8 @@ export type NewSessionScreenModel =
             managedPresence?: import('@/utils/sessions/machinePresenceLine').MachineManagedPresence | null;
             /** Proposed stored Machine policy choice; receiver authorization and readiness remain unresolved. */
             proposedOutcome?: ReturnType<typeof import('@/hooks/machine/useMachineIsolationPolicy').useMachineIsolationProposedOutcome>;
+            sharedMachine?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['sharedMachine'];
+            worktree?: import('@/components/sessions/new/placement/sessionIsolationOutcome').SessionIsolationOutcomeInput['worktree'];
             /** Actual accepted Session operation; presentation derives its stages from the existing progress owner. */
             progress?: ManagedMachineCreationProgress;
             override: 'directly' | undefined;

@@ -4535,16 +4535,17 @@ export function useNewSessionScreenModel(input?: Readonly<{
         draftChangeKey: launchIntentSignature,
     });
 
+    const requesterDisclosure = React.useMemo(() => targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
+        && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
+        ? { owner: selectedMachine.access.custodian.displayName || null,
+            machine: selectedMachineSentenceName ?? selectedMachine.id, signIn: 'full' as const, signInPurposes: requesterSignInPurposes }
+        : undefined, [selectedMachine, selectedMachineSentenceName, targetAccountScopeResolution, requesterSignInPurposes]);
     const launchStatus = React.useMemo(
         () => buildNewSessionLaunchStatus({ isCreating: isCreating || temporaryComputerLaunchActive, launchPresentation,
             disabledReason: createAdmission.disabledReason, translate: t,
             agentStartBlock: teamCredentialModelRequirement.ready ? agentStartBlock : null,
-            requesterDisclosure: targetAccountScopeResolution.kind === 'bound' && selectedMachine?.access
-                && selectedMachine.access.custodian.accountId !== targetAccountScopeResolution.scope.accountId
-                ? { owner: selectedMachine.access.custodian.displayName || null,
-                    machine: selectedMachineSentenceName ?? selectedMachine.id, signIn: 'full', signInPurposes: requesterSignInPurposes }
-                : undefined }),
-        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, teamCredentialModelRequirement.ready, selectedMachine, selectedMachineSentenceName, targetAccountScopeResolution, requesterSignInPurposes],
+            requesterDisclosure }),
+        [isCreating, temporaryComputerLaunchActive, launchPresentation, createAdmission.disabledReason, agentStartBlock, teamCredentialModelRequirement.ready, requesterDisclosure],
     );
     // One cause, one line: the machine's own state leads (it is the cause of a blocked launch), then the
     // launch's blocker or progress, on the status line above the card where a session states its status.
@@ -4931,12 +4932,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
         machineName: simplePanelProps.machineName ?? undefined,
     }), [wizardFooterProps, simplePanelProps.machineName]);
 
+    const worktree = React.useMemo(() => {
+        if (checkoutCreationDraft?.kind === 'git_worktree') return { kind: 'new' as const, name: checkoutCreationDraft.displayName };
+        const checkout = checkoutChipModel.options.find(option => option.id === checkoutChipModel.selectedOptionId);
+        return checkout?.kind === 'linked_checkout' && checkout.checkoutKind === 'git_worktree'
+            ? { kind: 'existing' as const, name: checkout.path } : undefined;
+    }, [checkoutCreationDraft, checkoutChipModel]);
+
     return { ...buildNewSessionScreenVariantModel({
         creationReview: { draft: effectiveCurrentAuthoringDraft, serverId: targetServerId ?? null, teamCredentialPresentation,
             onReviewCredentialVisibility: visibilityConsentKey ? reviewCredentialVisibility : undefined },
         spaceMembership: organizationPlacementState.spaceMembership,
         setSpaceMembership: organizationPlacementState.setSpaceMembership,
         sessionIsolation: { snapshot: isolationSnapshot, proposedOutcome: proposedIsolationOutcome,
+            sharedMachine: requesterDisclosure, worktree,
             serverId: targetServerId ?? null, machineName: simplePanelProps.machineName ?? null,
             offline: selectedMachineReachability !== 'unknown' && selectedMachineOnline === false,
             managedPresence: selectedMachineManagedPresence,

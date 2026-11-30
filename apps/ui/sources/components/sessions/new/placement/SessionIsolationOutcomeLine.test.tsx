@@ -17,6 +17,8 @@ installMachinesSettingsCommonModuleMocks();
 // Collect the real component graph before the per-test deadline starts.
 await import('./SessionIsolationOutcomeLine');
 
+import { describeSessionIsolationOutcome, type SessionIsolationOutcomeInput } from './sessionIsolationOutcome';
+
 const docker = { pluginId: 'happier.machine.docker-sandboxes', localId: 'docker-sandboxes' };
 const policy: MachineIsolationPolicyV1 = {
     configuredSandboxes: { node: { provisioner: docker, presetId: 'node-22' } },
@@ -27,11 +29,13 @@ const stored = { status: 'ready', source: 'stored', policy, metadataVersion: 3 }
 const unset = { status: 'ready', source: 'default', policy: { configuredSandboxes: {}, workKinds: {
     sessions: { kind: 'directly' }, botsChannels: { kind: 'directly' }, automationsWorkflows: { kind: 'directly' } } }, metadataVersion: 1 } as const;
 
-async function render(props: Partial<React.ComponentProps<typeof import('./SessionIsolationOutcomeLine').SessionIsolationOutcomeLine>>) {
+type LineProps = React.ComponentProps<typeof import('./SessionIsolationOutcomeLine').SessionIsolationOutcomeLine>;
+type PlacementProps = Partial<SessionIsolationOutcomeInput> & Omit<LineProps, 'outcome' | 'serverId'> & { serverId?: string | null };
+
+async function render(props: PlacementProps) {
     const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
-    const screen = await renderScreen(React.createElement(SessionIsolationOutcomeLine, {
-        serverId: null, machineName: 'devbox', snapshot: unset, outcome: undefined, ...props,
-    } as never));
+    const outcome = describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: unset, ...props });
+    const screen = await renderScreen(<SessionIsolationOutcomeLine {...props} serverId={props.serverId ?? null} outcome={outcome} />);
     const text = screen.findAllByType(Text as never).map(node => String(node.props.children)).join(' ');
     const link = findTestInstanceByTypeWithProps(screen, TextLinkButton, { testID: 'session-isolation-outcome.link' })?.props;
     return { text, link };
@@ -57,7 +61,7 @@ describe('session isolation outcome line', () => {
         const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
         const outcome = proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined;
         const screen = await renderScreen(<SessionIsolationOutcomeLine serverId={serverId}
-            machineName="devbox" snapshot={stored} outcome={outcome}
+            outcome={describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, outcome })}
             projectFiles={{ source: undefined, override: undefined, onChange: () => {} }} />);
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('machineDetailPage.projectFiles.withFresh'));
         expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))
@@ -66,11 +70,30 @@ describe('session isolation outcome line', () => {
         ]);
     });
 
-    it.each([false, true])('says the work runs directly unless the placement already shows it (hidden=%s)', async hideDirectOutcome => {
-        const { text, link } = await render({ outcome: proposeMachineIsolationOutcome(unset, 'sessions') ?? undefined, hideDirectOutcome });
-        if (hideDirectOutcome) expect(text).toBe('');
-        else expect(text).toContain('machineDetailPage.isolation.outcome.directly');
+    it('keeps a direct run on the selected Machine quiet', async () => {
+        const { text, link } = await render({ outcome: proposeMachineIsolationOutcome(unset, 'sessions') ?? undefined });
+        expect(text).toBe('');
         expect(link).toBeUndefined();
+    });
+
+    it('names the shared Machine owner even when the run is direct', async () => {
+        const { text } = await render({ sharedMachine: { machine: 'devbox', owner: 'Alice' } });
+        expect(text).toContain('machineRequester.runsOn');
+    });
+
+    it('explains a worktree and carries the typed reason when the Machine policy is unreadable', async () => {
+        const worktree = await render({ worktree: { kind: 'new', name: 'render-fix' } });
+        expect(worktree.text).toContain('render-fix');
+        const linked = await render({ worktree: { kind: 'existing', name: '/repo/.worktrees/release' } });
+        expect(linked.text).toContain('/repo/.worktrees/release');
+        const unknown = await render({ snapshot: { status: 'invalid' } });
+        expect(unknown.text).toContain('machineDetailPage.isolation.invalid');
+    });
+
+    it('explains a one-run switch from sandbox to direct', async () => {
+        const { text } = await render({ snapshot: stored,
+            outcome: proposeMachineIsolationOutcome(stored, 'sessions', 'directly') });
+        expect(text).toContain('machineDetailPage.isolation.outcome.directlyOnce');
     });
 
     it('offers "Run directly this time" only to a host that passes the one-Session override', async () => {
@@ -81,15 +104,14 @@ describe('session isolation outcome line', () => {
         expect(manage.link?.label).toBe('machineDetailPage.isolation.outcome.runDirectlyOnce');
         manage.link?.onPress();
         expect(onOverrideChange).toHaveBeenCalledWith('directly');
-        const workflow = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined,
-            hideDirectOutcome: true });
+        const workflow = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'automationsWorkflows') ?? undefined });
         expect(workflow.text).toContain('machineDetailPage.isolation.outcome.kept');
         expect(workflow.link).toBeUndefined();
     });
 
     it('says an offline Machine keeps the draft, with no override to offer until it is back', async () => {
         const { text, link } = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions') ?? undefined,
-            offline: true, onOverrideChange: vi.fn(), hideDirectOutcome: true });
+            offline: true, onOverrideChange: vi.fn() });
         expect(text).toContain('machineDetailPage.isolation.outcome.offline');
         expect(text).not.toContain('machineDetailPage.isolation.outcome.fresh');
         expect(link).toBeUndefined();
@@ -118,8 +140,8 @@ describe('session isolation outcome line', () => {
         const onChange = vi.fn();
         const source = { target: { serverId: 'home', machineId: 'devbox' }, directory: '/home/leeroy/code/happier' };
         const renderLine = (override?: import('@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1').SessionProjectFilesV1) =>
-            renderScreen(React.createElement(SessionIsolationOutcomeLine, { serverId: null, machineName: 'devbox', snapshot: stored,
-                outcome, onOverrideChange: vi.fn(), projectFiles: { source, override, onChange } }));
+            renderScreen(React.createElement(SessionIsolationOutcomeLine, { serverId: null, outcome: describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, outcome }),
+                onOverrideChange: vi.fn(), projectFiles: { source, override, onChange } }));
         const textOf = (screen: Awaited<ReturnType<typeof renderLine>>) =>
             screen.findAllByType(Text as never).map(node => String(node.props.children)).join(' ');
         const menuOf = (screen: Awaited<ReturnType<typeof renderLine>>) => screen.findAllByType(DropdownMenu)
@@ -155,9 +177,9 @@ describe('session isolation outcome line', () => {
         const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
         const onChange = vi.fn();
         const source = { target: { serverId: 'home', machineId: 'devbox' }, directory: '/home/leeroy/code/happier' };
-        const line = (props: Partial<React.ComponentProps<typeof SessionIsolationOutcomeLine>>) => renderScreen(React.createElement(
-            SessionIsolationOutcomeLine, { serverId: null, machineName: 'devbox', snapshot: stored, outcome: undefined,
-                projectFiles: { source, override: undefined, onChange }, ...props } as never));
+        const line = (props: PlacementProps) => renderScreen(<SessionIsolationOutcomeLine
+            serverId={null} projectFiles={{ source, override: undefined, onChange }} {...props}
+            outcome={describeSessionIsolationOutcome({ machineName: 'devbox', snapshot: stored, ...props })} />);
         const menuOf = (screen: Awaited<ReturnType<typeof line>>) => screen.findAllByType(DropdownMenu)
             .find(menu => menu.props.testID === 'session-isolation-outcome.project-files');
         const textOf = (screen: Awaited<ReturnType<typeof line>>) =>
@@ -185,7 +207,7 @@ describe('session isolation outcome line', () => {
     it('says the one-time override and puts the sandbox back', async () => {
         const onOverrideChange = vi.fn();
         const { text, link } = await render({ snapshot: stored, outcome: proposeMachineIsolationOutcome(stored, 'sessions', 'directly') ?? undefined,
-            override: 'directly', onOverrideChange });
+            onOverrideChange });
         expect(text).toContain('machineDetailPage.isolation.outcome.directlyOnce');
         link?.onPress();
         expect(onOverrideChange).toHaveBeenCalledWith(undefined);
@@ -260,7 +282,7 @@ describe('session isolation outcome line', () => {
         });
         onTestFinished(async () => { await standardCleanup(); await homes.dispose(); });
         const serverId = homes.homes.home!.id;
-        const { SessionIsolationOutcomeLine, sessionIsolationOutcomeSaysMachineStatus } = await import('./SessionIsolationOutcomeLine');
+        const { SessionIsolationOutcomeLine } = await import('./SessionIsolationOutcomeLine');
         const remoteWorkspace = {
             workspaceName: 'qa-rws-workspace',
             controllerName: 'NLDW3-5-36-33',
@@ -276,11 +298,8 @@ describe('session isolation outcome line', () => {
         await renderScreen(
             <SessionIsolationOutcomeLine
                 serverId={serverId}
-                machineName="NLDW3-5-36-33"
-                snapshot={stored}
-                outcome={outcome}
-                placementPreset={{ presetId: 'node-22' }}
-                remoteWorkspace={remoteWorkspace}
+                outcome={describeSessionIsolationOutcome({ machineName: 'NLDW3-5-36-33', snapshot: stored, outcome,
+                    placementPreset: { presetId: 'node-22' }, remoteWorkspace })}
             />,
         );
         expect(homes.requests.filter(request => request.path.startsWith('/v1/machines/presets/'))).toEqual([]);
@@ -289,12 +308,12 @@ describe('session isolation outcome line', () => {
             online: null,
             offline: { state: 'resource_absent' as const, word: 'Removed from Coder' },
         };
-        expect(sessionIsolationOutcomeSaysMachineStatus({
+        expect(describeSessionIsolationOutcome({
             machineName: null,
             snapshot: { status: 'unavailable' },
             offline: false,
             managedPresence: absentPresence,
             remoteWorkspace,
-        })).toBe(true);
+        })).toEqual({ speaks: true, kind: 'absent', text: 'Removed from Coder' });
     });
 });

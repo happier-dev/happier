@@ -1,0 +1,73 @@
+import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
+
+import type { RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
+import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
+import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import type { NewSessionLaunchApprovalNoticeState } from '../components/NewSessionLaunchApprovalNotice';
+import { describeRemoteWorkspaceOutcome, type RemoteWorkspaceOutcomeProps } from './remoteWorkspacePlacementPresentation';
+
+type PolicyProposal = ReturnType<typeof proposeMachineIsolationOutcome>;
+type UnavailableReason = Exclude<MachineIsolationGetResultV1['status'], 'ready'>
+    | Extract<NonNullable<PolicyProposal>, { status: 'unavailable' }>['reason'];
+
+export type SessionIsolationOutcomeInput = Readonly<{
+    machineName: string | null;
+    snapshot: MachineIsolationGetResultV1;
+    outcome?: PolicyProposal;
+    offline?: boolean;
+    managedPresence?: MachineManagedPresence | null;
+    placementPreset?: Readonly<{ presetId: string }> | null;
+    remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
+    sharedMachine?: Pick<RequesterDisclosureModel, 'owner' | 'machine'>;
+    approval?: NewSessionLaunchApprovalNoticeState | null;
+    worktree?: Readonly<{ kind: 'new' | 'existing'; name: string }>;
+}>;
+
+type SpokenOutcome =
+    | { kind: 'approval'; approval: NewSessionLaunchApprovalNoticeState }
+    | { kind: 'absent'; text: string }
+    | { kind: 'offline' | 'directOnce'; machine: string }
+    | { kind: 'unavailable'; machine: string; reason: UnavailableReason }
+    | { kind: 'shared'; sharedMachine: NonNullable<SessionIsolationOutcomeInput['sharedMachine']> }
+    | { kind: 'remote'; remote: RemoteWorkspaceOutcomeProps; description: NonNullable<ReturnType<typeof describeRemoteWorkspaceOutcome>> }
+    | { kind: 'newMachine'; presetId: string }
+    | { kind: 'sandbox'; machine: string; presetId?: string; fresh: boolean }
+    | { kind: 'worktree'; worktree: NonNullable<SessionIsolationOutcomeInput['worktree']> };
+
+export type SessionIsolationOutcome =
+    | Readonly<{ speaks: false }>
+    | Readonly<{ speaks: true } & SpokenOutcome>;
+
+const QUIET = { speaks: false } as const;
+
+/** The placement controls already name the Machine. Explain what changes the run or needs attention. */
+export function describeSessionIsolationOutcome(input: SessionIsolationOutcomeInput): SessionIsolationOutcome {
+    const { approval, machineName, snapshot, outcome, managedPresence, remoteWorkspace, placementPreset, sharedMachine } = input;
+    if (approval) return { speaks: true, kind: 'approval', approval };
+
+    const machine = remoteWorkspace?.controllerName ?? machineName;
+    const absent = managedPresence?.offline;
+    if ((remoteWorkspace || !placementPreset) && machine && absent?.state === 'resource_absent') {
+        return { speaks: true, kind: 'absent', text: absent.word };
+    }
+    if (remoteWorkspace) {
+        if (input.offline) return { speaks: true, kind: 'offline', machine: remoteWorkspace.controllerName };
+        const description = describeRemoteWorkspaceOutcome(remoteWorkspace);
+        return description ? { speaks: true, kind: 'remote', remote: remoteWorkspace, description } : QUIET;
+    }
+    if (placementPreset) return { speaks: true, kind: 'newMachine', presetId: placementPreset.presetId };
+    if (!machineName) return QUIET;
+    if (snapshot.status !== 'ready') return { speaks: true, kind: 'unavailable', machine: machineName, reason: snapshot.status };
+    if (input.offline) return { speaks: true, kind: 'offline', machine: machineName };
+    if (outcome?.status === 'unavailable') return { speaks: true, kind: 'unavailable', machine: machineName, reason: outcome.reason };
+    if (outcome?.choice.kind === 'sandbox') {
+        return { speaks: true, kind: 'sandbox', machine: machineName, presetId: outcome.configuredSandbox?.presetId,
+            fresh: outcome.choice.lifecycle === 'fresh' };
+    }
+    if (outcome && snapshot.policy.workKinds[outcome.workKind].kind === 'sandbox') {
+        return { speaks: true, kind: 'directOnce', machine: machineName };
+    }
+    if (input.worktree) return { speaks: true, kind: 'worktree', worktree: input.worktree };
+    if (sharedMachine) return { speaks: true, kind: 'shared', sharedMachine };
+    return QUIET;
+}

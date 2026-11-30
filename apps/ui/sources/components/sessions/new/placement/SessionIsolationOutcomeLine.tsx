@@ -1,7 +1,6 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { MachineIsolationGetResultV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import type { SessionProjectFilesSourceV1, SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
@@ -10,69 +9,20 @@ import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
-import type { proposeMachineIsolationOutcome } from '@/sync/domains/machines/machineIsolationPolicy';
+import { formatRequesterRunsOn } from '@/components/machines/managed/requesterDisclosureNotice';
 import { t } from '@/text';
-import type { MachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
+import { NewSessionLaunchApprovalNotice } from '../components/NewSessionLaunchApprovalNotice';
 import { ProjectFilesOutcomeChoice } from './ProjectFilesOutcomeChoice';
-import {
-  describeRemoteWorkspaceOutcome,
-  type RemoteWorkspaceOutcomeProps,
-} from './remoteWorkspacePlacementPresentation';
 import { RemoteWorkspaceProviderMark } from './RemoteWorkspaceProviderMark';
+import type { SessionIsolationOutcome } from './sessionIsolationOutcome';
 
-export type SessionIsolationOutcome = ReturnType<
-  typeof proposeMachineIsolationOutcome
->;
-
-/**
- * Whether the outcome line says the chosen Machine is offline or absent. The
- * composer's status line then says nothing more about it: one cause, one line.
- */
-export function sessionIsolationOutcomeSaysMachineStatus(input: Readonly<{
-  machineName: string | null;
-  snapshot: MachineIsolationGetResultV1;
-  offline?: boolean;
-  managedPresence?: MachineManagedPresence | null;
-  remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
-}>): boolean {
-  if (input.remoteWorkspace) {
-    return input.managedPresence?.offline?.state === 'resource_absent' || input.offline === true;
-  }
-  return Boolean(input.machineName) && (input.managedPresence?.offline?.state === 'resource_absent'
-    || input.offline === true && input.snapshot.status === 'ready');
-}
-
-/**
- * What Send will do on the chosen Machine (lab machine-sandboxes-1115 scene 2 and J6): one quiet line from the
- * isolation owner's proposed outcome, shared by New Session and the workflow editor so both say it the same way.
- * "Run directly this time" appears only when the host passes `onOverrideChange` (an interactive Manage start);
- * the receiving daemon still decides, so this line never claims more than the stored policy proposes.
- */
 export function SessionIsolationOutcomeLine(
   props: Readonly<{
     serverId: string | null;
-    machineName: string | null;
-    snapshot: MachineIsolationGetResultV1;
-    outcome: SessionIsolationOutcome | undefined;
-    /** The placement controls already name a direct run; still show sandbox and Machine status outcomes. */
-    hideDirectOutcome?: boolean;
-    override?: 'directly';
-    /** The chosen Machine is offline: the draft waits, and the line says what happens once it is back. */
-    offline?: boolean;
-    /** The same native lifecycle presentation used by the Machine picker; absence overrides connectivity. */
-    managedPresence?: MachineManagedPresence | null;
+    outcome: SessionIsolationOutcome;
+    /** Bottom-anchored composers keep one meta line of clearance as the outcome changes. */
+    reserveSpace?: boolean;
     onOverrideChange?: (value: 'directly' | undefined) => void;
-    /**
-     * The per-Session Project files choice (lab F2): a fresh sandbox's line then leads with what happens to the
-     * folder, and that verb phrase opens the choice. Hosts that start no Session omit it.
-     */
-    /**
-     * An explicit cloud preset the host holds (New Session's or a workflow's Machine picker): the work runs on a new
-     * machine from it, not on the chosen Machine, so the line names the preset instead of the Machine's policy.
-     */
-    placementPreset?: Readonly<{ presetId: string }> | null;
-    /** Remote workspace checkout placement (Coder or SSH): states workspace or copy consequence directly. */
-    remoteWorkspace?: RemoteWorkspaceOutcomeProps | null;
     projectFiles?: Readonly<{
       /** The folder whose files go in; absent before one is chosen. */
       source: SessionProjectFilesSourceV1 | undefined;
@@ -82,52 +32,28 @@ export function SessionIsolationOutcomeLine(
     testID?: string;
   }>,
 ): React.ReactElement | null {
-  const { snapshot, outcome, machineName } = props;
+  const content = props.outcome.speaks ? <SessionIsolationOutcomeContent {...props} outcome={props.outcome} /> : null;
+  return props.reserveSpace
+    ? <View testID="session-isolation-outcome-slot" style={styles.slot}>{content}</View>
+    : content;
+}
+
+function SessionIsolationOutcomeContent(props: Omit<React.ComponentProps<typeof SessionIsolationOutcomeLine>, 'outcome'> & Readonly<{
+  outcome: Extract<SessionIsolationOutcome, { speaks: true }>;
+}>): React.ReactElement {
+  const { outcome } = props;
   const testID = props.testID ?? 'session-isolation-outcome';
-  const presetId = props.remoteWorkspace
-    ? undefined
-    : props.placementPreset?.presetId
-      ?? (outcome?.status === 'proposed' && outcome.choice.kind === 'sandbox'
-        ? outcome.configuredSandbox?.presetId
-        : undefined);
+  const presetId = outcome.kind === 'sandbox' || outcome.kind === 'newMachine' ? outcome.presetId : undefined;
   const presetServerId = presetId ? props.serverId ?? '' : '';
   const { state: { value: preset } } = useMachinePreset(presetServerId, presetId ?? '');
-  if (props.remoteWorkspace) {
-    if (props.managedPresence?.offline?.state === 'resource_absent') {
-      return <OutcomeRow testID={testID} glyph="cloud-slash" text={props.managedPresence.offline.word} link={null} />;
-    }
-    if (props.offline === true) {
-      return (
-        <OutcomeRow
-          testID={testID}
-          glyph="cloud-slash"
-          text={t('machineDetailPage.isolation.outcome.offline', { machine: props.remoteWorkspace.controllerName })}
-          link={null}
-        />
-      );
-    }
-    const remoteOutcome = describeRemoteWorkspaceOutcome(props.remoteWorkspace);
-    if (!remoteOutcome) return null;
-    const remoteMark = props.remoteWorkspace.placement === 'in_place'
-      && !props.remoteWorkspace.isSsh
-      && props.remoteWorkspace.providerPluginId
-      ? (
-        <RemoteWorkspaceProviderMark
-          pluginId={props.remoteWorkspace.providerPluginId}
-          size={OUTCOME_MARK_SIZE}
-          fallbackGlyph={remoteOutcome.glyph}
-        />
-      )
+  if (outcome.kind === 'approval') return <NewSessionLaunchApprovalNotice approval={outcome.approval} presentation="line" />;
+  if (outcome.kind === 'absent') return <OutcomeRow testID={testID} glyph="cloud-slash" text={outcome.text} link={null} />;
+  if (outcome.kind === 'remote') {
+    const { remote, description } = outcome;
+    const mark = remote.placement === 'in_place' && !remote.isSsh && remote.providerPluginId
+      ? <RemoteWorkspaceProviderMark pluginId={remote.providerPluginId} size={OUTCOME_MARK_SIZE} fallbackGlyph={description.glyph} />
       : undefined;
-    return (
-      <OutcomeRow
-        testID={testID}
-        glyph={remoteOutcome.glyph}
-        mark={remoteMark}
-        text={remoteOutcome.text}
-        link={null}
-      />
-    );
+    return <OutcomeRow testID={testID} glyph={description.glyph} mark={mark} text={description.text} link={null} />;
   }
   const sandboxRow = (projectFiles: typeof props.projectFiles, text: (syncsBothWays: boolean) => string,
     link: Readonly<{ label: string; onPress: () => void }> | null) => {
@@ -154,67 +80,35 @@ export function SessionIsolationOutcomeLine(
     );
   };
   const name = preset?.name ?? t('machineDetailPage.isolation.summary.unnamed');
-  // An explicit cloud preset: the folder goes to a new machine from it (lab F2 "cloud"); the Machine's policy is moot.
-  if (props.placementPreset) {
-    if (!props.projectFiles) return null;
-    return sandboxRow(props.projectFiles, (both) => t(both ? 'machineDetailPage.projectFiles.withNew'
-      : 'machineDetailPage.projectFiles.intoNew', { name }), null);
+  switch (outcome.kind) {
+    case 'newMachine':
+      return sandboxRow(props.projectFiles, (both) => t(both ? 'machineDetailPage.projectFiles.withNew'
+        : 'machineDetailPage.projectFiles.intoNew', { name }), null);
+    case 'offline':
+      return <OutcomeRow testID={testID} glyph="cloud-slash"
+        text={t('machineDetailPage.isolation.outcome.offline', { machine: outcome.machine })} link={null} />;
+    case 'directOnce':
+      return <OutcomeRow testID={testID} glyph="desktop"
+        text={t('machineDetailPage.isolation.outcome.directlyOnce', { machine: outcome.machine })}
+        link={props.onOverrideChange ? {
+          label: t('machineDetailPage.isolation.outcome.useSandbox'),
+          onPress: () => props.onOverrideChange?.(undefined),
+        } : null} />;
+    case 'unavailable':
+      return <OutcomeRow testID={testID} glyph="warning" warning
+        text={outcome.reason === 'machine_isolation_sandbox_unavailable'
+          ? t('machineDetailPage.isolation.outcome.unavailable', { machine: outcome.machine })
+          : outcome.reason === 'invalid' ? t('machineDetailPage.isolation.invalid')
+            : t('machineDetailPage.isolation.unreadable', { machine: outcome.machine })}
+        link={null} />;
+    case 'shared':
+      return <OutcomeRow testID={testID} glyph="users"
+        text={formatRequesterRunsOn(outcome.sharedMachine.owner, outcome.sharedMachine.machine)} link={null} />;
+    case 'worktree':
+      return <OutcomeRow testID={testID} glyph="git-branch" link={null} text={`${t(outcome.worktree.kind === 'new'
+        ? 'newSession.checkout.newWorktree' : 'newSession.checkout.existingWorktree')} · ${outcome.worktree.name}`} />;
   }
-  if (!machineName) return null;
-  if (props.managedPresence?.offline?.state === 'resource_absent')
-    return <OutcomeRow testID={testID} glyph="cloud-slash" text={props.managedPresence.offline.word} link={null} />;
-  if (snapshot.status !== 'ready') return null;
-  const machine = machineName;
-  if (sessionIsolationOutcomeSaysMachineStatus(props))
-    return (
-      <OutcomeRow
-        testID={testID}
-        glyph="cloud-slash"
-        text={t('machineDetailPage.isolation.outcome.offline', { machine })}
-        link={null}
-      />
-    );
-  if (props.override === 'directly') {
-    return (
-      <OutcomeRow
-        testID={testID}
-        glyph="desktop"
-        text={t('machineDetailPage.isolation.outcome.directlyOnce', {
-          machine,
-        })}
-        link={
-          props.onOverrideChange
-            ? {
-                label: t('machineDetailPage.isolation.outcome.useSandbox'),
-                onPress: () => props.onOverrideChange?.(undefined),
-              }
-            : null
-        }
-      />
-    );
-  }
-  if (!outcome || (outcome.status === 'proposed' && outcome.choice.kind === 'directly'))
-    return props.hideDirectOutcome ? null : (
-      <OutcomeRow
-        testID={testID}
-        glyph="desktop"
-        text={t('machineDetailPage.isolation.outcome.directly', { machine })}
-        link={null}
-      />
-    );
-  if (outcome.status !== 'proposed')
-    return (
-      <OutcomeRow
-        testID={testID}
-        glyph="warning"
-        text={t('machineDetailPage.isolation.outcome.unavailable', { machine })}
-        link={null}
-        warning
-      />
-    );
-  // A sandbox gets the folder's files, fresh or kept: the line says how first, and that phrase changes it for this
-  // Session. Without a Project files host the line only says where it runs.
-  const fresh = outcome.choice.lifecycle === 'fresh';
+  const { fresh, machine } = outcome;
   return sandboxRow(props.projectFiles, (both) => props.projectFiles
     ? t(fresh ? (both ? 'machineDetailPage.projectFiles.withFresh' : 'machineDetailPage.projectFiles.intoFresh')
       : (both ? 'machineDetailPage.projectFiles.withKept' : 'machineDetailPage.projectFiles.intoKept'), { name, machine })
@@ -287,6 +181,7 @@ export function OutcomeRow(
 }
 
 const styles = StyleSheet.create((theme) => ({
+  slot: { minHeight: Typography.variant('meta').lineHeight + theme.space.s8 },
   row: {
     flexDirection: 'row',
     alignItems: 'flex-start',

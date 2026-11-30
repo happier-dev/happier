@@ -34,6 +34,7 @@ import type { MachineIsolationPolicyV1 } from '@happier-dev/protocol/machines/ma
 import { useMachineIsolationProposedOutcome } from '@/hooks/machine/useMachineIsolationPolicy';
 import { readSyncedMachineIsolationPolicy } from '@/sync/domains/machines/machineIsolationPolicy';
 import { SessionIsolationOutcomeLine } from './SessionIsolationOutcomeLine';
+import { describeSessionIsolationOutcome } from './sessionIsolationOutcome';
 
 type MachineIsolationWorkKind = keyof MachineIsolationPolicyV1['workKinds'];
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
@@ -219,8 +220,6 @@ export function SessionPlacementChips(
      * chips (`SessionIsolationOutcomeLine`), the same line New Session shows. Hosts that start no Session omit it.
      */
     isolationWorkKind?: MachineIsolationWorkKind;
-    /** The host already names direct placement on its Machine/checkout controls. */
-    hideDirectOutcome?: boolean;
     /**
      * The per-run Project files choice on that line (the outcome line's `projectFiles`), for a host that saves it with
      * its placement: a sandbox or an explicit cloud preset then leads with what happens to the folder.
@@ -238,10 +237,10 @@ export function SessionPlacementChips(
   // A held cloud preset runs the work on a new machine from it, so the line names the preset, not the Machine's policy.
   const placementPreset = props.managedPlacementPreset ? { presetId: props.managedPlacementPreset.presetId } : null;
   const outcomeLine = props.isolationWorkKind && (props.machine || placementPreset) ? (
-    <SessionIsolationOutcomeLine serverId={props.serverId || null} machineName={props.machine ? getMachineDisplayName(props.machine) : null}
-      snapshot={isolationSnapshot} outcome={isolationOutcome} offline={presence.reachability === 'unreachable'}
-      managedPresence={managedPresence} placementPreset={placementPreset}
-      hideDirectOutcome={props.hideDirectOutcome}
+    <SessionIsolationOutcomeLine serverId={props.serverId || null}
+      outcome={describeSessionIsolationOutcome({ machineName: props.machine ? getMachineDisplayName(props.machine) : null,
+        snapshot: isolationSnapshot, outcome: isolationOutcome, offline: presence.reachability === 'unreachable',
+        managedPresence, placementPreset })}
       {...(props.projectFiles ? { projectFiles: props.projectFiles } : {})}
       testID="session-placement-isolation-outcome" />
   ) : null;

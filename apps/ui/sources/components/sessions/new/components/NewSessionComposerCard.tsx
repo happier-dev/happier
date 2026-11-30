@@ -17,7 +17,8 @@ import { resolveAvailablePanelHeight } from '@/components/sessions/keyboardAvoid
 import { useComposerAvailablePanelHeight } from '@/components/sessions/keyboardAvoidance/useComposerAvailablePanelHeight';
 import { computeNewSessionComposerPanelMaxHeight } from '@/components/sessions/agentInput/inputMaxHeight';
 import { NewSessionProviderLaunchError } from '@/components/sessions/new/components/NewSessionProviderLaunchError';
-import { SessionIsolationOutcomeLine, sessionIsolationOutcomeSaysMachineStatus } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { SessionIsolationOutcomeLine } from '@/components/sessions/new/placement/SessionIsolationOutcomeLine';
+import { describeSessionIsolationOutcome } from '@/components/sessions/new/placement/sessionIsolationOutcome';
 import { NewSessionRequesterFolderHint } from '@/components/sessions/new/components/NewSessionRequesterFolderHint';
 import { NewSessionCreationReviewLine } from '@/components/sessions/new/components/NewSessionCreationReviewLine';
 import { NewSessionLaunchApprovalNotice } from '@/components/sessions/new/components/NewSessionLaunchApprovalNotice';
@@ -133,8 +134,11 @@ export function NewSessionComposerCard(input: Readonly<{
     // One cause, one line: when the outcome line under the composer says the Machine is offline or absent (and what happens to
     // the draft), the status line above says nothing more about the Machine. A chosen workflow shows no outcome line,
     // so its composer keeps the status.
-    const outcomeSaysMachineStatus = !workflowSelected && props.sessionIsolation !== undefined
-        && sessionIsolationOutcomeSaysMachineStatus(props.sessionIsolation);
+    const isolation = workflowSelected ? undefined : props.sessionIsolation;
+    const outcome = isolation ? describeSessionIsolationOutcome({
+        ...isolation, outcome: isolation.proposedOutcome, approval: props.launchApproval,
+    }) : null;
+    const outcomeSaysMachineStatus = outcome?.speaks && (outcome.kind === 'absent' || outcome.kind === 'offline');
     const sessionConnectionStatus = outcomeSaysMachineStatus && connectionStatus?.recovery === 'machine' ? undefined : connectionStatus;
     React.useLayoutEffect(() => {
         input.onWorkflowSelectionChange?.(workflowSelected);
@@ -184,7 +188,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         error={props.providerLaunchError}
                         retry={props.retryProviderLaunch}
                     />
-                    <NewSessionLaunchApprovalNotice approval={props.launchApproval} />
+                    {outcome?.speaks && outcome.kind === 'approval' ? null : <NewSessionLaunchApprovalNotice approval={props.launchApproval} />}
                     <NewSessionRequesterFolderHint isolation={props.requesterIsolation} />
                     <NewSessionCreationReviewLine summary={props.creationReviewSummary}
                         onReviewCredentialVisibility={props.onReviewCredentialVisibility} />
@@ -312,18 +316,13 @@ export function NewSessionComposerCard(input: Readonly<{
                             : {})}
                         />}
                         </View>
-                        {props.sessionIsolation && !workflowSelected ? (
-                            <SessionIsolationOutcomeLine serverId={props.sessionIsolation.serverId} machineName={props.sessionIsolation.machineName}
-                                snapshot={props.sessionIsolation.snapshot} outcome={props.sessionIsolation.proposedOutcome}
-                                offline={props.sessionIsolation.offline}
-                                managedPresence={props.sessionIsolation.managedPresence}
-                                placementPreset={props.sessionIsolation.placementPreset}
-                                remoteWorkspace={props.sessionIsolation.remoteWorkspace}
-                                override={props.sessionIsolation.override} onOverrideChange={props.sessionIsolation.onOverrideChange}
-                                {...(props.sessionIsolation.onProjectFilesChange ? { projectFiles: {
-                                    source: props.sessionIsolation.projectFilesOutcome?.source,
-                                    override: props.sessionIsolation.projectFilesOverride,
-                                    onChange: props.sessionIsolation.onProjectFilesChange } } : {})} />
+                        {isolation && outcome ? (
+                            <SessionIsolationOutcomeLine serverId={isolation.serverId} outcome={outcome} reserveSpace
+                                onOverrideChange={isolation.onOverrideChange}
+                                {...(isolation.onProjectFilesChange ? { projectFiles: {
+                                    source: isolation.projectFilesOutcome?.source,
+                                    override: isolation.projectFilesOverride,
+                                    onChange: isolation.onProjectFilesChange } } : {})} />
                         ) : null}
                         {props.composerBottomContent}
                         {props.composerDocument?.afterComposer}
