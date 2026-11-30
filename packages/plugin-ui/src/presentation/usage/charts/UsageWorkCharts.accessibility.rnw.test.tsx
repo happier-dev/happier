@@ -30,7 +30,11 @@ it('gives Human loop one exact-values entry while retaining hourly pointer targe
     expect(stops[0]!.getAttribute('aria-label')).toContain('Exact values');
     act(() => stops[0]!.focus());
     expect(document.activeElement).toBe(stops[0]);
-    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(480);
+    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(0);
+    expect(chart.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+    const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
+    act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: 8, clientY: 15 })));
+    expect(chart.container.querySelector('button[tabindex="-1"]')?.getAttribute('aria-label')).toBe('Human loop · agent-0 · 0:00: 2');
     act(() => stops[0]!.click());
     expect(chart.container.querySelector('[role="table"]')?.getAttribute('aria-label')).toBe('Human loop');
     expect(chart.container.textContent).toContain('agent-19 · 23:00');
@@ -52,8 +56,9 @@ it('draws only the steered Agents, folds the busy rest into one line, and keeps 
       values: { show: 'Exact values', hide: 'Hide values', agentColumn: 'Agent and hour', steersColumn: 'Steers' } }} />
   </ChartInteractionProvider>);
   try {
-    // One drawn lane: its 24 hourly pointer targets, and one figures row.
-    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(24);
+    // One drawn lane with its figures row and a single plot interaction.
+    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(0);
+    expect(chart.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
     expect(chart.container.textContent).toContain('Not steered: claude, Codex, grok, kimi');
     expect(chart.container.textContent).not.toContain('0 steers');
     const stop = [...chart.container.querySelectorAll<HTMLElement>('button,[role="button"]')].find(button => button.tabIndex === 0)!;
@@ -75,7 +80,14 @@ it('gives Run-length one exact-values keyboard entry regardless of distribution 
     const stops = [...chart.container.querySelectorAll<HTMLElement>('button,[role="button"]')].filter(button => button.tabIndex === 0);
     expect(stops).toHaveLength(1);
     expect(stops[0]!.getAttribute('aria-label')).toContain('Exact values');
-    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(840);
+    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(0);
+    expect(chart.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+    const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
+    const dot = chart.container.querySelector('svg circle')!;
+    act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true,
+      clientX: Number(dot.getAttribute('cx')), clientY: Number(dot.getAttribute('cy')) })));
+    expect(chart.container.querySelectorAll('button[tabindex="-1"]')).toHaveLength(1);
+    expect(chart.container.querySelector('button[tabindex="-1"]')?.getAttribute('aria-label')).toContain('Run-length · agent-0');
     act(() => stops[0]!.focus());
     expect(document.activeElement).toBe(stops[0]);
     act(() => stops[0]!.click());

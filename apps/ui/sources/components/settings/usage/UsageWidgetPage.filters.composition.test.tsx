@@ -928,6 +928,10 @@ describe('mounted Usage page scope commands', () => {
         });
         expect(accountingReads.some(read => read.filters?.sessionIds?.[0] === sessionId
             && (typeof read.dateRange?.startMs === 'number') === Boolean(period))).toBe(true);
+        expect(accountingReads.filter(read => read.breakdowns?.length === 4
+            && read.breakdowns.includes('agent') && read.breakdowns.includes('machine')
+            && read.breakdowns.includes('project') && read.breakdowns.includes('source')),
+        'a Session route has no consumer for unfiltered scope choices').toHaveLength(0);
     });
 
     // Fix 19 (owner 2026-11-29): on a phone a card's source line is held only when the card will name its source there.

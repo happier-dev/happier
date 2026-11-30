@@ -1,6 +1,7 @@
-import { createContext, useContext, useId, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useId, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 import { ClipPath, Defs, Path, Svg } from 'react-native-svg';
+import { resolvePointerClientPoint } from '../layout/resize/resolvePointerClientPoint.js';
 
 /** Caller-owned wording and exact values; the chart owns only the mark's geometry. */
 export type HappierChartDatum = Readonly<{
@@ -53,7 +54,7 @@ export function ChartDatum(props: Readonly<{ datum: HappierChartDatum; children:
     : props.renderTrigger ? props.renderTrigger(IDLE_INTERACTION) : props.children}</>;
 }
 
-type ChartMarkBounds = Readonly<{ x: number; y: number; width: number; height: number }>;
+export type ChartMarkBounds = Readonly<{ x: number; y: number; width: number; height: number }>;
 type ChartCoordinateSpace = Readonly<{ width: number; height: number }>;
 
 function chartMarkPosition(bounds: ChartMarkBounds, space?: ChartCoordinateSpace) {
@@ -77,6 +78,99 @@ export function ChartMark(props: Readonly<{
   if (!render) return null;
   return <View style={{ position: 'absolute', ...chartMarkPosition(props.bounds, props.coordinateSpace) }}>
     <ChartDatum datum={props.datum} testID={props.testID}><View style={{ width: '100%', aspectRatio: props.bounds.width / props.bounds.height }} /></ChartDatum>
+  </View>;
+}
+
+export function chartBoundsContain(bounds: ChartMarkBounds, x: number, y: number) {
+  return x >= bounds.x && x < bounds.x + bounds.width && y >= bounds.y && y < bounds.y + bounds.height;
+}
+
+export function findTopChartMark<T extends Readonly<{ bounds: ChartMarkBounds }>>(
+  marks: readonly T[], x: number, y: number,
+) {
+  for (let index = marks.length - 1; index >= 0; index--) {
+    const mark = marks[index]!;
+    if (chartBoundsContain(mark.bounds, x, y)) return mark;
+  }
+  return undefined;
+}
+
+type ChartPlotHit = Readonly<{
+  key: string;
+  bounds: ChartMarkBounds;
+  datum: HappierChartDatum;
+  testID?: string;
+}>;
+
+function ChartPlotTooltipAnchor(props: Readonly<{
+  interaction: HappierChartDatumInteraction;
+  selection: Readonly<{ press: boolean }>;
+  bounds: ChartMarkBounds;
+}>) {
+  const { selection } = props;
+  const interaction = useRef(props.interaction);
+  interaction.current = props.interaction;
+  useEffect(() => {
+    if (selection.press) interaction.current.onPress();
+    else interaction.current.onHoverChange(true);
+  }, [selection]);
+  return <View pointerEvents="none" style={{ width: '100%', aspectRatio: props.bounds.width / props.bounds.height }} />;
+}
+
+/** A dense drawing uses one pointer target. Only the inspected mark mounts the host tooltip. */
+export function ChartPlotHitTarget(props: Readonly<{
+  width: number;
+  height: number;
+  /** The plotted coordinate space scales with its container. */
+  scaled?: boolean;
+  hitAt: (x: number, y: number) => ChartPlotHit | undefined;
+  testID?: string;
+}>) {
+  const enabled = useChartInteractionAvailable();
+  const plot = useRef<View>(null);
+  const [selection, setSelection] = useState<Readonly<{
+    x: number; y: number; key: string; press: boolean;
+  }> | null>(null);
+  const size = useRef<ChartCoordinateSpace | null>(null);
+  const space = props.scaled ? { width: props.width, height: props.height } : undefined;
+  if (!enabled) return null;
+  const shown = selection ? props.hitAt(selection.x, selection.y) : undefined;
+  const select = (point: Readonly<{ x: number; y: number }>, press = false) => {
+    const hit = props.hitAt(point.x, point.y);
+    setSelection(previous => !hit ? null : !press && previous?.key === hit.key && !previous.press
+      ? previous : { ...point, key: hit.key, press });
+  };
+  const toPlotPoint = (x: number, y: number, actual?: ChartCoordinateSpace | null) =>
+    space && actual && actual.width > 0 && actual.height > 0
+      ? { x: x / actual.width * space.width, y: y / actual.height * space.height }
+      : { x, y };
+  const webPoint = (event: unknown) => {
+    const placement = (plot.current as (View & { getBoundingClientRect?: () => DOMRect }) | null)?.getBoundingClientRect?.();
+    const point = resolvePointerClientPoint(event);
+    return placement && point.x !== null && point.y !== null ? toPlotPoint(point.x - placement.left, point.y - placement.top, placement) : undefined;
+  };
+  const move: NonNullable<ComponentProps<typeof View>['onPointerMove']> = event => {
+    if (event.nativeEvent.pointerType === 'touch') return;
+    const point = webPoint(event);
+    if (point) select(point);
+  };
+  return <View ref={plot} testID={props.testID} style={{ position: 'absolute', left: 0, top: 0,
+    width: space ? '100%' : props.width, height: space ? '100%' : props.height }}
+    onLayout={space && Platform.OS !== 'web' ? event => { size.current = event.nativeEvent.layout; } : undefined}
+    onPointerEnter={move} onPointerMove={move}
+    onPointerLeave={event => { if (event.nativeEvent.pointerType !== 'touch') setSelection(null); }}>
+    <Pressable accessible={false} focusable={false} tabIndex={-1} aria-hidden
+      style={{ width: '100%', height: '100%' }} onPress={event => {
+        const point = webPoint(event) ?? toPlotPoint(event.nativeEvent.locationX, event.nativeEvent.locationY, size.current);
+        select(point, true);
+      }} />
+    {shown && selection ? <View key={shown.key} pointerEvents="none"
+      style={{ position: 'absolute', ...chartMarkPosition(shown.bounds, space) }}>
+      <ChartDatum datum={shown.datum} testID={shown.testID}
+        renderTrigger={interaction => <ChartPlotTooltipAnchor interaction={interaction} selection={selection} bounds={shown.bounds} />}>
+        {null}
+      </ChartDatum>
+    </View> : null}
   </View>;
 }
 

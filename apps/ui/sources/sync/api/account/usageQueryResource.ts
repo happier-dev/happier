@@ -17,7 +17,7 @@ import { getUsageQueryBatchKey, getUsageQueryKey, normalizeUsageQuery, normalize
 import { collectUsageWorkSources, readUsageWorkSessionTurns, resolveUsageWorkSessionTarget } from '@happier-dev/protocol/usage/usageWorkSources';
 import { hasSameUsageQueryWorkEvidenceMembership } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { projectUsageSessionEvidenceCoverage } from '@happier-dev/protocol/usage/resolveUsageHowYouWork';
-import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
+import { USAGE_COACH_PREFERENCES_READ_SOURCE, readUsageAccountingReadAtMs, resolveUsagePageAccountingReads, resolveUsageAccountingAsOfMs, resolveUsageComparisonQuery, resolveUsageQuotaSourceSnapshot, projectUsageQuotaFields, projectUsageQuotaCoverage, projectUsageQuotaSourceCoverage, retainAccountingOnReadFailure, retainUsageQueryResultReferences, canRetainUsageReadFailure, readUsageAuthorityRefusalCode, isUsageQuerySourceOutstanding, withdrawUsageQueryWork, UsageQueryBatchResultSchema, type UsageAccountingSourceSnapshot, type UsagePoolSourceSnapshot, type UsageQueryPoolSnapshot, type UsageQueryBatchResult, type UsageWorkSourceSnapshot, type UsageQuerySourceState, type UsageQueryResultSlice, type UsageQuotaCoverageRead, type UsageQuotaSourceSnapshot } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { ConnectedServicePoolSelectionGetRequestV1Schema, type ConnectedServicePoolSelectionGetRequestV1, type ConnectedServicePoolSelectionGetResponseV1 } from '@happier-dev/protocol/connect/connectedServicePoolSelection';
 import { isMachineRpcTimeoutError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRpcRequestDisposition } from '@happier-dev/sync-client';
@@ -785,7 +785,7 @@ type UsageActivityAdmission = Readonly<{ subjects: readonly string[]; opened: Op
 type OpenedHowYouWorkSnapshot = HowYouWorkReadSnapshot & Readonly<{ opened?: OpenedUsageSessionSelection }>;
 
 async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: UsageQuery,
-    accounting: readonly UsageAccountingSourceSnapshot[], readSession: SessionInputReader, readSelection: SessionInputSelectionReader,
+    accounting: Promise<UsageAccountingSourceSnapshot | null>, readSession: SessionInputReader, readSelection: SessionInputSelectionReader,
     projectSelection: SessionInputSelectionProjector,
     readAccountCurrentnessSource: () => Promise<SessionAccountCurrentnessSource>,
     nowMs: number,
@@ -799,11 +799,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const sessionInputs = accountStores.get(resolveUsageOwnerLifetime(context))!.sessionInputs;
     const queries = [query];
     const active = captureActiveServerAccountScopeLifetime();
-    const byQuery = new Map(accounting.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot.value]));
-    const idsByQuery = new Map(queries.filter(query => !usageQueryNeedsSessionCandidates(query)).map(query => [getUsageQueryKey(query), selectUsageQueryWorkEvidenceSessionIds({ query,
-        sessions: [],
-        contributions: byQuery.get(getUsageQueryKey(query))?.contributions,
-        sessionMembership: readUsageAccountingSessionMembership(byQuery.get(getUsageQueryKey(query))) })]));
+    const idsByQuery = new Map<string, readonly string[]>();
     const readProjected = async (query: UsageQuery, sessionIds: readonly string[] | undefined,
         phaseSignal = signal,
         consumeResult?: (row: UsageSessionEvidenceResponse['results'][number]) => Promise<void>,
@@ -975,25 +971,28 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
     const discovered = new Map<string, SelectionInputs>();
     for (const query of queries) {
         const key = getUsageQueryKey(query);
-        if (idsByQuery.has(key)) continue;
         try {
-            const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
-            const demand = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
-            const selection = await readSelection(demand.key, async (isInputCurrent, ownerSignal, candidates) => {
-                const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
-                return { ids: summary.body.requests[0]!.sessionIds, rows: { inputs: summary.inputs, demand, isInputCurrent } satisfies SelectionInputs };
-            }, signal);
-            // Every borrower of one selection read shares the rows it opened, not only
-            // the batch that started it (that batch may have left before it settled).
-            // This loader is the only writer of rows for Usage evidence demand keys.
-            if (selection.rows) discovered.set(key, selection.rows as SelectionInputs);
-            const discoveredIds = selection.ids;
+            // Session discovery has its own admission. Historical membership
+            // needs the accounting answer only when joining the two populations.
+            const selectionTask = usageQueryNeedsSessionCandidates(query) ? (() => {
+                const summaryQuery = normalizeUsageQuery({ ...query, includeTranscriptEvidence: false });
+                const demand = getUsageQuerySessionInputDemand(summaryQuery, nowMs);
+                return readSelection(demand.key, async (isInputCurrent, ownerSignal, candidates) => {
+                    const summary = await readSummary(summaryQuery, undefined, ownerSignal, candidates);
+                    return { ids: summary.body.requests[0]!.sessionIds, rows: { inputs: summary.inputs, demand, isInputCurrent } satisfies SelectionInputs };
+                }, signal);
+            })() : undefined;
+            const [selection, admitted] = await Promise.all([selectionTask, accounting]);
+            if (!admitted) return [];
+            // Every borrower of one selection read shares the rows it opened.
+            if (selection?.rows) discovered.set(key, selection.rows as SelectionInputs);
             const selectedIds = selectUsageQueryWorkEvidenceSessionIds({ query,
-                sessions: discoveredIds.map(id => ({ id })),
-                contributions: byQuery.get(key)?.contributions,
-                sessionMembership: readUsageAccountingSessionMembership(byQuery.get(key)) });
+                sessions: selection?.ids.map(id => ({ id })) ?? [],
+                contributions: admitted.value?.contributions,
+                sessionMembership: readUsageAccountingSessionMembership(admitted.value) });
             idsByQuery.set(key, selectedIds);
         } catch (error) {
+            if (!await accounting) return [];
             if (!(error instanceof SessionPartsHttpError)) throw error;
             const { errorCode, retryable } = readUsageHistoryFailure(error);
             if (previous && retryable && error.httpStatus >= 500) {
@@ -1208,7 +1207,7 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             throw error;
         }
     };
-    const activityAccounting = byQuery.get(getUsageQueryKey(query));
+    const activityAccounting = (await accounting)?.value;
     const populationObserved = hasUsageActivitySessionPopulation(query, activityAccounting?.contributions,
         readUsageAccountingSessionMembership(activityAccounting));
     const evidencePhase = new UsageQueryEvidencePhase(selectedIds.length, query.includeTranscriptEvidence, populationObserved);
@@ -1222,8 +1221,8 @@ async function readHowYouWorkEvidence(context: UsageQueryAccountContext, query: 
             selectedIds, scope: context.accountLifetime.scope,
             currentScope: query.session === null ? active?.scope ?? null : context.accountLifetime.scope,
             isCurrent: context.accountLifetime.isCurrent() && (query.session !== null || active?.isCurrent() === true),
-            contributions: byQuery.get(getUsageQueryKey(query))?.contributions,
-            sessionMembership: readUsageAccountingSessionMembership(byQuery.get(getUsageQueryKey(query))) });
+            contributions: activityAccounting?.contributions,
+            sessionMembership: readUsageAccountingSessionMembership(activityAccounting) });
         // The projection admits only readable Sessions and marks their observed
         // subset partial. A failed sibling must not erase those witnessed facts;
         // sessionCoverage and the source status keep the missing population explicit.
@@ -1598,6 +1597,7 @@ export async function readUiUsageQueryBatch(
         previousActivity?: (queryKey: string) => UsageActivityAdmission | undefined;
         retainActivity?: (queryKey: string, admission: UsageActivityAdmission) => void;
         onAccountingSettled?: (value: UsageQueryBatchResult, failure?: Readonly<{ error: unknown }>) => void | Promise<void>;
+        onAllowanceSettled?: (project?: (shown: UsageQueryBatchResult | undefined) => UsageQueryBatchResult) => void;
         /** A mounted Resource can reuse the Work answer on its exact admitted inputs. */
         admitWork?: (query: UsageQuery, turns: UsageWorkTurns, period: ReturnType<typeof resolveUsageQueryPeriod>,
             readTargets: () => Promise<UsageWorkSessionTargets>) => Promise<Readonly<{
@@ -1659,6 +1659,7 @@ export async function readUiUsageQueryBatch(
                     quota = value;
                     progress = readOptions.onProgress?.(reproject);
                 }, previous, quota, readOptions.allowanceTargets, readOptions.allowanceDayChange);
+            readOptions.onAllowanceSettled?.();
             await progress;
             return reproject(signal);
         } finally {
@@ -1667,6 +1668,7 @@ export async function readUiUsageQueryBatch(
             readOptions.previousActivity = undefined;
             readOptions.retainActivity = undefined;
             readOptions.admitWork = undefined;
+            readOptions.onAllowanceSettled = undefined;
             readOptions.onAccountingSettled = undefined;
         }
     }
@@ -1829,9 +1831,10 @@ export async function readUiUsageQueryBatch(
         return batch;
     };
     const projectCurrent = () => projectionPending || !admittedPrevious ? reproject(signal) : admittedPrevious;
+    let accountingIssued = accountingAdmissions.length === 0;
     const publish = (): void => {
         projectionPending = true;
-        if (!readOptions?.onProgress) return;
+        if (!accountingIssued || !readOptions?.onProgress) return;
         // The Resource coalesces source progress. Compose only the revisions
         // that its existing drain consumes.
         progress = readOptions.onProgress(reproject);
@@ -1852,10 +1855,10 @@ export async function readUiUsageQueryBatch(
         publish();
     }, { settingsScope: true, settings: ['usageNightHoursV1'] }) : undefined;
     try {
-        // Admit new accounting before retained sibling evidence and progress
-        // projection can occupy this turn. The HTTP owner supplies issuance;
-        // responses still progress independently while that work runs.
+        const readAccountingAndEvidence = async () => {
+        // Issue accounting before its projection and dependent evidence.
         if (accountingAdmissions.length) await Promise.all(accountingAdmissions);
+        accountingIssued = true;
         publish();
         const settleDependentEvidence = (query: UsageQuery, key: string, errorCode: string | undefined) => {
             if (query.includeWorkEvidence) work = work.map(source => getUsageQueryKey(source.query) === key
@@ -2007,16 +2010,20 @@ export async function readUiUsageQueryBatch(
             publishWork(source);
         }),
         ...evidenceQueries.map(async query => {
-            // Current accounting owns historical dimension membership. A held
-            // comparison or sibling query must not delay this slice's detail.
-            const accountingOutcome = await accountingTasks.get(getUsageQueryKey(query));
-            if (accountingOutcome !== undefined && accountingOutcome !== 'activity-only') return;
-            requireCurrent(context, signal);
-            const history = readUsageHistoryEntry(accountOwner, query);
-            history.beginRead();
+            const key = getUsageQueryKey(query);
+            let history: UsageHistoryEntry | undefined;
+            const admission = Promise.resolve(accountingTasks.get(key)).then(outcome => {
+                if (outcome !== undefined && outcome !== 'activity-only') return null;
+                requireCurrent(context, signal);
+                const snapshot = accounting.get(key);
+                if (!snapshot) return null;
+                history = readUsageHistoryEntry(accountOwner, query);
+                history.beginRead();
+                return snapshot;
+            });
             let snapshots: Awaited<ReturnType<typeof readHowYouWorkEvidence>>;
             try {
-                snapshots = await readHowYouWorkEvidence(context, query, [...accounting.values()], sessionInputReader, accountOwner.readSessionSelection, accountOwner.projectSessionSelection, readSessionCurrentness,
+                snapshots = await readHowYouWorkEvidence(context, query, admission, sessionInputReader, accountOwner.readSessionSelection, accountOwner.projectSessionSelection, readSessionCurrentness,
                     accountingInstants.get(getUsageQueryKey(query))!, signal,
                     (snapshots, sources, settled) => {
                         requireCurrent(context, signal);
@@ -2031,15 +2038,15 @@ export async function readUiUsageQueryBatch(
                         }
                         publish();
                     }, { readUnconverted: readOptions?.readUnconvertedHistory,
-                        coverage: (selected, notRead) => history.coverage(selected,
+                        coverage: (selected, notRead) => history?.coverage(selected,
                             readsUnconvertedTranscriptsOnOpen(query) ? 0 : notRead),
-                        converted: id => history.converted(id),
-                        succeeded: id => history.succeeded(id),
-                        failed: (code, id, retryable) => history.failed(code, id, retryable) }, priorSlices.get(getUsageQueryKey(query)),
+                        converted: id => history?.converted(id),
+                        succeeded: id => history?.succeeded(id),
+                        failed: (code, id, retryable) => history?.failed(code, id, retryable) }, priorSlices.get(getUsageQueryKey(query)),
                     readOptions?.referenceKey);
             } catch (error) {
                 requireCurrent(context, signal);
-                if (!isTransientConnectivityError(error)) throw error;
+                if (!history || !isTransientConnectivityError(error)) throw error;
                 const key = getUsageQueryKey(query);
                 const errorCode = readUsageHistoryFailure(error).errorCode;
                 history.failed(errorCode);
@@ -2062,7 +2069,8 @@ export async function readUiUsageQueryBatch(
             }
             // Binding advice and its catalog admission are one private-evidence
             // result. Unrelated quota/history reads must not hold them back.
-            const admittedSnapshot = snapshots[0]!;
+            const admittedSnapshot = snapshots[0];
+            if (!admittedSnapshot) return;
             if (needsCoachCatalog(query, admittedSnapshot)) {
                 mcpCatalogRead ??= import('./apiMcpServerCatalog').then(({ readMcpServerCatalog }) =>
                     readMcpServerCatalog(context.accountLifetime.scope, signal, () => requireCurrent(context, signal)));
@@ -2075,6 +2083,10 @@ export async function readUiUsageQueryBatch(
             settledHowYouWorkQueries.add(getUsageQueryKey(query));
             publish();
         }),
+        ]);
+        };
+        const readAllowance = async () => {
+        await Promise.all([
         (async () => {
             // Acquisition follows the changed input, independently of whether
             // its retained observation is complete, stale, unavailable or failed.
@@ -2089,6 +2101,27 @@ export async function readUiUsageQueryBatch(
             if (settled !== pools) { pools = settled; publish(); }
         })(),
         ]);
+        readOptions?.onAllowanceSettled?.(!accountingIssued && quotaQueries.length ? shown => {
+            const pricedQuota = projectUsageEnteredPrices(quota, context.accountLifetime.scope, quotaQueries);
+            const shownByKey = new Map(shown?.results.map(slice => [slice.key, slice]));
+            const poolsByKey = new Map(pools.map(snapshot => [getUsageQueryKey(snapshot.query), snapshot.value]));
+            const results = queries.flatMap(query => {
+                const key = getUsageQueryKey(query);
+                const prior = shownByKey.get(key);
+                if (query.includeQuota === false) return prior ? [prior] : [];
+                const view = resolveUsageQuotaSourceSnapshot({ quota: pricedQuota, quotaByQuery: pricedQuota.quotaByQuery }, query);
+                const { sources: allowanceSources, ...fields } = projectUsageQuotaFields(query, view, poolsByKey.get(key), prior?.pools);
+                const independentSources = prior?.sources.filter(({ source }) => usagePageReadFamily(source) !== 'quota'
+                    && !source.startsWith('selection:')) ?? [{ source: 'accounting', status: query.includeAccounting ? 'pending' : 'unsupported' } satisfies UsageQuerySourceState];
+                const sources = [...independentSources, ...allowanceSources];
+                return [{ ...prior, key, requestedQuery: query, shownQuery: prior?.shownQuery ?? query, sources,
+                    quota: fields.quota, pools: fields.pools,
+                    pending: sources.some(source => isUsageQuerySourceOutstanding(query, source)) }];
+            });
+            return retainUsageQueryResultReferences({ v: 1, results }, shown);
+        } : undefined);
+        };
+        await Promise.all([readAllowance(), readAccountingAndEvidence()]);
         await progress;
         requireCurrent(context, signal);
         // Settlement reuses this finite read's last consumed projection. The
@@ -2111,6 +2144,7 @@ export async function readUiUsageQueryBatch(
             readOptions.retainActivity = undefined;
             readOptions.onAccountingSettled = undefined;
             readOptions.admitWork = undefined;
+            readOptions.onAllowanceSettled = undefined;
         }
         sessionCurrentnessClosed = true;
         unwatchNightHours?.();
@@ -2142,6 +2176,8 @@ type UsageQueryReadDemand = Readonly<{
     reuseWorkOnWake?: boolean;
     /** Nothing reached this watch since its previous read, whose bytes are therefore still current. */
     unchanged: boolean;
+    isAllowancePending(): boolean;
+    settleAllowance(): boolean;
     hasPendingChanges(): boolean;
     isCurrent(): boolean;
     finish(): void;
@@ -2197,6 +2233,7 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
     withCaller: <T>(callerContext: ActionExecutorContext | undefined, kind: UsageQueryAcquisitionKind, acquire: () => T) => T,
     requestFresh: (reference: Parameters<PluginUiResourceStore['getEntry']>[0], failedOnly: boolean) => void,
     isAllowanceReadPending: (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => boolean,
+    observeAllowanceActivity: (reference: Parameters<PluginUiResourceStore['getEntry']>[0], listener: () => void) => () => void,
     readAdmission: (reference: Parameters<PluginUiResourceStore['getEntry']>[0], projected?: ResourceContent) => Readonly<{
         reusable: boolean; currentSnapshot: ReturnType<PluginUiResourceEntry['getSnapshot']> | undefined;
         currentContent?: ResourceContent;
@@ -2214,7 +2251,10 @@ function withExplicitAllowanceRefresh(store: ReturnType<typeof createPluginUiRes
             const subscribe: UsageQueryResourceEntry['subscribe'] = (listener, live) => {
                 const caller = initialCaller;
                 initialCaller = undefined;
-                return withCaller(caller, 'presentation', () => entry.subscribe(listener, live));
+                const stop = withCaller(caller, 'presentation', () => entry.subscribe(listener, live));
+                if (!live) return stop;
+                const stopAllowance = observeAllowanceActivity(reference, listener);
+                return () => { stopAllowance(); stop(); };
             };
             const refresh: UsageQueryResourceEntry['refresh'] = options => {
                 initialCaller = undefined;
@@ -2584,6 +2624,18 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             return JSON.stringify(['host', 'usage.query', getUsageQueryBatchKey(reference.input)]);
         }
         return pluginUiResourceReferenceKey(reference, null);
+    };
+    const allowanceActivity = new Map<string, Set<() => void>>();
+    const observeAllowanceActivity = (reference: Parameters<PluginUiResourceStore['getEntry']>[0], listener: () => void) => {
+        const key = resourceKey(reference);
+        const current = allowanceActivity.get(key) ?? new Set<() => void>();
+        allowanceActivity.set(key, current);
+        const notify = () => listener();
+        current.add(notify);
+        return () => {
+            current.delete(notify);
+            if (!current.size && allowanceActivity.get(key) === current) allowanceActivity.delete(key);
+        };
     };
     const readNeedsRecovery = (reference: Parameters<PluginUiResourceStore['getEntry']>[0]) => {
         const snapshot = owner.store.getEntry(reference).getSnapshot();
@@ -3441,6 +3493,26 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                             allowanceTargets: allowanceDemands.map(demand => demand.allowanceTargets)
                                 .reduce(joinAllowanceReadTargets, allowanceDemands[0]?.allowanceTargets),
                             allowanceDayChange: allowanceDemands.map(demand => demand.allowanceDayChange).reduce(joinAllowanceDayChanges, allowanceDemands[0]?.allowanceDayChange),
+                            onAllowanceSettled: project => {
+                                let changed = false;
+                                for (const demand of allowanceDemands) if (demand.settleAllowance()) changed = true;
+                                if (!lifetime.isCurrent() || options?.signal?.aborted) return;
+                                if (project && options?.onProgress) {
+                                    assertProjectionCurrent();
+                                    const current = entry.getSnapshot().value;
+                                    const shown = current ? decodeUsageQueryResource(current) : undefined;
+                                    const value = project(shown);
+                                    if (shown !== value) {
+                                        // Early allowance is presentation progress. Action consumers still join
+                                        // the accounting reader and consume its issued projection.
+                                        const content = createUsageQueryResourceContent(value);
+                                        decodedValues.set(content, { value });
+                                        options.onProgress(content);
+                                        return;
+                                    }
+                                }
+                                if (changed) for (const notify of [...allowanceActivity.get(entryKey) ?? []]) notify();
+                            },
                             onAccountingSettled: async (value, failure) => {
                                 if (failure) {
                                     const fallback = await contentFor(value, 'usage_query_result_invalid');
@@ -3685,14 +3757,14 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                         projectionOnly = false; allowanceOnlyDemand = false;
                     },
                     isAllowanceReadPending() {
-                        return allowanceReadDemand === true || activeReadDemand !== undefined
-                            && !activeReadDemand.unchanged && !activeReadDemand.projectionOnly && activeReadDemand.allowance !== false;
+                        return allowanceReadDemand === true || activeReadDemand?.isAllowancePending() === true;
                     },
                     takeReadDemand() {
                         // A queued replacement can start after a mode withdrawal
                         // even when no later Home wake has reached this observer.
                         const authorityChanged = takeAccountModeChange();
                         const witness = accountModeCurrentness;
+                        let allowanceSettled = false;
                         const demand: UsageQueryReadDemand = { allowance: readsAllowance ? (authorityChanged ? true : allowanceReadDemand) : false,
                             allowanceTargets: authorityChanged ? undefined : allowanceTargets,
                             allowanceDayChange: authorityChanged ? undefined : allowanceDayChange,
@@ -3701,6 +3773,12 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                             reuseWorkOnWake,
                             allowanceOnly: !authorityChanged && allowanceOnlyDemand === true,
                             unchanged: !authorityChanged && !woken, hasPendingChanges: () => woken, isCurrent: witness.isCurrent,
+                            isAllowancePending() { return !allowanceSettled && !demand.unchanged && !demand.projectionOnly && demand.allowance !== false; },
+                            settleAllowance() {
+                                const pending = demand.isAllowancePending();
+                                allowanceSettled = true;
+                                return pending;
+                            },
                             finish() { if (activeReadDemand === demand) activeReadDemand = undefined; } };
                         activeReadDemand = demand;
                         allowanceReadDemand = undefined;
@@ -3768,7 +3846,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
                 if (resourceKey(watched.reference) === key) watched.requestAllowanceRead(failedOnly);
             }
         }, reference => [...listeners.values()].some(watched => resourceKey(watched.reference) === resourceKey(reference)
-            && watched.isAllowanceReadPending()), (reference, projected) => typeof reference !== 'string' && 'hostRead' in reference
+            && watched.isAllowanceReadPending()), observeAllowanceActivity, (reference, projected) => typeof reference !== 'string' && 'hostRead' in reference
                 && reference.hostRead === 'usage.query'
                 ? readUsageAdmission(reference, normalizeUsageQueryBatchInput(reference.input).queries, projected)
                 : { reusable: false, currentSnapshot: undefined }, (reference, entry) => {
@@ -3793,10 +3871,9 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
             return () => {
                 if (ready) return true;
                 const snapshot = entry.getSnapshot();
-                const admission = snapshot.value && decodedValues.get(snapshot.value)?.admission;
-                // This entry's producer and Resource store already guard
-                // currentness and retirement before publishing a new admission.
-                ready = !!admission
+                // The producer may publish allowance before accounting has issued.
+                // Its presentation snapshot contains only facts already safe to show.
+                ready = snapshot.value !== undefined
                     || snapshot !== initial && snapshot.pending === 'idle' && !!snapshot.error;
                 return ready;
             };
@@ -4027,6 +4104,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
         if (event.kind === 'credentials_set' && event.credentials
             && resolveAuthCredentialsScopeKey(event.credentials) === resolveAuthCredentialsScopeKey(sharedContext.credentials)) return;
         owner.store.dispose();
+        allowanceActivity.clear();
         evidenceAbort.abort();
         retainedCurrentness.dispose();
         sessionInputs.dispose();
@@ -4047,6 +4125,7 @@ export function getUsageQueryResourceStore(context: UsageQueryAccountContext): U
     });
     lifetime.onRetire(() => {
         owner.store.dispose();
+        allowanceActivity.clear();
         evidenceAbort.abort();
         retainedCurrentness.dispose();
         sessionInputs.dispose();

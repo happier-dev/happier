@@ -6393,6 +6393,9 @@ describe('usage query captured Resource adapter', () => {
       const current = assertRetained(false);
       expect(retainedFacades).toHaveLength(40);
       expect(retainedFacades.every(facade => facade.isPresentationReady())).toBe(true);
+      retireActiveServerAccountScopeLifetime();
+      expect(entries.every(entry => entry.getSnapshot().value === undefined)).toBe(true);
+      expect(retainedFacades.every(facade => facade.getSnapshot().value === undefined)).toBe(true);
       console.info('usage-retained-generation-counts', { withControl, current });
     } finally { inspector.disconnect(); }
   });
@@ -9009,6 +9012,26 @@ describe('usage query captured Resource adapter', () => {
       expect(slice?.howYouWork?.intervals?.agentTimeMs).toBe(300);
       expect(slice?.sources).toContainEqual({ source: 'how_you_work:transcripts', status: 'not_loaded' });
     }
+  });
+
+  it('starts How you work discovery while the accounting response is held', async () => {
+    const accounting = createDeferred<Response>();
+    const captured = await context(request => {
+      if (request.path === '/v2/usage/query') return accounting.promise;
+      if (request.path !== USAGE_SESSION_EVIDENCE_PATH) return undefined;
+      const { requests } = UsageSessionEvidenceRequestSchema.parse(request.body);
+      return Response.json({ requests: requests.map(({ query }) => ({ query, sessionIds: [] })), results: [] });
+    });
+    const query = normalizeUsageQuery({ period: { relative: '7days' }, includeQuota: false, includeSessionEvidence: true,
+      includeCoach: false, includeTranscriptEvidence: false, includeWorkEvidence: false, includeComparison: false });
+    const reading = readUiUsageQueryBatch(captured, { queries: [query] });
+    try {
+      await expect.poll(() => home!.requests.filter(request => request.path === USAGE_SESSION_EVIDENCE_PATH).length).toBe(1);
+    } finally {
+      accounting.resolve(Response.json(value));
+      await reading;
+    }
+    expect((await reading).results[0]?.accounting?.totals).toEqual(value.totals);
   });
 
   it('keeps one seven-day discovery cohort across member wakes and asks only about a changed Session outside it', async () => {

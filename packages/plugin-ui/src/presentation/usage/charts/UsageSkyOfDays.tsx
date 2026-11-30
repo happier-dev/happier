@@ -11,7 +11,7 @@ import {
 
 import { HappierText } from '../../text/Text.js';
 import { happierSvgGradientStop } from '../../layout/svgGradientStop.js';
-import { ChartDrawing, ChartMark } from '../../data/ChartDatum.js';
+import { ChartDrawing, ChartPlotHitTarget, findTopChartMark } from '../../data/ChartDatum.js';
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 
 import {
@@ -607,16 +607,25 @@ export function UsageSkyOfDays(props: UsageSkyOfDaysProps) {
             )}
           </Svg>
         ) : null}
-        {geometry && width !== null ? [...geometry.stars.map(star => ({ index: star.index, x: star.x, y: star.y, radius: starRadius(star.level, small, geometry.scale) })),
-          ...geometry.floor.map(point => ({ index: point.index, x: point.x, y: geometry.bottom, radius: 2 }))].map(point => {
-          const day = model.days[point.index]!;
-          const value = day.state === 'unknown' ? labels.values.notRecorded : day.state === 'inactive' ? labels.values.noActivity
-            : ordinal ? levelNames[day.level ?? 0] ?? labels.values.notRecorded : day.value == null ? labels.values.notRecorded : formatHappierDataValue(day.value);
-          return <ChartMark key={`datum-${point.index}`} datum={{ keyboard: false, label: `${props.label} · ${readingDay(day)}`, value,
-            subtitle: [!ordinal && day.state === 'active' && day.value != null ? `${labels.values.valueColumn} · ${labels.formatValue(day.value)}` : null, byAgent ? leaderName(day.leader) : null].filter(Boolean).join(' · ') || undefined,
-            color: day.leader?.kind === 'agent' ? colourOf(day.leader.agentId) : props.paint.accent }}
-            bounds={{ x: point.x - point.radius, y: point.y - Math.max(3, point.radius), width: point.radius * 2, height: Math.max(6, point.radius * 2) }} coordinateSpace={scaled ? { width, height } : undefined} />;
-        }) : null}
+        {geometry && width !== null ? (() => {
+          const point = (index: number, x: number, y: number, radius: number) => ({ index,
+            bounds: { x: x - radius, y: y - Math.max(3, radius), width: radius * 2, height: Math.max(6, radius * 2) } });
+          // The floor marks were drawn last in the interaction layer, so they win an overlapping hit.
+          const points = [...geometry.stars.map(star => point(star.index, star.x, star.y, starRadius(star.level, small, geometry.scale))),
+            ...geometry.floor.map(floor => point(floor.index, floor.x, geometry.bottom, 2))];
+          return <ChartPlotHitTarget width={width} height={height} scaled={scaled} testID={props.testID ? `${props.testID}.plot` : undefined}
+            hitAt={(x, y) => {
+              const picked = findTopChartMark(points, x, y);
+              if (!picked) return undefined;
+              const day = model.days[picked.index]!;
+              const value = day.state === 'unknown' ? labels.values.notRecorded : day.state === 'inactive' ? labels.values.noActivity
+                : ordinal ? levelNames[day.level ?? 0] ?? labels.values.notRecorded : day.value == null ? labels.values.notRecorded : formatHappierDataValue(day.value);
+              return { key: day.date, bounds: picked.bounds, datum: { keyboard: false, label: `${props.label} · ${readingDay(day)}`, value,
+                subtitle: [!ordinal && day.state === 'active' && day.value != null ? `${labels.values.valueColumn} · ${labels.formatValue(day.value)}` : null,
+                  byAgent ? leaderName(day.leader) : null].filter(Boolean).join(' · ') || undefined,
+                color: day.leader?.kind === 'agent' ? colourOf(day.leader.agentId) : props.paint.accent } };
+            }} />;
+        })() : null}
       </ChartDrawing>
       {/* A streak shared as a count only (no dates) is said in words; the body never invents its position. */}
       {streakWords ? (

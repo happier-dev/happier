@@ -1,9 +1,9 @@
-import type { ReactNode } from 'react';
+import { useMemo } from 'react';
 import { View } from 'react-native';
 import { Circle, G, Path, Rect } from 'react-native-svg';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDrawing, ChartMark } from '../../data/ChartDatum.js';
+import { ChartDrawing, ChartMark, ChartPlotHitTarget, findTopChartMark, type ChartMarkBounds } from '../../data/ChartDatum.js';
 import { formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
@@ -163,14 +163,19 @@ export function UsageSteeringTide(props: UsageChartBaseProps & Readonly<{ agents
           })}
           {[0, 6, 12, 18].map((hour) => svgText.draw({ x: axis + (hour / 24) * plot, y: height - 3, text: props.labels.clock(hour) }, `t${hour}`))}
         </Svg> : null}
-        {width !== null ? rows.flatMap((row, index) => row.steersByHour.map((steers, hour) => {
-          const answers = row.phoneAnswersByHour[hour] ?? null;
-          if (steers === null && answers === null) return null;
-          return <ChartMark key={`${row.agentId ?? 'unknown'}-${hour}`} testID={props.testID ? `${props.testID}-hour-${index}-${hour}` : undefined}
-            bounds={{ x: axis + hour / 24 * plot, y: index * rowHeight, width: plot / 24, height: rowHeight }}
-            datum={{ keyboard: false, label: `${props.label} · ${name(row.agentId)} · ${props.labels.clock(hour)}`, value: props.labels.count(steers),
-              subtitle: `${props.labels.fromPhoneHeader}: ${props.labels.count(answers)}`, color: colour(row.agentId) }} />;
-        })) : null}
+        {width !== null ? <ChartPlotHitTarget width={chartWidth} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+          hitAt={(x, y) => {
+            const index = Math.floor(y / rowHeight);
+            const hour = Math.floor((x - axis) / plot * 24);
+            const row = rows[index];
+            const steers = row?.steersByHour[hour] ?? null;
+            const answers = row?.phoneAnswersByHour[hour] ?? null;
+            if (!row || (steers === null && answers === null)) return undefined;
+            return { key: `${index}-${hour}`, testID: props.testID ? `${props.testID}-hour-${index}-${hour}` : undefined,
+              bounds: { x: axis + hour / 24 * plot, y: index * rowHeight, width: plot / 24, height: rowHeight },
+              datum: { keyboard: false, label: `${props.label} · ${name(row.agentId)} · ${props.labels.clock(hour)}`, value: props.labels.count(steers),
+                subtitle: `${props.labels.fromPhoneHeader}: ${props.labels.count(answers)}`, color: colour(row.agentId) } };
+          }} /> : null}
       </ChartDrawing>
       {!phone && width !== null ? <View style={{ width: figuresWidth }}>
         <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 4 }}>
@@ -278,6 +283,12 @@ export function UsageRunLength(props: UsageRunLengthProps) {
   const rows = props.model.rows;
   const rowHeight = 34;
   const galaxy = props.style === 'galaxy';
+  const quantiles = useMemo(() => galaxy ? [] : rows.map(row => {
+    // Every closed turn contributes to the quantiles. Equal shares keep heavy rows readable.
+    const sorted = [...row.durationsMs].sort((a, b) => a - b);
+    const count = Math.min(sorted.length, RUN_DOTS_PER_ROW);
+    return Array.from({ length: count }, (_, at) => sorted[Math.floor((at + 0.5) / count * sorted.length)]!);
+  }), [rows, galaxy]);
   const height = galaxy ? 184 : rows.length * rowHeight + 24;
   const name = (id: string | null) => agentOf(props.agents, id)?.shortName ?? agentOf(props.agents, id)?.name ?? (id ?? props.labels.unknownAgent);
   // Names keep a left column and median, p90 and count a right one at every width (the lab's anatomy); a narrow card
@@ -320,7 +331,7 @@ export function UsageRunLength(props: UsageRunLengthProps) {
         }
         // A name wider than its column is cut to it, so it never runs into the distribution; the values keep it whole.
         const fitName = (value: string) => usageChartFitText(value, label - 8, svgText.styles.body.fontSize);
-        const targets: ReactNode[] = [];
+        const targets: { key: string; bounds: ChartMarkBounds; ms: number; agentId: string | null; title?: string }[] = [];
         return <><Svg width={width} height={height}>
           {ticks.map(([ms, text], at) => <G key={ms}>
             <Path d={`M${r1(x(ms))},4V${height - 20}`} stroke={ink.grid} strokeWidth={1} />
@@ -329,24 +340,17 @@ export function UsageRunLength(props: UsageRunLengthProps) {
           {rows.map((row, index) => {
             const cy = index * rowHeight + rowHeight / 2 + 2;
             const stacks = new Map<number, number>();
-            // Each dot is an equal share of this Agent's closed turns (its quantiles), so a heavy row reads as a distribution
-            // rather than a solid block. Every observation counts toward them; none is dropped.
-            const sorted = [...row.durationsMs].sort((a, b) => a - b);
-            const count = Math.min(sorted.length, RUN_DOTS_PER_ROW);
-            const quantiles = Array.from({ length: count }, (_, at) => sorted[Math.min(sorted.length - 1, Math.floor(((at + 0.5) / count) * sorted.length))]!);
-            const dots = quantiles.map((ms, dotIndex) => {
+            const dots = quantiles[index]!.map((ms, dotIndex) => {
               const cx = r1(x(ms)), column = Math.round(cx / RUN_COLUMN_PX), depth = stacks.get(column) ?? 0;
               stacks.set(column, depth + 1);
               const offset = (depth % 2 ? 1 : -1) * Math.ceil(depth / 2) * Math.min(4.4, (rowHeight / 2 - 3) / Math.max(1, Math.ceil(depth / 2)));
-              targets.push(<ChartMark key={`dot-${index}-${dotIndex}`} testID={props.testID ? `${props.testID}-duration-${index}-${dotIndex}` : undefined}
-                bounds={{ x: cx - RUN_COLUMN_PX / 2, y: r1(cy + offset) - 2.2, width: RUN_COLUMN_PX, height: 4.4 }}
-                datum={{ keyboard: false, label: `${props.label} · ${name(row.agentId)}`, value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`, subtitle: props.labels.duration(ms), color: colour(row.agentId) }} />);
+              targets.push({ key: `duration-${index}-${dotIndex}`, ms, agentId: row.agentId,
+                bounds: { x: cx - RUN_COLUMN_PX / 2, y: r1(cy + offset) - 2.2, width: RUN_COLUMN_PX, height: 4.4 } });
               return <Circle key={dotIndex} cx={cx} cy={r1(cy + offset)} r={1.9} fill={colour(row.agentId)} fillOpacity={0.78} />;
             });
             for (const [kind, ms, title, h] of [['median', row.medianMs, props.labels.values.medianColumn, 20], ['p90', row.p90Ms, props.labels.values.p90Column, 14]] as const) {
-              targets.push(<ChartMark key={`${kind}-${index}`} testID={props.testID ? `${props.testID}-${kind}-${index}` : undefined}
-                bounds={{ x: r1(x(ms)) - 2, y: cy - h / 2, width: 4, height: h }}
-                datum={{ keyboard: false, label: `${props.label} · ${name(row.agentId)} · ${title}`, value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`, subtitle: props.labels.duration(ms), color: colour(row.agentId) }} />);
+              targets.push({ key: `${kind}-${index}`, ms, title, agentId: row.agentId,
+                bounds: { x: r1(x(ms)) - 2, y: cy - h / 2, width: 4, height: h } });
             }
             return <G key={row.agentId ?? 'unknown'}>
               {dots}
@@ -357,7 +361,15 @@ export function UsageRunLength(props: UsageRunLengthProps) {
               {svgText.draw({ x: width, y: cy + 12, anchor: 'end', text: props.labels.detail(row.p90Ms, row.samples) }, 'd')}
             </G>;
           })}
-        </Svg>{targets}</>;
+        </Svg><ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined}
+          hitAt={(x, y) => {
+            const picked = findTopChartMark(targets, x, y);
+            if (!picked) return undefined;
+            const { key, bounds, ms, agentId, title } = picked;
+            return { key, bounds, testID: props.testID ? `${props.testID}-${key}` : undefined,
+              datum: { keyboard: false, label: title ? `${props.label} · ${name(agentId)} · ${title}` : `${props.label} · ${name(agentId)}`,
+                value: `${formatHappierDataValue(ms, svgText.styles.locale)} ms`, subtitle: props.labels.duration(ms), color: colour(agentId) } };
+          }} /></>;
       })()}
     </ChartDrawing>
     <UsageChartCaption theme={props.theme}>{props.labels.caption}</UsageChartCaption>

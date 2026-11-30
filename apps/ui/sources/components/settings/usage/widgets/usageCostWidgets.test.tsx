@@ -248,6 +248,20 @@ describe('one selected money basis across Usage bodies', () => {
     expect(flow.getTextContent()).toContain(t('usage.board.page.noUsageReason'));
     expect(flow.getTextContent()).not.toContain(t('usage.board.page.flowEmptyTitle'));
   });
+  it('opens the price editor from the summary line without enumerating the mapping catalog', async () => {
+    const { bundledUsageModelPriceCatalog } = await import('@happier-dev/protocol/usage/usageModelPriceCatalog');
+    const base = mountedCosts(true);
+    let catalogEnumerations = 0;
+    const priceCatalog = { ...bundledUsageModelPriceCatalog, models: new Proxy(bundledUsageModelPriceCatalog.models, {
+      ownKeys(models) { catalogEnumerations++; return Reflect.ownKeys(models); },
+    }) };
+    const screen = await renderScreen(<UsageUnpricedWidget {...base}
+      slice={{ ...base.slice, accounting: { ...base.slice.accounting!, priceCatalog } }}
+      id="usage_unpriced" testID="catalog-count" />);
+    expect(screen.findByTestId('catalog-count.prices.open')).not.toBeNull();
+    expect(catalogEnumerations).toBe(0);
+  });
+
   it('tells a new Account that models appear after recorded usage instead of an empty price sheet (C6)', async () => {
     const base = mountedCosts();
     const slice = { ...base.slice, accounting: { ...base.slice.accounting!, contributions: [], breakdowns: {} } };

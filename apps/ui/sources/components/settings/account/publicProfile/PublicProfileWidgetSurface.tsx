@@ -111,14 +111,19 @@ export function PublicProfileWidgetSurface(props: Readonly<{
   instance: WidgetInstanceV1; descriptor: WidgetCandidate | null; size?: WidgetSizeV1; testID: string;
 }>) {
   const shared = React.useContext(PublicProfileWidgetPreviewContext);
+  const preview = shared?.kind === 'ready' ? shared : null;
+  const projection = preview?.projection;
+  const { instance, descriptor } = props;
+  const size = props.size ?? descriptor?.sizeDeclaration.defaultSize;
+  const view = React.useMemo(() => {
+    if (!projection || !descriptor || !size) return null;
+    const presentation = resolveWidgetPublicSnapshotPresentationV1(instance, descriptor);
+    return presentation ? { ...projection.view,
+      layout: projection.projectLayout({ v: 1, items: [{ kind: 'widget', id: instance.id, size, frameStyle: 'plain', presentation }] }),
+    } : null;
+  }, [projection, instance, descriptor, size]);
   if (shared?.kind === 'unavailable') return <View testID={`${props.testID}.awaiting`} accessible
     accessibilityLabel={shared.reason} style={styles.awaiting}><Text variant="meta" style={styles.dash}>—</Text></View>;
-  const preview = shared;
-  const presentation = props.descriptor && resolveWidgetPublicSnapshotPresentationV1(props.instance, props.descriptor);
-  const size = props.size ?? props.descriptor?.sizeDeclaration.defaultSize;
-  const view = preview?.projection && presentation && size ? { ...preview.projection.view,
-    layout: preview.projection.projectLayout({ v: 1, items: [{ kind: 'widget', id: props.instance.id, size, frameStyle: 'plain', presentation }] }),
-  } : null;
   if (!view || !preview) return <SurfaceStateCard testID={props.testID} kind="unavailable" title={t('publicIdentity.page.blockUnavailable')} />;
   return <CorePluginUiPresentationScope><HappierPublicProfileWidget view={view} widgetId={props.instance.id}
     labels={preview.labels} usage={preview.usage} testID={props.testID}

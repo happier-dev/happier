@@ -2,7 +2,7 @@ import { useId } from 'react';
 import { View } from 'react-native';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget, chartBoundsContain } from '../../data/ChartDatum.js';
 import { formatHappierDataValue } from '../../data/dataModel.js';
 import { Circle, Defs, G, Path, Pattern, Rect } from 'react-native-svg';
 
@@ -141,7 +141,9 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
   const plot = width - label - figures;
   const x = (hour: number) => label + (hour / 24) * plot;
   const curveHeight = 54, laneHeight = phone ? 12 : 14, gap = phone ? 8 : 9, top = phone ? 30 : 18;
-  const height = top + curveHeight + props.lanes.length * (nameRow + laneHeight + gap) + 22;
+  const lanePitch = nameRow + laneHeight + gap;
+  const firstLaneY = top + curveHeight + 10 + nameRow;
+  const height = top + curveHeight + props.lanes.length * lanePitch + 22;
   const scale = Math.max(2, Math.ceil(model.peak.count / 2) * 2);
   const cy = (count: number) => top + curveHeight - (count / scale) * (curveHeight - 10);
   const bins = model.atOnce.length || 1;
@@ -172,7 +174,7 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
         text: props.labels.peak(model.peak.count, model.peak.atHour) }, 'peak') : null}
       {!phone ? svgText.draw({ x: width, y: top + curveHeight + 2, anchor: 'end', text: props.labels.agentTime }, 'agent-time') : null}
       {props.lanes.map((lane, index) => {
-        const y = top + curveHeight + 10 + index * (nameRow + laneHeight + gap) + nameRow;
+        const y = firstLaneY + index * lanePitch;
         return <G key={JSON.stringify(lane.agentId)}>
           {/* The gutter cuts a long name with "…" (USAGE-ACCEPT 1122 #38: "Custom ACP /" was clipped); Values keep it whole. */}
           {svgText.draw({ x: 0, y: phone ? y - 4 : y + laneHeight - 3, text: phone ? props.name(lane.agentId)
@@ -188,20 +190,46 @@ function DayLanes(props: DayDrawProps & Readonly<{ phone: boolean }>) {
       {[0, 6, 12, 18].map((hour) => svgText.draw({ x: x(hour), y: height - 4, text: props.labels.clock(hour) }, `t${hour}`))}
       {!phone && plot > 440 ? svgText.draw({ x: x(24), y: height - 4, anchor: 'end', text: props.labels.clock(24) }, 't24') : null}
     </Svg>
-    {model.atOnce.map((count, index) => <ChartMark key={`count-${index}`} datum={{ keyboard: false, label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock(((index + 0.5) / bins) * 24)}`, value: formatHappierDataValue(count), color: props.paint.accent }}
-      bounds={{ x: x((index / bins) * 24), y: top, width: plot / bins, height: curveHeight }} />)}
-    {props.lanes.map((lane, index) => {
-      const y = top + curveHeight + 10 + index * (nameRow + laneHeight + gap) + nameRow;
-      return <View key={`marks-${JSON.stringify(lane.agentId)}`} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height }}>
-        <ChartMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: `${formatHappierDataValue(lane.agentTimeMs)} ms`, subtitle: `${props.labels.agentTime} · ${props.labels.duration(lane.agentTimeMs)}`, color: colour(lane.agentId) }}
-          bounds={{ x: phone ? width - 84 : width - figures, y: phone ? y - nameRow : y, width: 84, height: laneHeight }} />
-        {lane.spans.map((span, spanIndex) => <View key={spanIndex} pointerEvents="box-none" style={{ position: 'absolute', left: 0, top: 0, width, height }}>
-          <ChartMark datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)}`, value: props.labels.values.formatSpan(span.fromHour, span.toHour), color: colour(lane.agentId) }} bounds={{ x: x(span.fromHour), y: y + 2, width: Math.max(3, x(span.toHour) - x(span.fromHour)), height: laneHeight - 4 }} />
-          {span.waits.map(([from, to], waitIndex) => <ChartMark key={waitIndex} datum={{ keyboard: false, label: `${props.label} · ${props.name(lane.agentId)} · ${props.labels.waiting}`, value: props.labels.values.formatSpan(from, to) }} bounds={{ x: x(from), y: y + 2, width: Math.max(2.5, x(to) - x(from)), height: laneHeight - 4 }} />)}
-        </View>)}
-      </View>;
-    })}
-    {model.peak.count > 0 ? <ChartMark datum={{ keyboard: false, label: `${props.label} · ${props.labels.atOnce}`, value: formatHappierDataValue(model.peak.count), subtitle: props.labels.peak(model.peak.count, model.peak.atHour), color: props.paint.accent }} bounds={{ x: px - 4, y: py - 4, width: 8, height: 8 }} /> : null}
+    <ChartPlotHitTarget width={width} height={height} testID={props.testID ? `${props.testID}.plot` : undefined} hitAt={(pxAt, pyAt) => {
+      const peakBounds = { x: px - 4, y: py - 4, width: 8, height: 8 };
+      if (model.peak.count > 0 && chartBoundsContain(peakBounds, pxAt, pyAt)) {
+        return { key: 'peak', bounds: peakBounds, datum: { keyboard: false, label: `${props.label} · ${props.labels.atOnce}`,
+          value: formatHappierDataValue(model.peak.count), subtitle: props.labels.peak(model.peak.count, model.peak.atHour), color: props.paint.accent } };
+      }
+      const index = Math.floor((pyAt - firstLaneY + nameRow) / lanePitch);
+      const lane = props.lanes[index];
+      if (lane) {
+        const y = firstLaneY + index * lanePitch;
+        const laneLabel = `${props.label} · ${props.name(lane.agentId)}`;
+        const spanBounds = (from: number, to: number, minimum: number) => ({
+          x: x(from), y: y + 2, width: Math.max(minimum, x(to) - x(from)), height: laneHeight - 4,
+        });
+        if (pyAt >= y + 2 && pyAt < y + laneHeight - 2) {
+          for (let spanIndex = lane.spans.length - 1; spanIndex >= 0; spanIndex--) {
+            const span = lane.spans[spanIndex]!;
+            for (let waitIndex = span.waits.length - 1; waitIndex >= 0; waitIndex--) {
+              const [from, to] = span.waits[waitIndex]!;
+              const bounds = spanBounds(from, to, 2.5);
+              if (chartBoundsContain(bounds, pxAt, pyAt)) return { key: `wait-${index}-${spanIndex}-${waitIndex}`, bounds,
+                datum: { keyboard: false, label: `${laneLabel} · ${props.labels.waiting}`, value: props.labels.values.formatSpan(from, to) } };
+            }
+            const bounds = spanBounds(span.fromHour, span.toHour, 3);
+            if (chartBoundsContain(bounds, pxAt, pyAt)) return { key: `span-${index}-${spanIndex}`, bounds,
+              datum: { keyboard: false, label: laneLabel, value: props.labels.values.formatSpan(span.fromHour, span.toHour), color: colour(lane.agentId) } };
+          }
+        }
+        const bounds = { x: phone ? width - 84 : width - figures, y: phone ? y - nameRow : y, width: 84, height: laneHeight };
+        if (chartBoundsContain(bounds, pxAt, pyAt)) return { key: `agent-time-${index}`, bounds,
+          datum: { keyboard: false, label: laneLabel, value: `${formatHappierDataValue(lane.agentTimeMs)} ms`,
+            subtitle: `${props.labels.agentTime} · ${props.labels.duration(lane.agentTimeMs)}`, color: colour(lane.agentId) } };
+      }
+      const bin = Math.floor((pxAt - label) / plot * bins);
+      const count = model.atOnce[bin];
+      if (count === undefined || pyAt < top || pyAt >= top + curveHeight) return undefined;
+      return { key: `count-${bin}`, bounds: { x: x(bin / bins * 24), y: top, width: plot / bins, height: curveHeight },
+        datum: { keyboard: false, label: `${props.label} · ${props.labels.atOnce} · ${props.labels.clock((bin + 0.5) / bins * 24)}`,
+          value: formatHappierDataValue(count), color: props.paint.accent } };
+    }} />
   </ChartDrawing>;
 }
 

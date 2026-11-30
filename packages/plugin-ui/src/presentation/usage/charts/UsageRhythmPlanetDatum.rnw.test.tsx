@@ -37,6 +37,11 @@ const calendar = { period: { startMs: Date.UTC(2026, 8, 1), endMs: Date.UTC(2026
   { date: '2026-09-01', level: 1 as const }, { date: '2026-09-02', level: 2 as const }, { date: '2026-09-03', level: 4 as const },
   { date: '2026-09-04', level: null }, { date: '2026-09-05', level: 0 as const },
 ] };
+function pointAt(container: HTMLElement, x: number, y: number) {
+  const plot = container.querySelector('[data-testid="chart.plot"]')!;
+  act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX: x, clientY: y })));
+}
+
 function datums(children: ReactNode) {
   const mount = mountThroughReactNativeWeb(<ChartInteractionProvider renderDatum={(datum, visual) => <button tabIndex={datum.keyboard === false ? -1 : 0} aria-hidden={datum.keyboard === false || undefined} data-datum-label={datum.label} data-datum-value={datum.value} data-datum-subtitle={datum.subtitle}>{visual}</button>}>{children}</ChartInteractionProvider>);
   return { ...mount, values: () => {
@@ -56,7 +61,16 @@ describe('Rhythm and planet chart datum targets', () => {
   it.each(['lanes', 'dial'] as const)('discloses %s concurrency, exact agent time, witnessed spans and waits', style => {
     const mount = datums(<UsageDayInAgents {...base} style={style} agents={agents} labels={dayLabels} model={{ date: '2026-09-01', lanes: [{ agentId: 'codex', agentTimeMs: 1234, spans: [{ fromHour: 2, toHour: 4, waits: [[3, 3.5]] }] }], atOnce: [0, 3], peak: { count: 3, atHour: 18, byAgent: [{ agentId: 'codex', count: 3 }] }, waitCount: 1 }} />);
     try {
-      const entries = mount.values();
+      if (style === 'lanes') {
+        expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+        expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
+      }
+      const entries = style === 'dial' ? mount.values() : [
+        [350, 45], [430, 87], [108, 87], [119, 87],
+      ].flatMap(([x, y]) => {
+        pointAt(mount.container, x!, y!);
+        return mount.values();
+      });
       expect(entries).toEqual(expect.arrayContaining([expect.objectContaining({ value: '3' }), expect.objectContaining({ label: 'Activity · Codex', value: '1,234 ms' }), expect.objectContaining({ value: '2–4' }), expect.objectContaining({ value: '3–3.5' })]));
       expect(mount.container.querySelector('svg button')).toBeNull();
       act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
@@ -141,8 +155,16 @@ describe('Rhythm and planet chart datum targets', () => {
         { date: '2026-09-04', state: 'active', value: null, level: 1 },
       ] }} />);
       try {
-        expect(mount.values().map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1,234.56789' : 'Busiest', 'Not recorded', 'No activity']));
-        if (encoding === 'amount') expect(mount.values()).toContainEqual(expect.objectContaining({ label: 'Activity · 2026-09-04', value: 'Not recorded' }));
+        expect(mount.container.querySelectorAll('[data-testid="chart.plot"]')).toHaveLength(1);
+        expect(mount.container.querySelectorAll('button[data-datum-value]')).toHaveLength(0);
+        const dots = mount.container.querySelectorAll('svg circle[fill*="-core-"],svg circle[r="1.6"],svg circle[r="0.9"]');
+        expect(dots).toHaveLength(4);
+        const entries = [...dots].flatMap(dot => {
+          pointAt(mount.container, Number(dot.getAttribute('cx')), Number(dot.getAttribute('cy')));
+          return mount.values();
+        });
+        expect(entries.map(entry => entry.value)).toEqual(expect.arrayContaining([encoding === 'amount' ? '1,234.56789' : 'Busiest', 'Not recorded', 'No activity']));
+        if (encoding === 'amount') expect(entries).toContainEqual(expect.objectContaining({ label: 'Activity · 2026-09-04', value: 'Not recorded' }));
         act(() => mount.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
         if (encoding === 'amount') expect(mount.container.querySelector('[role="table"]')!.textContent).toContain('1,234.56789');
       } finally { mount.unmount(); }
@@ -183,10 +205,17 @@ describe('Rhythm and planet chart datum targets', () => {
     const mount = datums(<><UsageMachines {...base} model={{ kinds: [{ kind: 'laptop', count: 2, agentTimeShare: 0.123456789, coverage: { status: 'partial', method: 'runtime' } }], coverage: { status: 'partial', method: 'runtime' } }} labels={{ kind: kind => kind, percent: value => `${Math.round(value * 100)}%`, unavailable: 'Unavailable', empty: 'Empty', values: { ...values, kindColumn: 'Kind', countColumn: 'Count', shareColumn: 'Share' } }} /><UsageProjects {...base} model={{ links: [{ label: 'Garden', url: 'https://example.com/garden' }] }} labels={{ empty: 'Empty' }} /><UsageAtmosphere {...base} model={{ weeks: [{ startMs: 1, endMs: 2, peak: 3, coverage: { status: 'partial', method: 'runtime' } }, { startMs: 2, endMs: 3, peak: 0, coverage: { status: 'unknown', method: 'unknown' } }] }} labels={{ week: start => `Week ${start}`, peak: count => `${count} at once`, firstWeek: 'First', caption: () => 'Atmosphere', values: { ...values, weekColumn: 'Week', peakColumn: 'Peak', notRecorded: 'Not recorded' } }} /></>);
     try { expect(mount.values()).toEqual(expect.arrayContaining([expect.objectContaining({ value: '12.35%' }), expect.objectContaining({ label: 'Activity · Garden', value: 'https://example.com/garden' }), expect.objectContaining({ label: 'Activity · Week 1', value: '3' }), expect.objectContaining({ label: 'Activity · Week 2', value: 'Not recorded' })])); expect(mount.container.querySelector('a[href="https://example.com/garden"]')).not.toBeNull(); act(() => { for (const toggle of mount.container.querySelectorAll<HTMLButtonElement>('[aria-expanded="false"]')) toggle.click(); }); expect([...mount.container.querySelectorAll('[role="table"]')].map(table => table.textContent).join(' ')).toContain('12.35%'); } finally { mount.unmount(); }
   });
-  it('exposes interactive marks separately to assistive technology and scales sky targets with its drawing', () => {
+  it('picks and anchors a Sky value when the drawing scales down within its host', () => {
     const mount = datums(<UsageSkyOfDays {...base} labels={skyLabels} agents={agents} model={{ encoding: 'ordinal', colourBy: 'intensity', days: [{ date: '2026-09-01', state: 'active', level: 4 }] }} />);
     try {
+      const plot = mount.container.querySelector<HTMLElement>('[data-testid="chart.plot"]')!;
+      const svg = mount.container.querySelector('svg[viewBox]')!;
+      const [, , width, height] = svg.getAttribute('viewBox')!.split(' ').map(Number);
+      const star = svg.querySelector('circle[fill*="-core-"]')!;
+      plot.getBoundingClientRect = () => new DOMRect(24, 12, width! / 2, height! / 2);
+      pointAt(mount.container, 24 + Number(star.getAttribute('cx')) / 2, 12 + Number(star.getAttribute('cy')) / 2);
       const target = mount.container.querySelector<HTMLButtonElement>('button[data-datum-value="Busiest"]')!;
+      expect(target.getAttribute('aria-hidden')).toBe('true');
       expect(target.closest('[role="img"]')).toBeNull();
       expect(target.parentElement!.style.left).toMatch(/%$/u);
       expect(target.parentElement!.style.top).toMatch(/%$/u);

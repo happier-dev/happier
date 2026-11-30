@@ -29,8 +29,20 @@ function target(root: HTMLElement, label: string) {
 }
 
 describe('Agent chart exact data targets', () => {
+  it('mounts one pointer target for 720 Score hours and preserves the exact table', () => {
+    const chart = mount(<UsageScore {...common} model={{ weekStart: '2026-10-26', dayCount: 30, encoding: 'minutes',
+      rows: [{ agentId: 'codex', hours: Array.from({ length: 30 }, () => Array.from({ length: 24 }, (_, i) => i + 1)) }] }}
+      labels={{ day: String, clock: String, unknownAgent: 'Unknown', key: { light: 'Light', medium: 'Medium',
+        strong: 'Strong', presence: 'Present', presenceNote: '' }, values: { ...values, agentColumn: 'Agent',
+        dayColumn: 'Day', hoursColumn: 'Hours', formatHours: hours => hours.filter(value => value !== null).join(', ') } }} />);
+    try {
+      expect(chart.container.querySelectorAll('[data-datum], [data-testid="chart.plot"]')).toHaveLength(1);
+      act(() => chart.container.querySelector<HTMLButtonElement>('[aria-expanded="false"]')!.click());
+      expect(chart.container.querySelector('[role="table"]')?.textContent).toContain('23, 24');
+    } finally { chart.unmount(); }
+  });
+
   it.each([
-    { name: 'score', body: <UsageScore {...common} model={{ weekStart: '2026-10-26', encoding: 'minutes', rows: [{ agentId: 'codex', hours: [[1, 2]] }] }} labels={{ day: String, clock: String, unknownAgent: 'Unknown', key: { light: 'Light', medium: 'Medium', strong: 'Strong', presence: 'Present', presenceNote: '' }, values: { ...values, agentColumn: 'Agent', dayColumn: 'Day', hoursColumn: 'Hours', formatHours: hours => hours.join(', ') } }} /> },
     { name: 'river', body: <UsageAgentRiver {...common} model={{ width: 'share', weeks: [{ start: 'First', end: 'Last', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }, { start: 'Next', end: 'End', partial: false, total: null, shares: [{ agentId: 'codex', share: 1 }] }] }} labels={{ week: String, partialWeek: String, inline: String, caption: '', unknownAgent: 'Unknown', values: { ...values, weekColumn: 'Week', totalColumn: 'Total', formatTotal: String, percent } }} /> },
     { name: 'orbit', body: <UsageOrbit {...common} model={[{ agentId: 'codex', share: 1 }]} labels={{ percent, unknown: String, unknownAgent: 'Unknown', values: { ...values, agentColumn: 'Agent', shareColumn: 'Share' } }} /> },
     { name: 'shipped', body: <UsageShipped {...common} model={{ mode: 'weeks', total: 2, undated: 0, weeks: [{ start: 'First', spines: ['codex', 'claude'] }] }} labels={{ week: String, noDate: 'No date', countLine: String, mixed: 'Mixed', noMergeDate: 'No merge date', colourBy: 'agent', values: { ...values, weekColumn: 'Week', countColumn: 'Count' } }} /> },
@@ -227,7 +239,8 @@ describe('Agent chart exact data targets', () => {
     </WidgetPresentationProvider>);
     try {
       expect(chart.container.querySelector('svg')).not.toBeNull();
-      expect(chart.container.querySelector('button[aria-label^="Usage · Claude Code · Monday"]')).not.toBeNull();
+      expect(chart.container.querySelector('[data-testid="chart.plot"]')).not.toBeNull();
+      expect(chart.container.querySelector('svg[width="390"] rect')).not.toBeNull();
     } finally { chart.unmount(); }
   });
 
@@ -265,9 +278,18 @@ describe('Agent chart exact data targets', () => {
       values: { ...values, agentColumn: 'Agent', dayColumn: 'Day', hoursColumn: 'Hours', formatHours: (hours) => hours.flatMap((n, hour) => n === null ? [] : [`${hour}:00 ${n} min`]).join(', ') },
     }} />);
     try {
+      const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
+      const rect = chart.container.querySelector(`svg[width="${width}"] rect`)!;
+      const x = Number(rect.getAttribute('x')) + Number(rect.getAttribute('width')) / 2;
+      const y = Number(rect.getAttribute('y')) + Number(rect.getAttribute('height')) / 2;
+      const move = (clientX: number) => act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: y })));
+      move(x);
       // The hour is said once, in the value beside its minutes, not again in the title.
-      target(chart.container, 'Claude Code · Monday: 0:00 12.345 min');
-      expect(chart.container.querySelectorAll('button[aria-label*="Usage · Claude Code · Monday"]')).toHaveLength(1);
+      const mark = target(chart.container, 'Claude Code · Monday: 0:00 12.345 min');
+      expect(mark.getAttribute('aria-hidden')).toBe('true');
+      expect(mark.getAttribute('tabindex')).toBe('-1');
+      move(x + Number(rect.getAttribute('width')));
+      expect(chart.container.querySelector('button[aria-label*="Usage · Claude Code · Monday"]')).toBeNull();
     } finally { chart.unmount(); }
   });
 

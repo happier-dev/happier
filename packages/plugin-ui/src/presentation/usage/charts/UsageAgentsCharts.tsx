@@ -4,7 +4,7 @@ import { Circle, Defs, Ellipse, G, Marker, Path, Pattern, Rect } from 'react-nat
 import { HAPPIER_WIDGET_FRAME_METRICS } from '../../layout/WidgetFrame.js';
 
 import { HappierText } from '../../text/Text.js';
-import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark } from '../../data/ChartDatum.js';
+import { ChartDatum, ChartDrawing, ChartMark, ChartPathMark, ChartPlotHitTarget } from '../../data/ChartDatum.js';
 import { formatHappierDataExactShare, formatHappierDataValue, formatHappierDataValueWithPrecision } from '../../data/dataModel.js';
 import {
   UsageDecorativeSvg as Svg,
@@ -89,6 +89,15 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
     value: props.model.encoding === 'presence' ? props.labels.key.presence : props.labels.values.formatHours(row.hours[day]!.map((value, index) => index === hour ? value : null)) || formatHappierDataValue(minutes),
     color: row.color,
   });
+  const scoreHit = (index: number, day: number, hour: number,
+    bounds: { x: number; y: number; width: number; height: number }, phone: boolean) => {
+    const row = rows[index];
+    const minutes = hour >= 0 && hour < 24 ? row?.hours[day]?.[hour] : undefined;
+    if (!row || minutes == null || !minutes && (!phone || props.model.encoding === 'presence')) return undefined;
+    const key = `${index}.${day}.${hour}`;
+    return { key, bounds, datum: datum(row, day, hour, minutes), testID: props.testID ? `${props.testID}.hour.${key}` : undefined };
+  };
+  const plotTestID = props.testID ? `${props.testID}.plot` : undefined;
   const keyTick = (scale: number): UsageChartKeyItem['swatch'] => ({ kind: 'mark',
     node: <Svg width={8} height={8}><ScoreTick x={0} center={4} width={8} band={8} scale={scale} color={ink.secondary} /></Svg>,
   });
@@ -114,9 +123,13 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
         </G>;
       })}
       {Array.from({ length: dayCount }, (_, day) => svgText.draw({ x: label + day * 24 * step + 3, y: height - 4, text: props.labels.day(day) }, `d${day}`))}
-    </Svg>{rows.flatMap((row, index) => row.hours.flatMap((hours, day) => hours.map((minutes, hour) => minutes ? <ChartMark key={`${index}-${day}-${hour}`}
-      datum={datum(row, day, hour, minutes)} testID={`${props.testID}.hour.${index}.${day}.${hour}`}
-      bounds={{ x: label + (day * 24 + hour) * step, y: index * rowHeight + 2, width: step, height: rowHeight }} /> : null)))}</ChartDrawing>;
+    </Svg><ChartPlotHitTarget width={width} height={height} testID={plotTestID} hitAt={(x, y) => {
+      const slot = Math.floor((x - label) / step);
+      const index = Math.floor((y - 2) / rowHeight);
+      if (slot < 0 || slot >= dayCount * 24) return undefined;
+      return scoreHit(index, Math.floor(slot / 24), slot % 24,
+        { x: label + slot * step, y: index * rowHeight + 2, width: step, height: rowHeight }, false);
+    }} /></ChartDrawing>;
   } else if (width !== null) {
     // A phone draws the lab's weekday × hour grid (u3ens-P): each day is a band of one tick row per Agent across 24
     // hours, named in a left gutter sized to the longest day name so no hour mark draws under it (native N5).
@@ -135,9 +148,17 @@ export function UsageScore(props: AgentsProps & Readonly<{ model: UsageScoreMode
             : <ScoreTick key={`${index}-${hour}`} x={gutter + hour * step} center={3 + index * pitch} width={step}
               band={pitch} scale={(minutes ? scoreTier(props.model.encoding, minutes) : SCORE_TIERS[0]).scale}
               color={minutes ? row.color : ink.track} />))}
-        </Svg>{rows.flatMap((row, index) => (row.hours[day] ?? []).map((minutes, hour) => minutes === null || (props.model.encoding === 'presence' && !minutes) ? null : <ChartMark key={`${index}-${hour}`}
-          datum={datum(row, day, hour, minutes)} testID={`${props.testID}.hour.${index}.${day}.${hour}`}
-          bounds={{ x: gutter + hour * step, y: index * pitch, width: step, height: pitch }} />))}</View>)}
+        </Svg></View>)}
+      {days.length ? <ChartPlotHitTarget width={width} height={days.length * (bandHeight + 8) - 8} testID={plotTestID} hitAt={(x, y) => {
+        const dayIndex = Math.floor(y / (bandHeight + 8));
+        const day = days[dayIndex];
+        const yStart = dayIndex * (bandHeight + 8);
+        const index = Math.floor((y - yStart) / pitch);
+        const hour = Math.floor((x - gutter) / step);
+        if (day === undefined || y - yStart >= bandHeight) return undefined;
+        return scoreHit(index, day, hour,
+          { x: gutter + hour * step, y: yStart + index * pitch, width: step, height: pitch }, true);
+      }} /> : null}
       <Svg width={width} height={14}>{[0, 6, 12, 18].map((hour) => svgText.draw({ x: gutter + hour * step, y: 11, text: props.labels.clock(hour) }, `h${hour}`))}</Svg>
     </ChartDrawing>;
   }

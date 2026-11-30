@@ -568,7 +568,7 @@ export function resolveUsageQuotaSourceSnapshot(input: Pick<UsagePageAggregation
 }
 
 /** Shared B admission and source projection for accounting-backed and quota-only slices. */
-function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggregationInput['quota'], observedPools: readonly UsageQueryPoolSnapshot[] | undefined,
+export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggregationInput['quota'], observedPools: readonly UsageQueryPoolSnapshot[] | undefined,
   previousPools?: readonly UsageQueryPoolSnapshot[]) {
   if (query.includeQuota === false) return { sources: [] as UsageQuerySourceState[] };
   const pools = observedPools?.map(pool => {

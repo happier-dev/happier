@@ -1524,13 +1524,53 @@ describe('Usage widget shared Resource selection', () => {
         } finally { held?.resolve(); release(); await screen.unmount(); }
     });
     it('keeps settled allowance bodies quiet through accounting-only pushes in a mixed page batch', async () => {
+        const { ProviderAccountUsageSnapshotV1Schema, buildProviderAccountUsageRecordId } = await import('@happier-dev/protocol/connect/account-usage-primitives');
+        const { createRootLayoutFeaturesResponse } = await import('@/dev/testkit/fixtures/featureFixtures');
+        const { getServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const ref = { service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' }, accountId: 'early-allowance' };
+        const source = { bindingKind: 'account', ref };
+        const recordKey = { providerId: 'codex', accountSubjectId: ref.accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+        const now = Date.now();
+        const current = ProviderAccountUsageSnapshotV1Schema.parse({
+            v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
+            accountSubject: { kind: 'providerSubject', id: ref.accountId }, observedAtMs: now, fetchedAtMs: now,
+            staleAfterMs: 60_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', meters: [],
+        });
+        const issuance = createDeferred<void>();
+        let accountingReachedTransport = false;
         let amount = 1;
-        let held: ReturnType<typeof createDeferred<Response>> | undefined;
+        let held: ReturnType<typeof createDeferred<Response>> | undefined = createDeferred<Response>();
         const response = () => Response.json({ ...accounting, totals: { ...accounting.totals, eventCount: amount } });
-        const credentials = await mountHome(request => request.path === '/v2/usage/query'
-            ? held ? held.promise.then(value => value.clone()) : response() : undefined);
+        const credentials = await mountHome(request => {
+            if (request.path === '/v2/usage/query') return held ? held.promise.then(value => value.clone()) : response();
+            if (request.path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({
+                features: { connectedServices: { enabled: true, quotas: { enabled: true } } },
+            }));
+            if (request.path.endsWith('/sources/resolve')) return Response.json({
+                source, recordId: current.recordId, providerAccountId: ref.accountId, fetchedAt: now, staleAfterMs: 60_000,
+            });
+            if (request.path.endsWith('/record')) return Response.json({ content: { t: 'plain', v: current },
+                metadata: { fetchedAt: now, staleAfterMs: 60_000, status: 'ok' }, sources: [source] });
+            return undefined;
+        });
+        storage.setState({ profile: AccountProfileSchema.parse({ ...storage.getState().profile, connectedAccountsV4: [{ ref,
+            status: 'connected', authenticationModeId: 'manual', revisionSemantics: 'revisioned',
+            credentialRevision: 'csr_abcdefghijklmnopqrstuvwxyz', configurationReady: false, configurationRevision: null, scopes: [] }] }) });
+        await getServerFeaturesSnapshot({ serverId: home!.homes.a!.id, force: true });
+        const captured = captureUiUsageQueryAccountContext(credentials)!;
+        const transport = captured.readTransport!;
+        getUsageQueryResourceStore({ ...captured, readTransport: { ...transport,
+            get key() { return transport.key; },
+            async read(path, init, options, consumeResponse) {
+                if (path === '/v2/usage/query-batch') {
+                    accountingReachedTransport = true;
+                    await issuance.promise;
+                }
+                return transport.read(path, init, options, consumeResponse);
+            },
+        } });
         const recorded = normalizeUsageQuery({ period: { startMs: 1000, endMs: 2000 },
-            includeSessionEvidence: false, includeWorkEvidence: false, includeComparison: false });
+            includeQuotaHistory: false, includeSessionEvidence: false, includeWorkEvidence: false, includeComparison: false });
         const allowance = normalizeUsageQuery({ ...recorded, includeAccounting: false });
         const input = normalizeUsageQueryBatchInput({ queries: [recorded, allowance] });
         const queryPlan = { ...plan(recorded), input, batchKey: getUsageQueryBatchKey(input), widgets: new Map([
@@ -1545,13 +1585,29 @@ describe('Usage widget shared Resource selection', () => {
             const resource = useUsageWidgetResource({ credentials, enabled: true, plan: queryPlan });
             return <>{['first', 'second'].map(id => <BodyProbe key={id} resource={resource} instanceId={id} onModel={onModel} />)}</>;
         }
+        const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query').length;
         await renderScreen(<Page />);
+        try {
+            await expect.poll(() => accountingReachedTransport).toBe(true);
+            await expect.poll(() => models.get('second')?.slice?.quota?.[0]?.current,
+                { message: 'the mounted allowance body shows the quota reading before accounting issues' }).toMatchObject(current);
+            expect(posts()).toBe(0);
+            expect(models.get('first')?.pending).toBe(true);
+            expect(models.get('first')?.slice?.accounting).toBeUndefined();
+            await act(async () => { issuance.resolve(); });
+            await expect.poll(posts).toBe(1);
+            expect(models.get('second')?.slice?.quota?.[0]?.current).toMatchObject(current);
+            expect(models.get('first')?.pending).toBe(true);
+        } finally {
+            issuance.resolve();
+            await act(async () => { held!.resolve(response()); });
+            held = undefined;
+        }
         await expect.poll(() => models.get('first')?.pending).toBe(false);
         await flushHookEffects({ cycles: 20 });
         const retained = models.get('second')!.slice;
         expect(retained).not.toBeNull();
         const before = renders.get('second');
-        const posts = () => home!.requests.filter(request => request.path === '/v2/usage/query').length;
         const initialPosts = posts();
         try {
             for (amount = 2; amount <= 3; amount++) {

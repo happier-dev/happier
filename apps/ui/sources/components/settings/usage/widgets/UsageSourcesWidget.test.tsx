@@ -462,6 +462,8 @@ describe('Usage Sources body', () => {
       <UsageSourcesMachines {...props} machines={[]} />
     </UsageBodySettledReportContext.Provider>);
     expect(screen.findByTestId('sources.loading')).toBeTruthy();
+    expect(screen.findByTestId('sources.happier')).toBeTruthy();
+    expect(boundary.calls).toEqual([]);
     expect(reports.some(state => state.settled)).toBe(false);
     // A machine whose place in the page is not measured yet (no node to measure here) draws its rows.
     type Done = (x: number, y: number, width: number, height: number) => void;

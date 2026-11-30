@@ -25,6 +25,7 @@ import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessag
 import { formatUsageObservedAt } from '@/sync/domains/usage/usageCalendarPresentation';
 import {
   buildUsagePriceEditorModel,
+  buildUsagePriceSummary,
   createUsageModelPriceSettingsIntent,
   type UsagePriceEditorRow,
 } from '@/sync/domains/usage/usagePriceEditorModel';
@@ -104,9 +105,8 @@ export function UsageModelPricesEditor(props: Readonly<{ slice: UsageQueryResult
 export function UsageModelPricesLine(props: Readonly<{ slice: UsageQueryResultSlice; serverId: string; testID: string }>) {
   const text = usePlanText();
   const overrides = useSetting('usageModelPriceOverridesV1');
-  const model = React.useMemo(() => buildUsagePriceEditorModel(props.slice, overrides), [props.slice, overrides]);
-  const unpriced = model.rows.filter(row => row.modelId !== null && row.effectivePrice === null).length;
-  const asOf = t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(model.provenance.asOfMs) });
+  const { unpriced, provenance } = React.useMemo(() => buildUsagePriceSummary(props.slice, overrides), [props.slice, overrides]);
+  const asOf = t('usage.board.page.pricesAsOf', { date: formatUsageObservedAt(provenance.asOfMs) });
   const open = useUsageModelPricesOpener(props.slice, props.serverId, props.testID);
   return (
     <View style={styles.provenance} testID={props.testID}>

@@ -183,24 +183,20 @@ export function UsageSourcesMachines(
       if (unsettled) return projectActionResultForCurrentUiCommand(unsettled);
       return results.every(result => result?.ok === true) ? { ok: true, result: { status: 'refreshed' } } : false;
     } }] : []);
-  if (machines.length === 0 && props.machines.length === 0 && inventoryStatus !== 'idle') {
-    return inventoryStatus === 'loading'
-      ? <ItemLoadStateRows state={{ kind: 'loading' }} testID={`${props.testID}.loading`} />
-      : <SurfaceStateCard testID={`${props.testID}.unavailable`} kind="unavailable" replacesContent
-          title={t('sidebarFooter.availableWhenHomeAnswers')} />;
-  }
-  if (machines.length === 0)
-    return (
-      <SurfaceStateCard
-        testID={`${props.testID}.empty`}
-        kind="empty"
-        replacesContent
-        scene={props.machines.length === 0 ? 'noMachines' : undefined}
-        title={t(props.machines.length ? 'usage.board.sources.emptyScopedTitle' : 'usage.board.sources.noMachinesTitle')}
-        reason={t(props.machines.length ? 'usage.board.sources.emptyScopedReason' : 'usage.board.sources.noMachinesReason')}
-      />
-    );
-  if (props.compact) return <View testID={`${props.testID}.summary`} style={styles.machines}>
+  const emptyMachines = machines.length > 0 ? null
+    : inventoryLoading ? <ItemLoadStateRows state={{ kind: 'loading' }} testID={`${props.testID}.loading`} />
+    : props.machines.length === 0 && inventoryStatus !== 'idle'
+      ? <SurfaceStateCard testID={`${props.testID}.unavailable`} kind="unavailable" replacesContent
+          title={t('sidebarFooter.availableWhenHomeAnswers')} />
+      : <SurfaceStateCard
+          testID={`${props.testID}.empty`}
+          kind="empty"
+          replacesContent
+          scene={props.machines.length === 0 ? 'noMachines' : undefined}
+          title={t(props.machines.length ? 'usage.board.sources.emptyScopedTitle' : 'usage.board.sources.noMachinesTitle')}
+          reason={t(props.machines.length ? 'usage.board.sources.emptyScopedReason' : 'usage.board.sources.noMachinesReason')}
+        />;
+  if (props.compact) return emptyMachines ?? <View testID={`${props.testID}.summary`} style={styles.machines}>
     <Text style={styles.machineName}>{t('projects.identity.machineCount', { count: machines.length })}</Text>
     {offlineCount > 0 ? <Text style={styles.note}>{t('machines.widgets.body.fleet.offlineGroup', { count: offlineCount })}</Text> : null}
   </View>;
@@ -217,7 +213,7 @@ export function UsageSourcesMachines(
       onLayout={event => { const next = Math.round(event.nativeEvent.layout.width); setWidthPx(previous => previous === next ? previous : next); }}>
       <HappierSessionsSource wide={wide} testID={`${props.testID}.happier`} />
       {/* One Browse request opens every waiting source's outside sessions, as Work's page does, not a link per row. */}
-      <OutsideBrowsePage testID={`${props.testID}.browse`}>
+      {emptyMachines ?? <OutsideBrowsePage testID={`${props.testID}.browse`}>
         {online.map((machine) => (
           <MachineSources
             key={machine.id}
@@ -235,7 +231,7 @@ export function UsageSourcesMachines(
             testID={`${props.testID}.machine.${machine.id}`}
           />
         ))}
-      </OutsideBrowsePage>
+      </OutsideBrowsePage>}
       {unreadable.length + emptyCount + offlineCount > 0 ? <View style={styles.groups}>
         {unreadable.length > 0 ? (
           <SurfaceFreshnessLine

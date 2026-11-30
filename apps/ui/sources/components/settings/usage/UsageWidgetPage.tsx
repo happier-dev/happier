@@ -237,9 +237,10 @@ type UsagePageDocumentProps = Readonly<{
 function UsagePageDocument(props: UsagePageDocumentProps) {
   const layout = useWidgetAreaLayout(props.port, props.context);
   const admittedContext = layout.state.status === 'ready' ? layout.state.context : null;
-  const inventoryQuery = React.useMemo(() => admittedContext
+  const admittedQuery = React.useMemo(() => admittedContext
     ? buildUsageWidgetPageInventoryQuery(admittedContext.queryOverrides, widgetProvidedContext(admittedContext))
     : undefined, [admittedContext]);
+  const inventoryQuery = props.sessionId === undefined ? admittedQuery : undefined;
   const queryWidgetIds = layout.state.status === 'ready' ? flattenWidgetLayoutWidgetsV1(layout.state.items)
     .filter(row => row.instance.definition.kind === 'builtin' && isUsageQueryWidget(row.instance.definition.id))
     .map(row => row.instance.id) : undefined;
@@ -254,11 +255,14 @@ function UsagePageDocument(props: UsagePageDocumentProps) {
   return <UsageWidgetBatchProvider enabled={layout.state.status === 'ready'} clauses={clauses} inventoryQuery={inventoryQuery} inventoryOnly={inventoryOnly} callerContext={callerContext} callerQuery={callerContext ? props.page.callerQuery : undefined}
     queryWidgetIds={queryWidgetIds}>
     {/* The route's Session is the host fact bodies read; a widget's Session pin is not (J-B58). */}
-    <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} /></UsageSessionPageHost>
+    <UsageSessionPageHost value={props.sessionId ?? null}><UsagePageDocumentContent {...props} layout={layout} admittedPeriod={admittedQuery?.period} /></UsageSessionPageHost>
   </UsageWidgetBatchProvider>;
 }
 
-function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ layout: ReturnType<typeof useWidgetAreaLayout> }>) {
+function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
+  layout: ReturnType<typeof useWidgetAreaLayout>;
+  admittedPeriod?: UsageWidgetPageContextState['scope']['period'];
+}>) {
   const { binding, page } = props;
   const layout = props.layout;
   const needsFilterFallback = !useUsageWidgetBatchInventorySelection(Boolean, Object.is);
@@ -442,7 +446,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{ lay
   }))), [scopeFilters]);
   const pageReadRetry = useUsageWidgetPageRetry();
   const homeUnavailable = useActiveHomeUnavailable();
-  const historyRead = useUsageWidgetBatchHistory();
+  const historyRead = useUsageWidgetBatchHistory(props.admittedPeriod);
   const { publication, selectLayout, selectPeriod, selectCostBasis, selectFilter, retryRead, retryLayouts, history } = usePublishUsageWidgetPageContext({
     page,
     authority: props.authority,

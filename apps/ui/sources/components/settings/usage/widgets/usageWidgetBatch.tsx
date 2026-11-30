@@ -480,11 +480,11 @@ export function useUsageWidgetBatchSlices(): readonly UsageQueryResultSlice[] {
  * The shown page's one history read: a displayed query that reads Sessions' activity (accounting and Session
  * evidence), preferring the page period and then one that also reads transcripts.
  */
-export function useUsageWidgetBatchHistory(): UsageHistoryModel {
+export function useUsageWidgetBatchHistory(admittedPeriod?: UsageQuery['period']): UsageHistoryModel {
     const auth = useAuth();
     const batch = React.useContext(UsageWidgetBatchContext);
     const plan = batch?.resource.plan;
-    const pagePeriod = batch?.inventoryQuery?.period;
+    const pagePeriod = admittedPeriod ?? batch?.inventoryQuery?.period;
     const query = React.useMemo(() => {
         if (!plan) return null;
         const rows = [...plan.widgets.values()].flatMap(row => row.query && row.key && row.query.includeAccounting && row.query.includeSessionEvidence

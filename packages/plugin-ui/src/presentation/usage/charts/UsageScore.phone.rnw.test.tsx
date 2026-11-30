@@ -1,3 +1,4 @@
+import { act } from 'react';
 import { describe, expect, it } from 'vitest';
 
 import { SURFACE_CONTEXT_THEME_FIXTURE as theme } from '../../../../../plugin-sdk/src/ui/surfaceContext.fixture.js';
@@ -81,9 +82,18 @@ describe('Score on a phone', () => {
       const text = chart.container.textContent ?? '';
       expect(text).toContain('Present');
       expect(text).not.toContain('Light');
-      expect(chart.container.querySelector('[data-testid="chart.hour.0.0.1"]')).toBeNull();
-      expect(chart.container.querySelector('[data-testid="chart.hour.0.0.2"]')).not.toBeNull();
-      expect(chart.container.querySelector('[data-testid="chart.hour.0.0.3"]')).not.toBeNull();
+      const plot = chart.container.querySelector('[data-testid="chart.plot"]')!;
+      const ticks = [...chart.container.querySelectorAll('svg[width="360"] rect')];
+      const moveToHour = (hour: number) => {
+        const tick = ticks[hour - 1]!;
+        const clientX = Number(tick.getAttribute('x')) + Number(tick.getAttribute('width')) / 2;
+        act(() => plot.dispatchEvent(new MouseEvent('pointermove', { bubbles: true, clientX, clientY: 3 })));
+        return chart.container.querySelector(`[data-testid="chart.hour.0.0.${hour}"]`);
+      };
+      expect(moveToHour(1)).toBeNull();
+      expect(moveToHour(2)).not.toBeNull();
+      expect(moveToHour(3)).not.toBeNull();
+      expect(chart.container.querySelector('[data-testid="chart.hour.0.0.2"]')).toBeNull();
     } finally {
       chart.unmount();
     }

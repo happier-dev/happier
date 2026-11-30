@@ -1,7 +1,7 @@
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import * as React from 'react';
 import { Pressable } from 'react-native';
-import { Path } from 'react-native-svg';
+import { Circle, Path, Rect } from 'react-native-svg';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -178,9 +178,38 @@ describe('usage chart tooltips (one ChartTooltip owner across all charts)', () =
         await expectRenderedTooltipValue(screen, '1,234');
     });
 
-    describe.each(popoverMarks)('$name', ({ body, value }) => {
+    describe.each(popoverMarks)('$name', ({ body, name, value }) => {
         it('opens the real popover with its exact datum through press', async () => {
             const screen = await renderChart(<UsageChartInteractions>{body}</UsageChartInteractions>);
+            const pressPlot = async (testID: string, locationX: number, locationY: number) => {
+                const plot = screen.findByTestId(testID)!;
+                const target = plot.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function')[0]!;
+                await act(async () => { target.props.onPress({ nativeEvent: { locationX, locationY } }); });
+                await expectRenderedTooltipValue(screen, value);
+            };
+            if (name.startsWith('Score hour')) {
+                const first = screen.findAllByType(Rect).find(node => Number(node.props.x) > 8)!;
+                await pressPlot('agent-chart.plot', Number(first.props.x) + Number(first.props.width) / 2, Number(first.props.y) + Number(first.props.height) / 2);
+                return;
+            }
+            if (name === 'run duration dot') {
+                const dot = screen.findAllByType(Circle).find(node => node.props.r === 1.9)!;
+                await pressPlot('work.plot', Number(dot.props.cx), Number(dot.props.cy));
+                return;
+            }
+            if (name === 'steering tide hour') {
+                await pressPlot('work.plot', 103, 12);
+                return;
+            }
+            if (name === 'Parallel lanes') {
+                await pressPlot('parallel-lanes.plot', 410, 87);
+                return;
+            }
+            if (name === 'Sky of days') {
+                const star = screen.findAllByType(Circle).find(node => String(node.props.fill).includes('-core-'))!;
+                await pressPlot('sky.plot', Number(star.props.cx), Number(star.props.cy));
+                return;
+            }
             const tooltip = screen.findAllByType(ChartTooltip).find(node => node.props.value === value);
             expect(tooltip, `Missing datum ${value}`).toBeDefined();
             const trigger = tooltip!.findAll(node => typeof node.type === 'string' && typeof node.props.onPress === 'function')[0];

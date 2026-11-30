@@ -92,15 +92,22 @@ describe('PublicProfileWidgetSurface', () => {
       appearance: { theme: 'auto' as const, atmosphere: { source: 'none' as const } } };
     const labels = { identityLine: '', periodTitle: '', periodDetail: '', emptyLayout: '', footerNote: '', report: '', madeWith: '',
       inert: { success: '', warning: '', error: '', incomplete: '' } };
-    const tree = (size: 'medium' | 'wide', facts = snapshot) => <PublicProfileWidgetPreviewProvider value={{ kind: 'ready', source: {
+    const instances = Array.from({ length: 20 }, (_, i) => ({ ...instance, id: String(i) }));
+    const tree = (size: 'medium' | 'wide', facts = snapshot, label = '') => <PublicProfileWidgetPreviewProvider value={{ kind: 'ready', source: {
       ...source, snapshot: facts, appearance: { ...source.appearance, theme: size === 'medium' ? 'auto' : 'dark' },
-    }, labels }}>
-      {Array.from({ length: 20 }, (_, i) => <PublicProfileWidgetSurface key={i} instance={{ ...instance, id: String(i) }}
+    }, labels: { ...labels, periodTitle: label } }}>
+      {instances.map((item, i) => <PublicProfileWidgetSurface key={item.id} instance={item}
         descriptor={descriptor} size={size} testID={`block-${i}`} />)}
     </PublicProfileWidgetPreviewProvider>;
     const screen = await renderScreen(tree('medium'));
     expect(screen.getTextContent()).toContain('3');
     expect(visits).toBe(1000);
+    const views = () => screen.findAllByType(HappierPublicProfileWidget).map(node => node.props.view);
+    expect(views()).toHaveLength(20);
+    const admitted = views();
+    await screen.update(tree('medium', snapshot, 'new period label'));
+    expect(views().filter((view, index) => view !== admitted[index]),
+      'a labels-only rerender reuses the admitted layout for all twenty widgets').toHaveLength(0);
     visits = 0;
     await screen.update(tree('wide'));
     expect(visits).toBe(0);

@@ -48,11 +48,11 @@ const hourLabels = {
 export const usageSpecializedTooltipFixtures = [
     ...(['lanes', 'dial'] as const).map(style => ({
         name: `Parallel ${style}`, value: '1,234 ms',
-        body: <UsageDayInAgents {...base} style={style} agents={agents} labels={dayLabels} model={{ date: '2026-09-01', lanes: [{ agentId: 'codex', agentTimeMs: 1234, spans: [{ fromHour: 2, toHour: 4, waits: [[3, 3.5]] }] }], atOnce: [0, 3], peak: { count: 3, atHour: 18, byAgent: [{ agentId: 'codex', count: 3 }] }, waitCount: 1 }} />,
+        body: <UsageDayInAgents {...base} style={style} testID={'parallel-' + style} agents={agents} labels={dayLabels} model={{ date: '2026-09-01', lanes: [{ agentId: 'codex', agentTimeMs: 1234, spans: [{ fromHour: 2, toHour: 4, waits: [[3, 3.5]] }] }], atOnce: [0, 3], peak: { count: 3, atHour: 18, byAgent: [{ agentId: 'codex', count: 3 }] }, waitCount: 1 }} />,
     })),
     { name: 'Week tide', value: '1,234.56789', body: <UsageWeekTide {...base} labels={hourLabels} model={{ encoding: 'amount', grid: [[1234.56789, null, 0]] }} /> },
     { name: 'Daylight', value: 'Busiest', body: <UsageDaylight {...base} labels={hourLabels} model={{ encoding: 'ordinal', hours: [4, null, 0], night: null }} /> },
-    { name: 'Sky of days', value: '1,234.56789', body: <UsageSkyOfDays {...base} labels={skyLabels} agents={agents} model={{ encoding: 'amount', colourBy: 'intensity', days: [{ date: '2026-09-01', state: 'active', value: 1234.56789 }, { date: '2026-09-02', state: 'unknown' }] }} /> },
+    { name: 'Sky of days', value: '1,234.56789', body: <UsageSkyOfDays {...base} testID="sky" labels={skyLabels} agents={agents} model={{ encoding: 'amount', colourBy: 'intensity', days: [{ date: '2026-09-01', state: 'active', value: 1234.56789 }, { date: '2026-09-02', state: 'unknown' }] }} /> },
     { name: 'Ninety planets', value: 'Busiest', body: <UsageNinetyPlanets {...calendarProps} /> },
     { name: 'Streak thread', value: 'Busiest', body: <UsageStreakThread {...calendarProps} /> },
     { name: 'Weeks skyline', value: 'Busiest', body: <UsageWeeksSkyline {...calendarProps} /> },
