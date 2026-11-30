@@ -8,6 +8,21 @@ describe('Usage coverage evidence partitions', () => {
         expect(coverage.mergeUsageCoverageEvidence([coverage.projectUsageCoverageEvidence([])]))
             .toEqual({ sources: [], reasons: [] });
     });
+
+    it('keeps delimiter-bearing source and Machine identities distinct across coverage partitions', () => {
+        const metadata = { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true } };
+        const first = { source: 'a:runtime:available:b', machineId: 'c', metadata };
+        const second = { source: 'a', machineId: 'b:runtime:available:c', metadata };
+        const projected = coverage.projectUsageCoverageEvidence([first, second, first]);
+        expect(projected.sources).toMatchObject([
+            { source: first.source, machineId: first.machineId, eventCount: 2 },
+            { source: second.source, machineId: second.machineId, eventCount: 1 },
+        ]);
+        expect(coverage.mergeUsageCoverageEvidence([
+            coverage.projectUsageCoverageEvidence([first, second]), coverage.projectUsageCoverageEvidence([first]),
+        ])).toEqual(projected);
+    });
+
     it('merges ordered day and report evidence with the same sources and reasons as the complete population', () => {
         const complete = (machineId: string, asOfMs: number) => ({ source: 'runtime', machineId,
             metadata: { usageAccounting: { path: 'runtime', status: 'available', historyComplete: true, asOfMs } } });

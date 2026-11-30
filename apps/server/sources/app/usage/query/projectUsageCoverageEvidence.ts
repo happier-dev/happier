@@ -7,6 +7,15 @@ export interface UsageCoverageEvidence {
     reasons: UsageAccountingCoverageReason[];
 }
 
+type UsageCoverageSource = UsageCoverageEvidence['sources'][number];
+
+function usageCoverageSourceKey(source: string, path: UsageCoverageSource['path'],
+    status: UsageCoverageSource['status'], machineId: string | null | undefined): string {
+    // Source is free text. Path and status are enums, and the machine is the final field.
+    const prefix = `${source.length}:${source}:${path}:${status}`;
+    return machineId == null ? prefix : `${prefix}:${machineId}`;
+}
+
 function mergeCoverageSource(source: UsageAnalyticsCoverage['sources'][number],
     previous?: UsageAnalyticsCoverage['sources'][number]): UsageAnalyticsCoverage['sources'][number] {
     const { eventCount, asOfMs, historyComplete, ...identity } = source;
@@ -23,7 +32,7 @@ export function mergeUsageCoverageEvidence(parts: readonly UsageCoverageEvidence
     for (const part of parts) {
         if (part.sources.length === 0) continue;
         for (const source of part.sources) {
-            const key = JSON.stringify([source.source, source.path, source.status, source.machineId]);
+            const key = usageCoverageSourceKey(source.source, source.path, source.status, source.machineId);
             sources.set(key, mergeCoverageSource(source, sources.get(key)));
         }
         for (const reason of part.reasons) reasons.add(reason);
@@ -42,7 +51,7 @@ export function projectUsageCoverageEvidence(rows: readonly Pick<ScopedUsageEven
         const path = accounting?.path ?? 'unknown';
         // Released totals are measured but do not establish a complete history.
         const status = path === 'legacy' ? 'partial' : accounting?.status ?? 'unknown';
-        const key = JSON.stringify([source, path, status, row.machineId]);
+        const key = usageCoverageSourceKey(source, path, status, row.machineId);
         const previous = sources.get(key);
         const asOfMs = accounting?.asOfMs;
         // Legacy is a transport bridge, not evidence of log capture.

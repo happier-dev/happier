@@ -908,6 +908,54 @@ describe('captured usage query projection', () => {
             expect(createHash('sha256').update(JSON.stringify(body)).digest('hex')).toBe(baseline);
         });
 
+    it('groups historical coverage without encoding a JSON coordinate for each evidence row', async () => {
+        const day = 86_400_000;
+        const endMs = 120 * day;
+        const historyCount = 106_868;
+        const windowCount = 1_000;
+        const accountingEvidence = { accounting: { path: 'runtime', status: 'available', historyComplete: true }, subject: null } as const;
+        const history = Array.from({ length: historyCount }, (_, index) => {
+            const observedAt = new Date(index < windowCount ? endMs - (index % 30 + 1) * day : index % 90 * day);
+            return { ...row(`coverage-${index}`, 1, undefined, { sessionId: `subject-${index % 3_044}` }),
+                observedAt, createdAt: observedAt, modelId: index % 2 ? 'claude-haiku-4-5' : 'gpt-5', source: 'runtime',
+                machineId: `coverage-machine-${index % 74}`, accountingEvidence };
+        });
+        const snapshot: UsageAnalyticsSnapshot = { rows: history.slice(0, windowCount), rawEvidenceRows: history,
+            legacyReports: [], priceCatalog: { fetchEnabled: false, stored: null }, messageCountsBySession: undefined };
+        const base = { dateRange: { startMs: endMs - 30 * day, endMs }, granularity: 'day', includeSeries: false,
+            includeMessageStats: false, topLimit: 10 };
+        const overview = [base, { ...base, includeSeries: true }, { ...base, includeActivity: true },
+            { ...base, breakdowns: ['machine', 'project', 'agent', 'source'] }];
+        const costs = [base, { ...base, includeSeries: true }, { ...base, includeModelTimeline: true },
+            { ...base, includeLeaders: true }, { ...base, breakdowns: ['model', 'agent', 'machine'] }];
+        const run = async (demands: unknown[], timing?: UsageQueryTiming) => {
+            const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: demands, contributionQueries: [], sessionQueries: [] });
+            const response = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
+                snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
+                input.queries, false, true, timing, input);
+            expect(response.results.every(result => 'value' in result)).toBe(true);
+            expect(response.results[0]).toMatchObject({ value: { totals: { tokens: { total: windowCount } } } });
+            return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(response, input, false));
+        };
+        for (const [name, demands] of [['overview', overview], ['costs', costs]] as const) {
+            const timing = new UsageQueryTiming();
+            const response = await run(demands, timing);
+            const digest = createHash('sha256').update(JSON.stringify(response)).digest('hex');
+            console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest, ...timing.durations }));
+        }
+
+        const stringify = vi.spyOn(JSON, 'stringify');
+        let coordinates: number;
+        try {
+            const evidence = projectUsageCoverageEvidence(history);
+            expect(evidence.sources).toHaveLength(74);
+            expect(evidence.sources.reduce((count, source) => count + source.eventCount, 0)).toBe(historyCount);
+            coordinates = stringify.mock.calls.filter(([value]) => Array.isArray(value) && value.length === 4
+                && typeof value[3] === 'string' && value[3].startsWith('coverage-machine-')).length;
+        } finally { stringify.mockRestore(); }
+        expect(coordinates, 'coverage must group admitted rows without JSON-encoding each source coordinate').toBe(0);
+    });
+
     it('projects admitted rows once for the union of eight output demands before selecting each result', async () => {
         let observedReads = 0;
         class CapturedInstant extends Date {
