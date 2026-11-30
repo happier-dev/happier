@@ -14134,7 +14134,10 @@ function DaemonChannelsSurface(props: Readonly<{
   const theme = usePluginTheme();
   const hostApi = usePluginHostApi();
   const channels = useDaemonChannelsResources(t);
-  const ingressAttention = useIngressAttentionRows(props.signal, channels.connections.length > 0);
+  const hasIngressAttentionDemand = channels.connections.length > 0
+    || channels.connectionState === 'error'
+    || channels.connectionsResource.error !== undefined;
+  const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
   const refresh = channels.refreshConnections;
   const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
   const [pendingBindingConnectionId, setPendingBindingConnectionId] = React.useState<string | undefined>();

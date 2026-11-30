@@ -3072,6 +3072,7 @@ describe('Channels settings surface (real source, mounted)', () => {
   });
 
   it('keeps an empty Resource snapshot visible with its freshness notice after a refresh error', async () => {
+    const data = createOfflineChannelsDataClient({ rows: [] });
     let failRefresh = false;
     const host = createChannelsHostApi({
       readResource: async () => {
@@ -3083,9 +3084,11 @@ describe('Channels settings surface (real source, mounted)', () => {
         return connectionResourceContent([]);
       },
     });
-    renderer = await renderChannelsSurface(host.hostApi);
+    renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
+    const attentionReads = () => data.query.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byAttention);
 
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(attentionReads()).toHaveLength(0);
     failRefresh = true;
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-resource-refresh').props.onPress();
@@ -3095,6 +3098,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale-action').length).toBeGreaterThan(0);
+    expect(attentionReads()).toHaveLength(1);
   });
 
   it('opens only the exact admitted Channels setup Action through the host-owned input selector', async () => {
