@@ -163,6 +163,15 @@ export function projectRequiredManifestWorkspaceFilesystemReadPaths(
     return Object.freeze([...paths].sort());
 }
 
+export function resolvePluginManifestHostAccessRequests(
+    manifest: Pick<CanonicalPluginManifest, 'hostAccess'>,
+): readonly ResolvedManifestHostAccessRequest[] {
+    return Object.freeze([
+        ...manifest.hostAccess.required.map((request) => Object.freeze({ request, required: true })),
+        ...manifest.hostAccess.optional.map((request) => Object.freeze({ request, required: false })),
+    ]);
+}
+
 export function resolveManifestHostAccessRequests(input: Readonly<{
     manifest: Pick<CanonicalPluginManifest, 'hostAccess'>;
     pluginId: string;
@@ -176,10 +185,7 @@ export function resolveManifestHostAccessRequests(input: Readonly<{
         (candidate) => candidate.family === input.contribution.family,
     );
     if (policy?.scope === 'manifest') {
-        return Object.freeze([
-            ...input.manifest.hostAccess.required.map((request) => Object.freeze({ request, required: true })),
-            ...input.manifest.hostAccess.optional.map((request) => Object.freeze({ request, required: false })),
-        ]);
+        return resolvePluginManifestHostAccessRequests(input.manifest);
     }
     return resolvePluginContributionHostAccessRequestsV2(input);
 }

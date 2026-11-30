@@ -655,6 +655,7 @@ describe('production invocation service owners', () => {
         const ordinary = owners.createServices(seed, ordinaryBinding);
 
         expect(ordinary.availability('sessions')).toEqual({ status: 'available' });
+        expect(ordinaryBinding.sessionScopes).toBeUndefined();
 
         const policy = owners.resolveInvocationHostPolicy(action, {
             hostAccessRequests: [{
@@ -682,7 +683,9 @@ describe('production invocation service owners', () => {
             'current', 'external', 'get', 'list', 'subagents', 'watch',
         ]);
         expect(policy.serviceBinding.sessionScopes).toEqual([{
-            access: ['read', 'write', 'control'],
+            access: ['read'],
+            machineIds: ['machine-a'],
+            projectIds: ['project-a'],
         }]);
         expect(bind).toHaveBeenCalledWith(seed, policy.serviceBinding, services.interactions, undefined);
     });

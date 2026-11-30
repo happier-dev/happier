@@ -275,6 +275,7 @@ import {
 import {
     resolveManifestHostAccessRequests,
     resolveManifestHostAccessRequestsForQualifiedContribution,
+    resolvePluginManifestHostAccessRequests,
 } from './hostAccess/manifestRequests';
 import { createPluginResourceAccountStorageResolver } from './hostAccess/resolve';
 import type { StablePluginConnectedAccountsOwner } from './invocation/services/connectedAccounts';
@@ -2504,22 +2505,34 @@ export async function resolveExecutablePluginRuntimeRegistry(
             },
             readPublicCallerAccess: (caller) => {
                 const target = resolveExactActivationTarget(caller.pluginId);
-                if (!target) {
+                const occurrenceId = target && readCurrentPluginOccurrenceId(target.pluginId);
+                const hostAccessRequests = target && resolveManifestHostAccessRequestsForQualifiedContribution({
+                    manifest: target.manifest,
+                    pluginId: target.pluginId,
+                    contribution: caller.contribution,
+                });
+                if (!target || !occurrenceId || !hostAccessRequests) {
                     return { status: 'unavailable' };
                 }
-                const binding = invocationServiceOwners.createOrdinaryServiceBinding(
-                    readCurrentPluginOccurrenceId(target.pluginId)!,
-                    `${caller.contribution.qualifiedId}:external-sessions`,
-                );
-                return {
-                    status: 'available',
-                    scopes: resolveHostApplicableExternalSessionsPublicScopes({
-                        scopes: binding.sessionScopes
-                            ?? Object.freeze([]),
-                        resolveCurrentMachineId: () =>
-                            params?.resolveExternalSessionCurrentMachineId?.() ?? null,
-                    }),
-                };
+                const { serviceBinding } = invocationServiceOwners.resolveInvocationHostPolicy({
+                    pluginId: target.pluginId,
+                    occurrenceId,
+                    qualifiedId: caller.contribution.qualifiedId,
+                }, {
+                    hostAccessRequests,
+                    surface: caller.surface,
+                    ...(caller.sessionId ? { sessionId: caller.sessionId } : {}),
+                });
+                if (!serviceBinding.sessionScopes?.length) {
+                    return { status: 'denied' };
+                }
+                const scopes = resolveHostApplicableExternalSessionsPublicScopes({
+                    scopes: serviceBinding.sessionScopes,
+                    resolveCurrentMachineId: () => params?.resolveExternalSessionCurrentMachineId?.() ?? null,
+                });
+                return scopes.length > 0
+                    ? { status: 'available', scopes }
+                    : { status: 'unavailable', code: 'plugin_session_scope_unavailable' };
             },
         });
     const publicCurrentGlobalExternalSessions = scopedActionRuntime
@@ -8222,10 +8235,20 @@ export async function resolveExecutablePluginRuntimeRegistry(
             assertCurrent();
             const target = resolveExactActivationTarget(imageParams.callerPluginId);
             if (!target) throw new PluginError({ code: 'plugin_session_scope_unavailable', message: 'Plugin Session read scope is unavailable' });
-            const binding = invocationServiceOwners.createOrdinaryServiceBinding(
-                imageParams.expectedCallerOccurrenceId,
-                `${target.pluginId}/ui/stored-image`,
-            );
+            const { serviceBinding } = invocationServiceOwners.resolveInvocationHostPolicy({
+                pluginId: target.pluginId,
+                occurrenceId: imageParams.expectedCallerOccurrenceId,
+                qualifiedId: `${target.pluginId}/ui/stored-image`,
+            }, {
+                hostAccessRequests: resolvePluginManifestHostAccessRequests(target.manifest),
+                surface: 'ui',
+                sessionId: imageParams.media.file.sessionId,
+                ...(imageParams.signal ? { signal: imageParams.signal } : {}),
+            });
+            const sessionScopes = serviceBinding.sessionScopes?.filter(scope => scope.access.includes('read'));
+            if (!sessionScopes?.length) {
+                throw new PluginError({ code: 'plugin_session_scope_unavailable', message: 'Plugin Session read scope is unavailable' });
+            }
             const credentials = await readSessionCredentials();
             if (!credentials) throw new PluginError({ code: 'plugin_sessions_not_authenticated', message: 'Session image read requires an Account' });
             const [raw, account] = await Promise.all([
@@ -8244,7 +8267,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                 cwd: metadata.path, sessionId: raw.id, image: sessionMediaToStructuredImageInput(imageParams.media),
                 maxBytes: configuration.filesUploadMaxFileBytes,
                 pluginAccess: {
-                    scopes: binding.sessionScopes ?? [],
+                    scopes: sessionScopes,
                     session: projectPluginSessionAccessIdentity(raw, metadata),
                     accountEncryptionMode: account.mode, sessionEncryptionMode: raw.encryptionMode,
                 },

@@ -202,7 +202,7 @@ export function createCurrentGlobalExternalSessionsAuthorBinding(params: Readonl
       throw failure('plugin_service_unavailable');
     }
     if (access.status === 'unavailable') {
-      throw failure('plugin_services_current_global_unavailable');
+      throw failure(access.code ?? 'plugin_services_current_global_unavailable');
     }
     if (!access.scopes.some((scope) => scope.access.includes(requiredAccess))) {
       throw failure('plugin_session_scope_unavailable');

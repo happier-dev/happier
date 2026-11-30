@@ -968,7 +968,6 @@ export function createPluginInvocationServiceBinding(
         kind: 'plugin_invocation_service_binding_v1',
         id,
         occurrenceId,
-        sessionScopes: Object.freeze([{ access: Object.freeze(['read', 'write', 'control'] as const) }]),
     });
 }
 

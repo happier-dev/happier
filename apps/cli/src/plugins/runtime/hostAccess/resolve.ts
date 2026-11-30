@@ -156,11 +156,19 @@ export function createPluginInvocationHostPolicyResolver(params?: Readonly<{
         // Purpose references select the owning Connected Account; declarations
         // do not authorize an Account, Team member or credential operation.
         const connectedAccountScopes = projectConnectedAccountHostAccessScopes(action.pluginId, context.hostAccessRequests);
+        // Optional Session requests have no admitted selection at this boundary.
+        const sessionScopes = context.hostAccessRequests.flatMap(({ request, required }) =>
+            required && request.capability === 'sessions' ? [Object.freeze({
+                access: Object.freeze([...request.scope.access]),
+                ...(request.scope.machineIds === undefined ? {} : { machineIds: Object.freeze([...request.scope.machineIds]) }),
+                ...(request.scope.projectIds === undefined ? {} : { projectIds: Object.freeze([...request.scope.projectIds]) }),
+            })] : []);
         return Object.freeze({
             hostAccess: Object.freeze([]),
-            serviceBinding: connectedAccountScopes.length === 0 ? binding : Object.freeze({
+            serviceBinding: Object.freeze({
                 ...binding,
-                connectedAccountScopes,
+                ...(connectedAccountScopes.length === 0 ? {} : { connectedAccountScopes }),
+                sessionScopes: Object.freeze(sessionScopes),
             }),
         });
     };
