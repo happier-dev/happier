@@ -12,6 +12,7 @@ import {
     AccountNoticeArtifactHeaderV1Schema,
     AccountNoticePushDataV1Schema,
 } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
+import { ArtifactBodyEnvelopeV1Schema } from "@happier-dev/protocol/artifacts/artifactBinaryV1";
 import { deriveArtifactStoredKindV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { PUSH_NOTIFICATION_CATEGORY_IDS } from "@happier-dev/protocol/push/pushNotificationActions";
 
@@ -41,8 +42,7 @@ async function writeAccountSignInNotice(accountId: string, signInId: string): Pr
     const body = AccountNoticeArtifactBodyV1Schema.parse({ v: 1, source, type: "update", resolved: false, signInId });
     const header = AccountNoticeArtifactHeaderV1Schema.parse({ ...body, kind: ACCOUNT_NOTICE_ARTIFACT_KIND_V1, title, status: "open" });
     const kind = deriveArtifactStoredKindV1(header);
-    // Artifact bodies carry the serialized notice document; headers carry the structured preview.
-    const text = JSON.stringify(body);
+    const bodyEnvelope = ArtifactBodyEnvelopeV1Schema.parse({ body: JSON.stringify(body) });
     const plain = encryption.currentness.encryptionMode === "plain";
     const recipient = encryption.currentness.contentPublicKey;
     if (!plain && !recipient) return null;
@@ -53,7 +53,7 @@ async function writeAccountSignInNotice(accountId: string, signInId: string): Pr
             artifactId,
             kind,
             header: key ? await sealSessionDataKeyBundleV0(header, key) : Buffer.from(encodePlainArtifactStoredContent(header), "base64"),
-            body: key ? await sealSessionDataKeyBundleV0(text, key) : Buffer.from(encodePlainArtifactStoredContent(text), "base64"),
+            body: key ? await sealSessionDataKeyBundleV0(bodyEnvelope, key) : Buffer.from(encodePlainArtifactStoredContent(bodyEnvelope), "base64"),
             dataEncryptionKey: key && recipient
                 ? sealEncryptedDataKeyEnvelopeV1({ dataKey: key, recipientPublicKey: recipient, randomBytes: length => new Uint8Array(randomBytes(length)) })
                 : Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, "base64"),

@@ -6,16 +6,23 @@ import { encodeHex } from 'privacy-kit';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     signAccountContentKeyBindingV1, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
+import { publishAccountSignInNotice } from '@/app/auth/publishAccountSignInNotice';
 import { deriveAccountEncryptionMigrationKeyFingerprints } from '@/app/encryption/accountEncryptionTransition';
 import { storePlainAccountSettingsDbValue } from '@/app/encryption/accountSettingsStorage';
 import { captureAccountStoredContentCompatibilityForHttpRequest } from '@/app/clientCompatibility/accountStoredContentCompatibility';
 import { enableErrorHandlers } from '@/app/api/utils/enableErrorHandlers';
 import type { Fastify as AccountApi } from '@/app/api/types';
 import { registerAccountEncryptionMigrateRoutes } from './registerAccountEncryptionMigrateRoutes';
+import { artifactsRoutes } from '../artifacts/artifactsRoutes';
 import type { AccountEncryptionMigrateRequest } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AccountEncryptionMigrateTodosInventoryResponseSchema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { DiscussionAccountEncryptionInventoryV1Schema } from '@happier-dev/protocol/discussions/accountEncryptionMigration';
+import { ArtifactAccessRecipientCensusResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
+import { ArtifactAccountEncryptionMigrationInventoryV1Schema } from '@happier-dev/protocol/artifacts/artifactAccountEncryptionMigrationV1';
+import { readAccountNoticeArtifactV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { buildDiscussionMutationRequestBodyV1 } from '@happier-dev/protocol/discussions/api';
 import { openDiscussionTaskWrappedKeyV1 } from '@happier-dev/protocol/discussions/taskKeys';
 import { INTERNAL_TASK_SOURCE_V1, internalTaskLocalRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
@@ -26,6 +33,7 @@ import { buildAccountEncryptionMigrateToPlainRequest } from '../../../../../../u
 import { buildAccountEncryptionMigrateToE2eeRequest } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrateToE2eeRequest';
 import { buildAccountEncryptionMigrationStorageDirectives, type AccountEncryptionMigrationStorageDirectives } from '../../../../../../ui/sources/sync/ops/account/buildAccountEncryptionMigrationStorageDirectives';
 import { Encryption } from '../../../../../../ui/sources/sync/encryption/encryption';
+import { ArtifactEncryption } from '../../../../../../ui/sources/sync/encryption/artifactEncryption';
 import { createUiTaskResourceCrypto } from '../../../../../../ui/sources/sync/encryption/taskResourceCrypto';
 import { settingsParse } from '../../../../../../ui/sources/sync/domains/settings/settings';
 
@@ -195,6 +203,48 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
             expect(await db.taskKeyEnvelope.count({ where: { taskId: task.id } })).toBe(0);
             expect(await db.discussionGrant.count({ where: { discussionId } })).toBe(0);
             expect(await db.discussionKeyEnvelope.count({ where: { discussionId } })).toBe(0);
+        } finally { await app.close(); }
+    });
+
+    it('converts a fresh Plain Account with a sign-in notice to E2EE and preserves the notice', async () => {
+        const { account, app, build, send } = await fixture('plain', null);
+        artifactsRoutes(app as unknown as AccountApi);
+        try {
+            const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: account.id, kind: 'account' }));
+            await publishAccountSignInNotice(account.id, signInId);
+            const inventory = async (encryptionMode: 'plain' | 'e2ee') => {
+                const response = await app.inject({ method: 'GET', url: '/v1/account/encryption/artifacts' });
+                expect(response.statusCode, response.body).toBe(200);
+                const page = ArtifactAccountEncryptionMigrationInventoryV1Schema.parse(response.json());
+                expect(page).toMatchObject({ ownerAccountId: account.id, encryptionMode, nextCursor: null });
+                expect(page.items).toHaveLength(1);
+                return page.items[0]!;
+            };
+            const notice = await inventory('plain');
+            const encryption = await Encryption.createFromContentKeyPair({ publicKey: contentPublicKey, machineKey: seed });
+            const scope = { scope: { accountId: account.id, serverId: 'fixture-home' }, isCurrent: () => true };
+            const directives = await buildAccountEncryptionMigrationStorageDirectives({
+                fromMode: 'plain', toMode: 'e2ee', sourceEncryption: null, targetEncryption: encryption, scope,
+                artifacts: [notice], machines: [], todos: [], sessions: [], reviewCommentsInventory: { v: 1, items: [] },
+                sessionOrganizationInventory: { version: 0, folders: [], tags: [], labels: [] },
+                sessionSourceCredentials: { token: credentials.token }, sessionTargetCredentials: credentials,
+                readArtifactRecipients: async artifactId => {
+                    const response = await app.inject({ method: 'GET', url: `/v1/artifacts/${artifactId}/access/recipients` });
+                    expect(response.statusCode, response.body).toBe(200);
+                    return ArtifactAccessRecipientCensusResponseV1Schema.parse(response.json());
+                },
+            });
+            const converted = await send(await build(null, directives));
+            expect(converted.statusCode, converted.body).toBe(200);
+
+            const encrypted = await inventory('e2ee');
+            expect(encrypted.id).toBe(notice.id);
+            const key = await encryption.decryptEncryptionKey(encrypted.dataEncryptionKey, scope.scope);
+            if (!key) throw new Error('Expected the notice key to open with the Account content key');
+            const artifactEncryption = new ArtifactEncryption(key);
+            const header = await artifactEncryption.decryptHeaderRaw(encrypted.header);
+            const body = await artifactEncryption.decryptBody(encrypted.body);
+            expect(readAccountNoticeArtifactV1({ header, body: body?.body })).toMatchObject({ signInId, source: { kind: 'host', topic: 'account_sign_in' } });
         } finally { await app.close(); }
     });
 });

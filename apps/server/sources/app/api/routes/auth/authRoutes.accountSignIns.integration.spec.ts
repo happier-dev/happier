@@ -21,7 +21,8 @@ import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 import { createDatabaseIntegrationHarness } from "@/testkit/databaseIntegrationHarness";
 import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
 import { AccountSignInsListOutputSchema } from "@happier-dev/protocol/auth/accountSignIns";
-import { AccountNoticeArtifactHeaderV1Schema, AccountNoticePushDataV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
+import { AccountNoticeArtifactHeaderV1Schema, AccountNoticePushDataV1Schema, readAccountNoticeArtifactV1 } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
+import { ArtifactBodyEnvelopeV1StoredSchema } from "@happier-dev/protocol/artifacts/artifactBinaryV1";
 import { decodePlainArtifactStoredContent, openEncryptedDataKeyEnvelopeV1, openSessionDataKeyBundleV0 } from "@happier-dev/protocol";
 import { sealTerminalProvisioningV3TokenOnlyPayload } from "@happier-dev/protocol/crypto/terminalProvisioningV2";
 
@@ -85,20 +86,27 @@ it.each(["plain", "e2ee", "quota"] as const)("publishes the new sign-in push wit
         } else {
             expect(created).toHaveLength(1);
             const [artifact] = created;
+            const detail = await app.inject({ method: "GET", url: `/v1/artifacts/${artifact.id}`, headers: { authorization: `Bearer ${initial}` } });
+            expect(detail.statusCode, detail.body).toBe(200);
+            const stored = detail.json<{ header: string; body: string; dataEncryptionKey: string }>();
             let rawHeader: unknown;
+            let rawBody: unknown;
             if (keys) {
                 const key = openEncryptedDataKeyEnvelopeV1({
-                    envelope: decodeBase64(artifact.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
+                    envelope: decodeBase64(stored.dataEncryptionKey), recipientSecretKeyOrSeed: keys.secretKey,
                 });
                 if (!key) throw new Error("The notice key must open with the Account content key");
-                const opened = await openSessionDataKeyBundleV0(decodeBase64(artifact.header), key);
-                if (opened.status !== "authenticated") throw new Error("The notice header did not authenticate");
-                rawHeader = opened.value;
+                const header = await openSessionDataKeyBundleV0(decodeBase64(stored.header), key);
+                const body = await openSessionDataKeyBundleV0(decodeBase64(stored.body), key);
+                if (header.status !== "authenticated" || body.status !== "authenticated") throw new Error("The notice did not authenticate");
+                rawHeader = header.value;
+                rawBody = body.value;
             } else {
-                rawHeader = decodePlainArtifactStoredContent(artifact.header);
+                rawHeader = decodePlainArtifactStoredContent(stored.header);
+                rawBody = decodePlainArtifactStoredContent(stored.body);
             }
-            const header = AccountNoticeArtifactHeaderV1Schema.parse(rawHeader);
-            expect(header.signInId).toBe(signIn.id);
+            const { body } = ArtifactBodyEnvelopeV1StoredSchema.parse(rawBody);
+            expect(readAccountNoticeArtifactV1({ header: rawHeader, body })).toMatchObject({ signInId: signIn.id });
             const data = AccountNoticePushDataV1Schema.parse(send.mock.calls[0][0][0].data);
             expect(data).toMatchObject({ accountId: account.id, artifactId: artifact.id });
         }
