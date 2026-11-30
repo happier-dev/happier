@@ -87,12 +87,14 @@ export function createMachineGuardStore(clients: MachineGuardClients) {
         retainState: true, watchAfterRefresh: true, shouldWatch: state => state.status === 'ready',
         subscribeRecovery: subscribeMachineRpcRecovery,
         beginRefresh: state => ({ ...state, status: state.view ? state.status : 'loading', pending: true }),
-        refresh: async ({ input, state, snapshotClient, signal, nowMs }): Promise<MachineGuardViewState> => {
-            const answer = await snapshotClient({ ...input, signal });
+        refresh: async ({ input, state, signal, nowMs }): Promise<MachineGuardViewState> => {
+            // View refreshes are demanded; the watch supplies the baseline and cursor together.
+            const answer = await clients.watchClient({ ...input, signal });
             if (signal?.aborted) return state;
             const current: MachineGuardViewState = views.getState(input);
             if (!answer.ok) return { ...applyView(current, { kind: 'status', status: failed(answer.reason), failure: answer }), pending: false };
-            return { ...applyView(current, { kind: 'view', view: answer.value, since: current.since, receivedAtMs: nowMs() }), pending: false };
+            if (!answer.value.changed) return { ...applyView(current, { kind: 'status', status: 'error', failure: { ok: false, reason: 'invalid_response' } }), pending: false };
+            return { ...applyView(current, { kind: 'view', view: answer.value.view, since: answer.value.since, receivedAtMs: nowMs() }), pending: false };
         },
         failRefresh: state => ({ ...applyView(state, { kind: 'status', status: 'error' }), pending: false }),
         applySnapshot: applyView,

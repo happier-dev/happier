@@ -74,6 +74,10 @@ async function mount(options: Readonly<{ params?: React.ComponentProps<typeof Gu
                 ?? { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
             return { changed: true, since: 0, list };
         }
+        if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) {
+            const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? guardAnswer.current;
+            return { changed: true, since: 0, view };
+        }
         const answer = options.rpc?.(method, payload);
         if (answer !== undefined) return answer;
         if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH) return new Promise(() => {});

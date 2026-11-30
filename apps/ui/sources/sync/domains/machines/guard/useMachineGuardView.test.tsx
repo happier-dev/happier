@@ -110,10 +110,12 @@ it('distinguishes an empty or held pending read, failure and offline without los
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
     })] }, machineListStatusByServerId: { [serverId]: 'idle' } });
     const replies: Array<ReturnType<typeof createDeferred<unknown>>> = [];
-    network.rpc.mockImplementation(async ({ method }: { method: string }) => {
-        if (method === RPC_METHODS.DAEMON_GUARD_WATCH) return new Promise(() => {});
-        if (method !== RPC_METHODS.MACHINES_GUARD_GET) throw new Error(`unexpected ${method}`);
-        const reply = createDeferred<unknown>(); replies.push(reply); return reply.promise;
+    network.rpc.mockImplementation(async ({ method, payload }: { method: string; payload: { since?: number } }) => {
+        if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since !== undefined) return new Promise(() => {});
+        if (method !== RPC_METHODS.DAEMON_GUARD_WATCH) throw new Error(`unexpected ${method}`);
+        const reply = createDeferred<unknown>(); replies.push(reply);
+        const view = await reply.promise;
+        return { changed: true, since: 0, view };
     });
     const hook = await renderHook(({ online }: { online: boolean }) => useMachineGuardView({ serverId, machineId: 'machine', online }), { initialProps: { online: true } });
     await act(async () => { await vi.waitFor(() => expect({ reads: replies.length, status: hook.getCurrent().status }).toEqual({ reads: 1, status: 'loading' })); });

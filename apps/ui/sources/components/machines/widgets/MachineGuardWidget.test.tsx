@@ -119,6 +119,10 @@ async function mount(
           ?? { entries: options.activity ?? [], counts: { stopped: options.activity?.length ?? 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: Date.now() };
         return { changed: true, since: 0, list };
       }
+      if (method === RPC_METHODS.DAEMON_GUARD_WATCH && payload.since === undefined) {
+          const view = await options.rpc?.(RPC_METHODS.MACHINES_GUARD_GET, payload) ?? options.view ?? createMachineGuardViewFixture();
+          return { changed: true, since: 0, view };
+      }
       const answer = options.rpc?.(method, payload);
       if (answer !== undefined) return answer;
       if (method === RPC_METHODS.DAEMON_GUARD_WATCH || method === RPC_METHODS.DAEMON_GUARD_ACTIVITY_WATCH)
@@ -234,7 +238,7 @@ describe('MachineGuardWidget', () => {
     });
     await act(async () => {
       await vi.waitFor(() => expect(transport.rpc.mock.calls.some(([call]) =>
-        (call as { method: string }).method === RPC_METHODS.MACHINES_GUARD_GET,
+        (call as { method: string }).method === RPC_METHODS.DAEMON_GUARD_WATCH,
       )).toBe(true));
     });
     expect(screen.findByTestId('guard-widget.state')).toBeNull();

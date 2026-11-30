@@ -9,13 +9,28 @@ import type { MachineGuardWatchResultV1, MachineGuardActivityWatchResultV1 } fro
 async function settle() { for (let i = 0; i < 20; i++) await Promise.resolve(); }
 const idleActivityWatch: MachineGuardClients['activityWatchClient'] = async () => new Promise(() => {});
 
+// Model the immediate no-cursor watch response at the transport boundary using
+// the same fixture as the explicit finite list. Cursor-bearing requests park.
+function createStore(clients: MachineGuardClients) {
+    return createMachineGuardStore({ ...clients, watchClient: async input => {
+        if (input.since !== undefined) return clients.watchClient(input);
+        const answer = await clients.viewClient(input);
+        return answer.ok ? { ok: true, value: { changed: true, since: 0, view: answer.value } } : answer;
+    }, activityWatchClient: async input => {
+        if (input.since !== undefined) return clients.activityWatchClient(input);
+        const answer = await clients.activityClient(input);
+        return answer.ok ? { ok: true, value: { changed: true, since: 0, list: answer.value } } : answer;
+    } });
+}
+
+
 describe('Guard last-good freshness', () => {
     it('recovers held Guard and Activity watches on Home reconnect', async () => {
         const interrupted = createDeferred<{ ok: false; reason: 'request_failed' }>();
         let asOf = 1;
         let viewWatches = 0;
         let activityWatches = 0;
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: () => ++viewWatches === 1 ? interrupted.promise : new Promise(() => {}),
             activityClient: async () => ({ ok: true, value: { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf } }),
@@ -40,7 +55,7 @@ describe('Guard last-good freshness', () => {
 
     it('publishes a changed Guard view only to its own Machine', async () => {
         const watches = new Map<string, ReturnType<typeof createDeferred<MachineGuardResult<MachineGuardWatchResultV1>>>>();
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: input => {
                 const reply = createDeferred<MachineGuardResult<MachineGuardWatchResultV1>>();
@@ -67,7 +82,7 @@ describe('Guard last-good freshness', () => {
     it('retains typed read failures for Guard and Activity and clears them on recovery', async () => {
         const failure = { ok: false as const, reason: 'request_failed' as const, errorCode: 'permission_denied' };
         let recovered = false;
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => recovered ? { ok: true, value: createMachineGuardViewFixture() } : failure,
             watchClient: async () => new Promise(() => {}),
             activityClient: async () => recovered ? { ok: true, value: { entries: [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1 } } : failure,
@@ -94,7 +109,7 @@ describe('Guard last-good freshness', () => {
         const view = createMachineGuardViewFixture({ idle: ['first', 'second'].map(sessionRef => ({
             sessionRef, title: sessionRef, agentId: 'codex', status: 'not_yet', idleMs: 1000,
         })) });
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: structuredClone(view) }),
             watchClient: () => {
                 const reply = createDeferred<MachineGuardResult<MachineGuardWatchResultV1>>();
@@ -126,7 +141,7 @@ describe('Guard last-good freshness', () => {
             v: 1, id, at: 1, kind: 'closed_browser', rule: 'memory_guard', outcome: 'done', attribution: { kind: 'unknown' },
         }));
         const list = { entries, counts: { stopped: 2, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1234 };
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: async () => new Promise(() => {}),
             activityClient: async () => ({ ok: true, value: structuredClone(list) }),
@@ -170,7 +185,7 @@ describe('Guard last-good freshness', () => {
         const activityWatchClient = vi.fn<MachineGuardClients['activityWatchClient']>().mockImplementationOnce(() => reply.promise)
             .mockImplementation(() => new Promise(() => {}));
         const list = { entries: [] as [], counts: { stopped: 0, cleanedUp: 0, needsLook: 0, others: 0 }, asOf: 1234 };
-        const store = createMachineGuardStore({ viewClient, watchClient, activityWatchClient,
+        const store = createStore({ viewClient, watchClient, activityWatchClient,
             activityClient: async () => ({ ok: true as const, value: list }) });
         const key = { machineId: 'machine', serverId: null, expectedAccountId: null, range: '7d' as const, filter: 'all' as const };
         const release = store.demandActivity(key);
@@ -194,7 +209,7 @@ describe('Guard last-good freshness', () => {
             attribution: { kind: 'unknown' },
             wayBack: [{ label: 'resume', actionId: 'session.open', input: { sessionId: 'session' } }],
         }];
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: async () => new Promise(() => {}),
             activityWatchClient: input => {
@@ -235,7 +250,7 @@ describe('Guard last-good freshness', () => {
     it('shares one Activity query watch until the final release and preserves its cursor', async () => {
         const watches: Array<{ signal?: AbortSignal; since?: number; reply: ReturnType<typeof createDeferred<MachineGuardResult<MachineGuardActivityWatchResultV1>>> }> = [];
         let entries: ReturnType<typeof createMachineGuardViewFixture>['recentActivity'] = [];
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: async () => new Promise(() => {}),
             activityWatchClient: input => {
@@ -275,7 +290,7 @@ describe('Guard last-good freshness', () => {
         const watches: Array<ReturnType<typeof createDeferred<MachineGuardResult<MachineGuardWatchResultV1>>>> = [];
         const order: string[] = [];
         let changed = false;
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: () => {
                 order.push('watch');
@@ -305,7 +320,7 @@ describe('Guard last-good freshness', () => {
 
     it('refreshes Activity after one of two consumers releases the same query', async () => {
         let asOf = 1000;
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: async () => new Promise(() => {}),
             activityWatchClient: idleActivityWatch,
@@ -324,7 +339,7 @@ describe('Guard last-good freshness', () => {
     it('marks retained Activity checking on refresh without renewing its asOf on failure', async () => {
         const reply = createDeferred<MachineGuardResult<{ entries: []; counts: { stopped: number; cleanedUp: number; needsLook: number; others: number }; asOf: number }>>();
         let reads = 0;
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
             watchClient: async () => new Promise(() => {}),
             activityWatchClient: idleActivityWatch,
@@ -348,7 +363,7 @@ describe('Guard last-good freshness', () => {
     it('retains a ready view during a held refresh without renewing its freshness', async () => {
         const replies: Array<ReturnType<typeof createDeferred<MachineGuardResult<ReturnType<typeof createMachineGuardViewFixture>>>>> = [];
         const watches: Array<ReturnType<typeof createDeferred<MachineGuardResult<MachineGuardWatchResultV1>>>> = [];
-        const store = createMachineGuardStore({
+        const store = createStore({
             viewClient: async () => {
                 const reply = createDeferred<MachineGuardResult<ReturnType<typeof createMachineGuardViewFixture>>>();
                 replies.push(reply);
@@ -395,7 +410,7 @@ describe('Guard last-good freshness', () => {
             activityClient: async () => ({ ok: false, reason: 'request_failed' }),
             activityWatchClient: idleActivityWatch,
         };
-        const store = createMachineGuardStore(clients);
+        const store = createStore(clients);
         let release = () => {};
         try {
             expect(store.getView(key)).toMatchObject({ view: null, receivedAtMs: null });
@@ -416,4 +431,20 @@ describe('Guard last-good freshness', () => {
             expect(store.getView({ ...key, expectedAccountId: 'other' })).toMatchObject({ view: null, receivedAtMs: null });
         } finally { release(); store.reset(); clock.mockRestore(); }
     });
+});
+
+
+it('rejects a no-cursor Guard watch answer without a baseline', async () => {
+    const store = createMachineGuardStore({
+        viewClient: async () => ({ ok: true, value: createMachineGuardViewFixture() }),
+        watchClient: async () => ({ ok: true, value: { changed: false } }),
+        activityClient: async () => ({ ok: false, reason: 'request_failed' }), activityWatchClient: idleActivityWatch,
+    });
+    const key = { machineId: 'malformed', serverId: 'home', expectedAccountId: 'owner' };
+    const release = store.demandView(key);
+    try {
+        await settle();
+        expect(store.getView(key)).toMatchObject({ status: 'error', pending: false, view: null,
+            failure: { ok: false, reason: 'invalid_response' } });
+    } finally { release(); store.reset(); }
 });
