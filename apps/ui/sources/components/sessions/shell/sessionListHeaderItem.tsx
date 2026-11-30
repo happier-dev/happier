@@ -213,7 +213,8 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
 
     if (headerViewState.kind === 'project') {
         const rowId = resolveWorkspaceRootTreeRowId(props.item, headerViewState.displayTitle);
-        const projectHeaderViewModel = props.projectHeaderViewModelByGroupKey.get(props.item.groupKey ?? '');
+        // The one view model this header resolved above; the list passes only that, never the map.
+        const projectHeaderViewModel = headerViewModel;
         const moveActionHandlers = props.getRowMoveActionHandlers?.({
             sourceRowId: rowId, sourceLabel: headerViewState.displayTitle,
         });

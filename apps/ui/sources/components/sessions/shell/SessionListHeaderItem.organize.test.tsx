@@ -147,4 +147,26 @@ describe('SessionListHeaderItem Organize source', () => {
         ]);
     });
 
+    // The list hands each Project header only its own view model (SessionListHeaderItemWithFacts), never the map.
+    it('renders a Project header from its own view model alone, as the session list hands it', async () => {
+        headerPlatform.os = 'web';
+        const scope = { serverId: 'srv_header', machineId: 'machine_a', rootPath: '/repo' };
+        const screen = await renderScreen(<InjectedAuthProvider credentials={{ token: 'test-token' }}>
+            <SessionListHeaderItem
+                item={{ type: 'header', title: 'Planning', headerKind: 'project', groupKey: 'project:planning',
+                    serverId: scope.serverId, workspaceKey: 'workspace_a',
+                    workspace: { t: 'workspaceRef', serverId: scope.serverId, workspaceRefId: 'workspace_a' },
+                    workspaceScopeHint: scope }}
+                collapsedKeys={{}}
+                projectHeaderViewModel={{ collapseKey: 'project:planning', displayTitle: 'Planning', hasCustomLabel: false,
+                    workspaceRefId: 'workspace_a', legacyWorkspaceKey: 'workspace_a', scopeHint: scope, seedSessionId: null,
+                    serverId: scope.serverId, machineDetail: { name: 'Studio', end: 'a1b2' } }}
+                onOpenProject={() => {}} onCreateSessionFromWorkspaceScope={() => {}}
+                onAddFolderToWorkspace={() => {}} onRenameWorkspace={() => {}} onResetWorkspaceName={() => {}}
+                onToggleCollapse={() => {}}
+            />
+        </InjectedAuthProvider>);
+        expect(screen.root.find(matchesComponent(ProjectGroupHeader)).props.machineDetail).toEqual({ name: 'Studio', end: 'a1b2' });
+    });
+
 });
