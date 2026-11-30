@@ -60,7 +60,7 @@ test('vendored Unistyles releases ScrollView nodes after updates and unmount', a
     assert.equal(retainedNodes.filter((node) => !node.isConnected).length, 0);
 });
 
-test('web Pressable keeps its host ref and registry connection across equal styles', async (t) => {
+function setupWebLifecycle(t) {
     const { buildSync } = require('esbuild');
     const { window } = new JSDOM('<main></main>', { pretendToBeVisual: true });
     const browserGlobals = {
@@ -86,11 +86,13 @@ test('web Pressable keeps its host ref and registry connection across equal styl
     });
 
     const React = require('react');
-    const { Text } = require('react-native-web');
     const { createRoot } = require('react-dom/client');
     const { outputFiles } = buildSync({
         stdin: {
             contents: [
+                "export { View } from './lib/module/components/native/View.js';",
+                "export { Text } from './lib/module/components/native/Text.js';",
+                "export { ScrollView } from './lib/module/components/native/ScrollView.js';",
                 "export { Pressable } from './lib/module/components/native/Pressable.js';",
                 "export { UnistylesShadowRegistry } from './lib/module/specs/index.js';",
             ].join('\n'),
@@ -106,12 +108,18 @@ test('web Pressable keeps its host ref and registry connection across equal styl
     });
     const built = { exports: {} };
     compileFunction(outputFiles[0].text, ['require', 'module'])(require, built);
-    const { Pressable, UnistylesShadowRegistry: registry } = built.exports;
+    const { UnistylesShadowRegistry: registry } = built.exports;
     const remove = t.mock.method(registry, 'remove');
     const add = t.mock.method(registry, 'add');
-    const ref = t.mock.fn();
     const container = window.document.querySelector('main');
     root = createRoot(container);
+    return { React, root, container, remove, add, components: built.exports };
+}
+
+test('web Pressable keeps its host ref and registry connection across equal styles', async (t) => {
+    const { React, root, container, remove, add, components: { Pressable } } = setupWebLifecycle(t);
+    const { Text } = require('react-native-web');
+    const ref = t.mock.fn();
 
     const render = (label) => React.act(() => {
         root.render(React.createElement(Pressable, {
@@ -145,4 +153,71 @@ test('web Pressable keeps its host ref and registry connection across equal styl
     await React.act(() => root.render(null));
     assert.equal(countConnections(remove), 2);
     assert.deepEqual(ref.mock.calls.map(({ arguments: [host] }) => host), [node, null]);
+});
+
+test('web View and Text retain their refs and registrations when rerendered with equal styles', async (t) => {
+    const { React, root, container, add, remove, components: { View, Text } } = setupWebLifecycle(t);
+    const viewRef = t.mock.fn();
+    const textRef = t.mock.fn();
+    const render = (label, viewStyle, textStyle) => React.act(() => {
+        root.render(React.createElement(View, { ref: viewRef, style: viewStyle },
+            React.createElement(Text, { ref: textRef, style: textStyle }, label)));
+    });
+    await render('first', { padding: 3, margin: 2 }, { color: 'red' });
+    const view = container.firstElementChild;
+    const text = view.firstElementChild;
+    const initialClasses = [view.className, text.className];
+    const hostConnections = method => method.mock.calls.map(({ arguments: [node, hash] }) => [node, hash])
+        .filter(([node, hash]) => (node === view || node === text) && hash);
+    assert.equal(hostConnections(add).length, 2);
+
+    await render('updated', { margin: 2, padding: 3 }, [{ color: 'red' }]);
+    assert.equal(container.firstElementChild, view);
+    assert.equal(view.firstElementChild, text);
+    assert.equal(text.textContent, 'updated');
+    assert.deepEqual([view.className, text.className], initialClasses);
+    assert.deepEqual(hostConnections(remove), []);
+    assert.equal(hostConnections(add).length, 2);
+    assert.deepEqual(viewRef.mock.calls.map(({ arguments: [host] }) => host), [view]);
+    assert.deepEqual(textRef.mock.calls.map(({ arguments: [host] }) => host), [text]);
+
+    await React.act(() => root.render(null));
+    assert.equal(hostConnections(remove).length, 2);
+    assert.deepEqual(viewRef.mock.calls.map(({ arguments: [host] }) => host), [view, null]);
+    assert.deepEqual(textRef.mock.calls.map(({ arguments: [host] }) => host), [text, null]);
+});
+
+test('web ScrollView retains unchanged registrations when an optional style slot appears or changes', async (t) => {
+    const { React, root, container, add, remove, components: { ScrollView } } = setupWebLifecycle(t);
+    const { Text } = require('react-native-web');
+    const ref = t.mock.fn();
+    const render = (label, props) => React.act(() => root.render(
+        React.createElement(ScrollView, { ...props, ref, style: { padding: 3 } }, React.createElement(Text, null, label))));
+    await render('first', {});
+    const host = container.firstElementChild;
+    const connections = method => method.mock.calls
+        .filter(({ arguments: [node, hash] }) => node === host && hash)
+        .map(({ arguments: [, hash] }) => hash);
+    const [mainHash] = connections(add);
+    assert.ok(mainHash);
+    assert.deepEqual(connections(add), [mainHash]);
+
+    await render('equal', { contentContainerStyle: undefined });
+    assert.equal(host.textContent, 'equal');
+    assert.equal(container.firstElementChild, host);
+    assert.deepEqual(connections(remove), [], 'an undefined style slot must keep the mounted style connected');
+    assert.deepEqual(connections(add), [mainHash]);
+
+    await render('changed', { contentContainerStyle: { margin: 9 } });
+    const [, contentHash] = connections(add);
+    assert.ok(contentHash && contentHash !== mainHash);
+    assert.deepEqual(connections(add), [mainHash, contentHash]);
+    assert.deepEqual(connections(remove), []);
+    assert.deepEqual(ref.mock.calls.map(({ arguments: [node] }) => node), [host]);
+
+    await render('removed', {});
+    assert.deepEqual(connections(remove), [contentHash]);
+    await React.act(() => root.render(null));
+    assert.deepEqual(connections(remove), [contentHash, mainHash]);
+    assert.deepEqual(ref.mock.calls.map(({ arguments: [node] }) => node), [host, null]);
 });

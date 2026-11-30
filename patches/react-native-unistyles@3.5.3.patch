@@ -930,3 +930,120 @@ index e58e1306e96..64cbd17ce29 100644
 +        </NativePressableReactNative>
      )
  })
+diff --git a/lib/commonjs/core/createUnistylesElement.js b/lib/commonjs/core/createUnistylesElement.js
+index 01dde16404a..22fc8aec42a 100644
+--- a/lib/commonjs/core/createUnistylesElement.js
++++ b/lib/commonjs/core/createUnistylesElement.js
+@@ -33,7 +33,12 @@ const createUnistylesElement = Component => {
+     ...props
+   }) => {
+     const classNames = buildUnistylesProps(Component, props);
+-    const hashes = Object.values(classNames).map(className => className?.[0].hash);
++    const hashes = new Set();
++    for (const className of Object.values(classNames)) {
++      if (className) {
++        hashes.add(className[0].hash);
++      }
++    }
+     const stored = (0, _react.useRef)({
+       node: null,
+       hashes,
+@@ -59,9 +64,17 @@ const createUnistylesElement = Component => {
+         hashes: previousHashes,
+         ref: previousRef
+       } = stored.current;
+-      if (previousHashes.join() !== hashes.join()) {
+-        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
+-        hashes.forEach(hash => shadowRegistry.add(node, hash));
++      if (node) {
++        for (const hash of previousHashes) {
++          if (!hashes.has(hash)) {
++            shadowRegistry.remove(node, hash);
++          }
++        }
++        for (const hash of hashes) {
++          if (!previousHashes.has(hash)) {
++            shadowRegistry.add(node, hash);
++          }
++        }
+       }
+       if (previousRef !== ref) {
+         assignRef(previousRef, null);
+diff --git a/lib/module/core/createUnistylesElement.js b/lib/module/core/createUnistylesElement.js
+index 87e920cd5ff..679558e2dcf 100644
+--- a/lib/module/core/createUnistylesElement.js
++++ b/lib/module/core/createUnistylesElement.js
+@@ -28,7 +28,12 @@ export const createUnistylesElement = Component => {
+     ...props
+   }) => {
+     const classNames = buildUnistylesProps(Component, props);
+-    const hashes = Object.values(classNames).map(className => className?.[0].hash);
++    const hashes = new Set();
++    for (const className of Object.values(classNames)) {
++      if (className) {
++        hashes.add(className[0].hash);
++      }
++    }
+     const stored = useRef({
+       node: null,
+       hashes,
+@@ -54,9 +59,17 @@ export const createUnistylesElement = Component => {
+         hashes: previousHashes,
+         ref: previousRef
+       } = stored.current;
+-      if (previousHashes.join() !== hashes.join()) {
+-        previousHashes.forEach(hash => shadowRegistry.remove(node, hash));
+-        hashes.forEach(hash => shadowRegistry.add(node, hash));
++      if (node) {
++        for (const hash of previousHashes) {
++          if (!hashes.has(hash)) {
++            shadowRegistry.remove(node, hash);
++          }
++        }
++        for (const hash of hashes) {
++          if (!previousHashes.has(hash)) {
++            shadowRegistry.add(node, hash);
++          }
++        }
+       }
+       if (previousRef !== ref) {
+         assignRef(previousRef, null);
+diff --git a/src/core/createUnistylesElement.tsx b/src/core/createUnistylesElement.tsx
+index 2051864a9e1..904cb505061 100644
+--- a/src/core/createUnistylesElement.tsx
++++ b/src/core/createUnistylesElement.tsx
+@@ -44,7 +44,12 @@ const assignRef = (ref: React.Ref<unknown> | undefined, value: unknown) => {
+ export const createUnistylesElement = (Component: any) => {
+     const UnistylesComponent = ({ ref, ...props }: any) => {
+         const classNames = buildUnistylesProps(Component, props)
+-        const hashes = Object.values(classNames).map((className) => className?.[0].hash)
++        const hashes = new Set<string>()
++        for (const className of Object.values(classNames)) {
++            if (className) {
++                hashes.add(className[0].hash)
++            }
++        }
+         const stored = useRef({ node: null as unknown, hashes, ref })
+         // Stable for the component lifetime, as some components (e.g. ScrollView) call only the latest ref on unmount
+         const unistylesRef = useCallback((node: unknown) => {
+@@ -62,9 +67,17 @@ export const createUnistylesElement = (Component: any) => {
+             const { shadowRegistry } = unistyles.services
+             const { node, hashes: previousHashes, ref: previousRef } = stored.current
+ 
+-            if (previousHashes.join() !== hashes.join()) {
+-                previousHashes.forEach((hash) => shadowRegistry.remove(node, hash))
+-                hashes.forEach((hash) => shadowRegistry.add(node, hash))
++            if (node) {
++                for (const hash of previousHashes) {
++                    if (!hashes.has(hash)) {
++                        shadowRegistry.remove(node, hash)
++                    }
++                }
++                for (const hash of hashes) {
++                    if (!previousHashes.has(hash)) {
++                        shadowRegistry.add(node, hash)
++                    }
++                }
+             }
+ 
+             if (previousRef !== ref) {

@@ -240,7 +240,7 @@ patchedDependencies:
   react-native-audio-api@0.8.4: 5a718ff0caa33487678b9eca44d8474b523a77d0bfb0142bcc784cbb22e0dff7
   react-native-enriched-markdown@0.5.0: e2ae2ed37f75cab8a3dee1cc3366fd409758792076742ebfb67c6587ad5e5106
   react-native-reanimated@4.3.0: 03e74b9dbd188a51623480ccf5fe551c2cad7366145e5303f0a83041334cb593
-  react-native-unistyles@3.5.3: 4d3e7e4b00393b541702bdf480b42eb770dc201dd82ced29fa2773f73c02e1da
+  react-native-unistyles@3.5.3: 6d4778d39dd0d8dfe959e3fa876bc30961b50eef60490729f900f43eaad09ab6
   react-native-web@0.21.2: 9351d803fbd21f95956d4fea28a86ae40a49f7bdec9eeff97ccba33260794684
   react-native-worklets@0.8.1: 48ae9b1f23cd0b31ec1ad10a8483a0293583e640b96ab081fdf1772ef099a5d6
   react-native@0.83.5: 76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651
@@ -2026,7 +2026,7 @@ importers:
         version: 1.4.1(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
       react-native-unistyles:
         specifier: 3.5.3
-        version: 3.5.3(patch_hash=4d3e7e4b00393b541702bdf480b42eb770dc201dd82ced29fa2773f73c02e1da)(56f6033f91cd9a4044428f1e4ed23dfb)
+        version: 3.5.3(patch_hash=6d4778d39dd0d8dfe959e3fa876bc30961b50eef60490729f900f43eaad09ab6)(56f6033f91cd9a4044428f1e4ed23dfb)
       react-native-view-shot:
         specifier: 4.0.3
         version: 4.0.3(react-native@0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1))(react@19.2.0)
@@ -30275,7 +30275,7 @@ snapshots:
       react: 19.2.0
       react-native: 0.83.5(patch_hash=76a8225378db994e1c3ee2343e0aeb9e6b99602e363059773fcaa3ae5a86b651)(@babel/core@7.29.0(supports-color@8.1.1))(@types/react@19.2.14)(react@19.2.0)(supports-color@8.1.1)
 
-  react-native-unistyles@3.5.3(patch_hash=4d3e7e4b00393b541702bdf480b42eb770dc201dd82ced29fa2773f73c02e1da)(56f6033f91cd9a4044428f1e4ed23dfb):
+  react-native-unistyles@3.5.3(patch_hash=6d4778d39dd0d8dfe959e3fa876bc30961b50eef60490729f900f43eaad09ab6)(56f6033f91cd9a4044428f1e4ed23dfb):
     dependencies:
       '@babel/types': 7.29.8
       '@react-native/normalize-colors': 0.83.5
