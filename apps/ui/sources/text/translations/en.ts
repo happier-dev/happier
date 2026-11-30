@@ -5,6 +5,7 @@ import { simulatorViewerTranslations } from './simulatorViewerTranslations';
 import { simulatorDeviceToolsTranslations } from './simulatorDeviceToolsTranslations';
 import { deploymentMoveTranslations } from './deploymentMoveTranslations';
 import { deploymentMonitoringTranslations } from './deploymentMonitoringTranslations';
+import { plural } from './englishPlural';
 import type { SessionTeamCredentialBindingRejectionV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingV1';
 import type { AgentIsolationLaunchMaterialFailureCode, AgentStartupFailureCode, RequesterSessionRuntimeRefusalCode, SESSION_PREPARATION_FAILURE_PREVIEWS } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import type { SessionUsageLimitRecoveryOperationResultErrorStatusV1 } from '@happier-dev/protocol/sessions/control/sessionUsageLimitRecoveryOperationResultV1';
@@ -1211,24 +1212,6 @@ const acpCatalogTranslationExtension = {
   },
   newSession: {},
 } as const;
-
-/**
- * English plural helper function
- * English has 2 plural forms: singular, plural
- * @param options - Object containing count, singular, and plural forms
- * @returns The appropriate form based on English plural rules
- */
-function plural({
-  count,
-  singular,
-  plural,
-}: {
-  count: number;
-  singular: string;
-  plural: string;
-}): string {
-  return count === 1 ? singular : plural;
-}
 
 /**
  * ENGLISH TRANSLATIONS - DEDICATED FILE
@@ -23136,7 +23119,8 @@ const enProjects = {
         checkNowFailed: "The check couldn’t run. Try again when its Machine is available.",
         checkNowRunning: "Checking from its Machine…",
         causeAnswered: ({ status, expected }: { status: string; expected: string }) => `Answers ${status}, expected ${expected}`,
-        failureStreak: ({ count }: { count: number }) => `${count} checks in a row`,
+        failureStreak: ({ count }: { count: number }) =>
+          `${count} ${plural({ count, singular: 'check', plural: 'checks' })} in a row`,
         editCheck: "Edit check",
         deleteCheck: "Delete check",
         uptime: ({ percent }: { percent: string }) => `${percent} up over 30 days`,

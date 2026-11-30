@@ -1,15 +1,18 @@
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
+import { createDaemonPluginDevelopmentRootsOwner } from '@/plugins/daemon/developmentRoots';
 import { readPluginManifest } from '@/plugins/manifest/read';
+import { readInstalledPluginCatalogSnapshot } from '@/plugins/projection/catalog/installed';
+import { buildPluginProjectionV2 } from '@/plugins/projection/registry/projection/v2';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
-import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
+import { approveSourceInPlacePluginFixture, seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
 
@@ -186,6 +189,83 @@ describe('executable plugin portable brand Resource projection', () => {
             await rm(fixture.pluginRoot, { recursive: true, force: true });
         }
     }, 60_000);
+
+    it('serves the declared mark from an approved source install without an immutable inventory', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-source-brand-home-'));
+        const pluginRoot = await realpath(await mkdtemp(join(tmpdir(), 'happier-source-brand-plugin-')));
+        const roots = createDaemonPluginDevelopmentRootsOwner({
+            happyHomeDir,
+            submitObservation: async () => ({ kind: 'committed', pluginId: PLUGIN_ID }),
+            // The filesystem watcher is unnecessary for a single approved observation.
+            startSourceObserver: async (sourceRootPath, observe) => {
+                await observe({
+                    ok: true,
+                    sourceKind: 'packageRoot',
+                    sourceRootPath,
+                    observedRelativePaths: [],
+                    declaredDependencies: {},
+                    observedDirectoryPaths: [],
+                    request: { kind: 'development', projectRoot: sourceRootPath },
+                });
+                return { stop() {}, failure: new Promise<Error>(() => {}) };
+            },
+        });
+        let runtime: ResolvedExecutablePluginRuntimeRegistry | undefined;
+        try {
+            const manifestPath = join(pluginRoot, '.happier-plugin', 'plugin.json');
+            const brandBytes = await readFile(new URL('../../../../../packages/plugins/telemetry/src/brand.png', import.meta.url));
+            const manifest = {
+                schemaVersion: 2, id: PLUGIN_ID, version: '1.0.0', displayName: 'Source brand',
+                engines: { happier: '^0.3.0' }, runtime: { apiVersion: 1 },
+                entrypoints: { daemon: './daemon.mjs', development: './daemon.mjs' },
+                activation: { events: [{ kind: 'startup' }] },
+                hostAccess: { required: [], optional: [] },
+                brand: { iconResourceId: 'brand-icon', monochrome: true },
+                contributes: { resources: [{ id: 'brand-icon', kind: 'asset', path: 'src/brand.png', contentType: 'image/png' }] },
+            };
+            await mkdir(join(pluginRoot, '.happier-plugin'));
+            await mkdir(join(pluginRoot, 'src'));
+            await writeFile(manifestPath, JSON.stringify(manifest));
+            await writeFile(join(pluginRoot, 'daemon.mjs'), 'export function activate() {}\n');
+            await writeFile(join(pluginRoot, 'src', 'brand.png'), brandBytes);
+            await approveSourceInPlacePluginFixture({ happyHomeDir, pluginRoot, manifestPath, manifest });
+            await expect(roots.control({ kind: 'registerExplicit', rootPath: pluginRoot })).resolves.toMatchObject({ kind: 'status' });
+            runtime = await resolveExecutablePluginRuntimeRegistry({
+                happyHomeDir, pluginIds: [PLUGIN_ID], resolveDevelopmentSourceAuthority: roots.resolveDevelopmentSourceAuthority,
+            });
+            expect(runtime.readPluginSourceCustody?.(PLUGIN_ID)).toMatchObject({ kind: 'development' });
+            const brand = runtime.getPluginBrandAsset?.(PLUGIN_ID);
+            const catalog = await readInstalledPluginCatalogSnapshot({ happyHomeDir });
+            const projection = buildPluginProjectionV2({
+                registry: runtime.contributes,
+                generation: 1,
+                installedPackages: catalog.entries,
+                brandAssetsByPluginId: brand ? { [PLUGIN_ID]: brand } : {},
+            });
+            const installed = projection.installedPackagesById[PLUGIN_ID];
+            expect(installed).toMatchObject({
+                source: { kind: 'path', locator: pluginRoot },
+                occurrenceId: expect.any(String),
+                brand: {
+                    state: 'available', monochrome: true, resource: { pluginId: PLUGIN_ID, localId: 'brand-icon' },
+                    width: 256, height: 256, digest: digest(brandBytes),
+                },
+            });
+            if (installed?.brand?.state !== 'available' || !installed.occurrenceId) {
+                throw new Error('Expected the projected brand and occurrence');
+            }
+            await expect(runtime.readUiResource?.({
+                callerPluginId: installed.id,
+                expectedCallerOccurrenceId: installed.occurrenceId,
+                resourceId: installed.brand.resource.localId,
+            })).resolves.toMatchObject({ digest: digest(brandBytes) });
+        } finally {
+            await runtime?.dispose();
+            await roots.stop();
+            await rm(happyHomeDir, { recursive: true, force: true });
+            await rm(pluginRoot, { recursive: true, force: true });
+        }
+    });
 
     it('reports a neutral fallback without diagnostics when its declared brand file is unavailable', async () => {
         const fixture = await seedFixture(false);

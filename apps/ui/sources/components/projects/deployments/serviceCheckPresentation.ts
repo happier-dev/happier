@@ -681,6 +681,7 @@ export type ServiceCheckListFacts = Readonly<{
   usualMs: number | null;
   /** The shown target's latest figure in its own words: a Key flow's measured value, else its response time. */
   valueText: string | null;
+  valueLabel: string | null;
   /** Under that figure, a Key flow's rule ("p95 · last 10 min · limit 800 ms") or its no-traffic window; null otherwise. */
   ruleText: string | null;
   uptimePercent: number | null;
@@ -747,6 +748,7 @@ export function serviceCheckListFacts(row: ListedCheck, slots: number = SERVICE_
     valueText: keyFlow ? (shown?.result.measurements?.value === undefined ? null
       : formatServiceCheckKeyFlowValue(keyFlow, shown.result.measurements.value))
       : shown?.result.latencyMs === undefined ? null : formatServiceCheckLatency(shown.result.latencyMs),
+    valueLabel: keyFlow ? keyFlowMeasureWord(keyFlow) : null,
     ruleText: keyFlow && shown ? keyFlowRuleText(keyFlow, shown.result) : null,
     uptimePercent: facts.uptimePercent,
     failingSince: recent?.failingSince ?? null,

@@ -42,20 +42,28 @@ describe('the public capture renderers', () => {
       bodyPrefix: 'Request paused', bodyPrefixTruncated: true,
     } satisfies DatabaseCaptureSummaryV1;
     const readBody = vi.fn(async () => ({ text: 'Request paused while draining', secretMaskingIncomplete: false }));
-    const onOpen = vi.fn();
+    const showOlder = vi.fn();
+    const openTrace = vi.fn();
     const context = createSurfaceContext();
     const view = mountThroughReactNativeWeb(
       <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
         <CaptureEndpoints items={[endpoint]} loading={false} locale="en-GB" />
-        <CaptureTraces items={[trace]} loading={false} locale="en-GB" onOpen={onOpen} />
+        <CaptureTraces items={[trace]} loading={false} locale="en-GB"
+          detail={{ openId: null, onOpenChange: openTrace, render: () => <></> }}
+          more={{ onPress: showOlder, busy: false }} />
         <CaptureLogs items={[log]} loading={false} locale="en-GB" readBody={readBody} />
       </PluginUiProvider>,
     );
     try {
       expect(view.container.textContent).toContain('/report');
       expect(view.container.textContent).toContain('503');
+      const stage = view.container.querySelector('[data-testid="telemetry.capture.traces:stage"]');
+      const pager = stage?.querySelector<HTMLElement>('[data-testid="telemetry.capture.traces.older"]');
+      expect(pager).toBeTruthy();
+      act(() => { pager!.click(); });
+      expect(showOlder).toHaveBeenCalledOnce();
       act(() => { view.container.querySelector<HTMLElement>('[data-testid="telemetry.capture.trace.trace"]')!.click(); });
-      expect(onOpen).toHaveBeenCalledWith(trace);
+      expect(openTrace).toHaveBeenCalledWith(trace.id);
       expect(readBody).not.toHaveBeenCalled();
       await act(async () => {
         view.container.querySelector<HTMLElement>('[data-testid="telemetry.capture.log.log.open"]')!.click();

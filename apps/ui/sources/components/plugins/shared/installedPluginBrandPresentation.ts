@@ -53,6 +53,10 @@ export type InstalledPluginBrandPresentationInput = Readonly<{
     packageAssets?: InstalledPluginBrandPackageAssets | null;
 }>;
 
+function usesDaemonBrandResource(source: PluginProjectionInstalledPackageV2['source']): boolean {
+    return source.kind === 'path' || source.kind === 'localPath';
+}
+
 function readRequiredString(value: string | null | undefined): string | null {
     const normalized = value?.trim();
     return normalized ? normalized : null;
@@ -283,7 +287,7 @@ async function resolveInstalledPluginBrandPresentation(
         }
     }
 
-    if (installedPackage.source.kind !== 'localPath') return fallback;
+    if (!usesDaemonBrandResource(installedPackage.source)) return fallback;
 
     const machineId = readRequiredString(input.machineId);
     const expectedCallerOccurrenceId = readRequiredString(installedPackage.occurrenceId);
@@ -454,7 +458,7 @@ export function useInstalledPluginBrandPresentation(
     // (a built-in Agent's mark) there is no plugin to observe, and an unkeyed reader would follow
     // every Account-wide availability publication.
     const readsPackageAssets = input.packageAssets === undefined && input.installedPackage != null
-        && input.installedPackage.source.kind !== 'localPath' && input.installedPackage.source.kind !== 'bundled';
+        && !usesDaemonBrandResource(input.installedPackage.source) && input.installedPackage.source.kind !== 'bundled';
     const availabilityReader = useActivePluginAccountAvailabilityReader(input.installedPackage?.id, { enabled: readsPackageAssets });
     const effectiveInput = React.useMemo<InstalledPluginBrandPresentationInput>(() => {
         if (!readsPackageAssets) return input;

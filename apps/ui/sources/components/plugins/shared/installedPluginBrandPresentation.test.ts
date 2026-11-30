@@ -912,6 +912,30 @@ describe('installed package brand presentation', () => {
         await hook.unmount();
     });
 
+    it('reads the exact daemon Resource for a development install projected as path', async () => {
+        rpc.read.mockResolvedValue(brandReadResult());
+        const pkg = installedPackage({ brand: availableBrand() });
+        const input = readInput({
+            installedPackage: {
+                ...pkg,
+                source: { kind: 'path', locator: '/plugins/acme-brand' },
+                sourceCustody: { kind: 'development', registeredRootId: '/plugins/acme-brand' },
+            },
+        });
+        const hook = await renderHook(() => useInstalledPluginBrandPresentation(input));
+        try {
+            expect(rpc.read).toHaveBeenCalledWith('machine-a', expect.objectContaining({
+                callerPluginId: PLUGIN_ID,
+                expectedCallerOccurrenceId: pkg.occurrenceId,
+                resource: BRAND_RESOURCE,
+                serverId: 'server-a',
+            }));
+            expect(hook.getCurrent()).toEqual({ displayName: 'Acme Brand', bytes: createValidPluginBrandPngFixture() });
+        } finally {
+            await hook.unmount();
+        }
+    });
+
     it('adopts a new target occurrence and Account lifetime before publishing that target\'s bytes', async () => {
         const targetPluginId = 'acme.next-brand';
         const targetResource = Object.freeze({ pluginId: targetPluginId, localId: 'assets/brand' });

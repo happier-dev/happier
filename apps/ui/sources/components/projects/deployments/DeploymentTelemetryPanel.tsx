@@ -42,6 +42,7 @@ import { Text } from '@/components/ui/text/Text';
 import { prepareWorkflowSentenceEditorEntry } from '@/components/workflows/authoring/workflowSentenceAuthoring';
 import { subjectStarterEventSeed } from '@/components/workflows/triggers/subjectTriggerStarters';
 import { AddCheckSetup } from './AddCheckSetup';
+import { DeploymentTelemetryToolbar } from './DeploymentTelemetryToolbar';
 import { useDeploymentTelemetryBrief } from './useDeploymentTelemetryBrief';
 import { TelemetryAppLlmCalls } from './TelemetryAppLlmCalls';
 import { TelemetryExceptionSummary } from './TelemetryExceptionSummary';
@@ -512,8 +513,8 @@ function DeploymentTelemetryTabs(props: Readonly<{
           {props.appCollectorLabel}
         </Text>
       ) : null}
-      <View style={styles.bar}>
-        <View style={styles.tabs}>
+      <DeploymentTelemetryToolbar
+        tabs={(
           <SegmentedTabBar<TelemetryTab>
             accessibilityLabel={t('deploymentTelemetry.tabs.label')}
             testIDPrefix="project-deployments.telemetry.tab"
@@ -524,31 +525,32 @@ function DeploymentTelemetryTabs(props: Readonly<{
             overflow={{ label: t('common.more'), testID: 'project-deployments.telemetry.tab.more' }}
             onSelectTab={(id) => { setTab(id); setOpenTrace(null); }}
           />
-        </View>
-        <View style={styles.barEnd}>
-          {/* The tab's state, once, at the bar's trailing edge (lab p7Flows-mark "Receiving · 18:51"). */}
+        )}
+        status={(
           <Text variant="meta" style={styles.facts} numberOfLines={1} testID="project-deployments.telemetry.collector">
             {collectorLabelText}
           </Text>
+        )}
+        controls={(
           <View style={styles.barControls}>
-          <SegmentedTabBar<WindowId>
-            role="radiogroup"
-            accessibilityLabel={t('deploymentTelemetry.window.label')}
-            testIDPrefix="project-deployments.telemetry.window"
-            segmentSizing="content"
-            activeTabId={windowId}
-            tabs={[{ id: 'hour', label: t('deploymentTelemetry.window.hour') },
-              { id: 'day', label: t('deploymentTelemetry.window.day') },
-              { id: 'week', label: t('deploymentTelemetry.window.week') }]}
-            onSelectTab={(id) => { setWindowId(id); setOpenTrace(null); }}
-          />
-          {props.onOpenSettings || addTelemetry || clear
-            ? <TelemetryMenu onOpenSettings={props.onOpenSettings ? () => props.onOpenSettings?.(reads?.status) : null}
-                onAddTelemetry={addTelemetry}
-                openingSetup={openingSetup} onClear={clear} /> : null}
+            <SegmentedTabBar<WindowId>
+              role="radiogroup"
+              accessibilityLabel={t('deploymentTelemetry.window.label')}
+              testIDPrefix="project-deployments.telemetry.window"
+              segmentSizing="content"
+              activeTabId={windowId}
+              tabs={[{ id: 'hour', label: t('deploymentTelemetry.window.hour') },
+                { id: 'day', label: t('deploymentTelemetry.window.day') },
+                { id: 'week', label: t('deploymentTelemetry.window.week') }]}
+              onSelectTab={(id) => { setWindowId(id); setOpenTrace(null); }}
+            />
+            {props.onOpenSettings || addTelemetry || clear
+              ? <TelemetryMenu onOpenSettings={props.onOpenSettings ? () => props.onOpenSettings?.(reads?.status) : null}
+                  onAddTelemetry={addTelemetry}
+                  openingSetup={openingSetup} onClear={clear} /> : null}
           </View>
-        </View>
-      </View>
+        )}
+      />
       </View>
       {/* The capture views are the shared public owners; a core page binds them through its Collection scope. */}
       <CoreCollectionScope>{body}</CoreCollectionScope>
@@ -787,18 +789,6 @@ const styles = StyleSheet.create((theme) => ({
   lines: { gap: theme.space.s16, paddingTop: theme.space.s16, paddingHorizontal: PAGE_LIST_METRICS.sheetInsetPx },
   facts: { color: theme.colors.text.secondary },
   failedStatus: { color: theme.colors.state.danger.foreground },
-  bar: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: theme.space.s8,
-  },
-  tabs: { flexShrink: 1, minWidth: 0 },
-  // The bar's end keeps the trailing edge: the window and "…" stay one group there, and when the line is short the
-  // delivery line moves beneath them (DESIGN "Phones recompose"), never the controls.
-  barEnd: { flexDirection: 'row', flexWrap: 'wrap-reverse', alignItems: 'center', justifyContent: 'flex-end', gap: theme.space.s8,
-    flexGrow: 1, flexShrink: 1, minWidth: 0 },
   barControls: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
   detail: { gap: theme.space.s16 },
   // The detail's header stands on the same edge as the tab bar and its sections.

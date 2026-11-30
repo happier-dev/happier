@@ -80,6 +80,8 @@ it('shows the fix without a response time for retained connection refusals in Ch
       checks: healthResultProjectionAt({ v: 1, members: [], checks: [
         {
           checkId: 'c1',
+          failingSince: NOW - 60_000,
+          failureStreak: 1,
           result: {
             status: 'down',
             observedAt: NOW - 60_000,
@@ -105,6 +107,8 @@ it('shows the fix without a response time for retained connection refusals in Ch
   expect(result).toBeTruthy();
   expect(screen.getTextContent()).toContain('Down');
   expect(screen.getTextContent()).toContain(remedy);
+  expect(screen.getTextContent()).toContain('1 check ago');
+  expect(screen.getTextContent()).toContain('1 check in a row');
   expect(screen.getTextContent()).not.toContain('4 ms');
   expect(screen.getTextContent()).not.toContain('connection ·');
 });

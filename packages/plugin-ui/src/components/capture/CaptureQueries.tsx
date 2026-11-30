@@ -5,7 +5,6 @@ import { useHappierCollection } from '../../presentation/collection/useCollectio
 import { formatHappierDuration } from '../../presentation/data/dataModel.js';
 import { Button } from '../Button.js';
 import { Collection, type CollectionAnatomy, type CollectionDetailHeader, type CollectionDetailRenderContext, type CollectionRowActions } from '../Collection.js';
-import { Stack } from '../Layout.js';
 import { usePluginTranslation } from '../PluginUiProvider.js';
 import { Text } from '../Text.js';
 import { displayDatabaseStatementShape } from './capturePresentation.js';
@@ -140,42 +139,42 @@ export function CaptureList<Item>(
     },
     [byKey, detailHeader, props.label],
   );
+  const pager = props.more ? <CaptureMoreButton more={props.more} testID={`${props.testID}.older`} /> : undefined;
   return (
-    <Stack gap="medium">
-      <Collection
-        testID={props.testID}
-        accessibilityLabel={props.label}
-        model={model}
-        anatomy={props.anatomy}
-        presentation={props.presentation ?? 'list'}
-        collapsedGroups={EMPTY_SET}
-        loading={props.loading && items.length === 0}
-        {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
-        empty={<Text tone="secondary" value={props.empty} />}
-        scroll="page"
-        {...(detail
-          ? {
-              // The rows and the chosen one's detail share the page (lab dbCapture-traces: a short list, a wide detail).
-              detail: 'auto' as const,
-              // A pushed detail returns to this list by name ("‹ Traces"), not a bare Back beside the page's own.
-              detailBackLabel: props.label,
-              detailOpenIntent: picked === null ? ('landing' as const) : ('explicit' as const),
-              renderDetail,
-              ...(detailHeader ? { detailHeader: headerOf } : {}),
-              minListWidth: CAPTURE_SPLIT.minListWidthPx,
-              minDetailWidth: CAPTURE_SPLIT.minDetailWidthPx,
-              preferredListRatio: CAPTURE_SPLIT.preferredListRatio,
-            }
-          : {
-              // The list is the whole answer here: no detail beside it, rows on the page's own scroller.
-              detail: 'none' as const,
-              minListWidth: props.tableMinWidth ?? 0,
-              minDetailWidth: 0,
-              preferredListRatio: 1,
-            })}
-      />
-      <CaptureMoreButton more={props.more} testID={`${props.testID}.older`} />
-    </Stack>
+    <Collection
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      model={model}
+      anatomy={props.anatomy}
+      presentation={props.presentation ?? 'list'}
+      collapsedGroups={EMPTY_SET}
+      loading={props.loading && items.length === 0}
+      {...(props.useRowActions ? { useRowActions: props.useRowActions } : {})}
+      empty={<Text tone="secondary" value={props.empty} />}
+      scroll="page"
+      {...(detail
+        ? {
+            // The rows and the chosen one's detail share the page (lab dbCapture-traces: a short list, a wide detail).
+            detail: 'auto' as const,
+            // A pushed detail returns to this list by name ("‹ Traces"), not a bare Back beside the page's own.
+            detailBackLabel: props.label,
+            detailOpenIntent: picked === null ? ('landing' as const) : ('explicit' as const),
+            renderDetail,
+            ...(detailHeader ? { detailHeader: headerOf } : {}),
+            minListWidth: CAPTURE_SPLIT.minListWidthPx,
+            minDetailWidth: CAPTURE_SPLIT.minDetailWidthPx,
+            preferredListRatio: CAPTURE_SPLIT.preferredListRatio,
+          }
+        : {
+            // The list is the whole answer here: no detail beside it, rows on the page's own scroller.
+            detail: 'none' as const,
+            minListWidth: props.tableMinWidth ?? 0,
+            minDetailWidth: 0,
+            preferredListRatio: 1,
+          })}
+      afterRows={items.length > 0 ? pager : undefined}
+      footer={items.length === 0 ? pager : undefined}
+    />
   );
 }
 

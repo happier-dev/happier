@@ -143,7 +143,11 @@ it('shows Unknown and no response line when the collector recorded no requests',
 it('Monitoring plots collector p95 intervals when the saved check reports only error rate', async () => {
   const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
     measure: { ...keyFlow.measure, statistic: 'errorRate' }, threshold: { operator: 'above', value: 0.01 } };
-  const check = row('keyFlow', config, { status: 'degraded', observedAt: NOW, evidence });
+  const check = row('keyFlow', config, {
+    status: 'degraded', observedAt: NOW, evidence,
+    measurements: { measure: 'errorRate', value: 0.4, unit: '1', basis: 'metric_points', producers: [],
+      window: { since: NOW - config.windowMs, until: NOW }, completeness: 'complete', reasons: [] },
+  });
   const scope = { serverId: 'server-1', accountId: 'account-1' };
   const calls: unknown[] = [];
   // Retained R4 intervals include fractional ends and different intervals sharing an end.
@@ -172,6 +176,8 @@ it('Monitoring plots collector p95 intervals when the saved check reports only e
   const id = 'services.checks.row.automation-keyFlow.trigger-1';
   expect(screen.findByTestId(`${id}:column:recent`)).not.toBeNull();
   expect(screen.findByTestId(`${id}:column:uptime`)).not.toBeNull();
+  expect(screen.getTextContent()).toContain('Error rate 40%');
+  expect(screen.getTextContent()).not.toContain('Response · 24 h');
   await vi.waitFor(() => expect(screen.tree.root.findByType(StackedSeriesChart).props.series).toEqual([
     expect.objectContaining({ points: latencyHistory.map(interval => ({
       id: JSON.stringify([interval.since, interval.until]), x: interval.until, y: interval.p95,

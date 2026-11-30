@@ -278,7 +278,7 @@ export function ServiceCheckList(
         },
         {
           key: 'response',
-          title: t(`${m}.columnResponse24h`),
+          title: t(`${m}.columnResult`),
           minWidth: 152,
           priority: 1,
           align: 'end',
@@ -404,10 +404,11 @@ function useCheckResult(facts: ServiceCheckListFacts) {
   const tone = !valueIsTheFailure(facts) ? null : facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
     : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null;
   const history = facts.collectorTrend ? t(`${m}.collectorHistory24h`) : t(`${m}.columnResponse24h`);
-  return { value, tone, history, readout: [value, facts.ruleText, history].filter(Boolean).join(' · ') };
+  const displayValue = value && facts.valueLabel ? `${facts.valueLabel} ${value}` : value;
+  return { value: displayValue, tone, history, readout: [value, facts.ruleText, history].filter(Boolean).join(' · ') };
 }
 
-/** Response · 24 h (D36 2A): the saved result leads (said once, in its tone), then the history as a small ink line. */
+/** The saved result and a small line for the separately windowed history. */
 function CheckResponse(props: Readonly<{ facts: ServiceCheckListFacts; scope: ManagedConfiguredCheckRow['scope'] }>) {
   const { theme } = useUnistyles();
   const { collectorTrend, latencyMs } = props.facts;
