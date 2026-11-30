@@ -61,9 +61,11 @@ it('coalesces admitted model loads past the former ten-minute cutoff and a conne
     provenance: 'external' as const, source: { kind: 'path' as const }, pluginId: 'acme.loader',
     identity: { pluginId: 'acme.loader', localId: 'loader' }, definition,
   }]]) };
+  // A descriptor-only Provider declares no managed runtime at all.
+  const { managedRuntime: _managedRuntime, ...descriptorOnlyDeclaration } = definition;
   const plugin = definePlugin({ id: 'acme.loader', version: '1.0.0', displayName: 'Loader',
     entrypoints: { daemon: './daemon.mjs' },
-    providers: { loader: { declaration: definition,
+    providers: { loader: { declaration: descriptorOnlyDeclaration,
       catalogParsers: { 'lmstudio-native-models': parseLmStudioModels } } },
   });
   const fixture = await createAuthoredAdmittedPluginRuntimeFixture({

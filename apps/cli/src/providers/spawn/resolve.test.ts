@@ -1899,7 +1899,7 @@ describe('provider spawn authorization resolver', () => {
     }
   });
 
-  it('classifies live model changes from exact current and next authorized binding dimensions', () => {
+  it('authorizes successive model selections with their own exact model bindings', () => {
     const settings = grantedSettings();
     const runtimeLease = lease(undefined, true, 'live');
     const authorize = (modelId: string) => resolveProviderSpawnAuthorization(withSavedSecretMaterializer({
@@ -1929,7 +1929,8 @@ describe('provider spawn authorization resolver', () => {
     const current = authorize('model-a');
     const next = authorize('model-b');
     if (!current.ok || !next.ok) throw new Error('Expected exact Provider authorizations');
-
+    expect(current.authorization.binding.selection.model.id).toBe('model-a');
+    expect(next.authorization.binding.selection.model.id).toBe('model-b');
   });
 
   it.each([

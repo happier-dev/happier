@@ -232,7 +232,6 @@ function writeFakeAcpStreamingMessageChunksAgentScript(params: {
         }
 
         if (method === 'session/prompt') {
-          ok(id, {});
           let i = 0;
           const interval = setInterval(() => {
             i += 1;
@@ -249,6 +248,7 @@ function writeFakeAcpStreamingMessageChunksAgentScript(params: {
             });
             if (i >= ${chunkCount}) {
               clearInterval(interval);
+              ok(id, { stopReason: 'end_turn' });
             }
           }, ${chunkIntervalMs});
           continue;
@@ -1137,7 +1137,7 @@ describe('AcpBackend.waitForResponseComplete', () => {
     });
   }, 20_000);
 
-  it('does not time out while message chunks keep streaming', async () => {
+  it('consumes all streaming message chunks before settling from the terminal prompt response', async () => {
     await withTempDir('happier-acp-streaming-chunks-', async (dir) => {
       const scriptPath = writeFakeAcpStreamingMessageChunksAgentScript({
         dir,
@@ -1158,10 +1158,17 @@ describe('AcpBackend.waitForResponseComplete', () => {
         });
         backendForCleanup = backend;
 
+        const chunks: string[] = [];
+        backend.onMessage(message => {
+          if (message.type === 'model-output' && typeof message.textDelta === 'string') {
+            chunks.push(message.textDelta);
+          }
+        });
         const started = await backend.startSession();
         await backend.sendPrompt(started.sessionId, 'hi');
 
-        await expect(backend.waitForResponseComplete(250)).resolves.toBeUndefined();
+        await expect(backend.waitForResponseComplete(250)).resolves.toEqual({ kind: 'completed', stopReason: 'end_turn' });
+        expect(chunks).toEqual(['chunk_1', 'chunk_2', 'chunk_3', 'chunk_4', 'chunk_5', 'chunk_6']);
       } finally {
         await backendForCleanup?.dispose().catch(() => {});
       }
