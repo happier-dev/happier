@@ -30,6 +30,7 @@ import { isApprovalDecisionReviewerBindingV1 } from '../../../../actions/externa
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../../../bots/templates/botTemplateActionIdsV1.js';
 import { isProviderActionIdV1, readRequesterProviderMachineActionRoleV1, resolveProviderActionRpcEffectV1 } from '../../../../providers/providerActionIdsV1.js';
 import { PROJECT_WORKER_STATUS_ACTION_ID_V1 } from '../../../../actions/specs/projectWorkersActionIdsV1.js';
+import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
 const WORKFLOW_RUN_START_METHOD = 'workflow.run.start' satisfies WorkflowActionIdV1;
 /** Applies review suggestions to files of one checkout: a repository write like commit (Coordination 2026-11-26 12:32Z). */
@@ -38,6 +39,8 @@ const SCM_SUGGESTION_APPLY_METHOD = 'scm.suggestion.apply' satisfies ActionId;
 export type { MachineRpcGovernanceClassification } from './governanceV1.js';
 
 export type MachineRpcMethod =
+  | (typeof LOCAL_HISTORY_READ_ACTION_IDS)[number]
+  | (typeof LOCAL_HISTORY_WRITE_ACTION_IDS)[number]
   | (typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1)[keyof typeof PROJECT_DEFINITION_ACTION_RPC_METHODS_V1]
   | (typeof RPC_METHODS)[keyof typeof RPC_METHODS]
   | (typeof SESSION_RPC_METHODS)[keyof typeof SESSION_RPC_METHODS]
@@ -369,6 +372,9 @@ const DIRECT_EPHEMERAL_POLICIES = Object.freeze([
   directEphemeral(RPC_METHODS.DAEMON_STORAGE_SUMMARY_GET, 'Machine-local Happier storage summary; category paths stay in authenticated Machine RPC and shared reads are filtered by the daemon.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_STORAGE_CATEGORY_LIST, 'Machine-local category items; the daemon discloses only session folders accessible to recipients.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_STORAGE_WATCH, 'Machine-local parked storage read; revision changes use the shared watch lifecycle without server persistence.', 'use'),
+  ...LOCAL_HISTORY_READ_ACTION_IDS.map(id => directEphemeral(id, 'Manage read of native Agent history through Machine Storage.', 'manage')),
+  ...LOCAL_HISTORY_WRITE_ACTION_IDS.map(id => actionSpecServerRequired(id, 'destructive_or_recovery_mutation',
+    'Manage changes to native Agent history through its canonical Action.', id, 'manage')),
   actionSpecServerRequired(RPC_METHODS.DAEMON_STORAGE_SIZE_REFRESH, 'destructive_or_recovery_mutation', 'Explicit storage remeasurement through its canonical Action.', 'machines.storage.size.refresh', 'manage') satisfies MachineRpcRoutePolicyV1,
   directEphemeral(RPC_METHODS.DAEMON_STORAGE_PILE_GET, 'Read this Account’s machine-local cleanup pile.', 'use'),
   directEphemeral(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK, 'Recheck the requester-admitted storage item set without changing files.', 'use'),
@@ -1148,6 +1154,8 @@ function createPolicyMap(
 
 function collectRegisteredMachineRpcMethods(): readonly string[] {
   return Object.freeze([
+    ...LOCAL_HISTORY_READ_ACTION_IDS,
+    ...LOCAL_HISTORY_WRITE_ACTION_IDS,
     ...Object.values(PROJECT_DEFINITION_ACTION_RPC_METHODS_V1),
     ...Object.values(RPC_METHODS),
     ...Object.values(SESSION_RPC_METHODS),

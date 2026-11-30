@@ -9,6 +9,7 @@ import { MACHINE_SERVICE_ACTION_IDS } from '../../../../local/services/actionIds
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID, MACHINE_DOCTOR_SNAPSHOT_ACTION_ID } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 import { MACHINE_SECURITY_INSPECT_ACTION_ID_V1 } from '../../../../actions/specs/machineConnectionActionIdsV1.js';
 import { SESSION_SUBAGENTS_GET_ACTION_ID, SESSION_SUBAGENTS_LIST_ACTION_ID } from '../../../../actions/actionIds.js';
+import { LOCAL_HISTORY_READ_ACTION_IDS, LOCAL_HISTORY_WRITE_ACTION_IDS } from '../../../../actions/specs/localHistoryActionIdsV1.js';
 
 export type MachineRpcGovernanceClassification = 'action_spec_bound' | 'internal_only' | 'advisory_unclassified';
 
@@ -29,6 +30,7 @@ export const MACHINE_NATIVE_SECRET_SOURCE_ACCESS_POLICY_V1 = Object.freeze({
 } as const);
 
 const ACTION_SPEC_RPC_METHOD_IDS = Object.freeze({
+  ...Object.fromEntries([...LOCAL_HISTORY_READ_ACTION_IDS, ...LOCAL_HISTORY_WRITE_ACTION_IDS].map(id => [id, id])),
   ...Object.fromEntries(Object.entries(PROJECT_DEFINITION_ACTION_RPC_METHODS_V1).map(([id, method]) => [method, id])),
   [RPC_METHODS.CAPABILITIES_DETECT]: MACHINE_CAPABILITIES_DETECT_ACTION_ID,
   [RPC_METHODS.MACHINES_DOCTOR_SNAPSHOT]: MACHINE_DOCTOR_SNAPSHOT_ACTION_ID,
