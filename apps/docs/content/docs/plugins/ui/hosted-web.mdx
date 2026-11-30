@@ -223,6 +223,11 @@ promise an author-controlled immediate recall mechanism.
 
 ## Build and runtime availability
 
+In 0.3 development, the managed hosted-web builder bundles the browser
+dependencies your entry uses. When your dependency graph imports
+`react-native`, the builder resolves it to `react-native-web`. Declare the
+browser dependencies your plugin uses in its package manifest.
+
 `kind: 'hostedWeb'` deliberately declares one portable web graph and does not
 accept author-owned `platforms`. The graph never varies by host. What varies is
 the physical frame adapter each host can construct, and every host reports that

@@ -26,6 +26,7 @@ export { assertExternalTargetedPackagePublicBoundary } from './externalTargetedP
 const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const repositoryRoot = resolve(packageRoot, '../..');
 const fixtureSourceRoot = join(packageRoot, 'fixtures/external-authoring');
+const publicAuthoringExampleRoot = join(repositoryRoot, 'packages/plugin-sdk/examples/public-authoring');
 const externalTargetedPackageSourceRoot = join(
   repositoryRoot,
   'packages/plugin-sdk/fixtures/external-targeted-packages/target',
@@ -309,6 +310,9 @@ function buildExternalAuthoringSupportPackageVersions(bindings) {
   return Object.freeze(Object.fromEntries([
     ...packetOwnedDependencies,
     ...supplementalDependencies,
+    // The hosted example declares this optional Plugin UI peer itself.
+    ['react-native-svg', JSON.parse(readFileSync(join(publicAuthoringExampleRoot, 'package.json'), 'utf8'))
+      .dependencies['react-native-svg']],
   ]));
 }
 
@@ -724,6 +728,36 @@ function runCommand(command, args, { cwd, env = {}, stage, timeout }) {
   }
 }
 
+export async function assertExternalHostedWebExample({ consumerRoot, sdkRoot }) {
+  const exampleRoot = join(consumerRoot, 'hosted-web-example');
+  const artifactId = 'review-web';
+  const source = join('.happier-plugin/ui/hosted-web', artifactId);
+  await cp(join(publicAuthoringExampleRoot, source), join(exampleRoot, source), { recursive: true });
+  await cp(join(publicAuthoringExampleRoot, 'ui'), join(exampleRoot, 'ui'), { recursive: true });
+  await cp(join(publicAuthoringExampleRoot, 'package.json'), join(exampleRoot, 'package.json'));
+  await writeFile(join(exampleRoot, '.happier-plugin/plugin.json'), JSON.stringify({
+    contributes: { ui: { renderers: [{
+      id: artifactId,
+      kind: 'hostedWeb',
+      source: { kind: 'artifact', artifact: artifactId },
+    }] } },
+  }));
+  const { bin } = JSON.parse(await readFile(join(sdkRoot, 'package.json'), 'utf8'));
+  runCommand(process.execPath, [join(sdkRoot, bin['happier-plugin-build-ui']), '--project-root', exampleRoot], {
+    cwd: exampleRoot,
+    stage: 'hosted-web-example-build',
+  });
+  // This example's entry waits for a document before mounting. Import the
+  // emitted module in isolation to detect unresolved runtime dependencies.
+  runCommand(process.execPath, ['--input-type=module', '--eval', [
+    "import { readFile } from 'node:fs/promises';",
+    "await import('data:text/javascript;base64,' + await readFile(process.argv[1], 'base64'));",
+  ].join('\n'), join(exampleRoot, 'dist/happier-plugin-ui/hosted-web', artifactId, 'assets/app.js')], {
+    cwd: exampleRoot,
+    stage: 'hosted-web-example-load',
+  });
+}
+
 function runNpmCommand(args, { cwd, cacheDir, stage }) {
   const invocation = resolveNpmCommandInvocation(args, {
     npmExecPath: process.env.npm_execpath,
@@ -976,6 +1010,7 @@ async function runExternalAuthoringFixtureInRoot({ mode = TARBALL_MODE, tarballP
 
   await assertPluginUiResolvesTopLevelSdk({ consumerRoot });
   await assertExternalSemanticFrameworkDependencies({ consumerRoot });
+  await assertExternalHostedWebExample({ consumerRoot, sdkRoot: sdkArtifact.packageRoot });
 
   await assertPublicPresentationContract(consumerRoot);
   await assertPublicFormPropsAreCurated(consumerRoot);

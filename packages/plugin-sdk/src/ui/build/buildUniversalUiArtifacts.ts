@@ -128,14 +128,33 @@ async function collectHostedStaticFiles(
                 entryPoints: [conventionalSourceEntry],
                 outfile: join(declaration.sourceRoot, 'assets/app.js'),
                 bundle: true,
-            platform: 'browser',
-            conditions: exportConditions ? [...exportConditions] : undefined,
-            plugins: resolveSourceImport ? [{ name: 'hosted-ui-source-inputs', setup(builder) {
-                builder.onResolve({ filter: /^[^./#]/ }, ({ path }) => {
-                    const sourcePath = resolveSourceImport(path);
-                    return sourcePath ? { path: sourcePath } : undefined;
-                });
-            } }] : undefined,
+                platform: 'browser',
+                alias: { 'react-native': 'react-native-web' },
+                resolveExtensions: ['.web.tsx', '.web.ts', '.web.jsx', '.web.js', '.tsx', '.ts', '.jsx', '.js', '.css', '.json'],
+                conditions: exportConditions ? [...exportConditions] : undefined,
+                plugins: [{
+                    name: 'hosted-ui-browser-resolution',
+                    setup(builder) {
+                        // The SVG web implementation shares a touchable mixin with native.
+                        // Its Android-only sound require still needs a target at bundle time.
+                        const svgTouchSoundNamespace = 'hosted-ui-svg-android-sound';
+                        builder.onResolve({ filter: /^\.\.\/fabric\/NativeSvgSoundModule(\.js)?$/ }, ({ path, importer }) => {
+                            if (!/[/\\]react-native-svg[/\\]lib[/\\](?:module|commonjs)[/\\]lib[/\\]SvgTouchableMixin\.js$/u.test(importer)) {
+                                return undefined;
+                            }
+                            return { path, namespace: svgTouchSoundNamespace };
+                        });
+                        builder.onLoad({ filter: /.*/, namespace: svgTouchSoundNamespace }, () => ({
+                            contents: 'export default undefined;',
+                        }));
+                        if (resolveSourceImport) {
+                            builder.onResolve({ filter: /^[^./#]/ }, ({ path }) => {
+                                const sourcePath = resolveSourceImport(path);
+                                return sourcePath ? { path: sourcePath } : undefined;
+                            });
+                        }
+                    },
+                }],
                 format: 'esm',
                 minify: true,
                 treeShaking: true,

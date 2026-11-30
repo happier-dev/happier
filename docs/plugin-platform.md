@@ -6411,6 +6411,11 @@ Readers retain selected-graph correspondence, Account/path confinement, required
 file presence and size checks. Raw daemon/Account-hosted acquisition and native
 current-load registration still verify their incoming content before adoption.
 
+The SDK's hosted-static builder bundles the document's browser dependencies.
+It resolves `react-native` to React Native Web and prefers browser-specific
+files on extensionless imports, which selects the SVG package's web
+implementation. The hosted document receives the host API through its bridge.
+
 That generated document uses a separate nonce profile at
 `artifacts/artifactHtmlDocumentV1`: the host mount nonce authorizes its trusted
 bootstrap/import map and the HTML script elements backed by verified JavaScript
