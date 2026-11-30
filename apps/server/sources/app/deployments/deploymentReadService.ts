@@ -1,6 +1,6 @@
-import { DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
+import { DeploymentReceiptGetResultV1Schema, projectDeploymentControllerAvailabilityV1, hasDeploymentReceiptContentV1,
     type DeploymentEnvironmentAccessInputV1, type DeploymentEnvironmentAccessResultV1, type DeploymentEnvironmentControllerResultV1,
-    type DeploymentEnvironmentGetInputV1, type DeploymentReceiptGetInputV1,
+    type DeploymentEnvironmentGetInputV1, type DeploymentEnvironmentGetResultV1, type DeploymentReceiptGetInputV1,
     type DeploymentEnvironmentListInputV1, type DeploymentReceiptListInputV1, DeploymentStateV1Schema } from '@happier-dev/protocol';
 import { canTransitionDeploymentV1, projectDeploymentReceiptActivityV1 } from '@happier-dev/deployments/contracts/v1';
 import { getDbProviderFromEnv } from '@/storage/prisma';
@@ -257,7 +257,7 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                 : unavailableResource ? { status: 'unavailable', reason: 'secret_scope_resource_unavailable' }
                     : changedResource ? { status: 'actionNeeded', reason: 'secret_scope_resource_revision_changed' }
                         : { status: 'actionNeeded', reason: 'secret_scope_grants_required' }),
-    };
+    } satisfies NonNullable<Extract<DeploymentEnvironmentGetResultV1, { ok: true }>['secretScope']>;
     // The reinstall fact comes from the owner the Deploy root refusal uses; its availability is the
     // Link writer's own admission (Source manage plus Machine Manage at the current installation).
     const reinstalled = projectDeploymentRuntimeReinstallMembers(runtimeLink, currentMachines);
@@ -273,14 +273,15 @@ export async function readDeploymentEnvironmentInTx(tx: Tx, actorAccountId: stri
                 ? [] : [capture.resourceId]) ?? [] },
     } : undefined;
     const databasePolicy = acceptedEnvironment || registryEnvironment ? loaded.row : await readDeploymentDatabasePolicyInTx(tx, loaded.row);
-    return DeploymentEnvironmentGetResultV1Schema.parse({ ok: true,
+    return { ok: true,
         environment: projectDeploymentEnvironmentHeader(loaded.row, input.serverId, loaded.admission,
             acceptedEnvironment ? acceptedRead?.manageBindings : undefined, databasePolicy), targetLinks, controller,
         secretScope, ...(runtimeReinstall ? { runtimeReinstall } : {}),
         ...(savedSecretRevisions === undefined ? {} : { savedSecretRevisions }),
         ...(input.includeRetainedTargetLinkCleanup ? { retainedTargetLinkCleanupCompleteIds } : {}),
         ...(pending.pendingDeploy ? { pendingDeploy: pending.pendingDeploy } : {}),
-        ...('pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {}) });
+        ...('pendingAdmission' in pending && pending.pendingAdmission ? { pendingAdmission: pending.pendingAdmission } : {})
+    } satisfies DeploymentEnvironmentGetResultV1;
 }
 
 export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,

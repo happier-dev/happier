@@ -1,6 +1,6 @@
 import { teamResourceGrantFixture } from '@/testkit/resourceGrant.testkit';
 import { plainPrivateLabel, preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { db } from '@/storage/db';
 import { makeShareEligibleForTest } from '@/testkit/shareEligibility.testkit';
 import { inTx } from '@/storage/inTx';
@@ -13,7 +13,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import nacl from 'tweetnacl';
 import * as privacyKit from 'privacy-kit';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, signMachineInstallationProof,
-    DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
+    DeploymentEnvironmentGetResultV1Schema, DeploymentReceiptResultV1Schema } from '@happier-dev/protocol';
 import { createOwnServerEnvironmentConfigurationV1 } from '@happier-dev/deployments/contracts/v1';
 import { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import { computeEnvironmentSecretLaunchAdmissionDigestV1, type EnvironmentSecretLaunchAdmissionBodyV1 } from '@happier-dev/protocol/deployments/environmentSecretLaunchAdmissionV1';
@@ -112,6 +112,23 @@ describe('current Source deployment authority', () => {
             contentHeaderVersion: 1, contentBodyVersion: 1, telemetryMetricsEnabled: true } });
         const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
         const [ownerToken, readerToken, outsiderToken] = await Promise.all([token(owner.id), token(teammate.id), token(outsider.id)]);
+        await withAuthenticatedTestApp(registerDeploymentRoutes, async app => {
+            const get = (bearer: string) => app.inject({ method: 'GET',
+                url: `/v1/deployments/environments/${environment.id}?serverId=${serverId}`,
+                headers: { authorization: `Bearer ${bearer}` } });
+            const internalDtoParse = vi.spyOn(DeploymentEnvironmentGetResultV1Schema, 'parse');
+            try {
+                const allowed = await get(readerToken);
+                expect(allowed.statusCode, allowed.body).toBe(200);
+                expect(DeploymentEnvironmentGetResultV1Schema.safeParse(allowed.json())).toMatchObject({
+                    success: true, data: { ok: true, environment: { id: environment.id } },
+                });
+                const refused = await get(outsiderToken);
+                expect(refused.statusCode).toBe(404);
+                expect(refused.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+                expect(internalDtoParse).not.toHaveBeenCalled();
+            } finally { internalDtoParse.mockRestore(); }
+        }, { authentication: 'real' });
         const relayed: Array<{ machineId: string; installationId: string }> = [];
         await withAuthenticatedTestApp(app => registerExternalActionRoutes(app, {
             dispatch: async request => {
