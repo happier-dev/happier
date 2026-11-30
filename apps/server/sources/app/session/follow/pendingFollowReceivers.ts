@@ -9,26 +9,29 @@ type ReceiverScope = Omit<Parameters<typeof observePendingSessionFollowForInacti
 
 /** Existing frontiers narrow discovery; the observation owner alone admits actual work and placement. */
 export async function readPendingFollowReceiversInTx(tx: Tx, input: ReceiverScope): Promise<SessionFollowPendingReceiversResponseV1> {
-    const edges = await tx.sessionFollowEdge.findMany({
-        where: { destinationSession: { accountId: input.accountId, archivedAt: null } },
-        select: { destinationSessionId: true, deliveredTranscriptSeq: true, deliveredReadyEventSeq: true,
-            deliveredAgentStateVersion: true, deliveredTurnId: true, deliveredTurnStatus: true,
-            sourceSession: { select: { seq: true, latestReadyEventSeq: true, agentStateVersion: true,
-                latestTurnId: true, latestTurnStatus: true, active: true, archivedAt: true } },
-            sourceDiscussion: { select: { messageSeq: true, archivedAt: true } } },
-    });
-    const candidates = new Set(await readPendingStalledSessionFollowReceiverIdsInTx(tx, input));
+    const [edges, stalledReceiverIds] = await Promise.all([
+        tx.sessionFollowEdge.findMany({
+            where: { destinationSession: { accountId: input.accountId, archivedAt: null } },
+            select: { destinationSessionId: true, deliveredTranscriptSeq: true, deliveredReadyEventSeq: true,
+                deliveredAgentStateVersion: true, deliveredTurnId: true, deliveredTurnStatus: true,
+                sourceSession: { select: { seq: true, latestReadyEventSeq: true, agentStateVersion: true,
+                    latestTurnId: true, latestTurnStatus: true, active: true, archivedAt: true } },
+                sourceDiscussion: { select: { messageSeq: true, archivedAt: true } } },
+        }),
+        readPendingStalledSessionFollowReceiverIdsInTx(tx, input),
+    ]);
+    const candidates = new Set(stalledReceiverIds);
     for (const edge of edges) {
         if (edge.sourceSession?.archivedAt === null && compareSessionFollowFrontierProgressV1(
             readStoredSessionFollowFrontier(edge), readCurrentSourceSessionFollowFrontier(edge.sourceSession),
         ) === 'ahead' || edge.sourceDiscussion?.archivedAt === null
             && edge.sourceDiscussion.messageSeq > edge.deliveredTranscriptSeq) candidates.add(edge.destinationSessionId);
     }
-    const sessionIds: string[] = [];
-    for (const destinationSessionId of candidates) {
-        const observed = await observePendingSessionFollowForInactiveDestinationInTx(tx, { ...input, destinationSessionId });
-        if (observed.ok && observed.observations.length) sessionIds.push(destinationSessionId);
-    }
+    const observed = await Promise.all([...candidates].map(async destinationSessionId => {
+        const result = await observePendingSessionFollowForInactiveDestinationInTx(tx, { ...input, destinationSessionId });
+        return result.ok && result.observations.length ? destinationSessionId : null;
+    }));
+    const sessionIds = observed.filter((sessionId): sessionId is string => sessionId !== null);
     return { ok: true, v: 1, sessionIds: sessionIds.sort() };
 }
 

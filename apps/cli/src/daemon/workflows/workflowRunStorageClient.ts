@@ -61,12 +61,14 @@ export function createWorkflowRunStorageClient(params: Readonly<{
           throw Object.assign(new Error('target_unavailable'), { code: 'target_unavailable' });
         }
         const body = { ...operation, ...(publisherMachineId ? { publisherMachineId } : {}) };
-        const publisherHeader = publisherMachineId
-          ? await createPublisherHeader({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
-          : null;
-        const authorizationHeaders = params.resolveAuthorizationHeaders
-          ? await params.resolveAuthorizationHeaders({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
-          : { Authorization: `Bearer ${params.token}` };
+        const [publisherHeader, authorizationHeaders] = await Promise.all([
+          publisherMachineId
+            ? createPublisherHeader({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
+            : null,
+          params.resolveAuthorizationHeaders
+            ? params.resolveAuthorizationHeaders({ method: 'POST', path: WORKFLOW_RUN_STORAGE_HTTP_PATH, body })
+            : { Authorization: `Bearer ${params.token}` },
+        ]);
         if (!authorizationHeaders) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
         const request = () => axios.post<unknown>(`${baseUrl}${WORKFLOW_RUN_STORAGE_HTTP_PATH}`, body, {
           headers: {

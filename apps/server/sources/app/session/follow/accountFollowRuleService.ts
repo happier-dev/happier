@@ -193,7 +193,7 @@ export async function listAccountFollowRules(input: Scope & Readonly<{ destinati
         }
         const sourceRanges = input.destinationSessionId ? await readRuleSourceRangesInTx(tx, { ...input,
             destinationSessionId: input.destinationSessionId }, rules) : undefined;
-        return { ok: true as const, value: { rules, ...(sourceRanges ? { sourceRanges } : {}) } };
+        return { ok: true as const, value: { rules, encryptionMode: rows.mode, ...(sourceRanges ? { sourceRanges } : {}) } };
     });
 }
 /** Reads only the caller's row; another Account's same rule id is absent. */

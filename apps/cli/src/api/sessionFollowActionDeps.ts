@@ -1,4 +1,5 @@
 import axios from '@/api/client/credentialAxios';
+import { createExternalActionHeaderRefusalError, externalActionHeaderRefusalFailure } from '@/api/externalActionHeaderRefusal';
 import { readActionCredentialScopeDeniedHttpFailureV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { isSessionTargetPreparationAction } from '@happier-dev/protocol/actions/actionSpecs';
@@ -64,8 +65,8 @@ export function createSessionFollowActionDeps(input: Readonly<{
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const root = ActionIdSchema.safeParse(context.externalActionExecutionAuthorization?.binding.actionId);
     const readActionId = root.success && isSessionTargetPreparationAction(root.data) ? root.data : effectActionId;
-    const assertCurrent = async () => {
-      signal?.throwIfAborted();
+    const assertCurrent = async (activeSignal: AbortSignal | undefined = signal) => {
+      activeSignal?.throwIfAborted();
       if (privateRuleOperation && (requester ? !await requester.isCurrent() : input.isCredentialCurrent && !await input.isCredentialCurrent())) {
         throw Object.assign(new Error('action_account_scope_changed'), { code: 'action_account_scope_changed' });
       }
@@ -77,8 +78,11 @@ export function createSessionFollowActionDeps(input: Readonly<{
       ...(input.externalActionMachineRequestPrivateKey ? { privateKey: input.externalActionMachineRequestPrivateKey } : {}),
       ...(input.externalActionMachineInstallationId ? { installationId: input.externalActionMachineInstallationId } : {}),
     });
-    const captureRuleStorage = async (usage: 'identity' | 'fresh-authority' = 'fresh-authority') => {
-      await assertCurrent();
+    const captureRuleStorage = async (
+      usage: 'identity' | 'fresh-authority' = 'fresh-authority',
+      activeSignal: AbortSignal | undefined = signal,
+    ) => {
+      await assertCurrent(activeSignal);
       const credentials = requester?.credentials ?? input.credentials;
       const requesterAccountId = context.externalActionExecutionAuthorization?.binding.accountId;
       if (!credentials || context.externalActionCredential && !requester
@@ -89,10 +93,10 @@ export function createSessionFollowActionDeps(input: Readonly<{
         throw Object.assign(new Error('follow_rule_account_scope_unavailable'), { code: 'follow_rule_account_scope_unavailable' });
       }
       const authorization = authorize({ method: 'GET', path: '/v1/account/encryption/currentness' });
-      if (!authorization.ok) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
+      if (!authorization.ok) throw createExternalActionHeaderRefusalError(authorization);
       const admitted = await resolveCliAccountStorageContext({ credentials, serverBaseUrl: serverHttpBaseUrl,
-        usage, authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
-      await assertCurrent();
+        usage, authorizationHeaders: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}) });
+      await assertCurrent(activeSignal);
       return admitted;
     };
     const openRule = ({ content, ...rule }: SessionFollowRuleV1, admitted: Awaited<ReturnType<typeof captureRuleStorage>>) => {
@@ -101,18 +105,23 @@ export function createSessionFollowActionDeps(input: Readonly<{
       if (opened.status !== 'opened') throw Object.assign(new Error(opened.reason), { code: opened.reason });
       return { ...rule, definition: opened.definition };
     };
-    const readRules = async () => {
-      const admitted = await captureRuleStorage('identity');
+    const readRules = async (activeSignal: AbortSignal | undefined = signal) => {
+      const admitted = await captureRuleStorage('identity', activeSignal);
       const authorization = authorize({ method: 'GET', path: SESSION_FOLLOW_RULES_ROUTE_V1 });
-      if (!authorization.ok) throw Object.assign(new Error('not_authenticated'), { code: 'not_authenticated' });
-      await assertCurrent();
+      if (!authorization.ok) throw createExternalActionHeaderRefusalError(authorization);
+      await assertCurrent(activeSignal);
       const response = await axios.request<unknown>({ url: `${serverHttpBaseUrl}${SESSION_FOLLOW_RULES_ROUTE_V1}`, method: 'GET',
-        headers: authorization.headers, ...(signal ? { signal } : {}), validateStatus: () => true });
-      await assertCurrent();
+        headers: authorization.headers, ...(activeSignal ? { signal: activeSignal } : {}), validateStatus: () => true });
+      await assertCurrent(activeSignal);
       if (response.status < 200 || response.status >= 300) throw createHttpStatusError(response.status, 'Follow rule list failed');
-      const rules = ListSessionFollowRulesResponseV1Schema.parse(response.data).rules.map(rule => openRule(rule, admitted));
-      const current = await captureRuleStorage();
-      if (current.mode !== admitted.mode) throw Object.assign(new Error('account-mode-mismatch'), { code: 'account-mode-mismatch' });
+      const parsed = ListSessionFollowRulesResponseV1Schema.parse(response.data);
+      const rules = parsed.rules.map(rule => openRule(rule, admitted));
+      if (parsed.encryptionMode !== undefined) {
+        if (parsed.encryptionMode !== admitted.mode) throw Object.assign(new Error('account-mode-mismatch'), { code: 'account-mode-mismatch' });
+      } else {
+        const current = await captureRuleStorage('fresh-authority', activeSignal);
+        if (current.mode !== admitted.mode) throw Object.assign(new Error('account-mode-mismatch'), { code: 'account-mode-mismatch' });
+      }
       return rules;
     };
     return { assertCurrent, authorize, captureRuleStorage, openRule, readRules };
@@ -177,20 +186,36 @@ export function createSessionFollowActionDeps(input: Readonly<{
           mode: storage.mode, material: storage.material }) : undefined;
       const request = resolveSessionFollowActionRequest(actionId, actionInput, { ...(ruleContent ? { ruleContent } : {}) });
       const authorization = authorize(request);
-      if (!authorization.ok) {
-        return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
+      await assertCurrent();
+      const shouldReadRules = listInput?.direction === 'following' && listInput.cursor === undefined && listInput.sourceKinds === undefined;
+      const rulesController = shouldReadRules ? new AbortController() : null;
+      const forwardRulesAbort = rulesController && signal ? () => rulesController.abort(signal.reason) : null;
+      if (rulesController && signal) {
+        if (signal.aborted) rulesController.abort(signal.reason);
+        else signal.addEventListener('abort', forwardRulesAbort!, { once: true });
       }
-      await assertCurrent();
-      const response = await axios.request<unknown>({
-        url: `${serverHttpBaseUrl}${request.path}`,
-        method: request.method,
-        ...(request.body === undefined ? {} : { data: request.body }),
-        headers: { ...authorization.headers, ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-        ...(signal ? { signal } : {}),
-        validateStatus: () => true,
-      });
-      await assertCurrent();
+      const rulesPromise = rulesController ? readRules(rulesController.signal) : null;
+      if (rulesPromise) void rulesPromise.catch(() => undefined);
+      let response: Awaited<ReturnType<typeof axios.request<unknown>>>;
+      try {
+        response = await axios.request<unknown>({
+          url: `${serverHttpBaseUrl}${request.path}`,
+          method: request.method,
+          ...(request.body === undefined ? {} : { data: request.body }),
+          headers: { ...authorization.headers, ...(request.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          ...(signal ? { signal } : {}),
+          validateStatus: () => true,
+        });
+        await assertCurrent();
+      } catch (error) {
+        rulesController?.abort();
+        if (forwardRulesAbort && signal) signal.removeEventListener('abort', forwardRulesAbort);
+        throw error;
+      }
       if (response.status < 200 || response.status >= 300) {
+        rulesController?.abort();
+        if (forwardRulesAbort && signal) signal.removeEventListener('abort', forwardRulesAbort);
         const scopeDenial = readActionCredentialScopeDeniedHttpFailureV1(response.status, response.data);
         if (scopeDenial) return scopeDenial;
         const failure = ruleTarget ? SessionFollowRuleErrorResponseV1Schema.safeParse(response.data) : actionId.startsWith('session.delivery.mute.')
@@ -209,16 +234,20 @@ export function createSessionFollowActionDeps(input: Readonly<{
         return parseSessionFollowActionResponse(actionId, actionInput, { rule: rule ? openRule(rule, storage) : null });
       }
       if (listInput?.direction === 'following') {
-        const receiver = FollowReceiverRefV1Schema.parse(listInput.receiver);
-        // The rule owner supplies a complete private census on the first page;
-        // continuation belongs to the source list and must not repeat rules.
-        const rules = listInput.cursor === undefined && listInput.sourceKinds === undefined
-          ? (await readRules()).filter(rule => equalFollowRuleReceiverV1(rule.receiver, receiver)) : [];
-        const rows = listInput.receiver.kind === 'account'
-          ? { ...ListAccountSessionFollowsResponseV1Schema.parse(response.data), sources: [] }
-          : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(response.data) };
-        return parseSessionFollowActionResponse('follow.list', actionInput, { ...rows, rules,
-          coverage: rows.continuation ? 'partial' : 'complete' });
+        try {
+          const receiver = FollowReceiverRefV1Schema.parse(listInput.receiver);
+          // The rule owner supplies a complete private census on the first page;
+          // continuation belongs to the source list and must not repeat rules.
+          const rules = rulesPromise
+            ? (await rulesPromise).filter(rule => equalFollowRuleReceiverV1(rule.receiver, receiver)) : [];
+          const rows = listInput.receiver.kind === 'account'
+            ? { ...ListAccountSessionFollowsResponseV1Schema.parse(response.data), sources: [] }
+            : { follows: [], ...ListSessionFollowSourcesResponseSchema.parse(response.data) };
+          return parseSessionFollowActionResponse('follow.list', actionInput, { ...rows, rules,
+            coverage: rows.continuation ? 'partial' : 'complete' });
+        } finally {
+          if (forwardRulesAbort && signal) signal.removeEventListener('abort', forwardRulesAbort);
+        }
       }
       const setInput = actionId === 'follow.set' ? SessionFollowActionInputSchemasV1['follow.set'].parse(actionInput) : null;
       if (setInput?.source.kind === 'session' && setInput.receiver.kind === 'session') {

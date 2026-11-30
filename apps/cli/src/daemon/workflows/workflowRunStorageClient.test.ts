@@ -344,4 +344,47 @@ describe('workflow Run storage client', () => {
     expect(post).toHaveBeenCalledTimes(2);
     expect(post.mock.calls[0]![1]).toEqual(post.mock.calls[1]![1]);
   });
+
+  it('resolves publisher proof and authorization headers concurrently', async () => {
+    post.mockResolvedValueOnce({ data: { disposition: 'existing' } });
+    let publisherInFlight = false;
+    let authStartedWhilePublisherInFlight = false;
+    let resolveAuthStarted!: () => void;
+    const authStarted = new Promise<void>(resolve => { resolveAuthStarted = resolve; });
+
+    const client = createWorkflowRunStorageClient({
+      token: 'token',
+      machineId: 'machine-1',
+      serverHttpBaseUrl: 'https://home.test',
+      createPublisherHeader: async () => {
+        publisherInFlight = true;
+        try {
+          await Promise.race([
+            authStarted,
+            new Promise<void>(resolve => setTimeout(resolve, 150)),
+          ]);
+        } finally {
+          publisherInFlight = false;
+        }
+        return 'signed-publisher';
+      },
+      resolveAuthorizationHeaders: async () => {
+        if (publisherInFlight) authStartedWhilePublisherInFlight = true;
+        resolveAuthStarted();
+        return { Authorization: 'Bearer concurrent-token' };
+      },
+    });
+
+    await expect(client.execute({
+      operation: 'initialize',
+      runId: 'run-1',
+      expectedRevision: 1,
+      checkpointEnvelope: 'checkpoint-1',
+    })).resolves.toEqual({ disposition: 'existing' });
+    expect(authStartedWhilePublisherInFlight).toBe(true);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(post.mock.calls[0]![2]?.headers).toMatchObject({
+      Authorization: 'Bearer concurrent-token',
+    });
+  });
 });

@@ -118,6 +118,7 @@ export const ListSessionFollowRulesRequestV1Schema = lazyZodSchema(() => z.stric
 }).check(z.refine(value => value.sourceSessionId === undefined || value.destinationSessionId !== undefined)));
 export const ListSessionFollowRulesResponseV1Schema = lazyZodSchema(() => z.strictObject({ rules: z.array(SessionFollowRuleV1Schema),
   sourceRanges: z.optional(SessionFollowRuleSourceRangesV1Schema),
+  encryptionMode: z.optional(z.enum(['plain', 'e2ee'])),
 }));
 export type ListSessionFollowRulesResponseV1 = z.infer<typeof ListSessionFollowRulesResponseV1Schema>;
 export const GetSessionFollowRuleResponseV1Schema = lazyZodSchema(() => z.strictObject({ rule: z.nullable(SessionFollowRuleV1Schema) }));

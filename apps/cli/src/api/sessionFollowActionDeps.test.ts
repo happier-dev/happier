@@ -803,4 +803,80 @@ describe('Follow HTTP family adapter', () => {
     const deps = createSessionFollowActionDeps({ token: 'token', serverId: 'home', serverHttpBaseUrl: 'http://follow.test' });
     await expect(deps.sessionFollowAction!({ context: {}, actionId: 'follow.get', serverId: 'home', input: { receiver: { kind: 'account' }, source: { kind: 'session', sessionId: 'target' } } })).rejects.toThrow('session_follow_response_target_mismatch');
   });
+  it('overlaps follow.list with private rule census and skips duplicate encryption/currentness GET when rules carry encryptionMode', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'parallel-list-account' })).toString('base64url')}.signature`;
+    const receiver = { kind: 'account' as const };
+    const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' as const } };
+    const rule = { ruleId: 'rule-1', receiver, version: 0, content: { t: 'plain' as const, v: definition } };
+    let currentnessReads = 0;
+    let followsInFlight = false;
+    let rulesPathStartedWhileFollowsInFlight = false;
+    let resolveRulesStarted!: () => void;
+    const rulesStarted = new Promise<void>(resolve => { resolveRulesStarted = resolve; });
+
+    app.get('/v2/account/session-follows', async () => {
+      followsInFlight = true;
+      try {
+        await Promise.race([
+          rulesStarted,
+          new Promise<void>(resolve => setTimeout(resolve, 150)),
+        ]);
+      } finally {
+        followsInFlight = false;
+      }
+      return { follows: [] };
+    });
+    app.get('/v1/account/encryption/currentness', async () => {
+      currentnessReads += 1;
+      if (followsInFlight) rulesPathStartedWhileFollowsInFlight = true;
+      resolveRulesStarted();
+      return createAccountEncryptionCurrentnessFixture({ mode: 'plain', contentKeyFingerprint: null });
+    });
+    app.get('/v2/account/session-follow-rules', async () => ({
+      rules: [rule],
+      encryptionMode: 'plain',
+    }));
+
+    const deps = createSessionFollowActionDeps({
+      token,
+      credentials: { token, encryption: null },
+      serverId: 'home',
+      serverHttpBaseUrl: 'http://follow.test',
+    });
+
+    const result = await deps.sessionFollowAction!({
+      context: {},
+      actionId: 'follow.list',
+      input: { direction: 'following', receiver },
+    });
+    expect(result).toMatchObject({ follows: [], sources: [], rules: [{ ruleId: 'rule-1', definition }], coverage: 'complete' });
+    expect(rulesPathStartedWhileFollowsInFlight).toBe(true);
+    expect(currentnessReads).toBe(1);
+  });
+  it('withholds Follow rules without a second currentness GET when rules response reports a mismatched encryptionMode', async () => {
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'mode-mismatch-account' })).toString('base64url')}.signature`;
+    const receiver = { kind: 'account' as const };
+    const definition = { v: 1 as const, enabled: true, filter: normalizeSessionListFilterV1(), policy: { preset: 'quiet' as const } };
+    const rule = { ruleId: 'rule-1', receiver, version: 0, content: { t: 'plain' as const, v: definition } };
+    let currentnessReads = 0;
+
+    app.get('/v1/account/encryption/currentness', async () => {
+      currentnessReads += 1;
+      return createAccountEncryptionCurrentnessFixture({ mode: 'plain', contentKeyFingerprint: null });
+    });
+    app.get('/v2/account/session-follow-rules', async () => ({
+      rules: [rule],
+      encryptionMode: 'e2ee',
+    }));
+
+    const deps = createSessionFollowActionDeps({
+      token,
+      credentials: { token, encryption: null },
+      serverId: 'home',
+      serverHttpBaseUrl: 'http://follow.test',
+    });
+
+    await expect(deps.readSessionFollowRules!({ context: {}, serverId: 'home' })).resolves.toEqual({ kind: 'unavailable' });
+    expect(currentnessReads).toBe(1);
+  });
 });

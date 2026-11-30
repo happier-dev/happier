@@ -265,6 +265,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
     }>,
 ): Promise<Readonly<{
     status: "listed";
+    mode: "plain" | "e2ee";
     rows: readonly Readonly<{ physicalKey: string; revision: number; envelope: TEnvelope | null }>[];
     nextCursor: string | null;
     complete: boolean;
@@ -330,7 +331,7 @@ export async function listReservedAccountScopedKvRowsInTx<TEnvelope, TCandidate 
             select: { key: true },
             orderBy: { key: "asc" },
         }) : null;
-    return { status: "listed", rows, nextCursor: remaining ? lastPhysicalKey! : null,
+    return { status: "listed", mode: scope.mode, rows, nextCursor: remaining ? lastPhysicalKey! : null,
         complete: diagnostics.length === 0, diagnostics };
 }
 

@@ -190,9 +190,11 @@ async function mayInjectOtherFollowSourceInTx(tx: Tx, input: Readonly<{
         });
         return [...accounts].every(accountId => access.get(machineId)?.get(accountId) != null);
     }
-    for (const accountId of accounts) if (!await resolveWorkflowRunAccessInTx(tx, {
-        actorAccountId: accountId, runId: input.source.runId })) return false;
-    return true;
+    const workflowRunId = input.source.runId;
+    const accesses = await Promise.all([...accounts].map(actorAccountId => resolveWorkflowRunAccessInTx(tx, {
+        actorAccountId, runId: workflowRunId,
+    })));
+    return accesses.every(Boolean);
 }
 
 type SessionFollowSourceRunnerInput = Readonly<{
@@ -212,53 +214,56 @@ async function admitSessionFollowSourceForRunnerInTx(
         ? input.principal.destinationRuntimeAccountId : input.principal.accountId;
     const readMuted = createDeliveryMuteReaderInTx(tx, { accountId,
         receiver: { kind: 'session', sessionId: input.destinationSessionId } });
-    const custody = input.request.localInputId ? await readAdmittedSessionFollowInputInTx(tx, {
-        principal: input.principal, accountId, sourceSessionId: input.request.sourceSessionId,
-        destinationSessionId: input.destinationSessionId, localInputId: input.request.localInputId, readMuted,
-    }) : null;
-    const rule = input.request.relation === 'rule' ? (await readStalledSessionFollowRulesInTx(tx, {
-        accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
-    }))[0] : null;
-    const edge = input.request.localInputId || input.request.relation === 'rule' ? null : readSessionEdge(await tx.sessionFollowEdge.findUnique({
-        where: { destinationSessionId_sourceSessionId_relation: {
-            destinationSessionId: input.destinationSessionId,
+    const [custody, rule, edge, sourceRead, destination, accountActive, authentication] = await Promise.all([
+        input.request.localInputId ? readAdmittedSessionFollowInputInTx(tx, {
+            principal: input.principal, accountId, sourceSessionId: input.request.sourceSessionId,
+            destinationSessionId: input.destinationSessionId, localInputId: input.request.localInputId, readMuted,
+        }) : null,
+        input.request.relation === 'rule' ? readStalledSessionFollowRulesInTx(tx, {
+            accountId, destinationSessionId: input.destinationSessionId, sourceSessionId: input.request.sourceSessionId, readMuted,
+        }).then(rules => rules[0] ?? null) : null,
+        input.request.localInputId || input.request.relation === 'rule' ? null : tx.sessionFollowEdge.findUnique({
+            where: { destinationSessionId_sourceSessionId_relation: {
+                destinationSessionId: input.destinationSessionId,
+                sourceSessionId: input.request.sourceSessionId,
+                relation: input.request.relation ?? 'follower',
+            } },
+            select: EDGE_SELECT,
+        }).then(readSessionEdge),
+        assertSessionFollowSourceReadInTx(tx, {
+            principal: input.principal,
             sourceSessionId: input.request.sourceSessionId,
-            relation: input.request.relation ?? 'follower',
-        } },
-        select: EDGE_SELECT,
-    }));
+            edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
+        }),
+        loadSession(tx, input.destinationSessionId),
+        isActingAccountActive(tx, accountId),
+        resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal),
+    ]);
     if (input.request.localInputId ? !custody : !edge && !rule) return null;
     if (custody && !custody.nativeAccepted && custody.effectiveDelivery === null) return null;
     if (edge?.relation === 'manager' && edge.attachedAt.getTime() !== input.request.attachedAt) return null;
-    if (!(await assertSessionFollowSourceReadInTx(tx, {
-        principal: input.principal,
-        sourceSessionId: input.request.sourceSessionId,
-        edge: { sourceSessionId: input.request.sourceSessionId, destinationSessionId: input.destinationSessionId },
-    })).ok) return null;
-    const destination = await loadSession(tx, input.destinationSessionId);
-    if (!destination || destination.accountId !== accountId || destination.archivedAt !== null || !await isActingAccountActive(tx, accountId)) return null;
-    if (!await canSubmitDestinationInput(
-        tx,
-        accountId,
-        input.destinationSessionId,
-        await resolveSessionFollowRuntimePrincipalAuthenticationInTx(tx, input.principal),
-    )) return null;
-    if (await readMuted({ senderSessionId: input.request.sourceSessionId,
-        source: { kind: 'session', sessionId: input.request.sourceSessionId } }) !== false) return null;
-
-    const source = await tx.session.findUnique({
-        where: { id: input.request.sourceSessionId },
-        select: withSessionContentSelect({
-            id: true, seq: true, encryptionMode: true, metadata: true, metadataLayoutVersion: true,
-            archivedAt: true, createdAt: true, updatedAt: true, active: true, lastActiveAt: true,
-            thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
-            latestTurnId: true, lastRuntimeIssue: true,
-            latestReadyEventSeq: true, latestReadyEventAt: true, meaningfulActivityAt: true,
-            agentStateVersion: true, agentState: true, pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
-            pendingRequestObservedAt: true, pendingCount: true, pendingBlockedCount: true,
-            runtimeActivityState: true, runtimeActivityActiveCount: true,
-        }),
-    }).then(decodeSessionStoredContent);
+    if (!sourceRead.ok) return null;
+    if (!destination || destination.accountId !== accountId || destination.archivedAt !== null || !accountActive) return null;
+    const [canSubmit, muted, source] = await Promise.all([
+        canSubmitDestinationInput(tx, accountId, input.destinationSessionId, authentication),
+        readMuted({ senderSessionId: input.request.sourceSessionId,
+            source: { kind: 'session', sessionId: input.request.sourceSessionId } }),
+        tx.session.findUnique({
+            where: { id: input.request.sourceSessionId },
+            select: withSessionContentSelect({
+                id: true, seq: true, encryptionMode: true, metadata: true, metadataLayoutVersion: true,
+                archivedAt: true, createdAt: true, updatedAt: true, active: true, lastActiveAt: true,
+                thinking: true, thinkingAt: true, latestTurnStatus: true, latestTurnStatusObservedAt: true,
+                latestTurnId: true, lastRuntimeIssue: true,
+                latestReadyEventSeq: true, latestReadyEventAt: true, meaningfulActivityAt: true,
+                agentStateVersion: true, agentState: true, pendingPermissionRequestCount: true, pendingUserActionRequestCount: true,
+                pendingRequestObservedAt: true, pendingCount: true, pendingBlockedCount: true,
+                runtimeActivityState: true, runtimeActivityActiveCount: true,
+            }),
+        }).then(decodeSessionStoredContent),
+    ]);
+    if (!canSubmit) return null;
+    if (muted !== false) return null;
     if (!source || source.archivedAt !== null || (source.encryptionMode !== "plain" && source.encryptionMode !== "e2ee")) return null;
     // The Runner reports the observation it is hydrating, but those sequence
     // numbers are never read authority. Bound the lower bound by the exact

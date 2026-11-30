@@ -193,11 +193,11 @@ describe('private Follow rule service (SQLite)', () => {
         expect(await removeAccountFollowRule({ ...restricted, receiver, expectedVersion: created.value.rule.version })).toEqual(denied);
         const foreign = { ...scope, accountId: (await db.account.create({ data: { encryptionMode: 'plain' } })).id };
         expect(await getAccountFollowRule(foreign)).toEqual({ ok: true, value: { rule: null } });
-        expect(await listAccountFollowRules(foreign)).toEqual({ ok: true, value: { rules: [] } });
+        expect(await listAccountFollowRules(foreign)).toEqual({ ok: true, value: { rules: [], encryptionMode: 'plain' } });
         const expected = { ...created.value.rule, sources: [{ sourceSessionId: source.id, delivered }] };
         expect(await getAccountFollowRule({ ...scope, authentication: { ...authentication, apiTokenGrant: API_TOKEN_FULL_GRANT_V1 } }))
             .toEqual({ ok: true, value: { rule: expected } });
-        expect(await listAccountFollowRules(scope)).toEqual({ ok: true, value: { rules: [expected] } });
+        expect(await listAccountFollowRules(scope)).toEqual({ ok: true, value: { rules: [expected], encryptionMode: 'plain' } });
     });
 
     it('refuses progress without publishing when its existing rule loses the physical revision CAS', async () => {
