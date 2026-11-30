@@ -89,6 +89,7 @@ function readMachineProjection(request: FastifyRequest): 'hostFacts' | undefined
 async function readAccessibleMachineProjectionsInTx(
     tx: Tx,
     input: Readonly<{ actorAccountId: string; machineIds: readonly string[]; request: FastifyRequest; projection?: 'hostFacts';
+        compactRevoked?: boolean;
         discovery?: Readonly<{ includeRevoked: boolean; persistentOnly: boolean }>;
         admission?: SocketRpcMachineAdmissionContextV1 }>,
 ) {
@@ -114,8 +115,11 @@ async function readAccessibleMachineProjectionsInTx(
         const opening = openings.get(machineId);
         if (!opening) return [];
         const { machine } = opening;
-        return [{ ...opening, projection: input.projection === 'hostFacts' ? serializeMachineHostFacts(machine, opening.access)
-            : {
+        let projection;
+        if (input.projection === 'hostFacts') {
+            projection = serializeMachineHostFacts(machine, opening.access);
+        } else {
+            const row = {
                 ...serializeAccessibleMachineRow(machine, {
                     ...opening,
                     devcontainerChild: children?.get(machine.id) ?? null,
@@ -124,7 +128,17 @@ async function readAccessibleMachineProjectionsInTx(
                         readAccountStoredContentCompatibilityForHttpRequest(input.request).declaration?.protocolVersion,
                 }),
                 ...(includePresenceHistory ? { presenceTransitions: parseStoredMachinePresenceTransitions(machine.presenceTransitions) } : {}),
-            } }];
+            };
+            if (input.compactRevoked && machine.revokedAt !== null && !opening.recipientWorkPending) {
+                // Keep the replacement identity and retained Event facts. The
+                // full projection carries the content and wrapping for exact readers.
+                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = row;
+                projection = facts;
+            } else {
+                projection = row;
+            }
+        }
+        return [{ ...opening, projection }];
     });
 }
 
@@ -968,6 +982,7 @@ export function machinesRoutes(app: Fastify) {
             const ids = sharedWithTeamScopes ? [...sharedWithTeamScopes.keys()]
                 : await listMachineCandidatesInTx(tx, userId, { includeRevokedOwned });
             const machines = await readAccessibleMachineProjectionsInTx(tx, { actorAccountId: userId, machineIds: ids, request, projection,
+                compactRevoked: !isApiTokenCaller && request.query.revokedProjection === 'compact',
                 discovery: { includeRevoked: includeRevokedOwned, persistentOnly: !isApiTokenCaller } });
             return machines.sort((left, right) => right.machine.lastActiveAt.getTime() - left.machine.lastActiveAt.getTime());
         });
@@ -1009,17 +1024,9 @@ export function machinesRoutes(app: Fastify) {
             return;
         }
 
-        const compactRevoked = request.query.revokedProjection === 'compact';
-        const rows = accessible.map(({ machine, projection }) => {
-            const scope = sharedWithTeamScopes?.get(machine.id);
-            if (compactRevoked && machine.revokedAt !== null && 'metadata' in projection && !projection.recipientWorkPending) {
-                // The census carries replacement identity and retained Event facts.
-                // Exact readers still open the content and its wrapping through the same access owner.
-                const { metadata, daemonState, dataEncryptionKey, keyBasis, ...facts } = projection;
-                return { ...facts, ...(scope ? { sharedWithTeamScope: scope } : {}) };
-            }
-            return { ...projection, ...(scope ? { sharedWithTeamScope: scope } : {}) };
-        });
+        const rows = accessible.map(({ machine, projection }) => ({ ...projection,
+            ...(sharedWithTeamScopes?.has(machine.id) ? { sharedWithTeamScope: sharedWithTeamScopes.get(machine.id) } : {}),
+        }));
         // The present-user census also drives retries of pending key repair.
         // Deliver the rows to that owner while repair still needs attention.
         const hasPendingKeyRepair = rows.some(row => 'recipientWorkPending' in row && row.recipientWorkPending === true);

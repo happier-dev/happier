@@ -99,6 +99,16 @@ describe("machinesRoutes (AccountChange integration)", () => {
             console.info("Machine census JSON bytes", bytes);
             expect(bytes.compact).toBe(Buffer.byteLength(JSON.stringify(expected)));
             expect(compact.json()).toEqual(expected);
+
+            const hostFactsHeaders = { ...headers, accept: "application/json;happier-machine-projection=host-facts" };
+            const hostFacts = await app.inject({ method: "GET", url, headers: hostFactsHeaders });
+            const optedHostFacts = await app.inject({ method: "GET", url: compactUrl, headers: hostFactsHeaders });
+            expect(optedHostFacts.statusCode).toBe(200);
+            expect(optedHostFacts.json()).toEqual(hostFacts.json());
+            expect(optedHostFacts.json()).toContainEqual(expect.objectContaining({
+                id: "retired", revokedAt: 200, replacedByMachineId: "current",
+            }));
+
             expect(compact.headers.etag).not.toBe(incumbent.headers.etag);
             expect((await app.inject({ method: "GET", url: compactUrl,
                 headers: { ...headers, "if-none-match": compact.headers.etag! } })).statusCode).toBe(304);
