@@ -129,9 +129,9 @@ export function readObservedAccountEncryptionCurrentness(scope: Readonly<{
 /** Full retained response for consumers already inside this exact Account/Home admission. */
 export function readObservedAccountEncryptionCurrentnessWitness(scope: Readonly<{
     token: string; serverBaseUrl: string; signal?: AbortSignal;
-}>): Promise<AccountEncryptionCurrentnessResponse> | null {
+}>, options?: Readonly<{ refresh?: true }>): Promise<AccountEncryptionCurrentnessResponse> | null {
     const observed = admittedObservation(scope);
-    return observed ? readAdmittedObservation(observed, scope, () => observed.readWitness(scope.signal)) : null;
+    return observed ? readAdmittedObservation(observed, scope, () => observed.readWitness(scope.signal, options)) : null;
 }
 
 /**

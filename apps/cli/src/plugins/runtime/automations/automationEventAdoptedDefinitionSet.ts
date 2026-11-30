@@ -450,6 +450,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
    * Defaults to `resolveAccountEncryption`.
    */
   resolveAdmissionAccountEncryption?(
+    mode: AutomationAccountCurrentnessWitnessV1['mode'],
     signal?: AbortSignal,
   ): Promise<AvailableAutomationAccountEncryptionV1 | null>;
   readStoredDefinitions(params: Readonly<{
@@ -1245,7 +1246,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
     async prepareAdmission(request) {
       const signal = AbortSignal.any([params.occurrenceSignal, request.signal ?? createEmptySignal()]);
       const input = AutomationEventAdmitInputV1Schema.safeParse(request.input);
-      if (!input.success || !await isCurrent(signal)) return null;
+      if (!input.success || !await isCallerCurrent(signal)) return null;
       const admissionInput = input.data;
       const snapshot = await requireAdoptedSnapshot(signal);
       if (snapshot === null) return null;
@@ -1282,13 +1283,13 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
         : null;
       if (params.transport.kind === 'durablePush' && webhookInvocationReference === null) return null;
 
-      // A fresh mode/key identity for this admission request, admitted only
-      // while it still names the Account content identity this snapshot's
-      // definitions were adopted under.
+      // Confirm the mode and key under which this snapshot opened its definitions.
+      const resolveAdmissionAccountEncryption = params.resolveAdmissionAccountEncryption;
       const accountEncryption = await readCurrentAccountEncryption(
         signal,
         snapshot.accountCurrentness,
-        params.resolveAdmissionAccountEncryption ?? params.resolveAccountEncryption,
+        resolveAdmissionAccountEncryption
+          && ((admissionSignal) => resolveAdmissionAccountEncryption(snapshot.accountCurrentness.mode, admissionSignal)),
       );
       if (accountEncryption === null) return null;
 
@@ -1335,7 +1336,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             });
             if (!candidate.success) return;
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
+            if (!await isCurrent(signal, accountCurrentness)) return;
             yield candidate.data;
             definitionIndex += run.items.length;
           }
@@ -1493,7 +1494,7 @@ export function createAutomationEventAdoptedDefinitionSetV1(params: Readonly<{
             });
             if (!parsed.success) return;
             signal.throwIfAborted();
-            if (!await isCurrent(signal)) return;
+            if (!await isCurrent(signal, accountCurrentness)) return;
             yield parsed.data;
           }
         }

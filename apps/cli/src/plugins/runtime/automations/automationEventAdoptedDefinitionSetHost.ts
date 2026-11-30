@@ -12,6 +12,7 @@ import type { AccountEncryptionCurrentnessResponse, AccountScopedCryptoMaterialS
 
 import { readAccountEncryptionCurrentnessForRead, readObservedAccountEncryptionCurrentnessWitness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
+import { admitCliReportedAccountMode } from '@/api/client/accountModeAdmission';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { configuration } from '@/configuration';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -251,16 +252,21 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
       credentials: params.credentials, token: params.credentials.token,
       ...(signal ? { signal } : {}),
     }));
-  const resolveAdmissionAccountEncryptionCurrentness = params.resolveAccountEncryptionCurrentness
-    ?? (async (signal?: AbortSignal) => {
-      const scope = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
-        ...(signal ? { signal } : {}) };
-      const observed = await readObservedAccountEncryptionCurrentnessWitness(scope);
-      // Encrypted requests remain sealed while the server fences the content identity.
-      // Before sending plaintext, check for a committed transition whose push has yet to arrive.
-      if (observed?.mode === 'e2ee') return observed;
-      return await fetchAccountEncryptionCurrentness({ ...scope, credentials: params.credentials });
-    });
+  const resolveAdmissionAccountEncryptionCurrentness = async (
+    mode: AccountEncryptionCurrentnessResponse['mode'],
+    signal?: AbortSignal,
+  ) => {
+    if (params.resolveAccountEncryptionCurrentness) return await params.resolveAccountEncryptionCurrentness(signal);
+    const scope = { token: params.credentials.token, serverBaseUrl: resolveServerHttpBaseUrl(),
+      ...(signal ? { signal } : {}) };
+    // Sealed requests use the held identity that the server fences on admission.
+    // Plaintext requires a new request even while the observation still reports Plain.
+    const observed = readObservedAccountEncryptionCurrentnessWitness(scope, mode === 'plain' ? { refresh: true } : undefined);
+    if (observed === null) return await fetchAccountEncryptionCurrentness({ ...scope, credentials: params.credentials });
+    const witness = await observed;
+    await admitCliReportedAccountMode(witness.mode, params.credentials);
+    return witness;
+  };
   const resolveAccountEncryptionMaterial = params.resolveAccountEncryptionMaterial
     ?? (async (_signal?: AbortSignal) =>
       createAutomationAccountEncryptionMaterialSnapshotV1(params.credentials));
@@ -297,7 +303,8 @@ export function createAutomationEventAdoptedDefinitionSetHostV1(params: Readonly
     onAdopted: params.onAdopted,
     revalidateCallerMaterialization: params.revalidateCallerMaterialization,
     resolveAccountEncryption,
-    resolveAdmissionAccountEncryption: resolveAccountEncryptionFrom(resolveAdmissionAccountEncryptionCurrentness),
+    resolveAdmissionAccountEncryption: (mode, signal) =>
+      resolveAccountEncryptionFrom((currentnessSignal) => resolveAdmissionAccountEncryptionCurrentness(mode, currentnessSignal))(signal),
     readStoredDefinitions: async (request) => await readStoredDefinitions({
       ...request,
       caller: {

@@ -1087,11 +1087,12 @@ read-only consumers (adopted Automation definition sets, Session follow source
 facts, follow rule reads, discussion follow labels, Project row snapshot reads)
 use `readAccountEncryptionCurrentnessForRead` or mode `usage:'identity'`: they
 borrow the held observation for that exact credential and Home and read fresh
-only when none is held. Encrypted Automation event admission uses the same held
-observation because the server fences the content mode and key fingerprint
-before persisting the request. Plain Automation event admission still refreshes
-before sending the payload so a committed conversion can stop it before the
-currentness push arrives. Follow rule sealing (`follow.set`), Follow personal
+only when none is held. Automation Event admission under an encrypted snapshot
+borrows that witness. The server fences the content mode and key fingerprint
+before persisting the request. Admission under a Plain snapshot refreshes the
+witness before preparing plaintext so a committed conversion can stop it
+before the currentness push arrives.
+Follow rule sealing (`follow.set`), Follow personal
 receiver traversal/progress, and the requester Session admission Settings floor
 retain fresh authority reads.
 

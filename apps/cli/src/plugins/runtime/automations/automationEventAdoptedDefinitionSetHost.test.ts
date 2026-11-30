@@ -1455,19 +1455,28 @@ describe('adopted definition set Account-currentness cost', () => {
         const readsBeforeRefresh = currentnessReads;
         await expect(owner.refresh()).resolves.toEqual({ kind: 'adopted', revision: '7' });
         expect(currentnessReads - readsBeforeRefresh).toBe(0);
+        const prepare = (delivery: string) => owner.prepareAdmission({
+          caller: actionCaller,
+          input: { eventRef: { pluginId: caller.pluginId, localId: 'repository-event' }, occurrenceId: delivery,
+            occurredAt: 1, observationReceivedAt: 2, payload: { action: 'opened' },
+            definitions: [{ automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId }] },
+          accountId: 'account-1', randomBytes: length => new Uint8Array(length), signal: new AbortController().signal,
+        });
+        await channel.push('account-1', null);
+        const readsBeforePlainAdmission = currentnessReads;
+        await expect(collectPreparedAdmissionRequests(await prepare('delivery-plain'))).resolves.toMatchObject([
+          { hostEvidence: { t: 'plain' } },
+        ]);
+        expect.soft(currentnessReads - readsBeforePlainAdmission).toBe(1);
+        // Refill the socket witness while the Home is still Plain.
+        await holder.read();
         // The Home commits plain→E2EE; its socket publication has not arrived.
         const material = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
           material: { type: 'legacy', secret: credentials.encryption.secret } });
         currentness = { ...currentness, mode: 'e2ee', version: 8, signingKeyFingerprint: 'aemk1_signing',
           contentKeyFingerprint: convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint),
           updatedAt: 8, recipientEnvelopeReadiness: { status: 'available' } };
-        const prepared = await owner.prepareAdmission({
-          caller: actionCaller,
-          input: { eventRef: { pluginId: caller.pluginId, localId: 'repository-event' }, occurrenceId: 'delivery-1',
-            occurredAt: 1, observationReceivedAt: 2, payload: { action: 'opened' },
-            definitions: [{ automationId: 'automation-1', triggerId, triggerRevision, sourceSelectorId }] },
-          accountId: 'account-1', randomBytes: length => new Uint8Array(length), signal: new AbortController().signal,
-        });
+        const prepared = await prepare('delivery-after-switch');
         const sent = prepared === null ? [] : await collectPreparedAdmissionRequests(prepared);
         expect(sent).toEqual([]);
       });
