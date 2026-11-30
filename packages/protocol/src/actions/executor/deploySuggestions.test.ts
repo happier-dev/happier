@@ -5,6 +5,7 @@ import { getActionRequiredServerFeatureId } from '../actionRequiredServerFeature
 import { RegistryItemSummaryV1Schema } from '../../registries/registryItemsV1.js';
 import { listHappierStarterCatalogV1, parseStarterCatalogV1 } from '../../registries/formats/happierStarterCatalog.js';
 import { DeploySuggestionCatalogV1Schema } from '../../deployments/suggestions/deploySuggestionsV1.js';
+import { DEPLOY_HOST_DOCKER_ITEM } from '../../deployments/deployHostReadiness.js';
 
 const context = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'profile-alias', serverIdentityId: 'home' } as const;
 const deploy = { framework: 'html', output: 'static' } as const;
@@ -72,7 +73,17 @@ describe('deploy suggestion read Actions', () => {
       deploymentSuggestionForges: async () => { calls.push('forges'); return forges; },
       machineSetupPlan: async ({ input }) => {
         expect(input.homeId).toBe('home');
-        calls.push('docker'); return { ok: false, errorCode: 'machine_unreachable', error: 'machine_unreachable' };
+        calls.push('docker');
+        const target = 'targets' in input ? input.targets[0]! : input;
+        const candidate = target.candidateCheckRecipes?.[0];
+        const check = target.mode === 'check';
+        return { targets: [{ homeId: 'home', machineId: 'online', plan: {
+          desiredRevision: 0,
+          sources: [{ kind: 'direct', setup: { items: check ? [DEPLOY_HOST_DOCKER_ITEM] : [] } }],
+          exclusions: [],
+          support: check ? [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }] : [],
+          ...(candidate ? { candidateCheckSupport: [{ ref: candidate.ref, status: 'satisfied' }] } : {}),
+        } }], review: { machineId: 'online', machines: [{ machineId: 'online', online: true }] } };
       },
     });
     const reading = executor.execute('deployments.suggestions.catalog', {}, context);
@@ -84,7 +95,7 @@ describe('deploy suggestion read Actions', () => {
     expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { starters: [{ id: JSON.stringify(['starters', 'website']), deploy }],
       apps: [{ id: JSON.stringify(['apps', 'database']) }, { id: JSON.stringify(['apps', 'analytics']) }], targets,
       forges, machines: [
-        { machineId: 'online', online: true, readiness: 'unknown', homeDir: '/home/dev' }, { machineId: 'offline', online: false, readiness: 'unknown' },
+        { machineId: 'online', online: true, readiness: 'ready', homeDir: '/home/dev' }, { machineId: 'offline', online: false, readiness: 'unknown' },
       ] } });
     expect(calls.filter(call => call.startsWith('starter:'))).toHaveLength(1);
     expect(calls.filter(call => call.startsWith('app:'))).toHaveLength(2);

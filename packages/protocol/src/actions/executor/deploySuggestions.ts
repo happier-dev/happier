@@ -3,7 +3,7 @@ import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../../registries/registryActi
 import type { RegistryListPageV1 } from '../../registries/registryListV1.js';
 import { CONNECTED_SERVICE_CONFIGURATION_ACTION_OUTPUT_SCHEMAS_V1 } from '../../connect/configurationActionsV1.js';
 import { MachineSetupCombinedPlanResultV1Schema, type MachineSetupPlanInputV1 } from '../../machines/managed/actionsV1.js';
-import { buildDeployHostCheckTargetV1, readDeployHostReadiness } from '../../deployments/deployHostReadiness.js';
+import { buildDeployHostCheckTargetV1, buildDeployHostObserveTargetV1, readDeployHostReadiness } from '../../deployments/deployHostReadiness.js';
 import { holdsConnectedAccountForService } from '../../connect/qualifiedConnectedAccountPersistence.js';
 import type { DeploySuggestionCatalogV1 } from '../../deployments/suggestions/deploySuggestionsV1.js';
 import type { ActionId } from '../actionIds.js';
@@ -83,7 +83,7 @@ export async function readDeploySuggestionCatalogV1(context: ActionExecutorConte
             const readPlan = async (planTarget: MachineSetupPlanInputV1) => MachineSetupCombinedPlanResultV1Schema.safeParse(
                 await read('machines.setup.plan', { ...target, targets: [planTarget], selectedMachineId: machine.machineId }, 'machines', machineIssues),
             );
-            const current = await readPlan(target);
+            const current = await readPlan(buildDeployHostObserveTargetV1(target));
             if (current.success) {
                 const checkTarget = buildDeployHostCheckTargetV1(current.data, target);
                 const plan = checkTarget ? await readPlan(checkTarget) : current;
