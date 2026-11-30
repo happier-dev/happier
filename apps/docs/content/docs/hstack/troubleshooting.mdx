@@ -45,7 +45,7 @@ node ./apps/stack/scripts/repo_local.mjs stack auth <stack> -- copy-from <approv
 
 `--force` is not a broad recovery mechanism: it replaces target auth only after Account seeding proves the target data compatible, and it rejects conflicting target Account rows before replacing the target secret, credentials, or settings. It does not copy or reconcile the source stack's database or SQLite migration ledger.
 
-If a sandboxed agent cannot write the canonical managed stack root, do not redirect `HAPPIER_STACK_STORAGE_DIR` to `.project/tmp` or another ad hoc location. That creates an independent stack universe, so the checkout's repository build authority and approved auth sources appear missing and expensive artifacts can be republished. Grant narrowly scoped write access to the canonical stack root or report the controlled-stack operation as blocked; do not manually copy credentials between roots.
+If a sandboxed agent cannot write the canonical managed stack root, do not redirect `HAPPIER_STACK_STORAGE_DIR` to an ad hoc location. That creates an independent stack universe, so the checkout's repository build authority and approved auth sources appear missing and expensive artifacts can be republished. Grant narrowly scoped write access to the canonical stack root or report the controlled-stack operation as blocked; do not manually copy credentials between roots.
 
 If the stack already has seeded auth but still fails with an auth error or a daemon `401`, repair the stack-scoped login state directly:
 

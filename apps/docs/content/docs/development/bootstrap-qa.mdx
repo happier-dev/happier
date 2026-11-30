@@ -21,7 +21,7 @@ The setup flow intentionally starts without copied auth, but it still reuses the
 authority and Expo owner:
 
 1. Create one fresh isolated consumer from the checkout under test:
-   - `node ./apps/stack/scripts/repo_local.mjs stack new codex-bootstrap-qa-<port> --repo=/Users/leeroy/Documents/Development/happier/dev --port=<uniquePort> --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive`
+   - `node ./apps/stack/scripts/repo_local.mjs stack new codex-bootstrap-qa-<port> --repo="$HOME/src/happier" --port=<uniquePort> --server=happier-server-light --db-provider=sqlite --no-copy-auth --non-interactive`
 2. Require snapshots and borrow the repository stack's Expo endpoint:
    - `node ./apps/stack/scripts/repo_local.mjs stack env codex-bootstrap-qa-<port> set HAPPIER_STACK_RUNTIME_MODE=require`
    - `node ./apps/stack/scripts/repo_local.mjs stack env codex-bootstrap-qa-<port> set HAPPIER_STACK_EXPO_SOURCE_STACK=<repository-stack>`
@@ -112,8 +112,6 @@ Implementation details (for debugging connectivity):
 
 ## Plan-to-code audit #1 (2026-03-30)
 
-Source plan: `.project/plans/todo/bootstrap/happier-desktop-setup-control-panel-and-remote-bootstrap-unification-2026-03-27.md`
-
 ### 0.0.1 Worktree audit bullets → code map
 
 - `[partial]` `systemTasks` protocol + `hsetup` sidecar + allowlisted Tauri bridge
@@ -154,7 +152,7 @@ Source plan: `.project/plans/todo/bootstrap/happier-desktop-setup-control-panel-
 - `[blocked]` Repo-local TUI launching stack-owned Tauri dev pane reliably
   - Owning scripts: `apps/stack/scripts/repo_local.mjs`, `apps/stack/scripts/tauri_dev.mjs`
   - Current symptom: `cargo metadata ... (os error 2)` still reported under `pnpm run tui:with-tauri` in some environments → must re-run after the latest fixes and capture evidence logs/screens.
-  - Evidence requirement: rerun `pnpm run tui:with-tauri` green and attach `.project/logs/...` for the resolved launch plan + any cargo PATH preflight output.
+  - Evidence requirement: rerun `pnpm run tui:with-tauri` green and attach the captured logs for the resolved launch plan + any cargo PATH preflight output.
 
 - `[missing]` Tray/start-on-login polish + docs/release cleanup
   - Current code exists but UX + QA are not complete:
@@ -164,7 +162,7 @@ Source plan: `.project/plans/todo/bootstrap/happier-desktop-setup-control-panel-
 
 - `[partial]` Setup-focused Playwright coverage exists but CI harness unstable
   - Spec: `packages/tests/suites/ui-e2e/setup.controlPanel.relayFirst.spec.ts`
-  - Missing: stabilize Metro/stack startup harness so the spec runs reliably in CI-style runs; capture evidence under `.project/logs/e2e/ui-playwright/`.
+  - Missing: stabilize Metro/stack startup harness so the spec runs reliably in CI-style runs; capture the Playwright run logs.
 
 ### Plan item fixes applied during audit
 
@@ -180,21 +178,19 @@ Source plan: `.project/plans/todo/bootstrap/happier-desktop-setup-control-panel-
 
 ## Latest executed lane (2026-03-29)
 
-- Stack: `codex-bootstrap-webcli-24502`
-- Port: `24502`
 - Repo-local fallback used in this shell: `node ./apps/stack/bin/hstack.mjs ...`
 
 Concrete evidence:
-- Stack creation log: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/01-stack-new.log`
-- Build + activate runtime log: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/03-stack-build-activate-rerun.log`
-- Runtime start probe: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/04-stack-start-runtime.log`
-- Running stack info: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/05-stack-info.json`
-- Web screenshot: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/08-setup-web-desktop-only-notice.png`
-- Web DOM capture: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/09-setup-web-desktop-only-notice.html`
-- Web capture metadata: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/10-setup-web-desktop-only-notice.json`
-- CLI auth status: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/11-cli-auth-status.json`
-- CLI daemon status: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/12-cli-daemon-status-all.json`
-- CLI relay set: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/13-cli-relay-set.json`
+- Stack creation log
+- Build + activate runtime log
+- Runtime start probe
+- Running stack info
+- Web screenshot
+- Web DOM capture
+- Web capture metadata
+- CLI auth status
+- CLI daemon status
+- CLI relay set
 
 ### Lane A — Web onboarding (`/(app)/setup`)
 
@@ -208,10 +204,10 @@ Concrete evidence:
   - `pnpm --dir apps/ui run tauri:qa` (with Metro already running on port `8081`)
   - `pnpm --dir apps/ui run tauri:mcp:cli driver_session start --json --port 9227`
 - Concrete evidence:
-  - Native webview screenshot: `.project/logs/bootstrap-qa/native-tauri-20260330/01-webview.png`
-  - Native accessibility snapshot: `.project/logs/bootstrap-qa/native-tauri-20260330/02-a11y.json`
-  - Post-click screenshot: `.project/logs/bootstrap-qa/native-tauri-20260330/03-after-click.png`
-  - Post-back screenshot: `.project/logs/bootstrap-qa/native-tauri-20260330/04-after-back.png`
+  - Native webview screenshot
+  - Native accessibility snapshot
+  - Post-click screenshot
+  - Post-back screenshot
 
 ### Lane B — Native desktop smoke (`pnpm --dir apps/ui run tauri:qa`)
 
@@ -219,8 +215,8 @@ Concrete evidence:
 
 ### Lane B1 — Stack-owned TUI Tauri pane (`pnpm run tui:with-tauri`)
 
-- [partial] the old `cargo metadata ... (os error 2)` blocker is retired; current native desktop proof comes from the Compose-backed `pnpm --dir apps/ui run tauri:qa` run on `com.happier.stack.compose-desktop-qa`.
-  - Proof artifacts: `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/00-driver-session-status.json`, `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/00-backend-state.json`, `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/08-setup.png`, `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/08-setup.a11y.yml`, `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/08-setup.structure.yml`
+- [partial] the old `cargo metadata ... (os error 2)` blocker is retired; current native desktop proof comes from the Compose-backed `pnpm --dir apps/ui run tauri:qa` run.
+  - Captured evidence included driver-session and backend state, a screenshot, an accessibility snapshot, and a structure snapshot.
 
 ### Tauri-only validation checklist
 
@@ -254,26 +250,26 @@ Use this checklist only in the native desktop surface launched from `pnpm run tu
 - [done] `happier daemon status --all --json` fields are sufficient for UI surfaces (root `active` + per-entry auth + drift + service + daemon)
 - [partial] relay profile reconciliation via comparable-key behavior
 
-Latest evidence:
-- `HAPPIER_STACK_STACK=codex-bootstrap-webcli-24502 node ./apps/stack/bin/hstack.mjs happier auth status --json`
-- `HAPPIER_STACK_STACK=codex-bootstrap-webcli-24502 node ./apps/stack/bin/hstack.mjs happier daemon status --all --json`
-- `HAPPIER_STACK_STACK=codex-bootstrap-webcli-24502 node ./apps/stack/bin/hstack.mjs happier relay set http://127.0.0.1:24502 --use --json`
+Diagnostic commands for a QA stack:
+- `HAPPIER_STACK_STACK='<qa-stack>' node ./apps/stack/bin/hstack.mjs happier auth status --json`
+- `HAPPIER_STACK_STACK='<qa-stack>' node ./apps/stack/bin/hstack.mjs happier daemon status --all --json`
+- `HAPPIER_STACK_STACK='<qa-stack>' node ./apps/stack/bin/hstack.mjs happier relay set 'http://127.0.0.1:<port>' --use --json`
 
 ## Findings / fixes (append-only)
 
 Add new entries as you discover issues:
 
 - 2026-08-14: A custom native dev client could fail in Metro when a bundled Plugin UI rebuild changed a content-hashed native chunk but the app's generated bundled-plugin registry still referenced the prior filename. The canonical UI workspace preflight now publishes the bundled-plugin projection after the complete UI workspace closure, and Metro watches every bundled-plugin package through a stable package-root topology even when an artifact tree is absent at startup. Stack adopts a structurally complete last-green closure immediately and refreshes it in the background; without one, a failed preparation leaves Expo running in an explicitly degraded state so the rest of the Stack and its repair loop remain available. Validated via `apps/ui/scripts/ensureWorkspacePackagesBuilt.test.mjs`, `apps/ui/sources/__tests__/config/metro.reactNativeWebShim.test.ts`, `apps/stack/scripts/utils/dev/expo_dev.ensure_workspace_built.test.mjs`, and `apps/stack/scripts/utils/dev_targets/supervisor.test.mjs`.
-- 2026-04-19: Compose-backed native desktop QA completed successfully on `com.happier.stack.compose-desktop-qa`; the earlier Lane B1 blocker notes are retired in favor of the proof artifacts under `.project/logs/bootstrap-qa/tauri-onboarding-wizard-20260419-2026-04-19_00-44-18/`.
+- 2026-04-19: Compose-backed native desktop QA completed successfully; the earlier Lane B1 blocker notes are retired.
 - 2026-03-30: `yarn tui:with-tauri` failures with `failed to run 'cargo metadata' ... (os error 2)` were traced to Tauri invoking `cargo metadata` via PATH (it does not consistently honor `--runner` for metadata) + some stacks having stale `tauri.dev.stack.json` referencing `binaries/hboots`. Fixes: `apps/stack/scripts/tauri_dev.mjs` now passes the resolved Tauri runtime env into the invocation (so PATH includes cargo) and refreshes the stack-scoped `tauri.dev.stack.json` (so `externalBin` matches `apps/ui/src-tauri` and points at `binaries/hsetup`).
 - 2026-03-29: `hstack stack new <name> --copy-auth-from=<source>` copied credentials into the new stack, but the new stack env did not persist `HAPPIER_STACK_AUTH_SEED_FROM` / `HAPPIER_STACK_AUTO_AUTH_SEED=1` → the first `stack start --runtime` hit daemon auth `401`, auto-reseed was disabled, and the runtime start failed → `apps/stack/scripts/stack.mjs` now persists the explicit copy-auth source as the stack’s auth seed when `--copy-auth-from` is used → validated by RED/GREEN in `node --test apps/stack/scripts/stack_copy_auth_server_scoped.test.mjs` and a broader reseed lane in `node --test --test-name-pattern='invalid-auth auto-reseed uses resolved stack name instead of null placeholder' apps/stack/scripts/daemon_invalid_auth_reseed_stack_name.integration.test.mjs`.
-- 2026-03-29: real web QA run on `codex-bootstrap-webcli-24502` confirmed `/setup` shows only the desktop-only notice in browser-web, with no local setup actions rendered → validation artifacts: `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/08-setup-web-desktop-only-notice.png`, `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/09-setup-web-desktop-only-notice.html`, `.project/logs/bootstrap-qa/codex-bootstrap-webcli-24502/10-setup-web-desktop-only-notice.json`.
+- 2026-03-29: a web QA run confirmed `/setup` shows only the desktop-only notice in browser-web, with no local setup actions rendered.
 - 2026-03-29: `yarn tui:with-tauri` failed with `cargo metadata ... (os error 2)` when stack tooling isolated `HOME` → cargo bin dir resolution incorrectly depended on `HOME` → `apps/stack/scripts/utils/dev/tauri_dev.mjs` now prefers `os.userInfo().homedir` when `CARGO_HOME` is unset → validated via `node --test apps/stack/scripts/utils/dev/tauri_dev.test.mjs`.
 - 2026-03-29: The same Tauri lane still spent time booting `tauri:prepare:sidecar` before failing on missing cargo → `apps/stack/scripts/tauri_dev.mjs` now preflights cargo availability before any heavy Tauri work and surfaces a direct install/PATH hint → validated with a cargo-less smoke run of `apps/stack/scripts/tauri_dev.mjs --json`.
 - 2026-03-29: Metro warned about `@happier-dev/cli-common` exports missing `dist/**` during Tauri dev → `expo start` ran without ensuring internal workspaces were built → `apps/ui` now runs `ensure:workspace:built` before dev entrypoints → validated via `node --test apps/ui/scripts/ensureWorkspacePackagesBuilt.test.mjs`.
 - 2026-03-29: `happier daemon status --all --json` lacked auth/drift/service details needed for setup/control-panel diagnostics → CLI emitted a minimal `{ entries: [...] }` shape → enriched output (additive fields only) + tests in `apps/cli/src/cli/commands/daemon.statusJson.test.ts` and `apps/cli/src/daemon/multiDaemon.integration.test.ts`.
 - 2026-03-29: stack runtime web build failed resolving `@/components/settings/machines/DesktopOnlySetupNotice` from the `/setup` route → missing file in worktree at build time → added `apps/ui/sources/components/settings/machines/DesktopOnlySetupNotice.tsx` and rebuilt.
-- 2026-03-29: `mcp-server-tauri` tools (`webview_find_element`, `webview_interact`) failed because `window.__MCP__` only contained the indexed ref maps (`refs` + `reverseRefs`) but not the helper functions (`resolveRef` / `resolveAll` / `countAll`) expected by the driver scripts → added a dev-only installer in `apps/ui/sources/desktop/mcp/installTauriMcpWebviewDriverScripts.ts` and wired it into `apps/ui/index.ts` for Tauri debug builds → validated by taking screenshots via `tauri-mcp` under `.project/logs/bootstrap-qa/tauri-mcp-smoke/01-webview.png` and `.project/logs/bootstrap-qa/tauri-mcp-smoke/03-after-click.png`.
+- 2026-03-29: `mcp-server-tauri` tools (`webview_find_element`, `webview_interact`) failed because `window.__MCP__` only contained the indexed ref maps (`refs` + `reverseRefs`) but not the helper functions (`resolveRef` / `resolveAll` / `countAll`) expected by the driver scripts → added a dev-only installer in `apps/ui/sources/desktop/mcp/installTauriMcpWebviewDriverScripts.ts` and wired it into `apps/ui/index.ts` for Tauri debug builds → validated by capturing the webview before and after the click via `tauri-mcp`.
 - 2026-03-30: `yarn ui:tauri` / `yarn --cwd apps/ui tauri:qa` could fail or exit immediately when Metro was not yet running (or if one child process exited cleanly) → both launchers now wait for Metro readiness by default (configurable via `HAPPIER_STACK_TAURI_WAIT_FOR_EXPO=0`), and `tauri:qa` now only terminates on failures or when *both* child processes exit cleanly → validated via `node --test apps/stack/scripts/tauri_dev.test.mjs`, `node --test apps/stack/scripts/utils/expo/expo_wait_for_metro.test.mjs`, and `node --test apps/ui/scripts/tauriMcpQa_exitTracker.test.mjs`.
 - 2026-03-30: some repo-local stacks resolved `HAPPIER_STACK_REPO_DIR` to a non-checkout path (or users ran `tauri` tooling from a stack artifact dir), producing confusing downstream failures like `cargo metadata ... (os error 2)` → `apps/stack/scripts/tauri_dev.mjs` now fails fast with a clear error if `apps/ui/src-tauri/{tauri.conf.json,tauri.publicdev.conf.json,Cargo.toml}` are missing under the resolved repo dir → validated via `node --test apps/stack/scripts/tauri_dev.test.mjs`.
-- 2026-03-30: native Relay settings “Connect background service” action failed in dev with `[github] failed to resolve release tag cli-stable (404)` (private GitHub releases) → bootstrap system tasks fell back to downloading a managed CLI when no local path override was present → `apps/bootstrap/src/systemTasks/happierCli.ts` now prefers a repo-local CLI binary when `HAPPIER_STACK_REPO_DIR`/`HAPPIER_STACK_CLI_ROOT_DIR` points at a monorepo checkout (avoids GitHub fetch during from-source QA) → validated via RED/GREEN in `apps/bootstrap/src/systemTasks/happierCli.test.ts` plus native evidence in `.project/logs/bootstrap-qa/tauri-mcp-smoke-20260330/05-after-connect-background-click.png` (restart `yarn --cwd apps/ui tauri:qa` to pick up the new embedded hsetup sidecar).
+- 2026-03-30: native Relay settings “Connect background service” action failed in dev with `[github] failed to resolve release tag cli-stable (404)` (private GitHub releases) → bootstrap system tasks fell back to downloading a managed CLI when no local path override was present → `apps/bootstrap/src/systemTasks/happierCli.ts` now prefers a repo-local CLI binary when `HAPPIER_STACK_REPO_DIR`/`HAPPIER_STACK_CLI_ROOT_DIR` points at a monorepo checkout (avoids GitHub fetch during from-source QA) → validated via RED/GREEN in `apps/bootstrap/src/systemTasks/happierCli.test.ts` plus a screenshot after clicking the native action (restart `yarn --cwd apps/ui tauri:qa` to pick up the new embedded hsetup sidecar).

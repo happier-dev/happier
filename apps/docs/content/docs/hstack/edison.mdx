@@ -114,7 +114,7 @@ hstack edison -- read START_PLAN_FEATURE --type start
 hstack edison -- task new --id <id> --slug <slug>
 ```
 
-Then edit the created file under `.project/tasks/...` and set the mandatory frontmatter:
+Then edit the created task file and set the mandatory frontmatter:
 
 - `hs_kind: parent`
 - `components: [...]`
@@ -206,14 +206,8 @@ Generated content (do not edit by hand):
 
 - `apps/stack/.edison/_generated/`
 
-Local task/QA state (gitignored):
-
-- `.project/**`
-
-Key directories under `.project/` (convention):
-
-- `.project/tasks/{todo,wip,done,validated,blocked}/...`
-- `.project/qa/...`
+Edison keeps local task and QA state outside Git. It groups task files by
+status: `todo`, `wip`, `done`, `validated`, and `blocked`.
 
 ---
 
@@ -243,7 +237,7 @@ This makes evidence deterministic because hstack pins the repo checkout used by 
 
 - List stack state: `hstack stack list`, `hstack stack info <stack>`
 - Ensure the stack is pinned to the right checkout: `hstack stack wt <stack> -- use <spec>`
-- Open a task file quickly (editor): open `.project/tasks/.../<id>.md`
+- Open a task file quickly (editor): find the Markdown file for its task ID
 
 ---
 
