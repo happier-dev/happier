@@ -1,6 +1,6 @@
 import { PANE_SIZING_DEFAULTS } from '@/components/appShell/panes/layout/paneSizing';
 import type { SplitCanvasDirection } from '../splitCanvas/model/splitCanvasTypes';
-import { createWorkspaceEmptyTab, reduceWorkspaceState, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
+import { createWorkspaceEmptyTab, hideBackgroundWorkspacePreviews, reduceWorkspaceState, type WorkspaceAction, type WorkspaceState, type WorkspaceTab } from './workspaceState';
 
 export const WORKSPACE_VIEW_MINIMUM = {
     width: PANE_SIZING_DEFAULTS.mainMinPx,
@@ -49,7 +49,7 @@ export function createWorkspaceSplit(state: WorkspaceState, input: Readonly<{
         availableSizePx: input.availableSizePx,
         minimumFirstSizePx: input.minimumExistingSizePx,
         minimumSecondSizePx: axis === 'row' ? WORKSPACE_VIEW_MINIMUM.width : WORKSPACE_VIEW_MINIMUM.height,
-        ...(source.id === target.id && source.tabIds.length === 1 ? { newTabForSource: createWorkspaceEmptyTab(input.createId()) } : {}),
+        ...(source.id === target.id && hideBackgroundWorkspacePreviews(state, source).tabIds.length === 1 ? { newTabForSource: createWorkspaceEmptyTab(input.createId()) } : {}),
     };
     return reduceWorkspaceState(state, action).root === state.root ? null : action;
 }

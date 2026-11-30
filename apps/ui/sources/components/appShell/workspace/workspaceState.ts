@@ -398,23 +398,21 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             if (!source || !target || !tab || !source.tabIds.includes(tab.id)) return state;
             // Moving an existing view is an explicit keep intent. Its destination's
             // current preview remains open rather than being replaced by the move.
-            const keptTab = source.id !== target.id && tab.preview ? { ...tab, preview: false } : tab;
-            const moved = moveGroupTab(source, target, keptTab, state.tabs, action.beforeTabId);
+            const kept = source.id !== target.id && tab.preview ? keepPreviewTab(state, source, tab, tab.pinned) : state;
+            const moved = moveGroupTab(kept.groups[source.id], target, kept.tabs[tab.id], kept.tabs, action.beforeTabId);
             if (source.id === target.id) {
                 const activated = reduceWorkspaceState(state, { type: 'activateTab', groupId: target.id, tabId: tab.id });
                 return moved.target === target ? activated : { ...activated, groups: { ...activated.groups, [target.id]: moved.target as WorkspaceGroup } };
             }
-            const groups = { ...state.groups, [source.id]: moved.source as WorkspaceGroup, [target.id]: moved.target as WorkspaceGroup };
-            let canvas = canvasFor(state);
+            const groups = { ...kept.groups, [source.id]: moved.source as WorkspaceGroup, [target.id]: moved.target as WorkspaceGroup };
+            let canvas = canvasFor(kept);
             if (moved.source.tabIds.length === 0) {
                 delete groups[source.id];
                 canvas = splitCanvasReduce(canvas, { type: 'closeLeaf', leafId: source.id });
             }
             canvas = splitCanvasReduce(canvas, { type: 'focusLeaf', leafId: target.id });
             return {
-                ...fromCanvas(state, canvas), groups,
-                tabs: keptTab === tab ? state.tabs : { ...state.tabs, [tab.id]: keptTab },
-                fallbackTitlesByTabId: state.fallbackTitlesByTabId,
+                ...fromCanvas(kept, canvas), groups,
                 tabPairs: projectWorkspaceSplitTabPairs({ root: canvas.root!, groups }),
             };
         }
@@ -423,7 +421,8 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
             const target = state.groups[action.targetGroupId];
             const tab = state.tabs[action.tabId];
             if (!source || !target || !tab || !source.tabIds.includes(tab.id) || state.groups[action.newGroupId]) return state;
-            if (source.id === target.id && source.tabIds.length === 1
+            const pruned = discardParkedPreviewsFor(state, source, tab);
+            if (source.id === target.id && pruned.group.tabIds.length === 1
                 && (!action.newTabForSource || action.newTabForSource.target.kind !== 'newTab'
                     || state.tabs[action.newTabForSource.id])) return state;
             let canvas = splitCanvasReduce(canvasFor(state), {
@@ -434,7 +433,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                 minimumSecondSizePx: action.minimumSecondSizePx,
             });
             if (canvas.root === state.root) return state;
-            const remainder = closeGroupTab(source, tab.id);
+            const remainder = closeGroupTab(pruned.group, tab.id);
             const groups = {
                 ...state.groups,
                 [source.id]: remainder as WorkspaceGroup,
@@ -442,7 +441,7 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                     id: action.newGroupId, tabIds: [tab.id], activeTabId: tab.id, mru: [tab.id],
                 },
             };
-            let tabs = state.tabs;
+            let tabs = withoutTabs(state.tabs, pruned.removedTabIds);
             if (remainder.tabIds.length === 0) {
                 if (source.id === target.id && action.newTabForSource) {
                     const replacement = insertGroupTab({ ...remainder, activeTabId: null }, action.newTabForSource.id);
@@ -454,7 +453,11 @@ export function reduceWorkspaceState(state: WorkspaceState, action: WorkspaceAct
                 }
             }
             canvas = splitCanvasReduce(canvas, { type: 'focusLeaf', leafId: action.newGroupId });
-            return { ...fromCanvas(state, canvas), tabs, groups, tabPairs: projectWorkspaceSplitTabPairs({ root: canvas.root!, groups }) };
+            return {
+                ...fromCanvas(state, canvas), tabs, groups,
+                fallbackTitlesByTabId: withoutTabs(state.fallbackTitlesByTabId, pruned.removedTabIds),
+                tabPairs: projectWorkspaceSplitTabPairs({ root: canvas.root!, groups }),
+            };
         }
         case 'resize': {
             const canvas = splitCanvasReduce(canvasFor(state), {

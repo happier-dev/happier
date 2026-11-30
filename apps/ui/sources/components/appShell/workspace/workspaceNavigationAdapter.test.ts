@@ -7,6 +7,7 @@ import {
 import { createWorkspaceState, reduceWorkspaceState, selectWorkspaceVisibleGroup } from './workspaceState';
 import { loadSyncTuning } from '@/sync/runtime/syncTuning';
 import { createWorkspaceNavigationAdapter } from './workspaceNavigationAdapter';
+import { createWorkspaceSplit } from './workspaceSplit';
 import { installPanelCommonModuleMocks } from '@/components/ui/panels/panelTestHelpers';
 import { normalizeWorkspaceSingletonTabs } from './workspaceDestinationPolicy';
 import { projectWorkspaceSharedTabs } from './workspaceSyncedTabs';
@@ -155,6 +156,45 @@ describe('workspace navigation adapter', () => {
     h.adapter.dispatch(action === 'promote' ? { type: 'promoteTab', tabId: shown } : { type: 'setPinned', tabId: shown, pinned: true });
     const kept = h.state();
     expect(selectWorkspaceVisibleGroup(kept, kept.groups[kept.focusedGroupId]).tabIds).toEqual([shown]);
+  });
+
+  it.each(['moveTab', 'splitTab'] as const)('keeps parked previews out of the source strip after %s', (type) => {
+    const keep = loadSyncTuning({ env: {} }).sessionTranscriptRetentionRecentKeepCount;
+    const initial = createWorkspaceState({
+      id: 'parked', target: { kind: 'session', params: { id: 'A1', serverId: 'home-a' } }, pinned: false, preview: true,
+    });
+    const h = harness([], { serverId: 'home-a', accountId: 'alice' }, initial, keep);
+    const sourceGroupId = initial.focusedGroupId;
+    const paneSplit = {
+      type: 'splitTab' as const, sourceGroupId, targetGroupId: sourceGroupId, newGroupId: 'group:2',
+      axis: 'row' as const, placement: 'after' as const, availableSizePx: 1200,
+      minimumFirstSizePx: 320, minimumSecondSizePx: 320,
+    };
+    if (type === 'moveTab') {
+      h.adapter.dispatch({ type: 'openTab', groupId: sourceGroupId, tab: {
+        id: 'target', target: { kind: 'workflow', params: { id: 'separate-pane-fixture' } }, pinned: false, preview: false,
+      } });
+      h.adapter.dispatch({ ...paneSplit, tabId: 'target' });
+      h.adapter.dispatch({ type: 'activateTab', groupId: sourceGroupId, tabId: 'parked' });
+    }
+    expect(h.adapter.openHref('/session/B1?serverId=home-a')).toBe(true);
+    const shown = h.active().id;
+    expect(h.state().groups[sourceGroupId].tabIds).toContain('parked');
+
+    if (type === 'moveTab') {
+      h.adapter.dispatch({ type, tabId: shown, sourceGroupId, targetGroupId: 'group:2' });
+    } else {
+      const ids = ['group:2', 'replacement'];
+      const action = createWorkspaceSplit(h.state(), { groupId: sourceGroupId, tabId: shown, direction: 'right',
+        availableSizePx: 1200, minimumExistingSizePx: 320, createId: () => ids.shift()! });
+      expect(action).not.toBeNull();
+      h.adapter.dispatch(action!);
+    }
+
+    const state = h.state();
+    expect(state.groups['group:2'].tabIds).toContain(shown);
+    expect(state.tabs.parked).toBeUndefined();
+    expect(state.groups[sourceGroupId]?.tabIds).toEqual(type === 'splitTab' ? ['replacement'] : undefined);
   });
 
   it('keeps the presented preview when cold restore finds a saved tab for its Session', () => {
