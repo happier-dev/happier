@@ -275,6 +275,11 @@ function createTriagePlugin(): TriagePlugin {
         capability: 'storage.account',
         reason: 'Read and write configured sources, saved views, entry actions, Session links, and pins in this Happier Account.',
         scope: { enabled: true },
+      }, {
+        id: 'review-session-read',
+        capability: 'sessions',
+        reason: 'Read the selected Session summary when preparing a manual pull request review.',
+        scope: { access: ['read'] },
       }],
       optional: [],
     },
@@ -445,7 +450,7 @@ function createTriagePlugin(): TriagePlugin {
         },
         inputSchema: TriagePreparePullRequestReviewInputV1Schema,
         resultSchema: TriagePreparePullRequestReviewResultV1Schema,
-        hostAccess: ['account-storage'],
+        hostAccess: ['account-storage', 'review-session-read'],
         run: createTriagePreparePullRequestReviewActionHandler(),
       },
       [TRIAGE_START_ENTRY_SESSION_ACTION_LOCAL_ID_V1]: {
