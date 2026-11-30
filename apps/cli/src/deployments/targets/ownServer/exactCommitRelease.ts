@@ -10,6 +10,7 @@ import type { OwnServerDeploymentSourceV1 } from '@happier-dev/deployments/contr
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncRootIdentity';
 import type { ProjectSourceRepositorySelectorV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ScmBackendRegistry } from '@/scm/registry';
+import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { exportWorkspaceCommit, fetchWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
 import { inspectCommittedWorkspaceTargetMaterialization, materializeWorkspaceExportArtifactsWithScmWorkspace } from '@/scm/workspace/workspaceExportMaterialization';
 import { buildScmWorkspaceIntegrationWorkspaceExportArtifactsWithBlobProviderFromTransferEntries } from '@/scm/workspace/workspaceExportArtifacts';
@@ -247,6 +248,9 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                     await assertCurrent();
                     targetPath = resolveDeploymentSourcePathForHost(admitted);
                     await input.onProgress?.('export');
+                    const runAdmittedScm = <T>(run: () => Promise<T>): Promise<T> => input.registry || isRequesterScmCommandRunnerSelected()
+                        ? run()
+                        : runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !options?.signal?.aborted }), run);
                     if (admitted.pullRequestHead) {
                         const number = admitted.pullRequestHead.number;
                         const repository = admitted.repository;
@@ -254,17 +258,17 @@ export function createDeploymentSourceMaterializationPort(input: Readonly<{
                         if (!Number.isSafeInteger(number) || number <= 0 || !cloneUrl) {
                             throw createActionExecuteFailureError({ ok: false, errorCode: 'deployment_source_unavailable', error: 'Base repository source is unavailable' });
                         }
-                        await fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
+                        await runAdmittedScm(() => fetchWorkspaceCommitRef({ sourcePath: admitted.sourcePath, cloneUrl,
                             ref: `refs/pull/${number}/head`, expectedCommitSha: admitted.commitSha,
-                            registry: input.registry, signal: options?.signal })
+                            registry: input.registry, signal: options?.signal }))
                             .catch(error => rethrowDeploymentSourceAcquisitionFailure(error, 'pullRequestHead'));
                         await assertCurrent();
                     }
                     exported = admitted.folderExport ? admitted.folderExport
                         : admitted.definition
                         ? await exportStoredDefinition({ ...admitted, definition: admitted.definition })
-                        : await exportWorkspaceCommit({ sourcePath: admitted.sourcePath, commitSha: admitted.commitSha,
-                            artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
+                        : await runAdmittedScm(() => exportWorkspaceCommit({ sourcePath: admitted.sourcePath, commitSha: admitted.commitSha,
+                            artifactDirectory: admitted.artifactDirectory, registry: input.registry, signal: options?.signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
                 } catch (error) {
                     await admitted.folderExport?.dispose();
                     throw error;

@@ -272,6 +272,7 @@ export function createScmCommandRunnerFromExecService(exec: ExecService): ScmCom
                     exitCode: input.stdinInteraction && (aborted || timedOut) ? -1 : exitCode,
                     timedOut, aborted, outputLimitExceeded,
                     ...(observed.kind === 'signal' ? { signal: observed.signal } : {}),
+                    ...(observed.kind === 'failed' && observed.diagnostic.code === 'PLUGIN_EXEC_PROCESS_FAILED' && !aborted && !timedOut && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}),
                     ...(input.stdoutConsumer ? { stoppedEarly } : {}),
                 };
             } finally { finished = true; subscription.dispose(); await child.dispose(); }
@@ -319,8 +320,11 @@ function executeScmCommand(input: ScmCommandInput, useGitIdentity: boolean): Pro
             && typeof code === 'string') {
             throw new ScmExecutionRefusedError(code);
         }
+        const failureCode = typeof code === 'string' ? code : typeof dataCode === 'string' ? dataCode : undefined;
         return { success: false, stdout: '', exitCode: -1,
-            stderr: typeof code === 'string' ? code : typeof dataCode === 'string' ? dataCode : 'SCM command execution is unavailable' };
+            stderr: failureCode ?? 'SCM command execution is unavailable',
+            ...(!targetSource && (failureCode === 'plugin_exec_cwd_unavailable' || failureCode === 'plugin_exec_spawn_failed')
+                && isSpawnWorkingDirectoryMissing(input.cwd) ? { workingDirectoryMissing: true as const } : {}) };
     };
     const executeRawCommand: ScmCommandRunner = command => {
         const scoped = withEmptySafeDirectory(command);

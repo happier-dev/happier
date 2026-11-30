@@ -8,7 +8,7 @@ import { describe, expect, it } from 'vitest';
 
 import {
     resolveTildePath, createHostScmCommandRunner, probeScmExecutableAvailable as probeCanonicalScmExecutableAvailable,
-    runScmCommand as runCanonicalScmCommand, runWithScmCommandRunner,
+    createScmCommandRunnerFromExecService, runScmCommand as runCanonicalScmCommand, runWithScmCommandRunner,
 } from './runtime';
 
 function initRepo(cwd: string): void {
@@ -336,4 +336,60 @@ describe('runScmCommand stdin interaction', () => {
         }
     });
 });
+});
+
+describe('workingDirectoryMissing error-code gating', () => {
+    it.each(['agent_isolation_unavailable', 'workspace_exec_isolation_unavailable'] as const)(
+        'does not set workingDirectoryMissing on %s even when cwd is missing',
+        async code => {
+            const missingCwd = join(tmpdir(), `happier-scm-missing-${code}-${Date.now()}`);
+            const result = await runWithScmCommandRunner(async () => {
+                throw Object.assign(new Error(code), { code });
+            }, () => runCanonicalScmCommand({ bin: 'git', cwd: missingCwd, args: ['status'] }));
+            expect(result.success).toBe(false);
+            expect(result.stderr).toBe(code);
+            expect(result.workingDirectoryMissing).toBeUndefined();
+        },
+    );
+
+    it.each(['plugin_exec_cwd_unavailable', 'plugin_exec_spawn_failed'] as const)(
+        'sets workingDirectoryMissing on %s when cwd is missing',
+        async code => {
+            const missingCwd = join(tmpdir(), `happier-scm-missing-${code}-${Date.now()}`);
+            const result = await runWithScmCommandRunner(async () => {
+                throw Object.assign(new Error(code), { code });
+            }, () => runCanonicalScmCommand({ bin: 'git', cwd: missingCwd, args: ['status'] }));
+            expect(result.success).toBe(false);
+            expect(result.stderr).toBe(code);
+            expect(result.workingDirectoryMissing).toBe(true);
+        },
+    );
+
+    it.each([
+        { diagnosticCode: 'PLUGIN_EXEC_PROCESS_FAILED', expectedMissing: true },
+        { diagnosticCode: 'PLUGIN_EXEC_ABORTED', expectedMissing: undefined },
+    ] as const)('gates workingDirectoryMissing on Exec child failure diagnostic %s', async ({ diagnosticCode, expectedMissing }) => {
+        const missingCwd = join(tmpdir(), `happier-scm-exec-missing-${diagnosticCode}-${Date.now()}`);
+        const runner = createScmCommandRunnerFromExecService({
+            systemTools: {
+                async resolve() {
+                    return { executable: { kind: 'systemTool', grantId: 'scm:git' } };
+                },
+            },
+            async spawn() {
+                return {
+                    onOutput() { return { dispose() {} }; },
+                    async write() {},
+                    async closeStdin() {},
+                    async wait() {
+                        return { termination: { observed: { kind: 'failed', diagnostic: { code: diagnosticCode } } } };
+                    },
+                    async dispose() {},
+                };
+            },
+        } as unknown as Parameters<typeof createScmCommandRunnerFromExecService>[0]);
+        const result = await runner({ bin: 'git', cwd: missingCwd, args: ['status'] });
+        expect(result.success).toBe(false);
+        expect(result.workingDirectoryMissing).toBe(expectedMissing);
+    });
 });

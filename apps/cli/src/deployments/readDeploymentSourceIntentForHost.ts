@@ -25,7 +25,7 @@ import { resolveHomeDirFromEnvironment } from '@/utils/path/expandHomeDirPath';
 import { createCliProjectSourceActionDeps } from '@/session/actions/projectSourceActionDeps';
 import { readProjectAccountRowsObservation } from '@/workspaces/projectAccountRows';
 import { fetchWorkspaceCommitRef, requireWorkspaceCommitRepository, resolveWorkspaceCommitRef } from '@/scm/workspace/workspaceCommitExport';
-import { runScmCommand } from '@/scm/runtime';
+import { createHostScmCommandRunner, isRequesterScmCommandRunnerSelected, runScmCommand, runWithRequesterScmCommandRunner } from '@/scm/runtime';
 import { admitDeploymentSourceIntent } from './deploymentSourceAdmission';
 import { captureDeploymentFolderSourceForHost } from './captureDeploymentFolderSourceForHost';
 import { localWorkspaceSource } from '@/workspaces/source/localWorkspaceSource';
@@ -87,15 +87,21 @@ async function requireWorkspaceRequester(context: ActionExecutorContext, resolve
             `deployment.source.admission.${details.reason}`) });
 }
 
+/** After workspace requester admission, host Git reads run as the daemon user rather than agentIsolation. */
+function runWithAdmittedDaemonScmRunner<T>(signal: AbortSignal | undefined, run: () => Promise<T>): Promise<T> {
+    if (isRequesterScmCommandRunnerSelected()) return run();
+    return runWithRequesterScmCommandRunner(createHostScmCommandRunner({ isCurrent: () => !signal?.aborted }), run);
+}
+
 type FolderSelection = Parameters<typeof captureDeploymentFolderSourceForHost>[0]['selection'];
 
 function captureOwnedFolder(workspace: WorkspaceRefV1 | undefined, folder: FolderSelection, signal?: AbortSignal) {
     if (!workspace || isManagedWorkspaceRefV2(workspace)) return refuse('deployment_source_unavailable');
     const { kind, workspaceId, includeEnvFiles, compose } = folder;
-    return runWithWorkspaceSource(localWorkspaceSource, () => captureDeploymentFolderSourceForHost({ workspace,
+    return runWithAdmittedDaemonScmRunner(signal, () => runWithWorkspaceSource(localWorkspaceSource, () => captureDeploymentFolderSourceForHost({ workspace,
         selection: { kind, workspaceId, ...(includeEnvFiles === undefined ? {} : { includeEnvFiles }),
             ...(compose === undefined ? {} : { compose }) },
-        signal })).catch(rethrowDeploymentSourceAcquisitionFailure);
+        signal }))).catch(rethrowDeploymentSourceAcquisitionFailure);
 }
 
 /** Create previews may open only the authored WorkspaceRef on this Machine. */
@@ -244,6 +250,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
     let sha = request.sha ?? (previewHead && definition.kind === 'repository' ? ScmCommitOidSchema.safeParse(definition.ref).data : undefined);
     const pinnedSha = intent?.kind === 'repository' ? intent.sha : sha;
     if (repository && needsWorkspace) {
+        await runWithAdmittedDaemonScmRunner(signal, async () => {
         for (const checkout of machineCheckouts) {
             if (checkout.source?.sourceId !== sourceId || checkout.source.revision !== sourceRevision) continue;
             try {
@@ -300,6 +307,7 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
             workspace = checkout;
             break;
         }
+        });
         if (!workspace) return refuseMissingCheckout();
     }
     if (!intent) {
@@ -334,21 +342,23 @@ export async function readDeploymentSourceIntentForHost(input: DeploymentSourceR
         });
         signal?.throwIfAborted();
         if (publishedSha !== reviewedSha) {
-            // A repository's commit endpoint can resolve objects outside the selected branch.
-            const compare = () => runScmCommand({ bin: 'git', cwd: workspace.rootPath, signal,
-                args: ['--no-replace-objects', 'merge-base', '--is-ancestor', reviewedSha, publishedSha] });
-            let ancestry = await compare();
-            signal?.throwIfAborted();
-            if (!ancestry.success && ancestry.exitCode !== 1) {
-                const cloneUrl = sourceRepository.protocol === 'ssh' ? sourceRepository.repository.sshUrl : sourceRepository.repository.cloneUrl;
-                if (!cloneUrl) return refuse('deployment_source_unavailable');
-                await fetchWorkspaceCommitRef({ sourcePath: workspace.rootPath, cloneUrl,
-                    ref: branch,
-                    expectedCommitSha: publishedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
-                ancestry = await compare();
+            await runWithAdmittedDaemonScmRunner(signal, async () => {
+                // A repository's commit endpoint can resolve objects outside the selected branch.
+                const compare = () => runScmCommand({ bin: 'git', cwd: workspace!.rootPath, signal,
+                    args: ['--no-replace-objects', 'merge-base', '--is-ancestor', reviewedSha, publishedSha] });
+                let ancestry = await compare();
                 signal?.throwIfAborted();
-            }
-            if (!ancestry.success) return refuse(ancestry.exitCode === 1 ? 'deployment_source_unpushed' : 'deployment_source_unavailable');
+                if (!ancestry.success && ancestry.exitCode !== 1) {
+                    const cloneUrl = sourceRepository!.protocol === 'ssh' ? sourceRepository!.repository.sshUrl : sourceRepository!.repository.cloneUrl;
+                    if (!cloneUrl) return refuse('deployment_source_unavailable');
+                    await fetchWorkspaceCommitRef({ sourcePath: workspace!.rootPath, cloneUrl,
+                        ref: branch,
+                        expectedCommitSha: publishedSha, signal }).catch(rethrowDeploymentSourceAcquisitionFailure);
+                    ancestry = await compare();
+                    signal?.throwIfAborted();
+                }
+                if (!ancestry.success) return refuse(ancestry.exitCode === 1 ? 'deployment_source_unpushed' : 'deployment_source_unavailable');
+            });
         }
     }
     const assertSourceCurrent = async () => {

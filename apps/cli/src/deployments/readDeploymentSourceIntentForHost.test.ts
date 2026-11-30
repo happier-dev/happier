@@ -542,3 +542,134 @@ it('selects the retained serving stored U for Add after an undeployed edit B, wh
     expect(selected.sourceIntent).not.toEqual(environment.content.definition);
     expect(selected.workspace).toBeUndefined();
 });
+
+it.each(["unpinned", "pinned"] as const)("runs admitted daemon workspace Git reads without agentIsolation for published Git deploys (%s)", async mode => {
+    await withTempDir("deployment-agent-isolation-published-", async checkout => {
+        const git = (args: string[]) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" }).trim();
+        git(["init", "--quiet", "--initial-branch=main"]);
+        git(["config", "user.name", "Source Fixture"]);
+        git(["config", "user.email", "source@example.test"]);
+        await writeFile(join(checkout, "index.html"), "reviewed");
+        git(["add", "."]);
+        git(["commit", "--quiet", "-m", "Reviewed source"]);
+        const sha = git(["rev-parse", "HEAD"]);
+        const runtime = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            runtimeOptions: {
+                pluginIds: ["happier.scm.backend.git"],
+                agentIsolation: {
+                    read: () => ({
+                        enabled: true,
+                        memberProvisioning: "linuxUsersV1",
+                        status: { kind: "effective", platform: "linux", agentUser: "happier-agent" },
+                        workspaceRoots: [checkout],
+                    }),
+                },
+            },
+        });
+        onTestFinished(() => runtime.dispose());
+        const environment = createDeploymentEnvironmentDetailV1();
+        environment.content.definition = { kind: "repository", ref: "main" };
+        const sourceId = environment.environment.projectSourceId;
+        mockProjectAccountRowsHttpBoundary([createPlainProjectAccountRefRow({
+            id: "workspace", serverId: "home", machineId: "controller", rootPath: checkout, createdAtMs: 1,
+            source: { sourceId, revision: 1 },
+        })]);
+        vi.spyOn(axios, "request").mockResolvedValue({
+            status: 200,
+            data: ProjectSourcesReadOutputV1Schema.parse({
+                ok: true,
+                canManage: true,
+                source: {
+                    id: sourceId,
+                    revision: 1,
+                    name: "App",
+                    audience: [],
+                    createdByAccountId: "owner",
+                    repository: {
+                        protocol: "https",
+                        provider: { id: "github", kind: "github", displayName: "GitHub", baseUrl: "https://github.com" },
+                        repository: { nameWithOwner: "example/app", cloneUrl: "https://github.com/example/app.git" },
+                    },
+                },
+            }),
+        });
+        const resolveRepositoryRef = vi.fn(async () => sha);
+        const selected = await readDeploymentSourceIntentForHost({
+            request: {
+                environment,
+                context: {},
+                requireWorkspace: false,
+                publishedGitProviders: ["github"],
+                ...(mode === "pinned" ? { sha } : {}),
+            },
+            host: {
+                credentials: { token: "fixture", encryption: null },
+                serverId: "home",
+                serverHttpBaseUrl: "https://home.test",
+                machineId: "controller",
+                async assertAuthority() {},
+                resolveRepositoryRef,
+                async resolveRequesterIdentity() {
+                    return {
+                        kind: "owner_person" as const,
+                        requester: { serverId: "home", accountId: "owner", machineId: "controller", installationId: "installation" },
+                    };
+                },
+            },
+        });
+        expect(selected.sourceIntent).toMatchObject({ kind: "repository", sha });
+        expect(resolveRepositoryRef).toHaveBeenCalledWith(expect.any(Object), "refs/heads/main", {});
+    });
+});
+
+it("exports an admitted own-server repository commit without agentIsolation when the daemon plugin runtime has agentIsolation enabled", async () => {
+    await withTempDir("deployment-agent-isolation-export-", async directory => {
+        const checkout = join(directory, "checkout");
+        const deploymentRoot = join(directory, "deployments");
+        const artifactDirectory = join(directory, "artifacts");
+        await mkdir(checkout, { recursive: true });
+        await mkdir(deploymentRoot, { recursive: true });
+        await mkdir(artifactDirectory, { recursive: true });
+        const git = (args: string[]) => execFileSync("git", args, { cwd: checkout, encoding: "utf8" }).trim();
+        git(["init", "--quiet", "--initial-branch=main"]);
+        git(["config", "user.name", "Source Fixture"]);
+        git(["config", "user.email", "source@example.test"]);
+        await writeFile(join(checkout, "index.html"), "reviewed");
+        git(["add", "."]);
+        git(["commit", "--quiet", "-m", "Reviewed source"]);
+        const sha = git(["rev-parse", "HEAD"]);
+        const runtime = await createAdmittedPluginRuntimeFixture({
+            controller: pluginReloadController,
+            runtimeOptions: {
+                pluginIds: ["happier.scm.backend.git"],
+                agentIsolation: {
+                    read: () => ({
+                        enabled: true,
+                        memberProvisioning: "linuxUsersV1",
+                        status: { kind: "effective", platform: "linux", agentUser: "happier-agent" },
+                        workspaceRoots: [checkout],
+                    }),
+                },
+            },
+        });
+        onTestFinished(() => runtime.dispose());
+        const port = createDeploymentSourceMaterializationPort({
+            async admit() {
+                return {
+                    environmentId: "env-1",
+                    environmentInstanceId: "env-inst-1",
+                    deploymentId: "dep-1",
+                    sourcePath: checkout,
+                    commitSha: sha,
+                    deploymentRoot,
+                    artifactDirectory,
+                    async assertCurrent() {},
+                };
+            },
+        });
+        const materialized = await port.materialize({ environmentId: "env-1", deploymentId: "dep-1", commitSha: sha });
+        expect(materialized.manifestFingerprint).toBeTruthy();
+        expect(await readFile(join(materialized.rootPath, "index.html"), "utf8")).toBe("reviewed");
+    });
+});
