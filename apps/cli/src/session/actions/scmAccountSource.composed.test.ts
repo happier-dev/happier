@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import fastify from 'fastify';
 import * as undici from 'undici';
+import tweetnacl from 'tweetnacl';
 import { expect, it, vi } from 'vitest';
 import { QualifiedConnectedAccountConfigurationSnapshotV4Schema, QualifiedConnectedAccountCredentialSnapshotV4Schema, QualifiedConnectedAccountProfileV4Schema,
   sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol';
@@ -37,6 +38,14 @@ import { encodeSentryInstanceConfiguration } from '../../../../../packages/plugi
 import { SENTRY_CONFIRMED_ORIGIN_CREDENTIAL_KEY } from '../../../../../packages/plugins/sentry/src/auth/connectedAccountRuntime';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { executeAccountPluginAction } from './executeAccountPluginAction';
+import { invokeHostReviewedChildV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions';
+import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
+import { createPullRequestComparisonPageReader, readPullRequestComparison } from '@/scm/comparisons/readPullRequestComparisonPage';
 
 // Provider HTTP and the Home HTTP adapter are the only substituted boundaries.
 vi.mock('undici', async original => {
@@ -143,7 +152,8 @@ it('preserves the admitted request identity on a real public Account provider re
   }
 });
 
-it.each(['ui', 'rpc'] as const)('captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
+it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
+  'captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
   const home = await mkdtemp(join(tmpdir(), 'scm-account-source-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
   const fixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-account-source-repo-' });
@@ -154,6 +164,15 @@ it.each(['ui', 'rpc'] as const)('captures Files through the source-owned Account
   const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
   const app = fastify();
+  const reviewed = ingress !== 'ui' && ingress !== 'rpc';
+  const hostAccountId = reviewed ? 'installed-account' : accountId;
+  const hostToken = reviewed ? `e30.${Buffer.from(JSON.stringify({ sub: hostAccountId })).toString('base64url')}.signature` : token;
+  const credentialReads: string[] = [];
+  app.addHook('preHandler', async request => {
+    if (request.url.startsWith('/v4/connect/qualified/')) {
+      credentialReads.push(request.headers.authorization === `Bearer ${token}` ? 'requester' : 'other');
+    }
+  });
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
   let restore: (() => void) | undefined;
   try {
@@ -230,6 +249,82 @@ it.each(['ui', 'rpc'] as const)('captures Files through the source-owned Account
     const handlers = new Map<string, RpcHandler>();
     registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, fixture.rootPath,
       { machineId, actionExecutor: cli, accessPolicy: { kind: 'restrictedRoots', roots: [fixture.rootPath] } });
+    if (reviewed) {
+      await ensureCliActionPolicySettings(credentials, serverHttpBaseUrl);
+      const snapshot = getActiveAccountSettingsSnapshot();
+      if (!snapshot) throw new Error('Expected the admitted requester snapshot');
+      // Home admission and its retained credential are supplied at the transport
+      // boundary. Dispatch and the source comparison use the production owners.
+      const reviewAction = { pluginId: 'happier.triage', localId: 'sessions/start-pull-request-review-v1' };
+      const requestId = 'admitted-review-start';
+      const installationKey = tweetnacl.sign.keyPair();
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
+        v: 1, token: requestId, binding: {
+          accountId: ingress === 'foreign-account' ? 'different-person' : accountId,
+          custodianAccountId: hostAccountId, serverIdentityId: ingress === 'changed-home' ? 'previous-home' : serverId,
+          machineId, installationId: 'source-installation', admittedMachineRole: 'manage',
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain',
+          actionId: 'action.invoke', requestId, requestEnvelopeDigest: 'a'.repeat(43), target,
+        },
+      });
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials, snapshot, serverHttpBaseUrl, isCurrent: async () => true,
+      });
+      Object.defineProperty(authorization, 'requesterAccountProjection', { value: {
+        [requesterActionContext]: { authorization, credentials, serverHttpBaseUrl, savedSecretOperationContext },
+      } });
+      const parent = { actionId: 'action.invoke', input: { action: reviewAction, input: {} } };
+      const result = await invokeHostReviewedChildV1({
+        parent,
+        context: { surface: 'plugin', authority: 'present_user', actionRequestId: requestId,
+          serverId, serverIdentityId: serverId,
+          runtimeAccountId: authorization.binding.accountId, externalActionTarget: target,
+          actionCaller: { kind: 'plugin', pluginId: reviewAction.pluginId, contributionLocalId: reviewAction.localId },
+          externalActionExecutionAuthorization: authorization,
+          signExternalActionApprovalInput: ({ authorization: signed, ...request }) => signExternalActionApprovalInputV1({
+            ...request, authorizationToken: signed.token, privateKey: installationKey.secretKey,
+          }),
+        },
+        child: { role: 'action_invoke', action: reviewAction, input: {} },
+        admittedReview: { role: 'action_invoke', action: reviewAction, surface: 'plugin' },
+        execute: async (_input, context) => {
+          const host = { token: hostToken, credentials: { ...credentials, token: hostToken },
+            happyHomeDir: home, sessionId: '', mode: 'plain' as const, ctx: null,
+            serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://127.0.0.1:9500', runtimeActionMachineId: machineId };
+          const deps = createCliActionExecutorHarness(host).deps;
+          return await readPullRequestComparison({ source, readPage: createPullRequestComparisonPageReader(async (action, input) => {
+            const actionResult = await invokeHostReviewedChildV1({
+              parent, context, child: { action, role: 'action_invoke', input },
+              admittedReview: { action, role: 'action_invoke', surface: 'plugin' },
+              execute: async (childInput, childContext, actionId) => {
+                const attempt = await executeAccountPluginAction({ host, deps, actionId, input: childInput,
+                  context: { ...childContext, requiredContributedActionDangerLevel: 'safe' } });
+                if (!attempt.matched) throw new Error('Expected Account execution');
+                return attempt.result;
+              },
+            });
+            if (!actionResult.ok) throw new Error(`Pull-request source Action unavailable: ${actionResult.errorCode}`);
+            return actionResult.result;
+          }) });
+        },
+      });
+      if (ingress === 'review') {
+        expect(result, JSON.stringify(result)).toMatchObject({
+          before: baseSha, after: headSha,
+          state: 'complete', files: [expect.objectContaining({ path: 'current.ts' })],
+        });
+        expect(credentialReads).toContain('requester');
+        expect(credentialReads).not.toContain('other');
+        expect(paths.filter(path => path.endsWith('/files'))).toHaveLength(1);
+      } else {
+        expect(result, JSON.stringify(result)).toMatchObject({
+          state: 'unavailable', reasons: ['Pull-request source Action unavailable: authorityChanged'],
+        });
+        expect(credentialReads).toEqual([]);
+        expect(paths).toEqual([]);
+      }
+      return;
+    }
     // Files uses the authenticated Machine RPC ingress, whose surface is rpc,
     // rather than the public UI Action path exercised by the original regression.
     const result = ingress === 'ui'

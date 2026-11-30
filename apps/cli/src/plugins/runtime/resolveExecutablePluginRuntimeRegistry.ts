@@ -3427,6 +3427,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     credentials: accountCredentials,
                     serverHttpBaseUrl: requester?.serverHttpBaseUrl ?? notificationServerHttpBaseUrl,
                     serverId: accountServerId,
+                    serverIdentityId: sessionCredentialsHomeServerIdentityId,
                     ...(accountOperation ? { savedSecretOperationContext: accountOperation,
                         isCredentialCurrent: () => accountOperation.isCurrent(request.signal) } : {}),
                     ...(params?.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),

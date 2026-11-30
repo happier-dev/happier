@@ -28,7 +28,10 @@ import { readCurrentMountedAccountPluginExecutionSelection } from '@/plugins/run
 import { resolveMergedContributionRegistry } from '@/plugins/projection/registry/merged';
 import { readResolvedActionContribution } from '@/plugins/projection/registry/actions';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
-import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import type { StoredCredentials } from '@/persistence';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 
@@ -53,7 +56,7 @@ type AccountPluginActionRequest = AccountPluginActionRuntimeRequest & Readonly<{
 
 export function executeAccountPluginAction(params: AccountPluginActionRequest): Promise<CurrentProcessPluginActionExecutionAttempt> {
   return withAccountPluginActionRuntime(params,
-    (runtime, allowUnmatched) => executeInAccountRuntime(params, runtime, allowUnmatched));
+    (runtime, credentials, requesterOperation) => executeInAccountRuntime(params, runtime, credentials, requesterOperation));
 }
 
 /** Private declaration read for trigger admission. The public Action spec omits the subject schema. */
@@ -68,12 +71,13 @@ export async function readAccountPluginActionDefinition(host: AccountPluginActio
 /** Selects Account custody for both invocation and host-private declaration reads. */
 async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActionExecutionAttempt | { definition: ActionDefinitionV1 | null }>(
   params: AccountPluginActionRuntimeRequest,
-  useRuntime: (runtime: AccountExecutionRuntime, allowUnmatched?: boolean) => T | Promise<T>,
+  useRuntime: (runtime: AccountExecutionRuntime, credentials: StoredCredentials, requesterOperation?: SavedSecretOperationContextV1) => T | Promise<T>,
   readDaemonDeclaration?: (manifest: PluginPortableReleaseManifestV1,
     declaration: PluginPortableReleaseManifestV1['contributes']['actions'][number]) => T,
 ): Promise<T | CurrentProcessPluginActionExecutionAttempt> {
-  const credentials = params.host.credentials;
-  if (!credentials || !params.host.serverHttpBaseUrl) return { matched: false };
+  const hostCredentials = params.host.credentials;
+  const hostServerUrl = params.host.serverHttpBaseUrl;
+  if (!hostCredentials || !hostServerUrl) return { matched: false };
   const serverId = params.host.serverId;
   const identity = readPluginActionExecutionReference(params.actionId, params.input);
   const pluginId = identity?.pluginId;
@@ -85,7 +89,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
   if (params.context?.signal?.aborted) return { matched: true,
     result: { ok: false, errorCode: 'cancelled', error: 'cancelled' } };
   if (params.accountRuntime) {
-    return await useRuntime(await params.accountRuntime.read(), true);
+    return await useRuntime(await params.accountRuntime.read(), hostCredentials);
   }
   if (params.host.isCredentialCurrent && !await params.host.isCredentialCurrent()) return { matched: true,
     result: { ok: false, errorCode: 'plugin_action_generation_retired', error: 'plugin_action_generation_retired' } };
@@ -96,12 +100,26 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     if (axios.isAxiosError(error) && (!error.response || error.response.status === 404 || error.response.status === 501)) return null;
     throw error;
   };
-  return await runWithServerHttpBaseUrl(params.host.serverHttpBaseUrl, async () => {
-    const requester = readRequesterAccountActionContext(params.context?.externalActionExecutionAuthorization);
-    const capturedOperation = requester?.savedSecretOperationContext ?? params.host.savedSecretOperationContext;
+  const authorization = params.context?.externalActionExecutionAuthorization;
+  const requesterOperation = readRequesterAccountActionContext(authorization)?.savedSecretOperationContext;
+  const authorityChanged = { matched: true as const,
+    result: { ok: false as const, errorCode: 'authorityChanged', error: 'authorityChanged' } };
+  const admittedBinding = authorization?.binding;
+  if (requesterOperation && admittedBinding) {
+    const hostAccountId = readAccountIdFromToken(hostCredentials.token);
+    // The Account executor can be bound to the requester or to the installed
+    // custodian named by this admission. Home transport aliases can differ.
+    if (admittedBinding.serverIdentityId !== params.host.serverIdentityId
+      || readAccountIdFromToken(requesterOperation.credentials.token) !== admittedBinding.accountId
+      || (hostAccountId !== admittedBinding.accountId && hostAccountId !== admittedBinding.custodianAccountId)) return authorityChanged;
+  }
+  const credentials = requesterOperation?.credentials ?? hostCredentials;
+  const serverHttpBaseUrl = requesterOperation?.serverHttpBaseUrl ?? hostServerUrl;
+  const capturedOperation = requesterOperation ?? params.host.savedSecretOperationContext;
+  return await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
     // A received invocation retains its admitted Account holder. Ordinary
     // local ingress establishes its own explicit credential's policy first.
-    if (!capturedOperation) await ensureCliActionPolicySettings(credentials, params.host.serverHttpBaseUrl);
+    if (!capturedOperation) await ensureCliActionPolicySettings(credentials, serverHttpBaseUrl);
     params.context?.signal?.throwIfAborted();
     const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
     const isCurrent = () => !params.context?.signal?.aborted && (capturedOperation
@@ -110,7 +128,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       // Discovery's Account custody owns bundled declarations too. A Machine
       // development source must not replace the Account catalog's declaration.
       const selection = await readCurrentMountedAccountPluginExecutionSelection({ pluginId,
-        runtime: { credentials, serverHttpBaseUrl: params.host.serverHttpBaseUrl!, isCurrent: async () => isCurrent() },
+        runtime: { credentials, serverHttpBaseUrl, isCurrent: async () => isCurrent() },
         ...(params.context?.signal ? { signal: params.context.signal } : {}) })
         .catch(unavailableSource);
       if (!isCurrent()) return { matched: true, result: { ok: false,
@@ -147,18 +165,21 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
             && (execution.target === 'daemon' || execution.target === 'client')
             ? { executionPlacement: execution.target === 'daemon' ? 'machine' as const : 'client' as const } : {}) };
     }
-    const snapshot = getActiveAccountSettingsSnapshot();
+    if (!requesterOperation && admittedBinding && admittedBinding.accountId !== readAccountIdFromToken(hostCredentials.token)) {
+      return authorityChanged;
+    }
+    const snapshot = capturedOperation ? null : getActiveAccountSettingsSnapshot();
     // Retain the admitted Account lifetime. Home remains responsible for
     // accepting the captured credential on each request after local rotation.
     // Shared ingress can only use its own captured operation.
     const operationContext = capturedOperation ?? (!params.context?.externalActionExecutionAuthorization
       && !params.context?.externalActionCredential && !params.context?.rpcSessionAuthorization
       && snapshot?.scopeKey === resolveAccountSettingsScopeKeyForToken(credentials.token)
-      ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: params.host.serverHttpBaseUrl!,
+      ? createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl,
         isCurrent: async () => isCurrent() }) : undefined);
-    if (operationContext && (operationContext.credentials.token !== credentials.token
-      || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(params.host.serverHttpBaseUrl!))) {
-      return { matched: true, result: { ok: false, errorCode: 'authorityChanged', error: 'authorityChanged' } };
+    if (!requesterOperation && operationContext && (operationContext.credentials.token !== hostCredentials.token
+      || normalizeServerHttpBaseUrl(operationContext.serverHttpBaseUrl) !== normalizeServerHttpBaseUrl(hostServerUrl))) {
+      return authorityChanged;
     }
     const isCredentialCurrent = async () => isCurrent()
       && (!operationContext || await operationContext.isCurrent(params.context?.signal));
@@ -166,7 +187,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       ?? (params.context?.externalActionTarget?.kind === 'machine' ? params.context.externalActionTarget.machineId : undefined)
       ?? params.context?.executionRunTargetMachineId;
     const machineId = explicitMachineId ?? params.context?.defaultSessionMachineId;
-    const serverIdentityId = params.context?.serverIdentityId ?? params.host.serverIdentityId;
+    const serverIdentityId = (requesterOperation ? admittedBinding?.serverIdentityId : params.context?.serverIdentityId) ?? params.host.serverIdentityId;
     const acquireRuntime = () => resolveAccountExecutionRuntime({
       executeTeamCredentialBrokerAction: params.host.executeTeamCredentialBrokerAction,
       externalActionHomeBinding: {
@@ -180,7 +201,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
       ...(params.host.happyHomeDir ? { happyHomeDir: params.host.happyHomeDir } : {}),
       ...(params.context?.signal ? { signal: params.context.signal } : {}),
       ...(params.host.resolveServerFeaturesSnapshot ? { resolveServerFeaturesSnapshot: params.host.resolveServerFeaturesSnapshot } : {}),
-      accountExecution: { credentials, serverUrl: params.host.serverHttpBaseUrl!, isCurrent, isCredentialCurrent,
+      accountExecution: { credentials, serverUrl: serverHttpBaseUrl, isCurrent, isCredentialCurrent,
         ...(operationContext ? { savedSecretOperationContext: operationContext } : {}),
         serverId,
         ...(serverIdentityId ? { serverIdentityId } : {}),
@@ -196,7 +217,7 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
     if (!runtime) return search ? { matched: false } : accountHandlerUnavailable;
     let retired: { attempt: CurrentProcessPluginActionExecutionAttempt; pluginId: string; custodyId: string };
     try {
-      const attempt = await useRuntime(runtime);
+      const attempt = await useRuntime(runtime, credentials, requesterOperation);
       if ('definition' in attempt || !attempt.matched || attempt.result.ok || attempt.result.errorCode !== 'plugin_action_generation_retired'
         || attempt.result.effectAttempted !== false || !pluginId || params.actionId !== 'action.invoke'
         || params.inheritedInvocation || params.context?.expectedContributedActionOccurrenceId !== undefined
@@ -219,15 +240,15 @@ async function withAccountPluginActionRuntime<T extends CurrentProcessPluginActi
         return { matched: true, result: { ok: false, errorCode: code, error: code, effectAttempted: false } };
       }
       if (selection.custodyId === retired.custodyId) return retired.attempt;
-      return await useRuntime(replacement);
+      return await useRuntime(replacement, credentials, requesterOperation);
     } finally { await replacement?.registry.dispose(); }
   });
 }
 
 /** Retained and one-shot hosts share the canonical contributed Action admission. */
 async function executeInAccountRuntime(params: Parameters<typeof executeAccountPluginAction>[0],
-  { registry, purposeRuntime }: AccountExecutionRuntime, allowUnmatched = false): Promise<CurrentProcessPluginActionExecutionAttempt> {
-  const credentials = params.host.credentials!;
+  { registry, purposeRuntime }: AccountExecutionRuntime, credentials: StoredCredentials,
+  requesterOperation?: SavedSecretOperationContextV1): Promise<CurrentProcessPluginActionExecutionAttempt> {
   const identity = readPluginActionExecutionReference(params.actionId, params.input);
   const pluginId = identity?.pluginId;
   const search = params.actionId === 'action.spec.search';
@@ -237,7 +258,7 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
   const selectedAction = identity ? readResolvedActionContribution(registry.contributes, identity) : null;
   if (!search && !(typeof selectedAction?.definition.execution === 'object'
     && selectedAction.definition.execution !== null && 'target' in selectedAction.definition.execution
-    && selectedAction.definition.execution.target === 'account')) return allowUnmatched ? { matched: false } : { matched: true, result: { ok: false,
+    && selectedAction.definition.execution.target === 'account')) return params.accountRuntime ? { matched: false } : { matched: true, result: { ok: false,
     errorCode: 'plugin_action_handler_missing', error: 'plugin_action_handler_missing' } };
   // This is an execution placement transfer. The answering App owns ordinary
   // Action admission, so a matching Agent request never executes here first.
@@ -322,7 +343,11 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
     onApprovalRequested: params.host.onApprovalRequested,
   });
   const approvalHold = origin?.workflowActionApprovalHold;
+  const requesterActionsSettings = requesterOperation
+    ? normalizeActionsSettingsV1(requesterOperation.readSnapshot()?.settings.actionsSettingsV1)
+    : undefined;
   const executor = createActionExecutor({ ...params.deps,
+    ...(requesterActionsSettings ? { readActionsSettings: () => requesterActionsSettings } : {}),
     ...createRegistryInputTypeDeps(registry),
     listContributedActionDefinitions: list,
     readContributedActionSchemas: createCommittedContributedActionSchemaReader(list),
@@ -345,5 +370,6 @@ async function executeInAccountRuntime(params: Parameters<typeof executeAccountP
   const action = parseQualifiedPluginActionId(params.actionId);
   const context = params.resolveContext ? params.resolveContext(params.context, params.actionId) : params.context;
   return { matched: true, result: await executor.execute(action ? 'action.invoke' : params.actionId as ActionId,
-    action ? { action, input: params.input } : params.input, context) };
+    action ? { action, input: params.input } : params.input,
+    requesterActionsSettings ? { ...context, actionsSettings: requesterActionsSettings } : context) };
 }

@@ -2837,6 +2837,12 @@ to the current Account selection, then translates it to that registry's
 process-local occurrence; settled consent cannot approve a replacement target
 selected after the prompt.
 
+In 0.3 development, a nested Account Action with admitted requester custody
+uses that requester's Home transport, Account settings, and Connected Account
+material. The dispatch owner checks the admitted Account and stable Home
+identity across the handoff. A different transport URL for the same Home is
+valid. An Account or Home mismatch returns `authorityChanged`.
+
 In 0.3 development, a one-shot Account Action running as a host-reviewed child
 can reacquire custody once after the dispatch owner confirms retirement before
 the handler started. The Account ingress resolves the same plugin and Action
