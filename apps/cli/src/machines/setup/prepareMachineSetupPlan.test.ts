@@ -838,4 +838,75 @@ describe('Machine setup current-copy plan entry', () => {
     opened = true;
     expect(await plan(request)).toMatchObject({ ok: false, errorCode: 'machine_setup_content_invalid' });
   });
+
+  it('evaluates optional candidateCheckRecipes in a single pass when absent from saved setup and skips them when already saved', async () => {
+    const registry = recipeCatalog('docker-engine');
+    const recipes = Object.values(buildPluginProjectionFamilyV2({ registry, generation: 1 }, machineRecipesProjectionFamily).entriesById);
+    const ref = { pluginId: 'com.example.machine-tools', recipeId: 'docker-engine', revision: '3' } as const;
+    const candidateSelection = { ref, inputs: { family: 'dejavu' } };
+    const empty = await getMachineSetupDesiredV1({
+      read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+      compareAndSwap: async () => { throw new Error('Plan cannot publish'); },
+    });
+    let nativeCalls = 0;
+    const absentResult = await prepareMachineSetupPlanV1({
+      current: empty,
+      input: MachineSetupPlanInputV1Schema.parse({
+        homeId: 'home',
+        machineId: 'guest',
+        candidateCheckRecipes: [candidateSelection],
+      }),
+      readRecipes: async () => recipes,
+      runNative: async ({ executable }) => {
+        nativeCalls++;
+        if (executable === 'dpkg') return { code: 0, stdout: 'amd64\n', stderr: '' };
+        if (executable === 'dpkg-query') return { code: 0, stdout: 'fonts-dejavu-core\tinstall ok installed\t2.37-6\tall\n', stderr: '' };
+        return { code: 0, stdout: 'apt 2.6\n', stderr: '' };
+      },
+    });
+    expect(absentResult).toMatchObject({
+      desiredRevision: 0,
+      sources: [{ kind: 'direct', setup: {} }],
+      support: [],
+      candidateCheckSupport: [{ ref, status: 'satisfied' }],
+    });
+    expect(absentResult).not.toHaveProperty('recipePlans');
+    expect(absentResult).not.toHaveProperty('review');
+    expect(nativeCalls).toBeGreaterThan(0);
+
+    // When the recipe is already in saved setup, candidateCheckRecipes does not trigger extra recipe or native reads.
+    const saved = await getMachineSetupDesiredV1({
+      read: async () => ({
+        status: 'ready',
+        metadata: {
+          setup: {
+            ...createEmptyMachineSetupDesiredV1(),
+            sources: [{ kind: 'direct', setup: { items: [{ kind: 'softwareRecipe', selection: candidateSelection }] } }],
+          },
+        },
+        metadataVersion: 2,
+      }),
+      compareAndSwap: async () => { throw new Error('Plan cannot publish'); },
+    });
+    let savedRecipeReads = 0;
+    let savedNativeCalls = 0;
+    const presentResult = await prepareMachineSetupPlanV1({
+      current: saved,
+      input: MachineSetupPlanInputV1Schema.parse({
+        homeId: 'home',
+        machineId: 'guest',
+        candidateCheckRecipes: [candidateSelection],
+      }),
+      observation: { version: 1, desiredRevision: 0, status: 'satisfied', recipes: [{ ref, status: 'satisfied', steps: [] }] },
+      readRecipes: async () => { savedRecipeReads++; return recipes; },
+      runNative: async () => { savedNativeCalls++; throw new Error('Should not run native check for saved recipe'); },
+    });
+    expect(presentResult).toMatchObject({
+      desiredRevision: 0,
+      support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+    });
+    expect(presentResult).not.toHaveProperty('candidateCheckSupport');
+    expect(savedRecipeReads).toBe(0);
+    expect(savedNativeCalls).toBe(0);
+  });
 });

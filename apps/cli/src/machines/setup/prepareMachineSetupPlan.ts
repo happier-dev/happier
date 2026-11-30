@@ -144,18 +144,41 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
     return { 'daemon.primaryGroup': observation?.daemonPrimaryGroup ?? null,
       'daemon.username': observation?.daemonUsername ?? null };
   })();
+  const pendingCandidateChecks = (input.candidateCheckRecipes ?? []).filter(selection => !sources.some(source =>
+    (source.setup.items ?? []).some(item => isMachineSetupRecipeItemV1(item)
+      && item.selection.ref.pluginId === selection.ref.pluginId
+      && item.selection.ref.recipeId === selection.ref.recipeId)));
   const backend = createReviewedMachineSetupBackend({ ...params, machineId: input.machineId, desiredRevision: current.policy.revision });
   let recipes: readonly PluginProjectedMachineRecipeEntryV1[] | undefined;
-  if (selected.length || change?.detached.some(entry => canInspectMachineSetupRemovalRecipeV1(entry, exclusions))) {
+  const needsCatalog = selected.length > 0 || pendingCandidateChecks.length > 0;
+  if (needsCatalog || change?.detached.some(entry => canInspectMachineSetupRemovalRecipeV1(entry, exclusions))) {
     try { recipes = await params.readRecipes?.(); }
-    catch { if (selected.length) return fail('machine_recipe_unavailable'); }
-    if (!recipes && selected.length) return fail('machine_recipe_unavailable');
+    catch { if (needsCatalog) return fail('machine_recipe_unavailable'); }
+    if (!recipes && needsCatalog) return fail('machine_recipe_unavailable');
     recipes ??= [];
     for (const { item } of selected) {
       const resolved = resolveMachineSetupRecipeProgramV1(item, recipes);
       if (!resolved.ok) return resolved;
     }
+    for (const selection of pendingCandidateChecks) {
+      const resolved = resolveMachineSetupRecipeProgramV1({ kind: 'setupRecipe', selection }, recipes);
+      if (!resolved.ok) return resolved;
+    }
   }
+  const summarizeRecipePlanSupport = (plan: NonNullable<Awaited<ReturnType<typeof prepareMachineRecipeProgramV1>>>) => {
+    const blocked = findMachineSetupBlockingObservationV1(plan);
+    const reason = blocked ? MachineSetupObservationReasonV1Schema.safeParse(blocked.reason) : undefined;
+    const status = blocked?.status ?? (plan.nativeFacts.some(fact => fact.status === 'drifted') ? 'drifted' as const : 'satisfied' as const);
+    return {
+      status,
+      ...(blocked ? {
+        reason: reason?.success ? reason.data : 'required_fact_unavailable' as const,
+        ...(typeof blocked.facts.requiredFact === 'string' && blocked.facts.requiredFact.trim()
+          ? { requiredFact: blocked.facts.requiredFact } : {}),
+      } : {}),
+    };
+  };
+  let candidateCheckSupport: MachineSetupLocalPlanResultV1['candidateCheckSupport'];
   if (recipes) {
     const executable = proposed.flatMap(entry => {
       if (!entry.execute) return [];
@@ -188,6 +211,35 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
       if (!outcome.ok) return outcome.refusal;
       if (outcome.entry) recipePlans.push(outcome.entry);
     }
+    if (pendingCandidateChecks.length > 0) {
+      const checked = await Promise.all(pendingCandidateChecks.map(async selection => {
+        const resolved = resolveMachineSetupRecipeProgramV1({ kind: 'setupRecipe', selection }, recipes!);
+        if (!resolved.ok) return { ok: false as const, refusal: resolved };
+        try {
+          const plan = await prepareMachineRecipeProgramV1({ machineId: input.machineId,
+            ...(params.installationId ? { installationId: params.installationId } : {}),
+            ...(params.onCredentialSelection ? { onCredentialSelection: params.onCredentialSelection } : {}),
+            desiredRevision: current.policy.revision, selection, recipe: resolved.program.recipe, program: 'steps',
+            backend, readTargetFacts, ...(params.signal ? { signal: params.signal } : {}) });
+          if (!plan) return { ok: false as const, refusal: fail('machine_recipe_unavailable') };
+          return { ok: true as const, entry: { ref: selection.ref, ...summarizeRecipePlanSupport(plan) } };
+        } catch (error) {
+          if (params.signal?.aborted) return { ok: false as const, refusal: fail('cancelled') };
+          if (error instanceof MachineRecipeTargetFactUnavailableErrorV1) return { ok: false as const, refusal: fail(error.code) };
+          if (error && typeof error === 'object' && 'code' in error
+            && (error.code === 'invalid_machine_recipe_inputs' || error.code === 'plugin_exec_termination_incomplete')) {
+            return { ok: false as const, refusal: fail(error.code) };
+          }
+          return { ok: false as const, refusal: fail('machine_recipe_native_unavailable') };
+        }
+      }));
+      const results: NonNullable<MachineSetupLocalPlanResultV1['candidateCheckSupport']> = [];
+      for (const outcome of checked) {
+        if (!outcome.ok) return outcome.refusal;
+        results.push(outcome.entry);
+      }
+      candidateCheckSupport = results;
+    }
   }
   let removals: Awaited<ReturnType<typeof prepareMachineSetupRemovalsV1>> | undefined;
   if (change && (change.detached.length || input.removeItemKeys !== undefined)) {
@@ -218,16 +270,13 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
   const requiresSessionRefresh = input.mode
     ? await readMachineSetupSessionRefreshRequirement(selectedPlans, params.groupRefreshNative) : undefined;
   for (const { sourceIndex, itemIndex, plan } of recipePlans) {
-    const blocked = findMachineSetupBlockingObservationV1(plan);
-    const reason = blocked ? MachineSetupObservationReasonV1Schema.safeParse(blocked.reason) : undefined;
+    const summary = summarizeRecipePlanSupport(plan);
     const entry = support.find(entry => entry.sourceIndex === sourceIndex && entry.itemIndex === itemIndex)!;
-    entry.status = blocked?.status ?? (plan.nativeFacts.some(fact => fact.status === 'drifted') ? 'drifted' : 'satisfied');
-    if (blocked) {
-      entry.reason = reason?.success ? reason.data : 'required_fact_unavailable';
-      if (typeof blocked.facts.requiredFact === 'string' && blocked.facts.requiredFact.trim())
-        entry.requiredFact = blocked.facts.requiredFact;
-    }
+    entry.status = summary.status;
+    if (summary.reason) entry.reason = summary.reason;
     else delete entry.reason;
+    if (summary.requiredFact) entry.requiredFact = summary.requiredFact;
+    else delete entry.requiredFact;
   }
   if (!reviewing && params.observation?.desiredRevision === current.policy.revision) {
     for (const entry of support) {
@@ -297,7 +346,8 @@ export async function prepareMachineSetupPlanV1(params: Readonly<{
     ...(input.removeItemKeys === undefined ? {} : { removeItemKeys: input.removeItemKeys }),
     ...(removals?.ok ? { removalOffers: removals.removalOffers, removalPlans: removals.removalPlans } : {}),
     ...(recipeTitles === undefined ? {} : { recipeTitles }),
-    support, ...(input.mode !== undefined || recipePlans.length ? { recipePlans } : {}),
+    support, ...(candidateCheckSupport === undefined ? {} : { candidateCheckSupport }),
+    ...(input.mode !== undefined || recipePlans.length ? { recipePlans } : {}),
     ...(review ? { review } : {}),
   };
 }

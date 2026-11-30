@@ -110,8 +110,59 @@ it.each([
 });
 
 it.each(['saved recipe', 'externally installed'] as const)('says a ready Machine with Docker %s is ready to host deploys', async installed => {
-  const serverId = await homes.addHome({ name: 'Host ready', serverUrl: 'https://deploy-host-ready-card.test',
-    accountId: 'alice', serverIdentityId: `srv_${'3'.repeat(32)}`, currentAccount: true });
+  const serverId = await homes.addHome({ name: `Host ready ${installed}`, serverUrl: `https://deploy-host-ready-${installed.replace(/\s+/g, '-')}.test`,
+    accountId: 'alice', serverIdentityId: `srv_${(installed === 'saved recipe' ? '3' : 'a').repeat(32)}`, currentAccount: true });
+  const account = await captureLazyActionAccountContext(serverId);
+  const previous = storage.getState();
+  const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+  const { t } = await import('@/text');
+  native.rpc.mockImplementation(async () => ({ ok: false, code: 'unsupported' }));
+  let planCalls = 0;
+  try {
+    storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
+      nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
+    // On #211 the current Plan was empty, while Docker was installed outside Machine Setup.
+    // With candidateCheckRecipes, a modern daemon settles readiness in 1 machines.setup.plan RPC.
+    await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
+      actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
+        planCalls++;
+        const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
+        if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
+        const target = input.targets[0]!;
+        if (installed === 'saved recipe') {
+          return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
+            desiredRevision: 0, sources: [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }], exclusions: [],
+            support: [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }],
+          } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+        }
+        expect(target.candidateCheckRecipes).toEqual([{
+          ref: DEPLOY_HOST_DOCKER_ITEM.selection.ref,
+          inputs: { daemonConfig: {} },
+        }]);
+        return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
+          desiredRevision: 0, sources: [{ kind: 'direct', setup: {} }], exclusions: [],
+          support: [],
+          candidateCheckSupport: [{ ref: DEPLOY_HOST_DOCKER_ITEM.selection.ref, status: 'satisfied' }],
+        } }], review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] } };
+      } });
+    await publishMachineInventoryForTest(account.accountLifetime.scope, [createMachineFixture({
+      id: 'host', installationId: 'host-installation', activeAt: Date.now(),
+    })]);
+    const screen = await renderScreen(<DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null}
+      definitionKind="compose" phone={false} actions={null} steps={{ onFrame: () => {}, onExit: () => {} }}
+      onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />);
+    try {
+      const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine');
+      await waitForHomeGovernance(() => expect(machine()?.props.subtitle).toBe(t('newApp.deploy.readyToHost')));
+      expect(planCalls).toBe(1);
+      expect(homes.requestsFor('/v1/actions/machines.setup.plan').filter(request => request.serverId === serverId && request.method === 'POST')).toHaveLength(1);
+    } finally { await screen.unmount(); }
+  } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+});
+
+it.each(['strict-reject', 'omit-field'] as const)('falls back cleanly when an older daemon does not support candidateCheckRecipes (%s)', async compatMode => {
+  const serverId = await homes.addHome({ name: `Host legacy ${compatMode}`, serverUrl: `https://deploy-host-legacy-${compatMode}.test`,
+    accountId: 'alice', serverIdentityId: `srv_${(compatMode === 'strict-reject' ? '8' : '9').repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
   const previous = storage.getState();
   const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
@@ -120,20 +171,23 @@ it.each(['saved recipe', 'externally installed'] as const)('says a ready Machine
   try {
     storage.getState().setEndpointConnectivity({ status: 'online', reason: null, attempt: 0,
       nextRetryAt: null, lastConnectedAt: Date.now(), lastDisconnectedAt: null, lastErrorMessage: null });
-    // On #211 the current Plan was empty, while a check-only plan of Docker reported satisfied.
     await answerExternalActionAccountForHome(homes, serverId, { machineId: 'host', installationId: 'host-installation',
-      actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none', execute: raw => {
+      actionId: 'machines.setup.plan', tokenEpoch: 0, requesterInvocation: 'none',
+      failure: result => (result as { __rejectUnknownField?: boolean } | null)?.__rejectUnknownField
+        ? { errorCode: 'invalid_parameters', error: 'invalid_parameters' }
+        : null,
+      execute: raw => {
         const input = ManagedMachineActionInputSchemasV1['machines.setup.plan'].parse(raw);
         if (!('targets' in input)) throw new Error('Expected the production combined Plan request');
         const target = input.targets[0]!;
-        const sources: NonNullable<typeof target.sources> = installed === 'saved recipe' ? [{ kind: 'direct', setup: { items: [DEPLOY_HOST_DOCKER_ITEM] } }]
-          : target.mode === 'check' ? target.sources ?? [] : [{ kind: 'direct', setup: {} }];
+        if (compatMode === 'strict-reject' && target.candidateCheckRecipes !== undefined) {
+          return { __rejectUnknownField: true };
+        }
+        const sources: NonNullable<typeof target.sources> = target.mode === 'check'
+          ? target.sources ?? []
+          : [{ kind: 'direct', setup: {} }];
         const hasDocker = sources.some(source => source.kind === 'direct' && source.setup.items?.some(item =>
           item.kind === 'softwareRecipe' && item.selection.ref.recipeId === DEPLOY_HOST_DOCKER_ITEM.selection.ref.recipeId));
-        if (installed === 'externally installed' && target.mode === 'check') {
-          const candidate = sources.find(source => source.kind === 'direct')?.setup.items?.[0];
-          expect(candidate?.kind === 'softwareRecipe' && candidate.selection.inputs).toEqual({ daemonConfig: {} });
-        }
         return { targets: [{ homeId: target.homeId, machineId: target.machineId, plan: {
           desiredRevision: 0, sources, exclusions: [],
           support: hasDocker ? [{ sourceIndex: 0, itemIndex: 0, status: 'satisfied' }] : [],
@@ -148,6 +202,9 @@ it.each(['saved recipe', 'externally installed'] as const)('says a ready Machine
     try {
       const machine = () => screen.findAllByType(SessionMachineField).find(node => node.props.testID === 'project-deployments.draft.machine');
       await waitForHomeGovernance(() => expect(machine()?.props.subtitle).toBe(t('newApp.deploy.readyToHost')));
+      expect(homes.requestsFor('/v1/actions/machines.setup.plan').filter(request => request.serverId === serverId && request.method === 'POST')).toHaveLength(
+        compatMode === 'strict-reject' ? 3 : 2,
+      );
     } finally { await screen.unmount(); }
   } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
 });

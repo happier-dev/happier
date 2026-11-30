@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { ActionExecuteFailureSchema } from '../actions/actionExecutionResult.js';
-import { DEPLOY_HOST_DOCKER_ITEM, readDeployHostReadiness, readDeployHostRecipe } from './deployHostReadiness.js';
+import {
+  buildDeployHostCheckTargetV1,
+  buildDeployHostObserveTargetV1,
+  DEPLOY_HOST_DOCKER_CHECK_SELECTION,
+  DEPLOY_HOST_DOCKER_ITEM,
+  readDeployHostReadiness,
+  readDeployHostRecipe,
+} from './deployHostReadiness.js';
 import type { MachineSetupPlanResultV1 } from '../machines/managed/actionsV1.js';
 
 describe('deployment host recipe selection', () => {
@@ -43,5 +50,47 @@ describe('deploy host readiness from a prepared Machine setup Plan', () => {
     expect(readDeployHostReadiness(prepared('unverifiable'), 'vps-3')).toBe('unknown');
     const failed = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'machine_offline', error: 'machine_offline' });
     expect(readDeployHostReadiness(failed, 'vps-3')).toBe('unknown');
+  });
+
+  it('observes Docker in a single Plan pass via candidateCheckRecipes and skips a second check when answered', () => {
+    const target = { homeId: 'home', machineId: 'host' };
+    expect(buildDeployHostObserveTargetV1(target)).toEqual({
+      ...target,
+      candidateCheckRecipes: [DEPLOY_HOST_DOCKER_CHECK_SELECTION],
+    });
+    const planWithCandidate = (status: 'satisfied' | 'drifted' | 'unverifiable') => ({
+      targets: [{
+        homeId: 'home',
+        machineId: 'host',
+        plan: {
+          desiredRevision: 0,
+          sources: [{ kind: 'direct' as const, setup: {} }],
+          exclusions: [],
+          support: [],
+          candidateCheckSupport: [{ ref: DEPLOY_HOST_DOCKER_ITEM.selection.ref, status }],
+        },
+      }],
+      review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] },
+    });
+    expect(readDeployHostReadiness(planWithCandidate('satisfied'), 'host')).toBe('ready');
+    expect(readDeployHostReadiness(planWithCandidate('drifted'), 'host')).toBe('needsSetup');
+    expect(readDeployHostReadiness(planWithCandidate('unverifiable'), 'host')).toBe('unknown');
+    // Already answered in the single Plan pass — no second check target needed.
+    expect(buildDeployHostCheckTargetV1(planWithCandidate('satisfied'), target)).toBeUndefined();
+    expect(buildDeployHostCheckTargetV1(planWithCandidate('unverifiable'), target)).toBeUndefined();
+    // Older daemon omits candidateCheckSupport when Docker is absent from saved setup: fallback builds check target.
+    const legacyPlan = {
+      targets: [{
+        homeId: 'home',
+        machineId: 'host',
+        plan: { desiredRevision: 0, sources: [{ kind: 'direct' as const, setup: {} }], exclusions: [], support: [] },
+      }],
+      review: { machineId: 'host', machines: [{ machineId: 'host', online: true }] },
+    };
+    expect(buildDeployHostCheckTargetV1(legacyPlan, target)).toMatchObject({
+      homeId: 'home',
+      machineId: 'host',
+      mode: 'check',
+    });
   });
 });

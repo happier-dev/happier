@@ -8,7 +8,7 @@ import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntim
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
-import { buildDeployHostCheckTargetV1, DEPLOY_HOST_DOCKER_ITEM, readDeployHostRecipe, readDeployHostReadiness, type DeployHostReadiness } from '@happier-dev/protocol/deployments/deployHostReadiness';
+import { buildDeployHostCheckTargetV1, buildDeployHostObserveTargetV1, DEPLOY_HOST_DOCKER_ITEM, readDeployHostRecipe, readDeployHostReadiness, type DeployHostReadiness } from '@happier-dev/protocol/deployments/deployHostReadiness';
 
 import { readDeploymentActionError } from './deploymentActionOutcome';
 
@@ -57,7 +57,8 @@ export function useDeployHostReadiness(lifetime: ServerAccountScopeLifetime | nu
         setup: { items: [result.ok ? readDeployHostRecipe(result.plan, machineId)?.item ?? DEPLOY_HOST_DOCKER_ITEM : DEPLOY_HOST_DOCKER_ITEM] } });
     };
     async function observe() {
-      const current = await readPlan(target);
+      const primary = await readPlan(buildDeployHostObserveTargetV1(target));
+      const current = !primary.ok && primary.errorCode === 'invalid_parameters' ? await readPlan(target) : primary;
       const checkTarget = current.ok && buildDeployHostCheckTargetV1(current.plan, target);
       const observed = checkTarget ? await readPlan(checkTarget) : current;
       if (!observed.ok) settle(observed);

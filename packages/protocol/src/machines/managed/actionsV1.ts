@@ -185,12 +185,14 @@ export const MachineSetupPlanInputV1Schema = lazyZodSchema(() => z.strictObject(
     scope: MachineSetupUpdatesBasisV1Schema.shape.scope,
     hold: z.optional(MachineSetupUpdatesBasisV1Schema.shape.hold.unwrap()),
   })),
+  /** Optional read-only recipe checks evaluated in the same Plan pass when absent from saved sources. */
+  candidateCheckRecipes: z.optional(z.array(MachineRecipeSelectionV1Schema).check(z.minLength(1))),
 }).check(z.refine(input => input.candidatePreset === undefined || input.sources === undefined && input.updates === undefined,
 { message: 'A candidate replaces one attached preset, without a separate source proposal.' }),
 z.refine(input => input.updates?.hold === undefined || input.mode === 'effects',
 { message: 'A package hold is prepared as an effect.' }),
 z.refine(input => input.updates === undefined || input.sources === undefined && input.exclusions === undefined
-  && input.removeItemKeys === undefined && input.appChildren === undefined,
+  && input.removeItemKeys === undefined && input.appChildren === undefined && input.candidateCheckRecipes === undefined,
 { message: 'Updates cannot include setup source changes or app operands.' })));
 export type MachineSetupPlanInputV1 = z.infer<typeof MachineSetupPlanInputV1Schema>;
 export const MachineSetupUpdatesApplyInputV1BaseSchema = lazyZodSchema(() => z.strictObject({
@@ -283,6 +285,10 @@ export const MachineSetupPlanResultV1Schema = lazyZodSchema(() => z.strictObject
   support: z.array(z.strictObject({ sourceIndex: revision(), itemIndex: revision(),
     status: MachineSetupObservationStatusV1Schema, reason: z.optional(MachineSetupObservationReasonV1Schema),
     requiredFact: z.optional(id()) })),
+  /** Read-only check statuses for candidateCheckRecipes absent from saved sources. */
+  candidateCheckSupport: z.optional(z.array(z.strictObject({ ref: MachineRecipeReferenceV1Schema,
+    status: MachineSetupObservationStatusV1Schema, reason: z.optional(MachineSetupObservationReasonV1Schema),
+    requiredFact: z.optional(id()) }))),
   recipePlans: z.optional(z.array(MachineSetupRecipePlanV1Schema)),
   backupReceivers: z.optional(z.array(MachineSetupBackupReceiverResultV1Schema)),
   appChildren: z.optional(z.array(MachineSetupAppChildV1Schema)),

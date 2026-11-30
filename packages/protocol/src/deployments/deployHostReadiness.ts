@@ -10,6 +10,12 @@ export const DEPLOY_HOST_DOCKER_ITEM = { kind: 'softwareRecipe', selection: {
   ref: DOCKER_ENGINE_RECIPE_REF_V1, inputs: {},
 } } as const satisfies MachinePresetItemV1;
 
+// An empty daemonConfig preserves existing settings. Check mode only runs recipe checks.
+export const DEPLOY_HOST_DOCKER_CHECK_SELECTION = {
+  ...DEPLOY_HOST_DOCKER_ITEM.selection,
+  inputs: { daemonConfig: {} },
+} as const;
+
 export type DeployHostReadiness = 'ready' | 'needsSetup' | 'unknown';
 
 /**
@@ -42,23 +48,38 @@ export function readDeployHostRecipe(result: HostPlan, machineId: string) {
   })[0];
 }
 
+function readDeployHostCandidateStatus(result: HostPlan, machineId: string) {
+  if ('ok' in result) return undefined;
+  const target = result.targets.find(entry => entry.machineId === machineId);
+  if (!target || !('plan' in target)) return undefined;
+  return target.plan.candidateCheckSupport?.find(row =>
+    row.ref.pluginId === DEPLOY_HOST_DOCKER_ITEM.selection.ref.pluginId
+    && row.ref.recipeId === DEPLOY_HOST_DOCKER_ITEM.selection.ref.recipeId)?.status;
+}
+
+/** Observe saved setup plus Docker host readiness in one Plan pass when absent from saved setup. */
+export function buildDeployHostObserveTargetV1(
+  target: Readonly<{ homeId: string; machineId: string }>,
+): MachineSetupPlanInputV1 {
+  return { ...target, candidateCheckRecipes: [DEPLOY_HOST_DOCKER_CHECK_SELECTION] };
+}
+
 /** Observe Docker installed outside Machine Setup without proposing a change to saved setup. */
 export function buildDeployHostCheckTargetV1(
   result: MachineSetupCombinedPlanResultV1,
   target: Readonly<{ homeId: string; machineId: string }>,
 ): MachineSetupPlanInputV1 | undefined {
   const observed = result.targets.find(row => row.homeId === target.homeId && row.machineId === target.machineId);
-  if (!observed || !('plan' in observed) || readDeployHostRecipe(result, target.machineId)) return undefined;
-  // An empty daemonConfig preserves existing settings. Check mode only runs recipe checks.
-  const candidate = { ...DEPLOY_HOST_DOCKER_ITEM, selection: {
-    ...DEPLOY_HOST_DOCKER_ITEM.selection, inputs: { daemonConfig: {} },
-  } };
+  if (!observed || !('plan' in observed)
+    || readDeployHostRecipe(result, target.machineId)
+    || readDeployHostCandidateStatus(result, target.machineId)) return undefined;
+  const candidate = { ...DEPLOY_HOST_DOCKER_ITEM, selection: DEPLOY_HOST_DOCKER_CHECK_SELECTION };
   return { ...target, mode: 'check', sources: observed.plan.sources.map(source => source.kind === 'direct'
     ? { ...source, setup: { ...source.setup, items: [...source.setup.items ?? [], candidate] } }
     : source) };
 }
 
 export function readDeployHostReadiness(result: HostPlan, machineId: string): DeployHostReadiness {
-  const status = readDeployHostRecipe(result, machineId)?.status;
+  const status = readDeployHostRecipe(result, machineId)?.status ?? readDeployHostCandidateStatus(result, machineId);
   return status === 'satisfied' ? 'ready' : status === 'drifted' ? 'needsSetup' : 'unknown';
 }
