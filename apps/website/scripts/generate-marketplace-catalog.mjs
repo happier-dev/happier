@@ -27,8 +27,25 @@ function sortEntries(entries) {
   ));
 }
 
+/**
+ * Featured is a short tour, one stop per Happier capability: `{ item, capability, href, reason }`, where `reason` is
+ * the caption. The website Store shows the whole tour; the catalog's single featured choice is its first admitted
+ * stop. Stops whose item is still pending drop out, like every other discovery membership.
+ */
+export function projectFeaturedTour(discovery, admitted = new Set(discovery.items.filter(item => item.pending === undefined).map(item => item.id))) {
+  const ids = new Set(discovery.items.map(item => item.id));
+  return (discovery.featured ?? []).filter(stop => {
+    if (!ids.has(stop.item)) throw new Error(`Unknown discovery choice ${stop.item}`);
+    for (const field of ['capability', 'href', 'reason']) {
+      if (typeof stop[field] !== 'string' || !stop[field].trim()) throw new Error(`Featured stop ${stop.item} needs a ${field}`);
+    }
+    if (!stop.href.startsWith('/')) throw new Error(`Featured stop ${stop.item} links to a site path`);
+    return admitted.has(stop.item);
+  });
+}
+
 /** Pending producer bindings are editorial gaps, never runtime operands. */
-function projectDiscovery(discovery) {
+export function projectDiscovery(discovery) {
   if (discovery === undefined) return undefined;
   const ids = new Set();
   const admitted = new Set();
@@ -50,11 +67,11 @@ function projectDiscovery(discovery) {
     if (!ids.has(id)) throw new Error(`Unknown discovery choice ${id}`);
     return admitted.has(id);
   });
-  if (discovery.featured) visibleIds([discovery.featured.item]);
+  const [lead] = projectFeaturedTour(discovery, admitted);
   return MarketplaceCatalogDiscoveryV1Schema.parse({
     ...discovery,
     items,
-    featured: discovery.featured && admitted.has(discovery.featured.item) ? discovery.featured : undefined,
+    featured: lead ? { item: lead.item, reason: lead.reason } : undefined,
     categories: discovery.categories.map(category => ({ ...category, items: visibleIds(category.items) })),
     jobs: discovery.jobs.map(job => ({ ...job,
       groups: job.groups.map(group => ({ ...group, items: visibleIds(group.items) })),

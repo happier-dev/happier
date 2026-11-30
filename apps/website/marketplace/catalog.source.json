@@ -250,12 +250,84 @@
             "tool": "python"
           }
         }
+      },
+      {
+        "id": "context7-plugin",
+        "title": "Context7",
+        "description": "Current library docs for your agent, from Upstash.",
+        "reference": {
+          "type": "registryItem",
+          "kind": "plugin",
+          "sourceId": "builtin:claude-plugins",
+          "itemId": "context7"
+        }
+      },
+      {
+        "id": "code-review-skill",
+        "title": "code-review",
+        "description": "Matt Pocock's code review skill for your agents.",
+        "reference": {
+          "type": "registryItem",
+          "kind": "skill",
+          "sourceId": "builtin:skills-sh",
+          "itemId": "mattpocock/skills/code-review"
+        }
+      },
+      {
+        "id": "n8n",
+        "title": "n8n",
+        "description": "Automate workflows on a server you own.",
+        "reference": {
+          "type": "registryItem",
+          "kind": "app",
+          "sourceId": "builtin:dokploy-templates",
+          "itemId": "n8n"
+        }
+      },
+      {
+        "id": "cline",
+        "title": "Cline",
+        "description": "Run the Cline coding agent on your Machines.",
+        "reference": {
+          "type": "registryItem",
+          "kind": "agent",
+          "sourceId": "builtin:acp-registry",
+          "itemId": "cline"
+        }
       }
     ],
-    "featured": {
-      "item": "uptime-kuma",
-      "reason": "Keep an eye on the apps you run."
-    },
+    "featured": [
+      {
+        "item": "playwright-mcp",
+        "capability": "Browser preview",
+        "href": "/features/browser",
+        "reason": "The agent clicks through your site while you follow the same dev server in Browser preview."
+      },
+      {
+        "item": "context7-plugin",
+        "capability": "Plugin import",
+        "href": "/features/plugins",
+        "reason": "Plugin import brings this Claude Code plugin to every agent you run, MCP server included."
+      },
+      {
+        "item": "code-review-skill",
+        "capability": "Reviews",
+        "href": "/features/reviews",
+        "reason": "Add it to the sessions that review your pull requests in Reviews."
+      },
+      {
+        "item": "n8n",
+        "capability": "Deployments",
+        "href": "/features/deployments",
+        "reason": "Deployments puts it on a Machine you choose and shows every service before it starts."
+      },
+      {
+        "item": "cline",
+        "capability": "Any agent",
+        "href": "/features/agents",
+        "reason": "Any ACP agent runs in Happier beside Claude Code and Codex, on your own Machines."
+      }
+    ],
     "categories": [
       {
         "id": "monitoring",

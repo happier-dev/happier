@@ -56,7 +56,11 @@ test('projects admitted editorial references while retaining unresolved choices 
   } };
   const pending = { id: 'app', title: 'App', pending: { reason: 'app-source-binding',
     reference: { type: 'appCatalogItem', itemId: 'uptime-kuma' } } };
-  const discovery = { items: [item, pending], featured: { item: 'app', reason: 'Monitor services' },
+  // Featured is a tour: the first admitted stop is the catalog's one featured choice; pending stops drop out.
+  const discovery = { items: [item, pending], featured: [
+    { item: 'app', capability: 'Deployments', href: '/features/deployments', reason: 'Monitor services' },
+    { item: 'browser', capability: 'Browser preview', href: '/features/browser', reason: 'Watch the agent test your site' },
+  ],
     categories: [{ id: 'browser', title: 'Browser', items: ['browser', 'app'] }],
     suggestions: [{ item: 'browser', because: { kind: 'repository', hostingKind: 'github' } }],
     jobs: [{ id: 'browser', title: 'Browser', description: 'Use a browser', glyph: 'fcGlobe',
@@ -65,7 +69,8 @@ test('projects admitted editorial references while retaining unresolved choices 
     await writeSource(sourceDir, [], [], discovery);
     const output = JSON.parse(await readFile(await generateMarketplaceCatalog({ websiteRoot: sourceDir,
       publicDir: join(sourceDir, 'public') }), 'utf8'));
-    assert.deepEqual(output.discovery, { items: [item], suggestions: [discovery.suggestions[0]],
+    assert.deepEqual(output.discovery, { items: [item], featured: { item: 'browser', reason: 'Watch the agent test your site' },
+      suggestions: [discovery.suggestions[0]],
       categories: [{ ...discovery.categories[0], items: ['browser'] }],
       jobs: [{ ...discovery.jobs[0], groups: [{ title: 'Tools', items: ['browser'] }] }] });
     assert.deepEqual(output.entries, []);
@@ -75,6 +80,10 @@ test('projects admitted editorial references while retaining unresolved choices 
     await writeSource(sourceDir, [], [], { ...discovery, items: [{ ...item, reference: { ...item.reference, install: true } }, pending] });
     await assert.rejects(() => generateMarketplaceCatalog({ websiteRoot: sourceDir, publicDir: join(sourceDir, 'public') }));
     await writeSource(sourceDir, [], [], { ...discovery, jobs: [{ ...discovery.jobs[0], groups: [{ title: 'Tools', items: ['missing'] }] }] });
+    await assert.rejects(() => generateMarketplaceCatalog({ websiteRoot: sourceDir, publicDir: join(sourceDir, 'public') }));
+    await writeSource(sourceDir, [], [], { ...discovery, featured: [{ ...discovery.featured[1], item: 'missing' }] });
+    await assert.rejects(() => generateMarketplaceCatalog({ websiteRoot: sourceDir, publicDir: join(sourceDir, 'public') }));
+    await writeSource(sourceDir, [], [], { ...discovery, featured: [{ ...discovery.featured[1], capability: '' }] });
     await assert.rejects(() => generateMarketplaceCatalog({ websiteRoot: sourceDir, publicDir: join(sourceDir, 'public') }));
   } finally { await rm(sourceDir, { recursive: true, force: true }); }
 });
@@ -90,10 +99,14 @@ test('the approved six-job source projects the featured app, native software and
     assert.deepEqual(snapshot.discovery.items.map(item => item.id), source.discovery.items.filter(item => !item.pending).map(item => item.id));
     assert.equal(snapshot.discovery.jobs.length, 6);
     assert.equal(snapshot.discovery.categories.length, 6);
-    assert.deepEqual(snapshot.discovery.featured, source.discovery.featured);
+    // Featured is the owner's capability tour (2026-11-30): one stop per Happier capability, each naming it.
+    assert.deepEqual(source.discovery.featured.map(stop => stop.capability),
+      ['Browser preview', 'Plugin import', 'Reviews', 'Deployments', 'Any agent']);
+    assert.ok(source.discovery.featured.every(stop => stop.reason && stop.href.startsWith('/features/')));
+    assert.deepEqual(snapshot.discovery.featured, { item: source.discovery.featured[0].item, reason: source.discovery.featured[0].reason });
     const featured = snapshot.discovery.items.find(item => item.id === snapshot.discovery.featured.item);
-    assert.deepEqual(featured.reference, { type: 'registryItem', kind: 'app',
-      sourceId: 'builtin:compose-catalog', itemId: 'uptime-kuma' });
+    assert.deepEqual(featured.reference, { type: 'registryItem', kind: 'mcpServer',
+      sourceId: 'builtin:mcp-registry', itemId: 'io.github.microsoft/playwright-mcp' });
     assert.deepEqual(['chrome', 'ffmpeg', 'python', 'coolify', 'dokploy'].map(id =>
       snapshot.discovery.items.find(item => item.id === id)?.reference), [
       { type: 'software', value: { pluginId: 'happier.machine.recipes', recipeId: 'google-chrome', revision: '1' } },

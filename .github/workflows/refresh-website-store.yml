@@ -1,0 +1,51 @@
+name: Refresh website Store
+
+on:
+  schedule:
+    - cron: '37 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: website-store-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out the website source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: v0.3
+          persist-credentials: false
+      - name: Set up Node
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version-file: .node-version
+      - name: Install dependencies
+        uses: ./.github/actions/install-pnpm-dependencies
+      - name: Seed the previous export
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          REFRESH_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -n "$run_id" ]; then
+            gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
+          fi
+      - name: Export the public catalogue
+        run: node --conditions=happier-source --import ./packages/cli-common/registerSourceRuntime.mjs apps/website/scripts/export-store.mjs
+      - name: Upload static Store data
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: website-store-v1
+          path: apps/website/public/r11/data/store
+          retention-days: 30
+          if-no-files-found: error
