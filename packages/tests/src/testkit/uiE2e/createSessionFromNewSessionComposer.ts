@@ -24,7 +24,7 @@ type MachineSelectionOpenResult = 'picker_open' | 'returned_to_new';
 const COMMITTED_TRANSCRIPT_MESSAGE_SELECTOR = '[data-testid^="transcript-message-"]:not([data-testid*=":"])';
 
 export function visibleNewSessionComposer(page: Page) {
-  return page.locator('textarea[data-testid="new-session-composer-input"]:visible').first();
+  return page.locator('[data-testid="new-session-composer-input"]:visible').first();
 }
 
 function normalizePathname(input: string): string {
