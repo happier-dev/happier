@@ -3,9 +3,9 @@ import type { PluginUiActionBinding, PluginUiActionControlController, PluginUiAc
 import { TRIAGE_DATA_ACTION_EXECUTION_V1 } from '../../accountExecution.js';
 import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 import {
-  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, Menu, Popover, PropertyList, RelationList, Row,
+  Action, Avatar, Banner, Button, DetailsPaneFooter, EmptyState, ErrorState, Form, Icon, IconButton, Item, ItemGroup, LoadingState, MarkdownEditor, MarkdownEditorModeToggle, Menu, Popover, PropertyList, RelationList, Row,
   ReplyQuote, ScrollArea, Stack, TaskStatusGlyph, Text, Toggle,
-  useAccountActorName, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
+  useAccountActorName, useMarkdownEditorModeControl, usePluginHostApi, usePluginHostReadiness, usePluginTranslation, usePluginUiFocusTarget, useSurfaceContext,
   type ActionFormFieldHint, type PropertyChoice, type PropertyChoiceDirectory, type PropertyNameTones,
 } from '@happier-dev/plugin-ui';
 import { useHostPeopleDirectory } from '@happier-dev/plugin-ui/hostApi';
@@ -397,6 +397,8 @@ export function TriageCreateTaskFields(props: Readonly<{
   crumb.current = null;
   React.useLayoutEffect(() => { crumbSlot?.publish(crumb.current); });
   React.useLayoutEffect(() => () => { crumbSlot?.publish(null); }, [crumbSlot]);
+  // The notes' Rich / Raw choice stands quietly in the foot, beside Cancel and Create (polish-1130 §4).
+  const notesMode = useMarkdownEditorModeControl();
   const choosing = chosen === undefined || placeOpen;
   React.useEffect(() => {
     if (!choosing) return;
@@ -697,7 +699,7 @@ export function TriageCreateTaskFields(props: Readonly<{
             placeholder={text('plugins.triage.tasks.draft.titlePlaceholder', 'Task title')} value={title} required disabled={locked}
             onChange={value => setDraft(previous => ({ ...previous, title: value }))} onSubmitEditing={() => undefined}
             testID={TRIAGE_TASK_DRAFT_TITLE_TEST_ID_V1} />
-          {!fields.includes('body') ? null : <MarkdownEditor presentation="document" accessibilityLabel={text('plugins.triage.tasks.body', 'Notes')}
+          {!fields.includes('body') ? null : <MarkdownEditor presentation="document" modeControl={notesMode} accessibilityLabel={text('plugins.triage.tasks.body', 'Notes')}
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
         </Stack>
@@ -723,6 +725,7 @@ export function TriageCreateTaskFields(props: Readonly<{
         destination declares attachments, so there is no attach control (owner decision 10). */}
     <DetailsPaneFooter>
       <Row gap="small" align="center">
+        {fields.includes('body') ? <MarkdownEditorModeToggle control={notesMode} /> : null}
         <Stack grow />
         <Button title={text('plugins.triage.tasks.cancel', 'Cancel')} variant="plain" size="small" disabled={write.busy} onPress={props.onClose} />
         <Action.Control action={TRIAGE_TASKS_CREATE_ACTION_LOCAL_ID_V1} title={text('plugins.triage.tasks.create', 'Create task')} variant="primary"
