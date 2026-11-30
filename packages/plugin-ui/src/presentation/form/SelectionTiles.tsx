@@ -1146,6 +1146,36 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
           ? { width: props.previewWidth, height: props.previewWidth / (props.previewAspectRatio ?? props.previewWidth / VISUAL_PREVIEW_HEIGHT_PX) }
           : null;
 
+        const centeredHeader = sheet || compact && (!subtitleLine || hasPreview);
+        // A top-aligned card ends its title line with the mark; a centred one keeps the mark at the header's end.
+        const accessoryOnTitleLine = !markBeside && !centeredHeader;
+        const selectionAccessory = (
+          <View style={[styles.selectionAccessory, centeredHeader ? null
+            // The mark (and a title note) sit centred on the title's first line, however tall the mark column
+            // or the wrapped name runs (lab deploy-target-step-1129 dt11/dt12).
+            : { minHeight: resolveHappierTypeScale(resolveHappierSelectionTileText('cardTitle', { compact }).role, Platform.OS).lineHeight }]}
+            pointerEvents="none" aria-hidden>
+            {option.note && !sheet ? props.renderText({ role: 'badge', text: option.note, selected, compact, numberOfLines: 1 }) : null}
+            {/* A tile marks only the chosen card, with a check beside its ink outline (lab f1src), or by the outline
+                alone (`selectionMark="outline"`); a sheet's cells keep the one single-choice mark (`RadioMark`)
+                that a table's or a list's radio draws. */}
+            {selectionMark}
+          </View>
+        );
+
+        const titleLine = (
+          <View style={[styles.titleLine, accessoryOnTitleLine ? styles.titleLineBesideAccessory : null]}>
+            <View style={styles.titleText}>
+              {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0 })}
+            </View>
+            {option.badge ? (
+              <View style={styles.badgeInline}>
+                {props.renderText({ role: 'badge', text: option.badge, selected, compact, numberOfLines: 1 })}
+              </View>
+            ) : null}
+          </View>
+        );
+
         return (
           <CardTileFrame
             key={option.id}
@@ -1226,16 +1256,9 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                   <View style={[styles.textContainer, compact && !subtitleLine ? styles.textContainerCentered : null]}>
                     {/* The name wraps in full (a long service name is never cut) and its badge follows it,
                         dropping to its own line only when the name leaves no room. */}
-                    <View style={styles.titleLine}>
-                      <View style={styles.titleText}>
-                        {props.renderText({ role: 'cardTitle', text: option.title, selected, compact, numberOfLines: 0 })}
-                      </View>
-                      {option.badge ? (
-                        <View style={styles.badgeInline}>
-                          {props.renderText({ role: 'badge', text: option.badge, selected, compact, numberOfLines: 1 })}
-                        </View>
-                      ) : null}
-                    </View>
+                    {/* The selection mark ends the title's line, so the description and the footer below run the whole
+                        text column, under the mark too (lab deploy-target-step-1129 dt12 B). */}
+                    {accessoryOnTitleLine ? <View style={styles.titleWithAccessory}>{titleLine}{selectionAccessory}</View> : titleLine}
                     {below ? null : hasSubtitle
                       ? <View style={styles.subtitleBeside}>{subtitleText('cardSubtitle')}</View>
                       : anySubtitle ? (
@@ -1251,19 +1274,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                     )}
                   </View>
                 </View>
-                {markBeside ? null : (
-                  <View style={[styles.selectionAccessory, sheet || compact && (!subtitleLine || hasPreview) ? null
-                    // The mark (and a title note) sit centred on the title's first line, however tall the mark column
-                    // or the wrapped name runs (lab deploy-target-step-1129 dt11/dt12).
-                    : { minHeight: resolveHappierTypeScale(resolveHappierSelectionTileText('cardTitle', { compact }).role, Platform.OS).lineHeight }]}
-                    pointerEvents="none" aria-hidden>
-                    {option.note && !sheet ? props.renderText({ role: 'badge', text: option.note, selected, compact, numberOfLines: 1 }) : null}
-                    {/* A tile marks only the chosen card, with a check beside its ink outline (lab f1src), or by the outline
-                        alone (`selectionMark="outline"`); a sheet's cells keep the one single-choice mark (`RadioMark`)
-                        that a table's or a list's radio draws. */}
-                    {selectionMark}
-                  </View>
-                )}
+                {markBeside || accessoryOnTitleLine ? null : selectionAccessory}
               </View>
               {below && (hasSubtitle || option.status) ? (
                 <View testID={tileTestID ? `${tileTestID}:description` : undefined} style={styles.bodyBelow}>
@@ -1722,6 +1733,15 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     titleText: {
       flexShrink: 1,
+      minWidth: 0,
+    },
+    titleWithAccessory: {
+      flexDirection: 'row',
+      alignItems: 'flex-start',
+      gap: 12,
+    },
+    titleLineBesideAccessory: {
+      flex: 1,
       minWidth: 0,
     },
     badgeInline: {
