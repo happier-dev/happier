@@ -7,9 +7,9 @@ import { printJsonEnvelope, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { assertCommandArguments, argvBeforeOptionTerminator } from '@/cli/commands/shared/argvFlags';
 import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 
-import { findCompiledActionCliCommand, listCompiledActionCliCommands } from './compiledCommands';
+import { resolveAdmittedActionCliCommand } from '@/cli/commandRegistry';
 import { type ActionCliExecutionDeps, describeCompiledActionCliCommandArgvPolicy, runCompiledActionCliCommand } from './executeCommand';
-import { buildActionCliHelpModel, renderActionCliHelpModel } from './commandHelp';
+import { buildActionCliHelpModel, renderActionCliHelpModel } from './singleCommandHelp';
 
 type WorkflowDocumentCommandDeps = Readonly<{
   readFileFn: (path: string) => Promise<string | Uint8Array>;
@@ -40,8 +40,8 @@ function decodeUtf8(content: string | Uint8Array): string {
   }
 }
 
-function commandFor(path: readonly string[]) {
-  const command = findCompiledActionCliCommand(path, listCompiledActionCliCommands());
+async function commandFor(path: readonly string[]) {
+  const command = await resolveAdmittedActionCliCommand(path);
   if (!command || command.path.join(' ') !== path.join(' ')) {
     throw new Error(`Missing canonical Action command: ${path.join(' ')}`);
   }
@@ -95,7 +95,7 @@ export async function tryHandleWorkflowDocumentCliCommand(params: Readonly<{
   const deps = { ...DEFAULT_DEPS, ...params };
   const kind = `workflow_definition_${operation}`;
   try {
-    const command = commandFor(['workflow', 'definition', operation]);
+    const command = await commandFor(['workflow', 'definition', operation]);
     const usage = operation === 'import'
       ? 'happier workflow definition import <file|-> [options]'
       : 'happier workflow definition export <definition-id> [file|-] [options]';

@@ -510,11 +510,7 @@ async function dispatchSelectedCli(params: Parameters<typeof dispatchCli>[0]): P
     };
   }
   try {
-    // Workflow documents share the `workflow` root with compiled Action
-    // commands. Keep that specialized path lazy: importing it for unrelated
-    // commands also imports the Action execution dependencies before their
-    // command surface has been selected.
-    if (subcommand === 'workflow') {
+    if (actionCliCommand?.actionId === 'workflow.definition.import' || actionCliCommand?.actionId === 'workflow.definition.export') {
       const { tryHandleWorkflowDocumentCliCommand } = await import('@/cli/actions/workflowDocumentCommands');
       if (await tryHandleWorkflowDocumentCliCommand({ argv: args, ...(signal ? { signal } : {}) })) return;
     }
