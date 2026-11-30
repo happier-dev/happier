@@ -45,7 +45,7 @@ import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAcco
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ensureCliActionPolicySettings } from './ensureCliActionPolicySettings';
-import { createPullRequestComparisonPageReader, readPullRequestComparison } from '@/scm/comparisons/readPullRequestComparisonPage';
+import { retainVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 
 // Provider HTTP and the Home HTTP adapter are the only substituted boundaries.
 vi.mock('undici', async original => {
@@ -152,7 +152,7 @@ it('preserves the admitted request identity on a real public Account provider re
   }
 });
 
-it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
+it.each(['ui', 'rpc', 'review', 'agent-review', 'foreign-account', 'changed-home'] as const)(
   'captures Files through the source-owned Account Action from the Machine SCM %s ingress', async ingress => {
   const home = await mkdtemp(join(tmpdir(), 'scm-account-source-'));
   const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', 'HAPPIER_SERVER_URL']);
@@ -204,6 +204,12 @@ it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
       metadata: { scopes: [] },
     });
     app.get('/v4/connect/qualified/credential', async () => credential);
+    const sessionId = 'c111111111111111111111111';
+    app.get(`/v2/sessions/${sessionId}`, async () => ({ session: {
+      id: sessionId, seq: 1, createdAt: 1, updatedAt: 1, active: true, activeAt: 1, encryptionMode: 'plain',
+      metadata: JSON.stringify({ machineId, path: fixture.rootPath }), metadataVersion: 1,
+      dataEncryptionKey: null, agentState: null, agentStateVersion: 0,
+    } }));
     await app.ready();
     restore = installAxiosFastifyAdapter({ app, origin: serverHttpBaseUrl });
     const repository = `${GITHUB_FIXTURE_OWNER}/${GITHUB_FIXTURE_REPOSITORY}`;
@@ -238,15 +244,31 @@ it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
       routingToken: repository, revision: { baseSha, headSha },
     });
     if (!source) throw new Error('Expected source-owned comparison');
-    const cli = createCliActionExecutor({ token, credentials, happyHomeDir: home, sessionId: '', mode: 'plain', ctx: null,
-      serverId, serverHttpBaseUrl, runtimeActionMachineId: machineId, accountPluginActions: true,
+    const handlers = new Map<string, RpcHandler>();
+    const machineAdmission = { actorAccountId: accountId, custodianAccountId: accountId, machineId,
+      installationId: 'source-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const installationKey = tweetnacl.sign.keyPair();
+    const cli = createCliActionExecutor({ token: hostToken, credentials: { ...credentials, token: hostToken },
+      happyHomeDir: home, sessionId: reviewed ? sessionId : '', mode: 'plain', ctx: null,
+      ...(reviewed ? { getCurrentSessionMetadata: () => ({ machineId, path: fixture.rootPath }) } : {}),
+      serverId, serverIdentityId: serverId, serverHttpBaseUrl, runtimeActionMachineId: machineId, accountPluginActions: true,
       pluginActionExecutionOwner: 'current_process',
       invokeContributedAction: createCommittedContributedActionInvoker(),
       scmFilesystemAccessPolicy: { kind: 'restrictedRoots', roots: [fixture.rootPath] },
+      externalActionMachineRequestPrivateKey: reviewed ? installationKey.secretKey : undefined,
+      externalActionMachineInstallationId: machineAdmission.installationId,
+      // The transport boundary delivers to the real registered receiving owner.
+      machineActionDirectTargetTransport: { machineId, invoke: async (method, request, options) => {
+        const handler = handlers.get(method);
+        if (!handler) throw new Error(`Unregistered Machine method: ${method}`);
+        return handler(request, { ...options?.rpcContext, signal: options?.signal ?? new AbortController().signal,
+          localActionContext: options?.localActionContext, machineAdmission: options?.rpcContext?.machineAdmission ?? machineAdmission,
+          ...(reviewed ? { authorization: { kind: 'session.write' as const, sessionId } } : {}),
+          verifyMachineAdmissionCurrent: async () => true });
+      } },
     });
     const input = { cwd: fixture.rootPath, source };
     const target = { kind: 'machine' as const, machineId, project: { machineId, directory: fixture.rootPath } };
-    const handlers = new Map<string, RpcHandler>();
     registerScmHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } }, fixture.rootPath,
       { machineId, actionExecutor: cli, accessPolicy: { kind: 'restrictedRoots', roots: [fixture.rootPath] } });
     if (reviewed) {
@@ -257,7 +279,6 @@ it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
       // boundary. Dispatch and the source comparison use the production owners.
       const reviewAction = { pluginId: 'happier.triage', localId: 'sessions/start-pull-request-review-v1' };
       const requestId = 'admitted-review-start';
-      const installationKey = tweetnacl.sign.keyPair();
       const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({
         v: 1, token: requestId, binding: {
           accountId: ingress === 'foreign-account' ? 'different-person' : accountId,
@@ -274,52 +295,39 @@ it.each(['ui', 'rpc', 'review', 'foreign-account', 'changed-home'] as const)(
         [requesterActionContext]: { authorization, credentials, serverHttpBaseUrl, savedSecretOperationContext },
       } });
       const parent = { actionId: 'action.invoke', input: { action: reviewAction, input: {} } };
+      const actionCaller = ingress === 'agent-review'
+        ? { kind: 'session' as const, sessionId, starterDepth: 0, turnDepth: 0 }
+        : { kind: 'plugin' as const, pluginId: reviewAction.pluginId, contributionLocalId: reviewAction.localId };
       const result = await invokeHostReviewedChildV1({
         parent,
-        context: { surface: 'plugin', authority: 'present_user', actionRequestId: requestId,
+        context: { surface: 'plugin', authority: 'account_automation', actionRequestId: requestId,
           serverId, serverIdentityId: serverId,
           runtimeAccountId: authorization.binding.accountId, externalActionTarget: target,
-          actionCaller: { kind: 'plugin', pluginId: reviewAction.pluginId, contributionLocalId: reviewAction.localId },
-          externalActionExecutionAuthorization: authorization,
+          actionCaller,
+          defaultSessionId: sessionId,
+          machineAdmission: { ...machineAdmission, custodianAccountId: hostAccountId },
+          verifyMachineAdmissionCurrent: async () => true,
+          externalActionExecutionAuthorization: retainVerifiedExternalActionRequester({ authorization, isCurrent: async () => true }),
           signExternalActionApprovalInput: ({ authorization: signed, ...request }) => signExternalActionApprovalInputV1({
             ...request, authorizationToken: signed.token, privateKey: installationKey.secretKey,
           }),
         },
-        child: { role: 'action_invoke', action: reviewAction, input: {} },
-        admittedReview: { role: 'action_invoke', action: reviewAction, surface: 'plugin' },
-        execute: async (_input, context) => {
-          const host = { token: hostToken, credentials: { ...credentials, token: hostToken },
-            happyHomeDir: home, sessionId: '', mode: 'plain' as const, ctx: null,
-            serverId, serverIdentityId: serverId, serverHttpBaseUrl: 'http://127.0.0.1:9500', runtimeActionMachineId: machineId };
-          const deps = createCliActionExecutorHarness(host).deps;
-          return await readPullRequestComparison({ source, readPage: createPullRequestComparisonPageReader(async (action, input) => {
-            const actionResult = await invokeHostReviewedChildV1({
-              parent, context, child: { action, role: 'action_invoke', input },
-              admittedReview: { action, role: 'action_invoke', surface: 'plugin' },
-              execute: async (childInput, childContext, actionId) => {
-                const attempt = await executeAccountPluginAction({ host, deps, actionId, input: childInput,
-                  context: { ...childContext, requiredContributedActionDangerLevel: 'safe' } });
-                if (!attempt.matched) throw new Error('Expected Account execution');
-                return attempt.result;
-              },
-            });
-            if (!actionResult.ok) throw new Error(`Pull-request source Action unavailable: ${actionResult.errorCode}`);
-            return actionResult.result;
-          }) });
-        },
+        child: { role: 'actions.execute', action: 'scm.diffSummary.capture', input: { ...input, sessionId } },
+        admittedReview: { role: 'actions.execute', action: 'scm.diffSummary.capture', surface: 'plugin' },
+        execute: (childInput, context, actionId) => cli.execute(actionId, childInput, context),
       });
-      if (ingress === 'review') {
-        expect(result, JSON.stringify(result)).toMatchObject({
-          before: baseSha, after: headSha,
-          state: 'complete', files: [expect.objectContaining({ path: 'current.ts' })],
-        });
+      if (ingress === 'review' || ingress === 'agent-review') {
+        expect(result).toMatchObject({ ok: true, result: { success: true, comparison: {
+          freshness: 'current', inventory: { state: 'complete',
+            files: [expect.objectContaining({ path: 'current.ts' })], reasons: [] },
+        } } });
         expect(credentialReads).toContain('requester');
         expect(credentialReads).not.toContain('other');
         expect(paths.filter(path => path.endsWith('/files'))).toHaveLength(1);
       } else {
-        expect(result, JSON.stringify(result)).toMatchObject({
-          state: 'unavailable', reasons: ['Pull-request source Action unavailable: authorityChanged'],
-        });
+        expect(result).toMatchObject({ ok: false, effectAttempted: false, details: {
+          authorizationRefusalReason: ingress === 'foreign-account' ? 'requester_account_custody_mismatch' : 'dependency_home_identity_mismatch',
+        } });
         expect(credentialReads).toEqual([]);
         expect(paths).toEqual([]);
       }

@@ -101,7 +101,6 @@ function projectExternalActionContext(
 ): PluginExternalActionContext | null {
   const authorization = context.externalActionExecutionAuthorization;
   const credential = context.externalActionCredential;
-  const target = context.externalActionTarget;
   const signer = context.signExternalActionApprovalInput;
   const serverId = context.serverId;
   const serverIdentityId = context.serverIdentityId;
@@ -112,11 +111,12 @@ function projectExternalActionContext(
   // requests and deferred replay. Only an actual execution authorization opts
   // into that context and therefore requires the complete bound tuple below.
   if (!authorization) return null;
+  // Session placement can clear the inherited routing target. The signed
+  // approval still belongs to the target in its admitted Home binding.
+  const target = context.externalActionTarget ?? authorization.binding.target;
   if (
     (context.authority !== 'account_automation' && context.authority !== 'present_user')
-    || !authorization
     || ('grant' in authorization.binding && !credential)
-    || !target
     || (!signer && !allowMissingApprovalSigner)
     || typeof serverId !== 'string'
     || typeof serverIdentityId !== 'string'
