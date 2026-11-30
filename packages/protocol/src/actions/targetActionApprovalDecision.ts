@@ -88,8 +88,8 @@ export function createTargetActionApprovalDecision(deps: Readonly<{
     if (!artifactId) return null;
     signal?.throwIfAborted();
     let existing: TargetActionApprovalRequestV1 | null;
-    // Only the initial family probe may borrow the host's admitted body.
-    // Consent readback below still acquires the persisted decision independently.
+    // The family probe can use the host's admitted body. The target Action
+    // lifecycle owner re-reads the subject for CAS. Consent readback runs only after a failed write.
     try { existing = await deps.read(artifactId, initialRead); }
     catch (error) { return withActionFailureCauseDiagnostic(failure('approval_context_unavailable'), error, 'target_action.approval.read'); }
     // Ordinary approval Artifacts remain with the generic Action owner.

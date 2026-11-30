@@ -54,6 +54,9 @@ export function actionPolicyAudienceContextV1(audience: ActionPolicyAudienceV1):
 }
 export const ActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
   z.strictObject({ kind: z.literal('environment'), environmentId: z.string().check(z.minLength(1)) }));
+/** Full private scope retains the Environment and the template it inherited at admission. */
+export const AdmittedActionEnvironmentApprovalScopeV1Schema = lazyZodSchema(() =>
+  z.extend(ActionEnvironmentApprovalScopeV1Schema, { inheritedEnvironmentId: z.optional(z.string().check(z.minLength(1))) }));
 export const ActionApprovalScopeV1Schema = lazyZodSchema(() => z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('machine'), machineId: z.string().check(z.minLength(1)) }),
   ActionEnvironmentApprovalScopeV1Schema,

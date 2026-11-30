@@ -1203,6 +1203,9 @@ export type ActionExecutorContext = Readonly<{
     deploymentReview?: import('../../json/strictJsonValue.js').JsonValue;
     /** Original compact operands for operation matching. The prepared actionArgs still drive execution. */
     deploymentRolloutIdentity?: Readonly<{ actionId: ActionId; input: unknown }>;
+    /** Bound Environment selection from the private approval body. */
+    environmentApproval?: Readonly<{ actionId: ActionId; requestInputDigest: string;
+      scope: NonNullable<import('../../approvals/approvalRequestV1.js').ApprovalRequestV2['environmentApprovalScope']> }>;
     /** Exact demanded children recovered from this parent's approved preview. */
     hostReviewedChildren?: HostReviewedChildrenPlanV1;
     origin?: Pick<ApprovalExecutionOriginV1, 'surface' | 'caller' | 'sessionId' | 'runId' | 'accountId'> }>;

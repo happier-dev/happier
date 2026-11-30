@@ -155,36 +155,6 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
   } : undefined;
   const plan = declarations ? readHostReviewedChildrenPlanV1(declarations) : undefined;
   if (declarations && declarations.children.length > 0 && !plan) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-  const policies: HostReviewedChildPolicyV1[] = [];
-  for (const child of plan?.children ?? []) {
-    const qualifiedId = typeof child.action === 'string' ? null : formatQualifiedPluginActionId(child.action);
-    const definition = qualifiedId && isDeploymentDomainDnsVerifyActionIdV1(actionId)
-      ? deps.listContributedActionDefinitions?.({ id: qualifiedId }).find(candidate => candidate.id === qualifiedId)
-      : undefined;
-    // The read root cannot acquire credentials for a selected writer. Author-declared
-    // semantics come from the canonical contribution projection, never Action ids.
-    if (isDeploymentDomainDnsVerifyActionIdV1(actionId)) {
-      const effect = typeof child.action === 'string' ? getActionSpec(child.action).sideEffectClass : definition?.sideEffectClass;
-      if (effect !== 'read' && effect !== 'none')
-        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-    }
-    // Concrete demanded effects are admitted before any parent effect or Ask.
-    // Dynamic operands remain at their existing dispatch-time target boundary.
-    if (child.input !== undefined) {
-      const failure = await admitChildCredentialScope({ action: child.action, role: child.role, input: child.input });
-      if (failure) return failure;
-    }
-    const childId = typeof child.action === 'string' ? child.action : 'action.invoke';
-    const operand = child.input === undefined ? child.scopeInput : child.input;
-    const input = typeof child.action === 'string' ? operand : { action: child.action, input: operand };
-    const scope = operand === undefined ? await readParentScopeAdmission()
-      : await readActionApprovalScopeAdmissionV1({ actionId: childId, spec: getActionSpec(childId), input,
-      context, deps, phase: params.approvalReplay ? 'replay' : 'prepare', isSameHome: params.isSameHome });
-    if ('ok' in scope) return scope;
-    const policy = prepareHostReviewedChildPolicyV1(child, context, scope.approvalScope, params.reviewAdmitted);
-    if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-    policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
-  }
   const witness = context.presentUserApproval;
   const retained = params.approvalReplay || witness?.actionId === actionId
     ? context.approvedActionReplay?.hostReviewedChildren : undefined;
@@ -210,6 +180,40 @@ export async function prepareHostReviewedChildrenV1(params: Readonly<{
       }
     }
     return { ok: false, errorCode: 'approval_stale', error: 'approval_stale' };
+  }
+  const policies: HostReviewedChildPolicyV1[] = [];
+  for (const child of plan?.children ?? []) {
+    const qualifiedId = typeof child.action === 'string' ? null : formatQualifiedPluginActionId(child.action);
+    const definition = qualifiedId && isDeploymentDomainDnsVerifyActionIdV1(actionId)
+      ? deps.listContributedActionDefinitions?.({ id: qualifiedId }).find(candidate => candidate.id === qualifiedId)
+      : undefined;
+    // The read root cannot acquire credentials for a selected writer. Author-declared
+    // semantics come from the canonical contribution projection, never Action ids.
+    if (isDeploymentDomainDnsVerifyActionIdV1(actionId)) {
+      const effect = typeof child.action === 'string' ? getActionSpec(child.action).sideEffectClass : definition?.sideEffectClass;
+      if (effect !== 'read' && effect !== 'none')
+        return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    }
+    // Concrete demanded effects are admitted before any parent effect or Ask.
+    // Dynamic operands remain at their existing dispatch-time target boundary.
+    if (child.input !== undefined) {
+      const failure = await admitChildCredentialScope({ action: child.action, role: child.role, input: child.input });
+      if (failure) return failure;
+    }
+    const childId = typeof child.action === 'string' ? child.action : 'action.invoke';
+    const operand = child.input === undefined ? child.scopeInput : child.input;
+    const input = typeof child.action === 'string' ? operand : { action: child.action, input: operand };
+    const consumesReview = params.approvalReplay && reviewAccepted;
+    const scope = consumesReview ? undefined : operand === undefined ? await readParentScopeAdmission()
+      : await readActionApprovalScopeAdmissionV1({ actionId: childId, spec: getActionSpec(childId), input,
+      context, deps, phase: 'prepare', isSameHome: params.isSameHome });
+    if (scope && 'ok' in scope) return scope;
+    const surface = resolveApprovalSurface(context);
+    const policy = consumesReview && surface.kind !== 'ambiguous'
+      ? { action: child.action, role: child.role, surface: surface.surface }
+      : prepareHostReviewedChildPolicyV1(child, context, scope?.approvalScope, params.reviewAdmitted);
+    if (!policy) return { ok: false, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    policies.push(child.input !== undefined ? retainHostReviewedChildCredentialScopeAdmissionV1(policy, context) : policy);
   }
   const personReviewRequired = prepared?.requiredByPolicy === true && !reviewAccepted && params.reviewAdmitted !== true;
   return { ...(plan ? { plan, policies } : {}),

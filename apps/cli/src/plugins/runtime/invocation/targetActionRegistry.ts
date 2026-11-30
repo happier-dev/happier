@@ -19,7 +19,8 @@ import type { ActionExecuteResult, ActionOperationCredentialUseV1 } from '@happi
 import { withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { AgentRuntimeJsonValueV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
-import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { consumeApprovedEnvironmentApprovalScopeV1,
+    type ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { projectPluginActionApprovalScopeV1 } from '@happier-dev/protocol/plugins/actions/approvalScope';
@@ -1234,13 +1235,12 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
             let environmentAdmission: ActionEnvironmentApprovalScopeAdmissionV1 | undefined;
             const environmentScoped = indexed.registration.definition.approvalScope === 'environment';
             if (invocation.requireCurrentIntent) {
-                if (environmentScoped !== (invocation.approvedEnvironmentScope !== undefined)) {
+                const admitted = consumeApprovedEnvironmentApprovalScopeV1(environmentScoped, invocation.approvedEnvironmentScope);
+                if (admitted && 'ok' in admitted) {
                     await complete();
-                    return { kind: 'settled', result: unavailable('approval_stale', 'approval_stale') };
+                    return { kind: 'settled', result: unavailable(admitted.errorCode, admitted.error) };
                 }
-                if (invocation.approvedEnvironmentScope !== undefined) {
-                    environmentAdmission = { scope: invocation.approvedEnvironmentScope };
-                }
+                environmentAdmission = admitted;
             } else if (environmentScoped) {
                 const resolveEnvironment = invocation.resolveEnvironmentApprovalScope ?? params.resolveEnvironmentApprovalScope
                     ?? (async () => withActionFailureDiagnostic(

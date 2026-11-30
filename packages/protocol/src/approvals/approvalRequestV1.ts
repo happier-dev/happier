@@ -24,7 +24,7 @@ import {
 } from '../sessions/creation/sessionCreationTargetPreparationV1.js';
 import { HandoffTargetReplacementApprovalV1Schema } from '../sessions/control/handoff/handoffTargetReplacementApprovalV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
-import { ActionApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { ActionApprovalScopeV1Schema, AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
 import { computeActionInputApprovalDigestV1 } from '../actions/decisionAuthority.js';
 import type { ActionId } from '../actions/actionIds.js';
 import type { ActionExecutorContext } from '../actions/executor/types.js';
@@ -761,6 +761,11 @@ export const ApprovalRequestV1Schema = lazyZodSchema(() => z.looseObject({
 })));
 export type ApprovalRequestV1 = z.infer<typeof ApprovalRequestV1Schema>;
 
+const BuiltInEnvironmentApprovalScopeV1Schema = lazyZodSchema(() => z.strictObject({
+  scope: z.nullable(AdmittedActionEnvironmentApprovalScopeV1Schema),
+  inputBinding: z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u)),
+}));
+
 /** Current durable replay format. V1 remains readable history but carries no replay authority. */
 export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   v: z.ZodMiniLiteral<2>;
@@ -780,6 +785,7 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   handoffTargetReplacementApproval: z.ZodMiniOptional<typeof HandoffTargetReplacementApprovalV1Schema>;
   executionOriginV1: typeof ApprovalExecutionOriginV1Schema;
   requestInputDigest: z.ZodMiniOptional<z.ZodMiniString>;
+  environmentApprovalScope: z.ZodMiniOptional<typeof BuiltInEnvironmentApprovalScopeV1Schema>;
   requesterConfirmation: z.ZodMiniOptional<typeof ApprovalRequesterConfirmationV1Schema>;
   discussionDraftReview: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
   approvalScope: z.ZodMiniOptional<typeof ActionApprovalScopeV1Schema>;
@@ -801,13 +807,15 @@ export const ApprovalRequestV2Schema: z.ZodMiniObject<{
   executionOriginV1: ApprovalExecutionOriginV1Schema,
   /** Private binding of the original admitted input, including live-only operands. */
   requestInputDigest: z.optional(z.string().check(z.regex(/^[A-Za-z0-9_-]{43}$/u))),
+  /** Immutable private scope bound to the admitted Action and its original operands. */
+  environmentApprovalScope: z.optional(BuiltInEnvironmentApprovalScopeV1Schema),
   requesterConfirmation: z.optional(ApprovalRequesterConfirmationV1Schema),
   /** Immutable private presentation fact; it grants no publication or decision authority. */
   discussionDraftReview: z.optional(z.literal(true)),
   /**
    * The Machine or Environment that scope admission resolved for this invocation, never raw
    * input. Presentation only: the approval sheet offers "allow on this Machine/Environment in
-   * this Session" exactly when it is present. Replay re-admits its own scope.
+   * this Session" exactly when it is present. Replay uses its private admitted scope.
    */
   approvalScope: z.optional(ActionApprovalScopeV1Schema),
   approval: zMini.optional(ActionApprovalSchema),

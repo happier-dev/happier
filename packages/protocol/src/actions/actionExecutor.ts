@@ -113,7 +113,7 @@ import { MachineServiceLogsReadInputV1Schema, MachineServiceActionIdSchema,
   MACHINE_SERVICE_ACTION_INPUT_SCHEMAS, MACHINE_SERVICE_ACTION_OUTPUT_SCHEMAS } from './specs/machine/services.js';
 import { isWorkflowTriggerMutationActionId } from './workflowTriggerActionIds.js';
 import { ManagedServiceNativeLogResultV1Schema } from '../local/services/nativeLogsV1.js';
-import { readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
+import { bindBuiltInEnvironmentApprovalScopeV1, readActionApprovalScopeAdmissionV1 } from './executor/approvalScope.js';
 import { isDeploymentActionIdV1, isDeploymentBackupActionIdV1, DeploymentActionInputSchemasV1 } from '../deployments/deploymentActionsV1.js';
 import { isProjectReadinessActionIdV1 } from './projectReadinessActionIdsV1.js';
 import { isMachineSetupPlanOrApplyActionIdV1, MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/actionIdsV1.js';
@@ -980,6 +980,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     handoffTargetReplacementApproval?: ApprovalRequestV2['handoffTargetReplacementApproval'];
     /** The scope admission's result for this invocation; the Session resource rung keys on it. */
     approvalScope?: ActionApprovalPolicyScopeV1;
+    globalEnvironmentScope?: true;
     /** Opened inside the private host-child dispatch; replay re-admits it the same way. */
     hostChild?: boolean;
     onEffectDispatch?: () => void;
@@ -1016,13 +1017,16 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       resolveApprovalOriginForRequest(ctx.approvalOrigin, requestingSessionId));
     const automaticChecks = automaticChecksFor(ctx, args.humanApprovalRequired !== false);
     const { deciderRequirement } = args;
+    const requestInputDigest = computeActionInputApprovalDigestV1(actionId, input);
+    const environmentApprovalScope = bindBuiltInEnvironmentApprovalScopeV1(actionId, requestInputDigest, args);
     let proposedRequest: ApprovalRequestV2 = {
       v: 2, status: 'open', createdAtMs: now, updatedAtMs: now,
       ...(deciderRequirement ? { deciderRequirement } : {}),
       createdBy: { surface: mapApprovalCreatedBySurface(ctx.surface ?? null), ...(pluginCaller ?? {}),
         ...(requestingSessionId ? { sessionId: requestingSessionId } : {}) },
       ...(requestedSurface ? { requestedSurface } : {}), ...(approvalOrigin ? { origin: approvalOrigin } : {}),
-      executionOriginV1, requestInputDigest: computeActionInputApprovalDigestV1(actionId, input),
+      executionOriginV1, requestInputDigest,
+      ...(environmentApprovalScope ? { environmentApprovalScope } : {}),
       ...(requesterConfirmation ? { requesterConfirmation } : {}),
       ...(args.discussionDraftReview ? { discussionDraftReview: true as const } : {}),
       ...(args.sessionCreationDirectoryApproval ? { sessionCreationDirectoryApproval: args.sessionCreationDirectoryApproval } : {}),
@@ -2457,6 +2461,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(origin?.success && originIsCurrent && request.v === 2
         && request.status === 'approved' && isApprovalRequestExecutionApproved(request)
         ? { approvedActionReplay: { artifactId: args.artifactId,
+          ...(actionId && request.requestInputDigest && request.environmentApprovalScope ? {
+            environmentApproval: { actionId, requestInputDigest: request.requestInputDigest, scope: request.environmentApprovalScope },
+          } : {}),
           ...(approvedPluginInstallReview ? { pluginInstallReview: approvedPluginInstallReview } : {}), origin: {
             surface: origin.data.surface, caller: origin.data.caller,
             ...(origin.data.accountId ? { accountId: origin.data.accountId } : {}),
@@ -3986,6 +3993,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       if (prepared) ctx = { ...ctx, ...prepared };
     }
     const scopeAdmission = existingAdmission ? { approvalScope: existingAdmission.approvalScope,
+      globalEnvironmentScope: existingAdmission.globalEnvironmentScope,
       approvalSettings: existingAdmission.approvalSettings,
       automationSubjects: existingAdmission.automationSubjects }
       : await readActionApprovalScopeAdmissionV1({ actionId, spec, input: admittedInput,
@@ -3993,7 +4001,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         dispatchImmediately: options?.dispatchImmediately === true && !hostInternal,
         isSameHome: (left, right) => isSameHome(left, right, ctx) });
     if ('ok' in scopeAdmission) return scopeAdmission;
-    const { approvalScope, approvalSettings } = scopeAdmission;
+    const { approvalScope, approvalSettings, globalEnvironmentScope } = scopeAdmission;
     // One admitted operand snapshot serves both phases, including approval continuation.
     // Contributed invocations consume their declaration's input-sensitive effect fact at its owner.
     // The verified host hop continues an effect already admitted before transport.
@@ -4340,6 +4348,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       ...(hostInternal ? { hostInternal: true } : {}),
       ...(workflowSessionScope === undefined ? {} : { workflowSessionScope }),
       ...(approvalScope ? { approvalScope } : {}),
+      ...(globalEnvironmentScope ? { globalEnvironmentScope } : {}),
       ...(creatorDeciderRequirement ? { creatorDeciderRequirement } : {}),
       ...(approvalSettings ? { approvalSettings } : {}),
       ...('automationSubjects' in scopeAdmission && scopeAdmission.automationSubjects
@@ -4415,7 +4424,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
               actionArgs: prepared.actionArgs, preview: prepared.preview, context: ctx, sharedRequesterRequest, hostChild: hostInternal,
               onEffectDispatch: options?.onEffectDispatch,
               humanApprovalRequired: false, approval: { flow: retainsAutomaticInvocation ? 'blocking' : 'deferred', result: baseApprovalRouting.result },
-              ...(approvalScope ? { approvalScope } : {}) });
+              approvalScope, globalEnvironmentScope });
             if (!created.ok) return created;
             // Mount the incumbent pending card before a recorded Run can hold
             // this invocation, so Checking and Cancel stay reachable.
@@ -4614,7 +4623,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(discussionDraftReviewRequired ? { discussionDraftReview: true } : {}),
           ...(requiredDirectoryApproval ? { sessionCreationDirectoryApproval: requiredDirectoryApproval } : {}),
           ...(requiredHandoffTargetApproval ? { handoffTargetReplacementApproval: requiredHandoffTargetApproval } : {}),
-          ...(approvalScope ? { approvalScope } : {}),
+          approvalScope, globalEnvironmentScope,
         });
         if (!created.ok) return created;
         const { request, artifactId } = created;
@@ -4890,6 +4899,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(workflowSessionScope === undefined ? {} : { workflowSessionScope }),
         ...(hostInternal ? { hostInternal: true } : {}),
         ...(approvalScope ? { approvalScope } : {}),
+        ...(globalEnvironmentScope ? { globalEnvironmentScope } : {}),
         ...(discussionParticipantLaunch ? { discussionParticipantLaunch } : {}),
         ...(memoryAdmission ? { memoryAdmission } : {}),
         ...(visualAdmission ? { visualAdmission } : {}),
@@ -8040,8 +8050,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const initialApprovalActionArgs = materializeSessionCreationActionInput(targetActionId, targetArgs, ctx);
         // Explicit requests retain the same native preparation and demanded
         // effects as ordinary admission, so approval replays the reviewed plan.
+        const targetScope = await readActionApprovalScopeAdmissionV1({ actionId: targetActionId, spec: targetSpec,
+          input: initialApprovalActionArgs, context: ctx, deps, phase: 'prepare', environmentOnly: true,
+          isSameHome: (left, right) => isSameHome(left, right, ctx) });
+        if ('ok' in targetScope) return targetScope;
         const targetChildren = await prepareHostReviewedChildrenV1({
           actionId: targetActionId, input: initialApprovalActionArgs, context: ctx, deps,
+          ...(targetScope.globalEnvironmentScope || targetScope.approvalScope?.kind === 'environment'
+            ? { approvalScopeAdmission: targetScope } : {}),
           executeChild: executeHostChild,
           admitCredentialScope: (id, context, input) => admitCredentialScope(id, context, input, true),
           ...(targetSpec.hostReviewedChildren ? { declaredChildren: typeof targetSpec.hostReviewedChildren === 'function'
@@ -8099,6 +8115,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           explicitApprovalRequest: true,
           deciderRequirement: creatorDeciderRequirement,
         });
+        const requestInputDigest = computeActionInputApprovalDigestV1(targetActionId, targetArgs);
+        const environmentApprovalScope = bindBuiltInEnvironmentApprovalScopeV1(targetActionId, requestInputDigest, targetScope);
         const request: ApprovalRequestV2 = {
           v: 2,
           status: 'open',
@@ -8108,7 +8126,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(requestedSurface ? { requestedSurface } : {}),
           ...(approvalOrigin ? { origin: approvalOrigin } : {}),
           executionOriginV1,
-          requestInputDigest: computeActionInputApprovalDigestV1(targetActionId, targetArgs),
+          requestInputDigest,
+          ...(environmentApprovalScope ? { environmentApprovalScope } : {}),
           ...(approvalRouting.deciderRequirement ? { deciderRequirement: approvalRouting.deciderRequirement } : {}),
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
           approval: { flow: approvalRouting.flow, result: approvalRouting.result },

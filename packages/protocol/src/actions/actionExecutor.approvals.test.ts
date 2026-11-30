@@ -1,5 +1,6 @@
 import { ActionIdSchema } from './actionIds.js';
 import { createActionExecuteFailureError } from './actionExecutionResult.js';
+import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { describe, expect, it, vi } from 'vitest';
 import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
@@ -688,6 +689,84 @@ function sharedRequesterCurrentUiContext(input: unknown): ActionExecutorContext 
 }
 
 describe('createActionExecutor (approvals)', () => {
+  it.each(['policy', 'explicit', 'changed-scope', 'other-person'] as const)(
+    'replays the built-in Environment Ask with its admitted scope (%s)', async scenario => {
+      const actionId = 'deployments.environments.update';
+      const scope = { kind: 'environment' as const, environmentId: 'preview', inheritedEnvironmentId: 'template' };
+      const environment = createDeploymentEnvironmentHeaderV1({ id: scope.environmentId, serverId: 'stable-home',
+        purpose: 'preview', previewTemplateEnvironmentId: scope.inheritedEnvironmentId,
+        previewRepositoryId: 'source-app', previewPullRequestId: '17', previewTargetLinkId: 'template-runtime' });
+      const input = { serverId: environment.serverId, environmentId: environment.id, expectedRevision: environment.revision,
+        contentArtifactId: environment.contentArtifactId, contentHeaderVersion: environment.contentHeaderVersion,
+        contentBodyVersion: environment.contentBodyVersion, patch: { dataEditorMode: 'managers' } };
+      const artifactId = 'environment-ask';
+      const effects: ActionExecutorContext[] = [];
+      const scopeReads: string[] = [];
+      let stored: ApprovalRequestV2 | undefined;
+      const deploymentAction: NonNullable<ActionExecutorDeps['deploymentAction']> = async (id, _input, context) => {
+        expect(id).toBe(actionId);
+        effects.push(context);
+        return { ok: true, environmentId: environment.id, revision: environment.revision + 1 };
+      };
+      const executor = createExecutor({ deploymentAction,
+        resolveEnvironmentApprovalScope: createDeploymentApprovalScopeResolverV1(deploymentAction, async ({ context }) => {
+          scopeReads.push(context.runtimeAccountId ?? '');
+          return { ok: true, environment: { id: environment.id, projectSourceId: environment.projectSourceId,
+            purpose: 'preview', previewTemplateEnvironmentId: scope.inheritedEnvironmentId } };
+        }),
+        approvalsCreate: async ({ request }) => { stored = ApprovalRequestV2Schema.parse(request); return { artifactId }; },
+        approvalsGet: async () => stored ?? null,
+        approvalsUpdate: async ({ request }) => {
+          if (!stored) throw new Error('Missing Environment Ask');
+          const transition = decideApprovalRequestTransition(stored, request);
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { ok: true };
+        },
+      });
+      const source = sharedRequesterContext(actionId, input);
+      const created = scenario === 'explicit'
+        ? await executor.execute('approval.request.create', { actionId, actionArgs: input,
+            summary: 'Change Environment editor access', createdBy: { surface: 'agent' } }, source)
+        : await executor.execute(actionId, input, source);
+      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { artifactId } });
+      expect(stored).toMatchObject({ status: 'open', requesterConfirmation: {
+        requesterAccountId: 'bob', executionAccountId: 'alice',
+      }, environmentApprovalScope: { scope } });
+      if (!stored) throw new Error('Missing Environment Ask');
+      expect(projectApprovalRequestForPublicRead(stored)).not.toHaveProperty('environmentApprovalScope');
+      expect(scopeReads).toEqual(['alice']);
+      expect(effects).toEqual([]);
+      if (scenario === 'changed-scope') {
+        const bound = stored?.environmentApprovalScope;
+        if (!bound) throw new Error('Missing admitted Environment scope');
+        stored = ApprovalRequestV2Schema.parse({ ...stored,
+          environmentApprovalScope: { ...bound, scope: { ...scope, inheritedEnvironmentId: 'other-template' } } });
+      }
+      const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+        surface: 'rpc', authority: 'present_user', runtimeAccountId: 'alice', serverId: 'server-1',
+        serverIdentityId: 'stable-home', actionCaller: { kind: 'host' },
+        requesterApprovalDecision: { sessionId: 's1', actor: { kind: 'accountUser',
+          accountId: scenario === 'other-person' ? 'carol' : 'bob', relationship: 'sharedApprover' },
+          isCurrent: async () => true },
+      });
+      if (scenario === 'other-person') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'present_user_required' });
+        expect(stored).toMatchObject({ status: 'open' });
+      } else if (scenario === 'changed-scope') {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed',
+          execution: { ok: false, errorCode: 'approval_stale', effectAttempted: false } } });
+      } else {
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true } } });
+        expect(effects).toHaveLength(1);
+        expect(effects[0]).toMatchObject({ runtimeAccountId: 'alice', actionCaller: { kind: 'session', sessionId: 's1' },
+          actionRequestAttributionV1: { requester: { accountId: 'bob' } },
+          presentUserApproval: { decidingAccountId: 'bob' } });
+      }
+      if (scenario === 'other-person' || scenario === 'changed-scope') expect(effects).toEqual([]);
+      expect(scopeReads).toEqual(['alice']);
+    },
+  );
   it.each(['generation', 'service', 'source', 'missing-carrier', 'invocation'] as const)('refuses mismatched signed logs Resource custody before creating a detached approval (%s)', async mismatch => {
     const actionId = 'machines.services.logs.read' as const;
     const input = getActionSpec(actionId).inputSchema.parse({ serverId: 'server-1', machineId: 'machine-1', serviceId: 'service' });

@@ -65,16 +65,19 @@ const ApprovalPublicAutomaticChecksV1Schema = lazyZodSchema(() => {
     humanDecision: z.optional(ApprovalPublicDecisionV2Schema) });
 });
 
-const ApprovalPublicRequestV2Schema = lazyZodSchema(() => z.strictObject({
-  ...ApprovalRequestV2Schema.shape,
-  actionArgs: StrictJsonValueSchema,
-  preview: z.optional(StrictJsonValueSchema),
-  origin: z.optional(ApprovalPublicOriginV1Schema),
-  executionOriginV1: ApprovalPublicExecutionOriginV1Schema,
-  decision: z.optional(ApprovalPublicDecisionV2Schema),
-  automaticChecks: z.optional(ApprovalPublicAutomaticChecksV1Schema),
-  execution: z.optional(ApprovalPublicExecutionV2Schema),
-}));
+const ApprovalPublicRequestV2Schema = lazyZodSchema(() => {
+  const { environmentApprovalScope: _scope, ...shape } = ApprovalRequestV2Schema.shape;
+  return z.strictObject({
+    ...shape,
+    actionArgs: StrictJsonValueSchema,
+    preview: z.optional(StrictJsonValueSchema),
+    origin: z.optional(ApprovalPublicOriginV1Schema),
+    executionOriginV1: ApprovalPublicExecutionOriginV1Schema,
+    decision: z.optional(ApprovalPublicDecisionV2Schema),
+    automaticChecks: z.optional(ApprovalPublicAutomaticChecksV1Schema),
+    execution: z.optional(ApprovalPublicExecutionV2Schema),
+  });
+});
 
 type ApprovalPublicRequestV1Shape = Omit<typeof ApprovalRequestV1Schema.shape,
   'actionArgs' | 'preview' | 'origin' | 'decision' | 'execution'> & {

@@ -19,7 +19,7 @@ import { PluginSourceCustodyV1Schema } from '../plugins/runtime/sourceCustody.js
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { PluginActionConfirmationInputFieldV2Schema } from '../plugins/actions/v2.js';
 import { ApprovalAutomaticChecksV1Schema, isApprovalRequestExecutionApproved } from './approvalAutomaticChecks.js';
-import { ActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
+import { AdmittedActionEnvironmentApprovalScopeV1Schema } from '../actions/actionSettings.js';
 
 export const TARGET_ACTION_APPROVAL_LIMITS_V1 = Object.freeze({
   artifactJsonBytes: 64 * 1024,
@@ -62,7 +62,7 @@ export const TargetActionApprovalRequestV1Schema = lazyZodSchema(() => z.strictO
   policyFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
   subjectFingerprint: z.string().check(z.regex(/^[a-f0-9]{64}$/)),
   /** Private, immutable scope bound into the consent fingerprint. Null means global-only. */
-  environmentApprovalScope: z.optional(z.nullable(z.extend(ActionEnvironmentApprovalScopeV1Schema, {
+  environmentApprovalScope: z.optional(z.nullable(z.extend(AdmittedActionEnvironmentApprovalScopeV1Schema, {
     inheritedEnvironmentId: z.optional(boundedId),
   }))),
   replayPlacement: z.optional(TargetActionApprovalReplayPlacementV1Schema),

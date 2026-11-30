@@ -56,6 +56,16 @@ export type ActionEnvironmentApprovalScopeAdmissionV1 = Readonly<{
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
 }>;
 
+/** A replay uses the admitted scope, including an admitted global-only target. */
+export function consumeApprovedEnvironmentApprovalScopeV1(
+  environmentScoped: boolean, scope: ActionEnvironmentApprovalScopeAdmissionV1['scope'] | undefined,
+): ActionEnvironmentApprovalScopeAdmissionV1 | import('./actionExecutionResult.js').ActionExecuteFailure | undefined {
+  if (environmentScoped !== (scope !== undefined)) {
+    return { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false };
+  }
+  return scope === undefined ? undefined : { scope };
+}
+
 type ApprovalInvocationContext = Pick<ActionExecutorContext,
   'surface' | 'callerSurface' | 'authority' | 'presentUserConfirmation' | 'actionCaller'
   | 'externalActionCredential' | 'externalActionExecutionAuthorization' | 'rpcSessionAuthorization' | 'workflowTriggerMutationAdmission'>;

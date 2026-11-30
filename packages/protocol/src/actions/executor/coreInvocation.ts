@@ -36,6 +36,7 @@ export type PreparedCoreAdmission = Readonly<{
     /** Private parent-child admission survives preparation; never caller-authored or persisted. */
     hostInternal?: true;
     approvalScope?: ActionApprovalPolicyScopeV1;
+    globalEnvironmentScope?: true;
     /** An immediate read admits global-only policy against one settings snapshot. */
     approvalSettings?: ActionsSettingsV1;
     automationSubjects?: readonly import('../../automations/automationSubjectV1.js').AutomationSubjectContextV1[];
