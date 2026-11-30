@@ -123,7 +123,7 @@ export async function readCurrentAccountPluginEnablementIntents(input: AccountRe
 export async function readCurrentAccountPluginExecutionSelection(input: AccountReadBinding & Readonly<{
     pluginId: string; bundled?: AccountBundledSelection;
 }>): Promise<PluginAccountExecutionSelectionV1> {
-    const intentRead = await readIntent(input);
+    const intentRead = await readIntent({ ...input, omitDeclarations: true });
     const selection = resolvePluginAccountExecutionSelectionV1({ pluginId: input.pluginId, intentRead,
         ...(input.bundled ? { bundled: input.bundled } : {}) });
     // Only the policy owner's no-selection result needs host bundled facts.

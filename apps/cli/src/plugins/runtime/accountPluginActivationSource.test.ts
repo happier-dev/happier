@@ -73,8 +73,9 @@ describe('Account activation source assembly', () => {
         const app = fastify();
         let enabled = true;
         let current = true;
+        const intentReads: unknown[] = [];
         app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async request => {
-            expect(PluginAvailabilityIntentReadActionInputV1Schema.parse(request.body)).toEqual({ pluginId });
+            intentReads.push(PluginAvailabilityIntentReadActionInputV1Schema.parse(request.body));
             return { availabilityCursor: 1, hostingCapability: { enabled: false },
                 intent: { pluginId, desiredVersion: null, enabled, offlineUiHosting: 'disabled', writableCollections: [], revision: '1' },
                 release: null, uiArtifacts: [], packageAssets: [] };
@@ -109,6 +110,7 @@ describe('Account activation source assembly', () => {
                 manifest: { id: pluginId, version: declaration.manifest.version },
                 sourceCustody: { kind: 'bundled_first_party',
                     packagedRuntime: { kind: 'source_declaration', packageName: declaration.sourceSpec.locator } } });
+            expect(intentReads).toEqual([{ pluginId, omitDeclarations: true }, { pluginId, omitDeclarations: true }]);
         } finally { restore(); await app.close(); await rm(directory, { recursive: true, force: true }); }
     });
     it('does not retire selected Account custody when an individual revalidation is cancelled', async () => {

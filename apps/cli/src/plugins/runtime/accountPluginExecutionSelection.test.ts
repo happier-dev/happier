@@ -283,7 +283,7 @@ describe('captured Account execution selection transport', () => {
             release: null, uiArtifacts: [], packageAssets: [] });
         app.post(PluginAvailabilityActionHttpPathsV1['account.plugins.availability.intent.read'], async (request, reply) => {
             expect(request.headers.authorization).toBe('Bearer captured-account');
-            expect(request.body).toEqual({ pluginId });
+            expect(request.body).toEqual({ pluginId, omitDeclarations: true });
             if (httpStatus !== 200) return reply.code(httpStatus).send({ error: 'Home unavailable' });
             return response();
         });
