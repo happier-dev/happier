@@ -4,8 +4,9 @@ import { readFile } from 'node:fs/promises';
 import { homedir, userInfo } from 'node:os';
 import { basename, join, win32 as win32Path } from 'node:path';
 
-import { resolvePublicReleaseRingLabelForId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
+import { listPublicReleaseRingLabels, normalizePublicReleaseRingId, resolvePublicReleaseRingLabelForId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 
+import { resolveDaemonServiceNamespace } from '../../service/daemonServiceNamespace.js';
 import { resolveHappyHomeDirFromEnvironment } from '../../agents/resolveHappyHomeDir.js';
 import { runWindowsScheduledTaskQuery } from '../../service/runWindowsScheduledTaskQuery.js';
 import { readDefaultManagedReleaseChannelSync } from '../../firstPartyRuntime/defaultReleaseChannelState.js';
@@ -63,12 +64,14 @@ type DiscoveredServiceIdentity = Readonly<{
     serviceInstanceId?: string | null;
 }>;
 
-const DAEMON_LAUNCHD_LABEL_PREFIX = 'com.happier.cli.daemon';
-const DAEMON_SYSTEMD_LABEL_PREFIX = 'happier-daemon';
+const alphaDaemonServiceNamespace = resolveDaemonServiceNamespace('alpha');
+const daemonServicePrefixes = [resolveDaemonServiceNamespace('stable'), alphaDaemonServiceNamespace]
+    .flatMap(({ launchd, unit }) => [launchd, unit]);
+const publicRingLabels: ReadonlySet<string> = new Set(listPublicReleaseRingLabels());
 const SELF_HOST_LAUNCHD_LABEL_PREFIX = 'happier-server';
 const STACK_LABEL_PREFIX = 'dev.happier.stack';
 const WINDOWS_SYSTEM_HAPPIER_SERVICES_DIR = 'C:\\ProgramData\\happier\\services';
-const EXECUTABLE_NAMES = new Set(['happier', 'hprev', 'hdev', 'hstack', 'happier-server']);
+const EXECUTABLE_NAMES = new Set(['happier', 'hprev', 'hdev', 'halpha', 'hstack', 'happier-server']);
 const JAVASCRIPT_RUNTIME_NAMES = new Set(['node', 'node.exe', 'bun', 'bun.exe']);
 
 function normalizePlatform(platform: string | undefined): HappierServicePlatform {
@@ -100,7 +103,7 @@ function resolveDefaultRoots(params: Readonly<{
 }>): readonly ServiceDiscoveryRoot[] {
     const userHomeDir = resolveUserHomeDir(params.processEnv);
     const explicitHappierHomeDir = String(params.processEnv.HAPPIER_DAEMON_SERVICE_HAPPIER_HOME_DIR ?? '').trim();
-    const happierHomeDir = explicitHappierHomeDir || resolveHappyHomeDirFromEnvironment(params.processEnv);
+    const happierHomeDir = explicitHappierHomeDir || resolveHappyHomeDirFromEnvironment(params.processEnv, normalizePublicReleaseRingId(params.processEnv.HAPPIER_PUBLIC_RELEASE_CHANNEL) || 'stable');
     if (params.platform === 'darwin') {
         return [
             { path: join(userHomeDir, 'Library', 'LaunchAgents'), scope: 'user' },
@@ -121,7 +124,7 @@ function resolveDefaultRoots(params: Readonly<{
 
 function parseReleaseRingLabel(raw: string | null | undefined): PublicReleaseRingLabel | null {
     const normalized = String(raw ?? '').trim().toLowerCase();
-    if (normalized === 'stable' || normalized === 'preview' || normalized === 'dev') return normalized;
+    if (publicRingLabels.has(normalized)) return normalized as PublicReleaseRingLabel;
     return null;
 }
 
@@ -145,14 +148,13 @@ function resolveDefaultFollowingServiceRing(definition: ServiceDefinition): Publ
 }
 
 function resolveDaemonIdentity(label: string, definition: ServiceDefinition): DiscoveredServiceIdentity | null {
-    const parts = label.startsWith(DAEMON_LAUNCHD_LABEL_PREFIX)
-        ? splitLabelAfterPrefix(label, DAEMON_LAUNCHD_LABEL_PREFIX)
-        : label.startsWith(DAEMON_SYSTEMD_LABEL_PREFIX)
-            ? splitLabelAfterPrefix(label, DAEMON_SYSTEMD_LABEL_PREFIX)
-            : null;
-    if (parts === null) return null;
-
-    const labelRing = parts.length > 1 ? parseReleaseRingLabel(parts[0]) : null;
+    const prefix = daemonServicePrefixes
+        .find((candidate) => label === candidate || label.startsWith(`${candidate}.`));
+    if (!prefix) return null;
+    const parts = splitLabelAfterPrefix(label, prefix);
+    const isAlphaService = prefix === alphaDaemonServiceNamespace.launchd || prefix === alphaDaemonServiceNamespace.unit;
+    const labelRing = parts.length > 1 && (isAlphaService ? parts[0] === 'alpha' : parts[0] !== 'alpha')
+        ? parseReleaseRingLabel(parts[0]) : null;
     const serviceInstanceId = (labelRing ? parts.slice(1) : parts).join('.') || 'default';
     const targetMode = resolveDaemonServiceTargetMode(
         definition.env.HAPPIER_DAEMON_SERVICE_TARGET_MODE,
@@ -163,14 +165,14 @@ function resolveDaemonIdentity(label: string, definition: ServiceDefinition): Di
         return {
             serviceType: 'daemon',
             targetMode,
-            ring: resolveDefaultFollowingServiceRing(definition),
+            ring: isAlphaService ? 'alpha' : resolveDefaultFollowingServiceRing(definition),
             instanceId: null,
             serviceInstanceId,
         };
     }
 
     const envRing = parseReleaseRingLabel(definition.env.HAPPIER_PUBLIC_RELEASE_CHANNEL);
-    const ring = envRing ?? labelRing ?? 'stable';
+    const ring = isAlphaService ? 'alpha' : envRing ?? labelRing ?? 'stable';
     const instanceId = String(
         definition.env.HAPPIER_ACTIVE_SERVER_ID ?? serviceInstanceId,
     ).trim() || 'cloud';

@@ -7,6 +7,15 @@ test('plugin-only publication is an admitted npm release target', () => {
   assert.equal(resolveNpmReleaseInputs({ channel: 'preview', npmTag: 'next', sourceRef: 'auto', authorizedSha: 'a'.repeat(40), publishPlugins: ['asciinema'] }).channel, 'preview');
 });
 
+test('alpha npm admission binds v0.3 and the alpha dist-tag', () => {
+  const input = { channel: 'alpha', npmTag: 'alpha', sourceRef: 'auto', authorizedSha: 'a'.repeat(40), publishCli: true };
+  assert.deepEqual(resolveNpmReleaseInputs(input), {
+    channel: 'alpha', npmTag: 'alpha', sourceRef: 'v0.3', authorizedSha: input.authorizedSha,
+  });
+  assert.throws(() => resolveNpmReleaseInputs({ ...input, npmTag: 'next' }), /npm_tag must be 'alpha'/);
+  assert.throws(() => resolveNpmReleaseInputs({ ...input, sourceRef: 'dev' }), /Alpha releases must run from v0.3/);
+});
+
 test('resolveNpmReleaseInputs gives preview releases their sole permitted source and dist-tag', () => {
   assert.deepEqual(
     resolveNpmReleaseInputs({

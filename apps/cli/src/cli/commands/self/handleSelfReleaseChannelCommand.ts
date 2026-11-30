@@ -12,7 +12,7 @@ import {
   type HappierInstallationInventory,
   type ManagedReleaseChannelInventory,
 } from '@happier-dev/cli-common/happierRuntime';
-import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import {
   resolveDaemonServiceCliRuntimeFromEnv,
   resolveDaemonServiceListEntries,
@@ -76,19 +76,15 @@ async function readManagedReleaseChannelStatus(): Promise<Readonly<{
   };
 }
 
-function normalizeReleaseChannelLabel(releaseChannel: PublicReleaseRingId): 'stable' | 'preview' | 'dev' {
-  return releaseChannel === 'publicdev' ? 'dev' : releaseChannel;
-}
-
 async function cmdReleaseChannelStatus(argv: readonly string[]): Promise<void> {
   const json = argv.includes('--json');
   const status = await readManagedReleaseChannelStatus();
   const data = {
-    defaultReleaseChannel: normalizeReleaseChannelLabel(status.managed.defaultReleaseChannel),
+    defaultReleaseChannel: getReleaseRingPublicLabel(status.managed.defaultReleaseChannel),
     happierShimMatchesDefaultReleaseChannel: status.happierShimMatchesDefaultReleaseChannel,
     managedReleaseChannels: status.managed.managedReleaseChannels.map((entry) => ({
       ...entry,
-      releaseChannel: normalizeReleaseChannelLabel(entry.releaseChannel),
+      releaseChannel: getReleaseRingPublicLabel(entry.releaseChannel),
     })),
     activeInvocation: status.inventory.activeInvocation,
   };
@@ -109,10 +105,10 @@ async function cmdReleaseChannelList(argv: readonly string[]): Promise<void> {
   const otherInstallations = status.inventory.installations.filter((installation) => !managedInstallationIds.has(installation.id));
 
   const data = {
-    defaultReleaseChannel: normalizeReleaseChannelLabel(status.managed.defaultReleaseChannel),
+    defaultReleaseChannel: getReleaseRingPublicLabel(status.managed.defaultReleaseChannel),
     managedReleaseChannels: status.managed.managedReleaseChannels.map((entry) => ({
       ...entry,
-      releaseChannel: normalizeReleaseChannelLabel(entry.releaseChannel),
+      releaseChannel: getReleaseRingPublicLabel(entry.releaseChannel),
     })),
     otherInstallations,
   };
@@ -153,6 +149,7 @@ async function cmdReleaseChannelList(argv: readonly string[]): Promise<void> {
 
 async function cmdReleaseChannelUse(argv: readonly string[]): Promise<void> {
   const releaseChannel = resolveReleaseChannelArg(argv);
+  if (releaseChannel === 'alpha') throw new Error('Alpha uses the independent halpha launcher.');
   const installPaths = resolveInstalledFirstPartyComponentPaths({
     componentId: 'happier-cli',
     channel: releaseChannel,
@@ -199,7 +196,7 @@ async function cmdReleaseChannelUse(argv: readonly string[]): Promise<void> {
     interactive: isInteractiveTerminal(),
     promptInput,
     runCliAction,
-    subject: `${normalizeReleaseChannelLabel(releaseChannel)} release-channel`,
+    subject: `${getReleaseRingPublicLabel(releaseChannel)} release-channel`,
     modes: installedDefaultFollowingServiceModes,
     log: console.log,
   });

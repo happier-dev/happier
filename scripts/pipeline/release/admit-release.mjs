@@ -2,6 +2,7 @@
 // @ts-check
 
 import { pathToFileURL } from 'node:url';
+import { ALPHA_ROLLING_VERSION_PATTERN } from './lib/rolling-version-allocation.mjs';
 import { resolveRequiredSourceValidationGates } from './resolve-source-validation-plan.mjs';
 
 /** @param {unknown} value */
@@ -17,6 +18,7 @@ const PUBLIC_SDK_PREVIEW_VERSION = /^0\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-preview\.
  *
  * @param {{
  *   selected: boolean;
+ *   alpha: boolean;
  *   label: string;
  *   version?: string;
  *   firstPublication: boolean;
@@ -30,8 +32,9 @@ const PUBLIC_SDK_PREVIEW_VERSION = /^0\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-preview\.
 function admitPublicApiClassification(input) {
   if (!input.selected) return;
   const version = String(input.version ?? '').trim();
-  if (!PUBLIC_SDK_PREVIEW_VERSION.test(version)) {
-    throw new Error(`${input.label} selected version must be a 0.x preview version`);
+  const versionPattern = input.alpha ? ALPHA_ROLLING_VERSION_PATTERN : PUBLIC_SDK_PREVIEW_VERSION;
+  if (!versionPattern.test(version)) {
+    throw new Error(`${input.label} selected version must be a ${input.alpha ? '0.3.0 alpha' : '0.x preview'} version`);
   }
   const classification = String(input.classification ?? '').trim();
   if (input.firstPublication) {
@@ -73,8 +76,9 @@ export function admitPublicSdkPublication(input) {
   if (input.ciWaived === true) {
     throw new Error('public SDK publication cannot waive exact-SHA CI');
   }
-  if (input.channel !== 'preview' || input.npmTag !== 'next') {
-    throw new Error('public SDK packages are Developer Preview and may publish only through preview with the next dist-tag');
+  const alpha = input.channel === 'alpha' && input.npmTag === 'alpha';
+  if (!alpha && (input.channel !== 'preview' || input.npmTag !== 'next')) {
+    throw new Error('public SDK packages require preview with the next dist-tag or alpha with the alpha dist-tag');
   }
   if (!input.approved) throw new Error('public SDK publication requires explicit maintainer approval');
   if (input.publishPluginSdk && !input.pluginSdkReady) {
@@ -90,6 +94,7 @@ export function admitPublicSdkPublication(input) {
   }
   admitPublicApiClassification({
     selected: input.publishPluginSdk,
+    alpha,
     label: 'plugin SDK pair',
     version: input.pluginSdkVersion,
     firstPublication: input.pluginSdkFirstPublication,
@@ -101,6 +106,7 @@ export function admitPublicSdkPublication(input) {
   });
   admitPublicApiClassification({
     selected: input.publishSdk,
+    alpha,
     label: 'external SDK',
     version: input.sdkVersion,
     firstPublication: input.sdkFirstPublication,

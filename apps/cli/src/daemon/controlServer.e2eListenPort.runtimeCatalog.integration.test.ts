@@ -79,6 +79,30 @@ describe('daemon control server E2E listen port', () => {
     }
   });
 
+  it('binds a distinct control port for each co-installed daemon', async () => {
+    delete process.env.HAPPIER_E2E_DAEMON_CONTROL_PORT;
+    const start = (machineId: string) => startDaemonControlServer({
+      getChildren: () => [],
+      machineId,
+      stopSession: async () => ({ status: 'stopped' as const }),
+      spawnSession: async () => ({ type: 'success' as const, sessionId: 'unused' }),
+      requestShutdown: vi.fn(),
+      onHappySessionWebhook: vi.fn(),
+      controlToken: machineId,
+    });
+    const legacy = await start('legacy-machine');
+    try {
+      const alpha = await start('alpha-machine');
+      try {
+        expect(alpha.port).not.toBe(legacy.port);
+      } finally {
+        await alpha.stop();
+      }
+    } finally {
+      await legacy.stop();
+    }
+  });
+
   it('binds the explicitly reserved E2E control port', async () => {
     const requestedPort = await reserveAvailablePort();
     process.env.HAPPIER_E2E_DAEMON_CONTROL_PORT = String(requestedPort);

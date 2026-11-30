@@ -8,7 +8,7 @@ import {
 } from './lib/public-release-rings.mjs';
 
 /**
- * @param {'dev' | 'preview' | 'production'} environment
+ * @param {'dev' | 'preview' | 'production' | 'alpha'} environment
  */
 export function resolveReleaseEnvironmentChannel(environment) {
   const channel = normalizePublicReleaseChannel(environment);

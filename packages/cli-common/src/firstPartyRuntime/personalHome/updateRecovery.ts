@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { basename, dirname, join } from 'node:path';
 
 import { replacePersonalHomeFileDurably, syncPersonalHomeParentDirectory } from './durableFile.js';
@@ -12,7 +13,7 @@ const RUNTIME_BACKUP_PREFIX = '.relay-runtime-backup-';
 const RESTORE_POINT_PREFIX = 'pre-upgrade-';
 
 export type PersonalHomeUpdateCandidateState = Readonly<{
-  channel: 'stable' | 'preview' | 'publicdev';
+  channel: PublicReleaseRingId;
   mode: 'user' | 'system';
   version: string | null;
   updatedAt: string;
@@ -123,7 +124,7 @@ export function parsePersonalHomeUpdateRecoveryRecord(value: unknown): PersonalH
       || !value.state || typeof value.state !== 'object' || Array.isArray(value.state)) throw new Error('Personal Home update candidate is invalid');
     const state = value.state as Record<string, unknown>;
     if (Object.keys(state).some((key) => !['channel', 'mode', 'version', 'updatedAt', 'purpose', 'uiDeploymentDigest', 'uiDeploymentId'].includes(key))
-      || !['stable', 'preview', 'publicdev'].includes(String(state.channel)) || !['user', 'system'].includes(String(state.mode))
+      || (!state.channel || normalizePublicReleaseRingId(state.channel) !== state.channel) || !['user', 'system'].includes(String(state.mode))
       || !(state.version === null || typeof state.version === 'string') || typeof state.updatedAt !== 'string'
       || (state.uiDeploymentDigest !== undefined && typeof state.uiDeploymentDigest !== 'string')
       || (state.uiDeploymentId !== undefined && typeof state.uiDeploymentId !== 'string')) throw new Error('Personal Home update candidate state is invalid');

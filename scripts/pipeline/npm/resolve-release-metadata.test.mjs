@@ -3,6 +3,15 @@ import test from 'node:test';
 
 import { resolveNpmReleaseMetadata, resolveNpmVersionSources } from './resolve-release-metadata.mjs';
 
+test('alpha npm metadata preserves its exact 0.3.0 candidate version', () => {
+  const input = {
+    channel: 'alpha', sourceRef: 'v0.3', sha: 'a'.repeat(40), npmTag: 'alpha',
+    versions: { cli: '0.3.0-alpha.12' }, requested: { cli: true },
+  };
+  assert.deepEqual(resolveNpmReleaseMetadata(input).versions, { cli: '0.3.0-alpha.12' });
+  assert.throws(() => resolveNpmReleaseMetadata({ ...input, versions: { cli: '0.3.0-dev.12' } }), /non-canonical cli version/);
+});
+
 test('resolveNpmVersionSources reuses admitted candidate versions and allocates only missing requests', () => {
   assert.deepEqual(
     resolveNpmVersionSources({

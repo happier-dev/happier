@@ -3,10 +3,13 @@
 import { execFileSync } from 'node:child_process';
 
 import { resolveGitHubRepoSlug } from '../../github/resolve-github-repo-slug.mjs';
-import { normalizePublicReleaseChannel, resolveRollingReleaseTagSuffix } from './public-release-rings.mjs';
+import { normalizePublicReleaseChannel, resolveRollingReleaseTagSuffix, resolveNpmDistTagForChannel } from './public-release-rings.mjs';
 import { fileURLToPath } from 'node:url';
 import { readPublishablePlugins } from '../../../plugins/publishable.mjs';
 import { pluginReleaseComponent } from '../component-registry.mjs';
+
+export const ALPHA_ROLLING_VERSION_PATTERN = /^0\.3\.0-alpha\.[1-9]\d*$/u;
+const ALPHA_BASE_VERSION = '0.3.0';
 
 const PRODUCT_SOURCES = Object.freeze({
   cli: Object.freeze({
@@ -83,7 +86,7 @@ export function normalizeRollingBaseVersion(version) {
  * }} opts
  */
 export function validateExactRollingPublishVersion(opts) {
-  const baseVersion = normalizeRollingBaseVersion(opts.baseVersion);
+  const baseVersion = opts.channel === 'alpha' ? ALPHA_BASE_VERSION : normalizeRollingBaseVersion(opts.baseVersion);
   const explicitVersion = String(opts.version ?? '').trim();
   if (opts.channel === 'stable') {
     if (explicitVersion !== baseVersion) {
@@ -100,7 +103,7 @@ export function validateExactRollingPublishVersion(opts) {
     channelSuffix,
     githubTagPrefix: product.githubTagPrefix,
   });
-  if (!explicitBuild) {
+  if (!explicitBuild || (opts.channel === 'alpha' && explicitBuild.attempt !== null)) {
     throw new Error(
       `[release] --version must match ${baseVersion}-${channelSuffix}.<number> for ${opts.productId} ${channelSuffix} releases (got: ${explicitVersion})`,
     );
@@ -218,9 +221,8 @@ export function isBuildCompleteForPublishSurface(product, builds, candidate, pub
  * @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel
  */
 function resolveRollingNpmDistTag(channel) {
-  if (channel === 'preview') return 'next';
-  if (channel === 'publicdev') return 'dev';
-  throw new Error(`[release] channel ${channel} has no rolling npm dist-tag`);
+  if (channel === 'stable') throw new Error(`[release] channel ${channel} has no rolling npm dist-tag`);
+  return resolveNpmDistTagForChannel(channel);
 }
 
 /**
@@ -443,7 +445,7 @@ function getProductSource(productId, repoRoot = fileURLToPath(new URL('../../../
  */
 export async function resolveRollingPublishVersion(opts) {
   const env = opts.env ?? process.env;
-  const baseVersion = normalizeRollingBaseVersion(opts.baseVersion);
+  const baseVersion = opts.channel === 'alpha' ? ALPHA_BASE_VERSION : normalizeRollingBaseVersion(opts.baseVersion);
   if (opts.channel === 'stable') {
     const explicitStableVersion = String(opts.explicitVersion ?? '').trim();
     return {
@@ -528,7 +530,8 @@ export async function resolveRollingPublishVersion(opts) {
         channelSuffix,
         githubTagPrefix: product.githubTagPrefix,
       });
-      return build ? { ...build, surface: entry.surface, ...(entry.target ? { target: entry.target } : {}) } : null;
+      if (!build || (opts.channel === 'alpha' && build.attempt !== null)) return null;
+      return { ...build, surface: entry.surface, ...(entry.target ? { target: entry.target } : {}) };
     })
     .filter(Boolean);
   const previous = latestBuild(builds);
@@ -664,7 +667,7 @@ export async function resolveRollingRecoveryVersion(opts) {
     githubTagPrefix: product.githubTagPrefix,
     stable,
   });
-  if (!requested) {
+  if (!requested || (opts.channel === 'alpha' && !ALPHA_ROLLING_VERSION_PATTERN.test(requested.version))) {
     throw new Error(
       `[release] recovery version ${String(opts.explicitVersion ?? '').trim() || '<empty>'}`
       + ` does not match ${opts.productId} ${channelSuffix} immutable release identity`,
@@ -693,7 +696,7 @@ export async function resolveRollingRecoveryVersion(opts) {
       githubTagPrefix: product.githubTagPrefix,
       stable,
     }))
-    .filter(Boolean)
+    .filter((version) => version && (opts.channel !== 'alpha' || ALPHA_ROLLING_VERSION_PATTERN.test(version.version)))
     .sort(compareRecoveryVersions);
   const exact = recoverable.find((entry) => entry.version === requested.version);
   const immutableTag = `${product.githubTagPrefix}${requested.version}`;
@@ -719,7 +722,7 @@ export const CANDIDATE_VERSION_PRODUCTS = ['cli', 'stack', 'server', 'runner', '
  */
 export function validateCandidateVersions(input) {
   const requestedChannel = String(input.channel ?? '');
-  if (!['dev', 'preview', 'production', 'stable'].includes(requestedChannel)) {
+  if (!['dev', 'preview', 'production', 'stable', 'alpha'].includes(requestedChannel)) {
     throw new Error(`[release] unsupported candidate verification channel: ${requestedChannel || '<empty>'}`);
   }
   const channel = normalizePublicReleaseChannel(requestedChannel);

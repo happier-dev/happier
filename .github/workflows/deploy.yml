@@ -35,6 +35,7 @@ on:
         options:
           - production
           - preview
+          - alpha
       component:
         description: "Target — Component to deploy (triggers the matching webhook list)"
         required: true
@@ -57,6 +58,8 @@ on:
           - deploy preview server
           - deploy preview website
           - deploy preview docs
+          - deploy alpha ui
+          - deploy alpha server
 
 permissions:
   contents: read
@@ -154,9 +157,10 @@ jobs:
           case "${GITHUB_REF_NAME}" in
             v0.3|dev|preview|main|\
             deploy/preview/ui|deploy/preview/server|deploy/preview/website|deploy/preview/docs|\
-            deploy/production/ui|deploy/production/server|deploy/production/website|deploy/production/docs) ;;
+            deploy/production/ui|deploy/production/server|deploy/production/website|deploy/production/docs|\
+            deploy/alpha/ui|deploy/alpha/server) ;;
             *)
-              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use v0.3, dev, preview, main, or a canonical deploy/<preview|production>/<ui|server|website|docs> ref." >&2
+              echo "Refusing workflow_dispatch from untrusted ref '${GITHUB_REF_NAME}'. Use v0.3, dev, preview, main, or a canonical deploy ref." >&2
               exit 1
               ;;
           esac
@@ -188,7 +192,7 @@ jobs:
           fi
 
           case "$env_name" in
-            production|preview) ;;
+            production|preview|alpha) ;;
             *)
               echo "Unsupported environment: $env_name" >&2
               exit 1
@@ -202,6 +206,11 @@ jobs:
               exit 1
               ;;
           esac
+
+          if [ "$env_name" = alpha ] && [ "$component" != ui ] && [ "$component" != server ]; then
+            echo "Alpha deploy supports only Dokploy server and UI targets." >&2
+            exit 1
+          fi
 
           echo "environment=$env_name" >> "$GITHUB_OUTPUT"
           echo "component=$component" >> "$GITHUB_OUTPUT"
@@ -243,12 +252,12 @@ jobs:
         env:
           HOSTED_IMAGES: ${{ inputs.hosted_images }}
           DEPLOY_ENVIRONMENT: ${{ inputs.environment }}
-          DOKPLOY_API_URL: ${{ vars.DOKPLOY_API_URL }}
-          DOKPLOY_UI_SERVER_URL: ${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] }}
-          DOKPLOY_API_KEY: ${{ secrets.DOKPLOY_API_KEY }}
-          DOKPLOY_API_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_API_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
-          DOKPLOY_WORKER_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_WORKER_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
-          DOKPLOY_UI_APPLICATION_ID: ${{ inputs.component == 'ui' && vars[format('DOKPLOY_{0}_UI_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || 'PREVIEW')] || '' }}
+          DOKPLOY_API_URL: ${{ vars[inputs.environment == 'alpha' && 'DOKPLOY_ALPHA_API_URL' || 'DOKPLOY_API_URL'] }}
+          DOKPLOY_UI_SERVER_URL: ${{ vars[format('HAPPIER_{0}_SERVER_URL', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] }}
+          DOKPLOY_API_KEY: ${{ secrets[inputs.environment == 'alpha' && 'DOKPLOY_ALPHA_API_KEY' || 'DOKPLOY_API_KEY'] }}
+          DOKPLOY_API_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_API_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
+          DOKPLOY_WORKER_APPLICATION_ID: ${{ inputs.component == 'server' && vars[format('DOKPLOY_{0}_WORKER_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
+          DOKPLOY_UI_APPLICATION_ID: ${{ inputs.component == 'ui' && vars[format('DOKPLOY_{0}_UI_APPLICATION_ID', inputs.environment == 'production' && 'PRODUCTION' || inputs.environment == 'alpha' && 'ALPHA' || 'PREVIEW')] || '' }}
           CF_WEBHOOK_DEPLOY_CLIENT_ID: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_ID }}
           CF_WEBHOOK_DEPLOY_CLIENT_SECRET: ${{ secrets.CF_WEBHOOK_DEPLOY_CLIENT_SECRET }}
         run: node scripts/pipeline/deploy/deploy-hosted-images.mjs --images "$HOSTED_IMAGES"

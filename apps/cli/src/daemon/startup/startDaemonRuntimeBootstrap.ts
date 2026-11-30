@@ -172,7 +172,7 @@ export type StartDaemonRuntimeBootstrapParams = Readonly<{
   happyHomeDir: string;
   activeServerDir: string;
   filesystemAccessPolicy: FilesystemAccessPolicy;
-  publicReleaseChannel: NonNullable<DaemonState['publicReleaseChannel']>;
+  publicReleaseChannel: import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingLabel;
   isDaemonQuiescing?: () => boolean;
   admissionDrain?: DaemonAdmissionDrain;
   connectedServicesRestartRequestedSessions: Set<SessionTrackingKey>;
@@ -355,7 +355,7 @@ export async function startDaemonRuntimeBootstrap(
     startedAt: Date.now(),
     runtimeId: params.runtimeId,
     cliVersion: params.cliVersion,
-    publicReleaseChannel: params.publicReleaseChannel,
+    ...(params.publicReleaseChannel === 'alpha' ? {} : { publicReleaseChannel: params.publicReleaseChannel }),
     startupSource: params.startupSource,
     serviceManaged: isDaemonStartupSourceServiceManaged(params.startupSource),
     serviceLabel: params.serviceLabel,

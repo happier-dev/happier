@@ -817,14 +817,20 @@ async function main() {
     }
   }
 
+  const buildHostedChannelTags = (base) => [
+    `${base}:${channelTag}`,
+    ...(channel === 'alpha' ? [`${base}:${channelTag}-${shortSha}`] : []),
+    ...(pushLatest ? [`${base}:${floatTag}`] : []),
+  ];
   for (const hosted of hostedImages) {
     if (hosted.service === 'relay-server') continue;
     const base = `${ghcrNamespace}/${hosted.service}`;
     const exactTag = hosted.image.split(':').at(-1);
     const tags = uniq([
-      hosted.image, `${base}:${channelTag}`, ...(pushLatest ? [`${base}:${floatTag}`] : []),
+      hosted.image,
+      ...buildHostedChannelTags(base),
       ...(registries.has('dockerhub')
-        ? [`happierdev/${hosted.service}:${exactTag}`, `happierdev/${hosted.service}:${channelTag}`, ...(pushLatest ? [`happierdev/${hosted.service}:${floatTag}`] : [])]
+        ? [`happierdev/${hosted.service}:${exactTag}`, ...buildHostedChannelTags(`happierdev/${hosted.service}`)]
         : []),
     ]);
     const digest = await runBuildxForTags(tags, {

@@ -125,15 +125,15 @@ export function projectReleaseStatus(mode, env) {
       item('server_rolling_release', false, 'verified', 'SERVER_RESULT', promotedVerified('SERVER_RESULT'), { job: 'promote_server' }),
       item('runner_rolling_release', false, 'verified', 'RUNNER_RESULT', promotedVerified('RUNNER_RESULT'), { job: 'promote_runner' }),
       item('ui_web_rolling_release', false, 'verified', 'UI_WEB_RESULT', promotedVerified('UI_WEB_RESULT'), { job: 'promote_ui_web' }),
-      item('ui_mobile', false, 'accepted', 'MOBILE_RESULT', false, { job: 'ui_mobile' }),
-      item('ui_desktop', false, 'accepted', 'DESKTOP_RESULT', false, { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId }),
+      ...(env.RELEASE_CHANNEL === 'alpha' ? [] : [item('ui_mobile', false, 'accepted', 'MOBILE_RESULT', false, { job: 'ui_mobile' })]),
+      ...(env.RELEASE_CHANNEL === 'alpha' ? [] : [item('ui_desktop', false, 'accepted', 'DESKTOP_RESULT', false, { job: 'ui_desktop' }, { candidateOriginRunId: desktopOriginRunId })]),
       item('docker', false, 'accepted', 'DOCKER_RESULT', false, { job: 'docker' }),
       item('npm', false, 'accepted', 'NPM_RESULT', false, { job: 'publish_npm' }),
       item('post_promotion_identity', false, 'verified', 'POST_PROMOTION_RESULT', exact('POST_PROMOTION_RESULT'), { job: 'verify_promoted' }),
     ];
     return summarizeReleaseStatus({
       run: baseRun(env),
-      channel: 'dev',
+      channel: env.RELEASE_CHANNEL ?? 'dev',
       sourceSha,
       requestedSurfaces: items.map(({ id, requested: isRequested, required, evidence }) => ({ id, requested: isRequested, required, evidence })),
       surfaces: items.map(({ id, result: surfaceResult, identity, recoveryHint }) => ({ id, result: surfaceResult, identity, recoveryHint })),

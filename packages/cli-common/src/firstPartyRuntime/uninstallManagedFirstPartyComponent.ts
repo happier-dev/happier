@@ -52,12 +52,12 @@ export async function uninstallManagedFirstPartyComponent(params: Readonly<{
             });
 
             const shimTargets = await resolveDesiredShimTargets(params);
-            const removesDefault = shouldPersistDefaultManagedReleaseChannel(params.componentId)
+            const removesDefault = shouldPersistDefaultManagedReleaseChannel(params.componentId, layout.channel)
               && await readDefaultManagedReleaseChannel({ processEnv: params.processEnv }) === layout.channel;
             if (params.desktopBundleId && params.componentId === 'happier-cli') {
               let otherInstalledRoot = false;
               for (const channel of PUBLIC_RELEASE_RING_IDS) {
-                if (channel === layout.channel) continue;
+                if (channel === layout.channel || !shouldPersistDefaultManagedReleaseChannel(params.componentId, channel)) continue;
                 try {
                   await access(resolveFirstPartyInstallLayout({ ...params, channel, releaseRing: undefined }).installRoot);
                   otherInstalledRoot = true;
@@ -79,7 +79,7 @@ export async function uninstallManagedFirstPartyComponent(params: Readonly<{
             if (removesDefault) {
               let fallback: PublicReleaseRingId | null = null;
               for (const channel of PUBLIC_RELEASE_RING_IDS) {
-                if (channel === layout.channel) continue;
+                if (channel === layout.channel || !shouldPersistDefaultManagedReleaseChannel(params.componentId, channel)) continue;
                 const candidate = resolveInstalledFirstPartyComponentPaths({ componentId: params.componentId, channel, processEnv: params.processEnv });
                 try {
                   await access(candidate.resolvedBinaryPath ?? candidate.binaryPath);

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import * as releaseRuntime from '../dist/index.js';
+import commonJsReleaseRings from '../releaseRings.cjs';
 
 test('release-runtime exports release ring helpers and canonical ring identities', () => {
   assert.equal(typeof releaseRuntime.getReleaseRingCatalogEntry, 'function');
@@ -18,15 +19,19 @@ test('release-runtime exports release ring helpers and canonical ring identities
   assert.equal(typeof releaseRuntime.normalizePublicReleaseRingId, 'function');
 
   const entries = releaseRuntime.listReleaseRingCatalogEntries();
+  assert.deepEqual(entries, commonJsReleaseRings.listReleaseRingCatalogEntries());
+  assert.equal(releaseRuntime.normalizePublicReleaseRingId('alpha'), 'alpha');
+  assert.equal(releaseRuntime.resolveCliInvokerNameForPublicRing('alpha'), 'halpha');
+  assert.equal(releaseRuntime.resolvePublicReleaseRingIdForCliInvokerName('halpha'), 'alpha');
   assert.deepEqual(
     entries.map((entry) => entry.id),
-    ['stable', 'preview', 'publicdev', 'internalpreview', 'internaldev'],
+    ['stable', 'preview', 'publicdev', 'alpha', 'internalpreview', 'internaldev'],
   );
   assert.deepEqual(
     entries.filter((entry) => entry.visibility === 'public').map((entry) => entry.id),
-    ['stable', 'preview', 'publicdev'],
+    ['stable', 'preview', 'publicdev', 'alpha'],
   );
-  assert.deepEqual(releaseRuntime.listPublicReleaseRingLabels(), ['stable', 'preview', 'dev']);
+  assert.deepEqual(releaseRuntime.listPublicReleaseRingLabels(), ['stable', 'preview', 'dev', 'alpha']);
   assert.equal(releaseRuntime.getReleaseRingPublicLabel('publicdev'), 'dev');
 });
 

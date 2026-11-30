@@ -6,7 +6,7 @@ import { createConnection } from 'node:net';
 import { homedir } from 'node:os';
 import { dirname, join, posix as posixPath } from 'node:path';
 
-import { normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { DEFAULT_HAPPIER_CLOUD_SERVER_URL, resolveBuildDefaultProfile } from '../happierCloud.js';
 import { OrganizationPolicyActionError, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { parsePowerShellQuotedText } from '../service/discovery/_shared.js';
@@ -300,7 +300,6 @@ export type RelayHostEngine = Readonly<{
 
 const LOCAL_RELAY_STATUS_HEALTH_TIMEOUT_MS = 1_000;
 const LOCAL_RELAY_CONTROL_HEALTH_TIMEOUT_MS = 120_000;
-const RELAY_RUNTIME_CHANNELS: readonly PublicReleaseRingId[] = ['stable', 'preview', 'publicdev'];
 function quoteRemoteShellArg(value: string): string {
   const raw = String(value ?? '');
   if (raw === '') return "''";
@@ -350,20 +349,20 @@ async function assertLocalRelayRuntimeHealthy(params: Readonly<{
   throw new Error(message);
 }
 
-function normalizeChannel(raw: unknown): PublicReleaseRingId {
-  return normalizePublicReleaseRingId(raw) || 'stable';
+type RelayTaskRing = Exclude<PublicReleaseRingId, 'alpha'>;
+
+function normalizeChannel(raw: unknown): RelayTaskRing {
+  const ring = normalizePublicReleaseRingId(raw);
+  if (ring === 'alpha') throw new Error('Alpha is unavailable in the relay runtime task contract.');
+  return ring || 'stable';
 }
 
 function normalizeMode(raw: unknown): 'user' | 'system' {
   return String(raw ?? '').trim().toLowerCase() === 'system' ? 'system' : 'user';
 }
 
-function formatRelayChannelLabel(channel: PublicReleaseRingId): 'stable' | 'preview' | 'dev' {
-  return channel === 'publicdev' ? 'dev' : channel;
-}
-
-function listOtherRelayChannels(channel: PublicReleaseRingId): readonly PublicReleaseRingId[] {
-  return RELAY_RUNTIME_CHANNELS.filter((candidate) => candidate !== channel);
+function listOtherRelayChannels(channel: RelayTaskRing): readonly RelayTaskRing[] {
+  return PUBLIC_RELEASE_RING_IDS.filter((candidate): candidate is RelayTaskRing => candidate !== 'alpha' && candidate !== channel);
 }
 
 function resolveRemoteHomeDirForRuntime(): string {
@@ -579,9 +578,9 @@ function createRelayLaneConflictError(params: Readonly<{
   relayUrl: string;
 }>): Error {
   return new Error(
-    `A ${formatRelayChannelLabel(params.conflictingChannel)} relay is already installed at ${params.relayUrl}. `
+    `A ${getReleaseRingPublicLabel(params.conflictingChannel)} relay is already installed at ${params.relayUrl}. `
     + 'Relay lanes keep separate data and are not replaced automatically. '
-    + `Use --channel ${formatRelayChannelLabel(params.conflictingChannel)} to manage that relay, choose a different PORT, or uninstall it before installing ${formatRelayChannelLabel(params.requestedChannel)}.`,
+    + `Use --channel ${getReleaseRingPublicLabel(params.conflictingChannel)} to manage that relay, choose a different PORT, or uninstall it before installing ${getReleaseRingPublicLabel(params.requestedChannel)}.`,
   );
 }
 
@@ -893,7 +892,7 @@ function renderLocalRelayStrandedLegacyStateMessage(params: Readonly<{
   legacyInstallRoot: string;
   currentInstallRoot: string;
 }>): string {
-  return `Detected older ${formatRelayChannelLabel(params.channel)} relay state at ${params.legacyInstallRoot} beside the current relay root ${params.currentInstallRoot}. `
+  return `Detected older ${getReleaseRingPublicLabel(params.channel)} relay state at ${params.legacyInstallRoot} beside the current relay root ${params.currentInstallRoot}. `
     + 'The two roots use different data secrets, so auth/session data may be split between them. '
     + 'Automatic recovery is unsafe once both roots exist; inspect or restore the older root before reinstalling or reauthenticating this relay.';
 }
@@ -1719,7 +1718,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
 
       throw new Error(
         `An active legacy happier-server.service is already using ${desiredRelayUrl} from ${legacyWorkingDir ?? 'an unknown root'}. `
-        + `Stop or uninstall that legacy service before installing the ${formatRelayChannelLabel(channel)} relay.`,
+        + `Stop or uninstall that legacy service before installing the ${getReleaseRingPublicLabel(channel)} relay.`,
       );
     })();
     const strandedLegacyState = await detectLocalRelayStrandedLegacyState({
@@ -1740,7 +1739,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       if (otherChannel === 'stable' && ignoreStableLaneConflict) continue;
       const otherStatus = await readLocalStatus({
         ...parsed,
-        channel: formatRelayChannelLabel(otherChannel),
+        channel: getReleaseRingPublicLabel(otherChannel),
       });
       const otherLaneOccupiesDesiredUrl =
         otherStatus.baseUrl === desiredRelayUrl
@@ -2203,7 +2202,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       remoteCommand: buildRemoteBootstrapCommand({
         label: 'relay.runtime.install',
         serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
-        channel: formatRelayChannelLabel(channel),
+        channel: getReleaseRingPublicLabel(channel),
         data: {
           relayRuntimeMode: mode,
           relayRuntimeEnv: params.parsed.env ?? {},
@@ -2303,7 +2302,7 @@ export function createRelayHostEngine(deps: RelayHostEngineDeps): RelayHostEngin
       remoteCommand: buildRemoteBootstrapCommand({
         label: 'relay.host.uninstall',
         serverUrl: DEFAULT_HAPPIER_CLOUD_SERVER_URL,
-        channel: formatRelayChannelLabel(channel),
+        channel: getReleaseRingPublicLabel(channel),
         data: { relayRuntimeMode: mode },
       }),
     });

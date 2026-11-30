@@ -3,12 +3,11 @@ import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
-import { type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { PUBLIC_RELEASE_RING_IDS, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { resolveRelayRuntimeDefaults } from './relayRuntime.js';
 import { parseEnvText } from './selfHostServerEnv.js';
 
-const RELAY_RUNTIME_CHANNELS: readonly PublicReleaseRingId[] = ['stable', 'preview', 'publicdev'];
 const MAX_EPHEMERAL_PORT_ATTEMPTS = 10;
 
 async function readRelayPortForChannel(params: Readonly<{
@@ -37,7 +36,7 @@ export async function readSiblingRelayPorts(params: Readonly<{
   homeDir: string;
 }>): Promise<ReadonlySet<number>> {
   const ports = new Set<number>();
-  for (const channel of RELAY_RUNTIME_CHANNELS) {
+  for (const channel of PUBLIC_RELEASE_RING_IDS) {
     if (channel === params.channel) continue;
     const port = await readRelayPortForChannel({ ...params, channel });
     if (port !== null) ports.add(port);

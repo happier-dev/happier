@@ -39,6 +39,7 @@ function updateChecksEnabled(env: NodeJS.ProcessEnv): boolean {
 function resolveSelfChannelArgs(ring: PublicReleaseRingId): string[] {
   if (ring === 'preview') return ['--preview'];
   if (ring === 'publicdev') return ['--dev'];
+  if (ring === 'alpha') return ['--channel=alpha'];
   return [];
 }
 

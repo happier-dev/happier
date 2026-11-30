@@ -14,7 +14,9 @@ import { CANDIDATE_VERSION_PRODUCTS, validateCandidateVersions } from './lib/rol
 import { resolveImmutableCandidateIdentity } from './lib/immutable-release-candidate.mjs';
 import { getBinaryPublishProductSpec } from './publishing/product-specs.mjs';
 
-const ORCHESTRATOR_WORKFLOW_PATHS = ['.github/workflows/release.yml', '.github/workflows/nightly-dev.yml'];
+import { resolvePublicReleaseSourceRef, resolveRollingReleaseTagSuffix } from './lib/public-release-rings.mjs';
+
+const ORCHESTRATOR_WORKFLOW_PATHS = ['.github/workflows/release.yml', '.github/workflows/nightly-dev.yml', '.github/workflows/nightly-alpha.yml'];
 
 /** @param {'cli' | 'stack' | 'server' | 'runner'} product */
 const binaryProductSpec = (product) => getBinaryPublishProductSpec(product === 'stack' ? 'hstack' : product);
@@ -76,13 +78,9 @@ export function resolveCandidateVerificationTargets(input) {
     versions: input.versions,
   });
   const stable = normalizedChannel === 'stable';
-  const releaseSuffix = stable
-    ? 'stable'
-    : normalizedChannel === 'publicdev'
-      ? 'dev'
-      : 'preview';
+  const releaseSuffix = resolveRollingReleaseTagSuffix(normalizedChannel);
   const deploymentChannel = stable ? 'production' : releaseSuffix;
-  const sourceBranch = stable ? 'main' : releaseSuffix;
+  const sourceBranch = resolvePublicReleaseSourceRef(normalizedChannel);
   const refs = input.verifyChannelRef === false ? [] : [`heads/${sourceBranch}`];
   for (const target of /** @type {const} */ (['ui', 'server', 'website', 'docs'])) {
     if (input.verifyDeploy[target]) {
@@ -686,7 +684,7 @@ export async function main(argv = process.argv.slice(2)) {
         if (label === 'build' && retainedProduct === 'cli' && workflowPath === '.github/workflows/publish-cli-binaries.yml') {
           validateCandidateRun(run, { repository: input.repository, runId,
             expectedWorkflowPath: workflowPath, expectedHeadSha: input.candidateSourceSha,
-            expectedChannel: /** @type {'dev'|'preview'|'stable'} */ (manifest.channel) });
+            expectedChannel: /** @type {'dev'|'preview'|'stable'|'alpha'} */ (manifest.channel) });
         } else {
           if (run.status !== 'completed') throw new Error('[release] retained workflow run must be completed');
           validateActionsRun(run, {

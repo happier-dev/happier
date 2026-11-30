@@ -10,7 +10,7 @@ import {
   resolveManagedCliToolNameForRing,
 } from '@happier-dev/cli-common/firstPartyRuntime';
 import { readCachedCliUpdateState, resolveNpmPackageNameOverride } from '@happier-dev/cli-common/update';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 
 import { configuration } from '@/configuration';
 
@@ -99,7 +99,7 @@ export function resolveRunningCliPackageManagerOrigin(params: Readonly<{
  */
 export function readCliUpdateFacts(params: Readonly<{
   homeDir: string;
-  publicReleaseRing: PublicReleaseRingId;
+  publicReleaseRing: Exclude<PublicReleaseRingId, 'alpha'>;
   currentVersion: string;
   execPath: string;
   invokedPath: string;
@@ -117,7 +117,7 @@ export function readCliUpdateFacts(params: Readonly<{
   return {
     currentVersion: params.currentVersion,
     latestVersion: cached?.latestVersion ?? null,
-    channel: getReleaseRingCatalogEntry(params.publicReleaseRing).publicLabel,
+    channel: params.publicReleaseRing === 'publicdev' ? 'dev' : params.publicReleaseRing,
     installSource,
     updateCommand: managed ? `${resolveManagedCliToolNameForRing(params.publicReleaseRing)} self update` : packageManagerCommand,
     canUpdateRemotely: managed && params.platform !== 'win32',
@@ -136,10 +136,13 @@ export function resolveThisCliNpmPackageName(): string {
 }
 
 /** The running CLI's own K5 facts. */
-export function readCliUpdateFactsForThisCli(): CliUpdateFacts {
+export function readCliUpdateFactsForThisCli(): CliUpdateFacts | undefined {
+  const ring = configuration.publicReleaseRing;
+  // The shared K5 wire schema has no alpha value. Local CLI updates use the release catalog.
+  if (ring === 'alpha') return undefined;
   return readCliUpdateFacts({
     homeDir: configuration.happyHomeDir,
-    publicReleaseRing: configuration.publicReleaseRing,
+    publicReleaseRing: ring,
     currentVersion: configuration.currentCliVersion,
     execPath: process.execPath,
     invokedPath: process.argv[1] ?? process.execPath,

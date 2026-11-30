@@ -41,6 +41,19 @@ async function scenario(t, { sourceType = 'docker', failure = '', images, overri
   return { calls, code, output };
 }
 
+test('alpha routes only exact alpha images to alpha Dokploy applications', async (t) => {
+  const images = { api: `ghcr.io/happier-dev/relay-server:0.3.0-alpha-${'a'.repeat(40)}` };
+  const accepted = await scenario(t, { images, overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
+  assert.equal(accepted.code, 0);
+  assert.ok(accepted.calls.some(({ route }) => route.endsWith('application.deploy')));
+  const legacy = await scenario(t, { images, overrides: { DEPLOY_ENVIRONMENT: 'preview' } });
+  assert.equal(legacy.code, 1);
+  assert.deepEqual(legacy.calls, []);
+  const wrongRing = await scenario(t, { overrides: { DEPLOY_ENVIRONMENT: 'alpha' } });
+  assert.equal(wrongRing.code, 1);
+  assert.deepEqual(wrongRing.calls, []);
+});
+
 test('deploys API and worker exact images while retaining Dokploy registry credentials', async (t) => {
   const { calls, code, output } = await scenario(t);
   assert.equal(code, 0, output);

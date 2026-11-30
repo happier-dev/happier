@@ -11,6 +11,7 @@ on:
         options:
           - preview
           - dev
+          - alpha
           - stable
       source_ref:
         description: "Source ref to publish (auto => dev:dev, preview:preview, stable:main)"
@@ -204,6 +205,7 @@ jobs:
           fi
           if [ "$CANDIDATE_ONLY" = "true" ]; then
             case "$CHANNEL:$WORKFLOW_REF" in
+              "alpha:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/v0.3"|\
               "dev:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/dev"|\
               "preview:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/preview"|\
               "stable:$WORKFLOW_REPOSITORY/.github/workflows/publish-cli-binaries.yml@refs/heads/main") ;;
@@ -211,7 +213,7 @@ jobs:
             esac
           fi
           case "$CHANNEL" in
-            stable|preview|dev) ;;
+            stable|preview|dev|alpha) ;;
             *) echo "Noncanonical CLI publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
@@ -1142,6 +1144,7 @@ jobs:
           case "$RELEASE_CHANNEL" in
             stable) deploy_environment="production" ;;
             preview|dev) deploy_environment="preview" ;;
+            alpha) deploy_environment="alpha" ;;
             *) echo "Unsupported CLI release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
           esac
           deploy_branch="deploy/${deploy_environment}/server"
@@ -1435,6 +1438,7 @@ jobs:
           case "$RELEASE_CHANNEL" in
             stable) deploy_environment="production" ;;
             preview|dev) deploy_environment="preview" ;;
+            alpha) deploy_environment="alpha" ;;
             *) echo "Unsupported CLI release channel: $RELEASE_CHANNEL" >&2; exit 1 ;;
           esac
           deploy_branch="deploy/${deploy_environment}/server"

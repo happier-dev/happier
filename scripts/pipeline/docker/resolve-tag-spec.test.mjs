@@ -27,6 +27,14 @@ test('resolveDockerTagSpec returns dev tag spec', () => {
   });
 });
 
+test('resolveDockerTagSpec gives alpha its own floating tag and uses preview policy', () => {
+  assert.deepEqual(resolveDockerTagSpec('alpha'), {
+    channelTag: 'alpha',
+    floatTag: 'alpha',
+    policyEnv: 'preview',
+  });
+});
+
 test('resolveDockerTagSpec throws for unknown channels', () => {
   assert.throws(() => resolveDockerTagSpec('production'), /channel/i);
 });

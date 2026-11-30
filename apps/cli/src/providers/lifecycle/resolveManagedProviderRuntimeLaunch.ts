@@ -38,9 +38,7 @@ export type ResolveManagedProviderRuntimeLaunchDependencies = Readonly<{
   resolveAssetPath?: (...segments: string[]) => string;
   resolveReleaseChannel?: (input: Readonly<{
     processEnv?: NodeJS.ProcessEnv;
-  }>) => Promise<Readonly<{
-    ringId: 'stable' | 'preview' | 'publicdev';
-  }>>;
+  }>) => Promise<Pick<Awaited<ReturnType<typeof resolveManagedCliReleaseChannel>>, 'ringId'>>;
   resolveVersionInstallPath?: typeof resolveFirstPartyVersionInstallPath;
   resolveInstalledComponentPaths?: typeof resolveInstalledFirstPartyComponentPaths;
   resolveRuntimeRootFromModuleUrl?: (moduleUrl: string) => string;

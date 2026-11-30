@@ -10,6 +10,7 @@ on:
         type: choice
         options:
           - dev
+          - alpha
           - preview
           - stable
       source_ref:
@@ -164,7 +165,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$CHANNEL" in
-            stable|preview|dev) ;;
+            stable|preview|dev|alpha) ;;
             *) echo "Noncanonical Docker publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
           if [ "$BUILD_RELAY" = "true" ] && [ -z "$SERVER_VERSION" ]; then
@@ -272,7 +273,7 @@ jobs:
         env:
           AUTHORIZED_SHA: ${{ inputs.authorized_sha }}
           PROMOTION_SOURCE_REF: ${{ inputs.promotion_source_ref }}
-          CANONICAL_REF: ${{ inputs.channel == 'stable' && 'main' || inputs.channel }}
+          CANONICAL_REF: ${{ inputs.channel == 'stable' && 'main' || inputs.channel == 'alpha' && 'v0.3' || inputs.channel }}
         run: |
           set -euo pipefail
           source_ref="$CANONICAL_REF"

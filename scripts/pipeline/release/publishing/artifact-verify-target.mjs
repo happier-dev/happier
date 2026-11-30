@@ -22,10 +22,11 @@ const DEFAULT_PUBLIC_KEY_PATH = 'scripts/release/installers/happier-release.pub'
 
 /**
  * @param {string} version
- * @returns {'stable' | 'preview' | 'publicdev'}
+ * @returns {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId}
  */
 function inferPublicReleaseChannelFromVersion(version) {
   const raw = String(version ?? '').trim();
+  if (raw.includes('-alpha.')) return 'alpha';
   if (raw.includes('-dev.')) return 'publicdev';
   if (raw.includes('-preview.')) return 'preview';
   return 'stable';
@@ -34,7 +35,7 @@ function inferPublicReleaseChannelFromVersion(version) {
 /**
  * @param {string | undefined} raw
  * @param {string} version
- * @returns {'stable' | 'preview' | 'publicdev'}
+ * @returns {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId}
  */
 export function resolveArtifactVerifyChannel(raw, version) {
   const value = String(raw ?? '').trim();
@@ -43,7 +44,7 @@ export function resolveArtifactVerifyChannel(raw, version) {
   }
   const normalized = normalizePublicReleaseChannel(value);
   if (!normalized) {
-    throw new Error('artifact-verify release-channel must be stable|preview|dev');
+    throw new Error('artifact-verify release-channel must be stable|preview|dev|alpha');
   }
   return normalized;
 }

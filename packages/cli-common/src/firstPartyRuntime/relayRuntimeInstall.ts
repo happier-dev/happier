@@ -1,3 +1,4 @@
+import type { PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
 import { createReadStream, existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmod, copyFile, lstat, mkdir, mkdtemp, readFile, readlink, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
@@ -216,7 +217,7 @@ function relayRuntimeStateMatchesRequestedLane(params: Readonly<{
 export async function shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<boolean> {
     if (params.mode !== 'user') return false;
@@ -253,7 +254,7 @@ export async function shouldMigrateLegacyUnsuffixedRelayRuntimeInstallRoot(param
 async function resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<string | null> {
     if (params.mode !== 'user' || params.channel === 'stable') return null;
@@ -294,7 +295,7 @@ async function resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(par
 async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
 }>): Promise<RelayRuntimeInstallRootMigrationSource | null> {
     const ownedInstallRoot = await resolveOwnedCurrentLaneRelayRuntimeInstallRootMigrationSource(params);
@@ -311,7 +312,7 @@ async function resolveRelayRuntimeInstallRootMigrationSource(params: Readonly<{
 async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     installRoot: string;
 }>): Promise<PersonalHomeRuntimeLayout> {
@@ -343,7 +344,7 @@ async function resolvePersonalHomeRuntimeLayoutForInstallRoot(params: Readonly<{
 async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     runServiceCommands: boolean;
     sourceInstallRoot?: string;
@@ -402,7 +403,7 @@ async function migrateOwnedCurrentLaneRelayRuntimeInstallRootIfNeeded(params: Re
 async function migrateLegacyUnsuffixedRelayRuntimeInstallRootIfNeeded(params: Readonly<{
     platform: NodeJS.Platform;
     mode: 'user' | 'system';
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     homeDir: string;
     runServiceCommands: boolean;
     sourceInstallRoot?: string;
@@ -1312,7 +1313,7 @@ function removeLegacyPersonalHomePublicOrigin(envText: string, canonicalServerUr
 
 async function installOrUpdateRelayRuntimeLocalUnderMutationLocks(params: Readonly<{
     serverBinaryPath: string;
-    channel: 'stable' | 'preview' | 'publicdev';
+    channel: PublicReleaseRingId;
     mode: 'user' | 'system';
     env?: Record<string, string>;
     platform?: NodeJS.Platform;

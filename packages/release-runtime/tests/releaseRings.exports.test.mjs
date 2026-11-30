@@ -20,14 +20,23 @@ test('release-runtime exposes a prebuilt CommonJS releaseRings entrypoint for co
   );
 
   const releaseRings = require(path.join(pkgDir, 'releaseRings.cjs'));
-  assert.deepEqual(releaseRings.RELEASE_RING_IDS, ['stable', 'preview', 'publicdev', 'internalpreview', 'internaldev']);
-  assert.deepEqual(releaseRings.PUBLIC_RELEASE_RING_IDS, ['stable', 'preview', 'publicdev']);
+  assert.deepEqual(releaseRings.RELEASE_RING_IDS, ['stable', 'preview', 'publicdev', 'alpha', 'internalpreview', 'internaldev']);
+  assert.deepEqual(releaseRings.PUBLIC_RELEASE_RING_IDS, ['stable', 'preview', 'publicdev', 'alpha']);
   assert.equal(releaseRings.normalizePublicReleaseRingId('dev'), 'publicdev');
-  assert.deepEqual(releaseRings.listPublicReleaseRingLabels(), ['stable', 'preview', 'dev']);
+  assert.deepEqual(releaseRings.listPublicReleaseRingLabels(), ['stable', 'preview', 'dev', 'alpha']);
   assert.equal(releaseRings.resolvePublicReleaseRingIdForLabel('dev'), 'publicdev');
   assert.equal(releaseRings.resolvePublicReleaseRingLabelForId('publicdev'), 'dev');
   assert.equal(releaseRings.resolvePublicReleaseRingIdForAnyRingId('internalpreview'), 'preview');
   assert.equal(releaseRings.normalizePublicReleaseRingLabel('publicdev'), 'dev');
   assert.equal(releaseRings.resolveCliInvokerNameForPublicRing('publicdev'), 'hdev');
   assert.equal(releaseRings.resolvePublicReleaseRingIdForCliInvokerName('hprev'), 'preview');
+  assert.equal(releaseRings.resolvePublicReleaseRingIdForCliInvokerName('halpha'), 'alpha');
+  assert.equal(releaseRings.resolveCliInvokerNameForPublicRing('alpha'), 'halpha');
+  const alpha = releaseRings.getReleaseRingCatalogEntry('alpha');
+  assert.equal(alpha.sourceBranch, 'v0.3');
+  assert.equal(alpha.rollingReleaseSuffix, 'alpha');
+  assert.equal(alpha.expoAppEnv, 'alpha');
+  assert.equal(alpha.expoUpdatesChannel, 'alpha');
+  assert.equal(alpha.appScheme, 'happier-alpha');
+  assert.equal(alpha.appBundleId, 'dev.happier.app.alpha');
 });

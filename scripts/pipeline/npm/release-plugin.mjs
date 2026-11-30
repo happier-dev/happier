@@ -8,7 +8,7 @@ import path from 'node:path';
 import { pathToFileURL, fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readPublishablePlugins } from '../../plugins/publishable.mjs';
-import { normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { resolveNpmDistTagForChannel, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
 import { resolveRollingPublishVersion, validateExactRollingPublishVersion } from '../release/lib/rolling-version-allocation.mjs';
 import { admitNpmPublication, admitPublicSdkRelease } from '../release/admit-release.mjs';
 
@@ -19,7 +19,7 @@ const TOOLCHAIN = 'packages/plugin-sdk/src/ui/build/publicToolchainCompatibility
 export function pluginDistTag(channel) {
   const ring = normalizePublicReleaseChannel(channel);
   if (!ring) throw new Error('--channel must be dev, preview or production');
-  return ring === 'stable' ? 'latest' : ring === 'preview' ? 'next' : 'dev';
+  return resolveNpmDistTagForChannel(ring);
 }
 
 /** Resolve once after the optional SDK pair publication; never use a source placeholder. */

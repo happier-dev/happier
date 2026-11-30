@@ -202,7 +202,7 @@ export async function installVersionedPayload(params: FirstPartyAcquisitionOptio
   });
   // Components with command shims or the default-channel record also write the home-wide
   // activation domain (`<home>/bin`, the default-channel record), so they hold its lock too.
-  const writesSharedActivationState = layout.installShims.length > 0 || shouldPersistDefaultManagedReleaseChannel(params.componentId);
+  const writesSharedActivationState = layout.installShims.length > 0 || shouldPersistDefaultManagedReleaseChannel(params.componentId, layout.channel);
   return await withFirstPartyPayloadMutationLock({
     layout,
     operation: async () => writesSharedActivationState
@@ -346,7 +346,7 @@ export async function activateVersionedPayload(params: VersionedPayloadActivatio
     processEnv: params.processEnv,
   });
 
-  if (shouldPersistDefaultManagedReleaseChannel(params.componentId)) {
+  if (shouldPersistDefaultManagedReleaseChannel(params.componentId, layout.channel)) {
     await writeDefaultManagedReleaseChannel({
       releaseChannel,
       processEnv: params.processEnv,

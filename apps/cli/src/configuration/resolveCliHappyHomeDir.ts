@@ -2,6 +2,8 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { isAbsolute, join, resolve as resolvePath } from 'node:path';
 
+import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { resolveManagedCliReleaseChannelSync } from '@happier-dev/cli-common/firstPartyRuntime/resolveManagedCliReleaseChannel';
 import { expandHomeDirPath } from '@happier-dev/cli-common/path';
 
 function isWindowsShapedAbsolutePath(pathLike: string): boolean {
@@ -13,12 +15,16 @@ function isWindowsShapedAbsolutePath(pathLike: string): boolean {
   return false;
 }
 
-export function resolveCliHappyHomeDir(env: NodeJS.ProcessEnv): string {
+export function resolveCliHappyHomeDir(
+  env: NodeJS.ProcessEnv,
+  ring?: PublicReleaseRingId,
+): string {
   const override = typeof env.HAPPIER_HOME_DIR === 'string' ? env.HAPPIER_HOME_DIR.trim() : '';
   if (!override) {
     const sudoInvokerHomeDir = resolveSudoInvokerHomeDir(env);
     const baseHomeDir = sudoInvokerHomeDir ?? expandHomeDirPath('~', env);
-    return join(baseHomeDir, '.happier');
+    const releaseRing = ring ?? resolveManagedCliReleaseChannelSync({ processEnv: env, argv: process.argv }).ringId;
+    return join(baseHomeDir, getReleaseRingCatalogEntry(releaseRing).defaultHomeDirName ?? '.happier');
   }
   const expandedOverride = expandHomeDirPath(override, env);
   if (process.platform !== 'win32' && isWindowsShapedAbsolutePath(expandedOverride)) {

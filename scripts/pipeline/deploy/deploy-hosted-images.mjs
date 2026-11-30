@@ -37,8 +37,12 @@ try {
   const targets = Object.entries(images).map(([service, dockerImage]) => {
     if (!['api', 'worker', 'ui'].includes(service)) throw new Error('Invalid hosted deployment service');
     const imageName = service === 'ui' ? 'webapp' : 'relay-server';
-    if (typeof dockerImage !== 'string' || !new RegExp(`^ghcr\\.io/happier-dev/${imageName}:[\\w][\\w.-]*(?:@sha256:[a-f0-9]{64})?$`).test(dockerImage) || /:(latest|preview|dev|stable)$/.test(dockerImage)) {
+    if (typeof dockerImage !== 'string' || !new RegExp(`^ghcr\\.io/happier-dev/${imageName}:[\\w][\\w.-]*(?:@sha256:[a-f0-9]{64})?$`).test(dockerImage) || /:(latest|preview|dev|stable|alpha)$/.test(dockerImage)) {
       throw new Error('Hosted deployment requires an exact versioned GHCR image');
+    }
+    const isAlphaImage = /^(?:[^:]+):[^:@]+-alpha-[a-f0-9]{40}(?:@sha256:[a-f0-9]{64})?$/.test(dockerImage);
+    if ((environment === 'alpha') !== isAlphaImage) {
+      throw new Error('Hosted image release channel does not match the alpha deployment boundary');
     }
     const applicationId = process.env[`DOKPLOY_${service.toUpperCase()}_APPLICATION_ID`];
     if (!applicationId) throw new Error(`Missing Dokploy application ID for ${service}`);

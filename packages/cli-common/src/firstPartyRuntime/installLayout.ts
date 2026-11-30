@@ -24,11 +24,14 @@ export interface FirstPartyInstallLayout {
 }
 
 /** Reuse the canonical home expansion rules without changing daemon-private state. */
-export function resolveFirstPartyInstallHomeDir(processEnv: Readonly<Record<string, string | undefined>> = process.env): string {
+export function resolveFirstPartyInstallHomeDir(
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+  ring: PublicReleaseRingId = 'stable',
+): string {
   const override = processEnv[FIRST_PARTY_INSTALL_HOME_ENV_KEY]?.trim();
   return resolveHappyHomeDirFromEnvironment(override
     ? { ...processEnv, HAPPIER_HOME_DIR: override }
-    : processEnv);
+    : processEnv, ring);
 }
 
 export function resolveFirstPartyInstallLayout(params: Readonly<{
@@ -43,7 +46,7 @@ export function resolveFirstPartyInstallLayout(params: Readonly<{
     componentId: params.componentId,
     channel,
   });
-  const happyHomeDir = resolveFirstPartyInstallHomeDir(processEnv);
+  const happyHomeDir = resolveFirstPartyInstallHomeDir(processEnv, channel);
   const installRoot = joinPathForPathShape(happyHomeDir, component.installRootName);
 
   return {

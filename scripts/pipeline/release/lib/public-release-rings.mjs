@@ -26,21 +26,21 @@ export function normalizePublicReleaseChannel(raw) {
 }
 
 /**
- * @param {{ stableAlias?: 'stable' | 'production'; preferredOrder?: readonly ('stable' | 'preview' | 'dev')[] }} [opts]
+ * @param {{ stableAlias?: 'stable' | 'production'; preferredOrder?: readonly import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingLabel[] }} [opts]
  */
 export function listPublicReleaseChannelInputLabels(opts = {}) {
   const stableAlias = opts.stableAlias ?? 'stable';
-  const preferredOrder = opts.preferredOrder ?? ['stable', 'preview', 'dev'];
+  const preferredOrder = opts.preferredOrder ?? listPublicReleaseRingLabels();
   const labels = new Set(
     listPublicReleaseRingLabels().map((label) => (label === 'stable' ? stableAlias : label))
   );
-  return preferredOrder
+  return [...new Set([...preferredOrder, ...listPublicReleaseRingLabels()])]
     .map((label) => (label === 'stable' ? stableAlias : label))
     .filter((label) => labels.has(label));
 }
 
 /**
- * @param {{ stableAlias?: 'stable' | 'production'; preferredOrder?: readonly ('stable' | 'preview' | 'dev')[] }} [opts]
+ * @param {{ stableAlias?: 'stable' | 'production'; preferredOrder?: readonly import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingLabel[] }} [opts]
  */
 export function formatPublicReleaseChannelChoices(opts = {}) {
   return listPublicReleaseChannelInputLabels(opts).join('|');
@@ -72,6 +72,13 @@ export function resolveRollingReleaseTagSuffix(channel) {
     throw new Error(`[release] channel ${channel} does not publish a rolling tag`);
   }
   return ring.rollingReleaseSuffix;
+}
+
+/** @param {import('@happier-dev/release-runtime/releaseRings').PublicReleaseRingId} channel */
+export function resolveNpmDistTagForChannel(channel) {
+  if (channel === 'stable') return 'latest';
+  if (channel === 'preview') return 'next';
+  return formatPublicReleaseChannel(channel);
 }
 
 /**
@@ -112,7 +119,7 @@ export function resolveEmbeddedPolicyForChannel(channel) {
  */
 export function resolveExpoAppEnvironmentForChannel(channel) {
   const expoAppEnv = getPublicReleaseRingEntry(channel).expoAppEnv;
-  return expoAppEnv === 'production' ? 'production' : 'preview';
+  return expoAppEnv === 'development' ? 'preview' : expoAppEnv;
 }
 
 /**

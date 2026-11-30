@@ -95,6 +95,22 @@ test('nightly status records the verified Runner candidate and rolling dev relea
   assert.equal(status.surfaces.find((surface) => surface.id === 'runner_rolling_release')?.state, 'complete');
 });
 
+test('alpha nightly projects alpha candidates without native publication results', () => {
+  const status = projectReleaseStatus('nightly', {
+    RELEASE_RUN: '46',
+    RELEASE_RUN_URL: 'https://github.com/happier-dev/happier/actions/runs/46',
+    RELEASE_RUN_NAME: 'NIGHTLY — Alpha Releases',
+    RELEASE_CHANNEL: 'alpha',
+    SOURCE_SHA: 'e'.repeat(40),
+    RUNNER_RESULT: 'success',
+    POST_PROMOTION_RESULT: 'success',
+  });
+
+  assert.equal(status.channel, 'alpha');
+  assert.equal(status.surfaces.find(({ id }) => id === 'runner_rolling_release')?.state, 'complete');
+  assert.ok(!status.surfaces.some(({ id }) => id === 'ui_mobile' || id === 'ui_desktop'));
+});
+
 test('standard status keeps unrequested surfaces out of failure admission', () => {
   const status = projectReleaseStatus('standard', {
     RELEASE_RUN: '43',

@@ -5,7 +5,6 @@ import type {
   ApiMachineClient,
   ApiMachineClientLifecycleDependencies,
 } from '@/api/apiMachine';
-import type { DaemonState } from '@/api/types';
 import type { ConnectedServiceQuotasLoopHandle } from '../connectedServices/quotas/startConnectedServiceQuotasLoop';
 import type { MachineLiveStreamControlLeaseV1, WorkspaceSyncRuntimeReadinessV1, WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
 import { doesRunnerBrokerReadinessResponseMatchRequestV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
@@ -16,6 +15,7 @@ import type { VoiceInferenceWorkerHandle } from '../voiceInference/voiceInferenc
 import type { DaemonPublicVoiceModelPackRuntime } from '../voiceInference/publicModelPacks/runtime';
 import { configuration } from '@/configuration';
 import { watchLastCliUpdateResult } from '@happier-dev/cli-common/firstPartyRuntime';
+import type { PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import { readCliUpdateFactsForThisCli } from '@/cli/runtime/update/cliUpdateFacts';
 import type { startDaemonMachineRegistration } from '../machine/startDaemonMachineRegistration';
 import {
@@ -195,7 +195,7 @@ export function createDaemonMachineBootstrapRuntime(
       readProjectFiniteLoad?: ApiMachineClientLifecycleDependencies['readProjectFiniteLoad'];
     }>;
     runtimeId: string;
-    publicReleaseChannel: NonNullable<DaemonState['publicReleaseChannel']>;
+    publicReleaseChannel: PublicReleaseRingLabel;
     startupSource: string;
     serviceLabel: string | undefined;
     transferRuntimeStatePublisher: Readonly<{
@@ -495,7 +495,7 @@ export function createDaemonMachineBootstrapRuntime(
       const apiMachine = await params.api.machineSyncClient(registeredMachine, {
             runtimeId: params.runtimeId,
             cliVersion: packageJson.version,
-            publicReleaseChannel: params.publicReleaseChannel,
+            ...(params.publicReleaseChannel === 'alpha' ? {} : { publicReleaseChannel: params.publicReleaseChannel }),
             startupSource: params.startupSource,
             serviceManaged: params.startupSource === 'background-service',
             ...(params.serviceLabel ? { serviceLabel: params.serviceLabel } : null),

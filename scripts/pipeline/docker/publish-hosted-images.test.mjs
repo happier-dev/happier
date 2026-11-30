@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-for (const [channel, pushLatest] of [['preview', 'true'], ['stable', 'false']]) test(`hosted ${channel} publication retains candidate and channel tags with relay API/worker defaults`, () => {
+for (const [channel, pushLatest] of [['preview', 'true'], ['stable', 'false'], ['alpha', 'true']]) test(`hosted ${channel} publication retains candidate and channel tags with relay API/worker defaults`, () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hosted-images-'));
   const output = path.join(dir, 'outputs');
   const sha = '0123456789abcdef0123456789abcdef01234567';
@@ -27,6 +27,7 @@ for (const [channel, pushLatest] of [['preview', 'true'], ['stable', 'false']]) 
       assert.ok(invocation.includes(`--tag ${images[service]}`));
       assert.ok(stdout.includes(`--tag ghcr.io/happier-dev/${name}:${channel}`));
       assert.ok(stdout.includes(`--tag happierdev/${name}:${channel}`));
+      if (channel === 'alpha') assert.ok(invocation.includes(`--tag ghcr.io/happier-dev/${name}:alpha-${sha.slice(0, 12)}`));
       if (service !== 'ui') assert.match(invocation, /HAPPIER_RELAY_SERVER_VERSION=/);
     }
     assert.equal(images.api, images.worker);

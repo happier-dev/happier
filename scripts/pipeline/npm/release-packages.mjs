@@ -14,6 +14,7 @@ import {
   formatPublicReleaseChannel,
   formatPublicReleaseChannelChoices,
   normalizePublicReleaseChannel,
+  resolveNpmDistTagForChannel,
 } from '../release/lib/public-release-rings.mjs';
 import { resolveRollingPublishVersion } from '../release/lib/rolling-version-allocation.mjs';
 import {
@@ -385,7 +386,7 @@ function publicSdkPublicationConfig(packageRelDir, version, peers) {
 
 /**
  * @param {string} repoRoot
- * @param {'preview' | 'production'} channel
+ * @param {'preview' | 'production' | 'alpha'} channel
  * @param {string} sdkTarball
  * @param {string} uiTarball
  * @param {{ tag?: string; authorizedSha?: string }} publishOpts
@@ -675,7 +676,7 @@ async function main() {
     const sdkFacts = publicApiAdmissionFacts(publicApiComparisons, 'sdk');
     admitPublicSdkPublication({
       channel,
-      npmTag: channelId === 'stable' ? 'latest' : 'next',
+      npmTag: channelId === 'publicdev' ? 'next' : resolveNpmDistTagForChannel(channelId),
       approved: approvePublicSdkRelease,
       releaseNotesId,
       publishPluginSdk,

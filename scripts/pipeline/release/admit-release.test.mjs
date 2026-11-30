@@ -216,6 +216,14 @@ test('public SDK admission consumes direct readiness, comparison facts, and main
   assert.throws(() => admitPublicSdkPublication(publicSdkAdmission({ sdkClassification: 'compatible' })), /first publication/u);
 });
 
+test('alpha SDK admission preserves readiness and maintainer approval', () => {
+  const alpha = publicSdkAdmission({ channel: 'alpha', npmTag: 'alpha', sdkVersion: '0.3.0-alpha.1' });
+  assert.deepEqual(admitPublicSdkPublication(alpha), { admitted: true });
+  assert.throws(() => admitPublicSdkPublication({ ...alpha, npmTag: 'next' }), /alpha dist-tag/u);
+  assert.throws(() => admitPublicSdkPublication({ ...alpha, sdkVersion: '0.2.0-alpha.1' }), /0.3.0 alpha/u);
+  assert.throws(() => admitPublicSdkPublication({ ...alpha, approved: false }), /explicit maintainer approval/u);
+});
+
 test('plugin readiness and external SDK auth readiness are explicit direct inputs', () => {
   const plugin = publicSdkAdmission({
     publishPluginSdk: true,

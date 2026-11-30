@@ -120,7 +120,7 @@ class Configuration extends SessionRuntimeConfiguration {
     this.publicReleaseRing = resolveManagedCliReleaseChannelSync({ processEnv: process.env, argv: process.argv }).ringId
 
     // Directory configuration - Priority: HAPPIER_HOME_DIR env > default home dir
-    this.happyHomeDir = resolveCliHappyHomeDir(process.env)
+    this.happyHomeDir = resolveCliHappyHomeDir(process.env, this.publicReleaseRing)
     applyPersistedManagedToolsRoot({ env: process.env, happyHomeDir: this.happyHomeDir })
 
     const homeStoragePaths = resolveCliHomeStoragePaths(this.happyHomeDir)

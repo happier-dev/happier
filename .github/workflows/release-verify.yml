@@ -4,12 +4,13 @@ on:
   workflow_dispatch:
     inputs:
       channel:
-        description: "Target — Channel to verify (dev/preview use their channel refs; production uses main ref by default)"
+        description: "Target — Channel to verify (alpha uses v0.3; dev/preview use their channel refs; production uses main)"
         required: true
         type: choice
         default: preview
         options:
           - dev
+          - alpha
           - preview
           - production
       validation_profile:
@@ -492,7 +493,7 @@ jobs:
       run_release_contracts: false
       run_installers_smoke: ${{ needs.resolve_validation_profile.outputs.run_installers_smoke }}
       run_artifact_verify: ${{ needs.resolve_validation_profile.outputs.run_artifact_verify }}
-      installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || 'preview' }}
+      installers_channel: ${{ inputs.channel == 'production' && 'stable' || inputs.channel == 'dev' && 'dev' || inputs.channel == 'alpha' && 'alpha' || 'preview' }}
       installers_source: ${{ inputs.candidate_cli_version != '' && 'published-tag' || 'published-channel' }}
       installers_ref: ${{ inputs.candidate_cli_version != '' && format('cli-v{0}', inputs.candidate_cli_version) || '' }}
       run_binary_smoke: ${{ needs.resolve_validation_profile.outputs.run_binary_smoke }}

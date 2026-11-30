@@ -8,7 +8,7 @@ on:
         required: true
         type: choice
         default: preview
-        options: [preview, dev, stable]
+        options: [preview, dev, alpha, stable]
       source_ref:
         description: "Source ref to publish (auto => dev:dev, preview:preview, stable:main)"
         required: true
@@ -113,7 +113,7 @@ jobs:
         run: |
           set -euo pipefail
           case "$CHANNEL" in
-            stable|preview|dev) ;;
+            stable|preview|dev|alpha) ;;
             *) echo "Noncanonical server-runtime publisher channel: $CHANNEL" >&2; exit 1 ;;
           esac
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"

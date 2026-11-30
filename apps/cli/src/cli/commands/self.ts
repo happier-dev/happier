@@ -84,9 +84,10 @@ function readPackageJsonVersion(path: string): string | null {
   }
 }
 
-function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' | 'dev' {
+function resolveSelfNpmDistTag(channel: SelfChannel): 'latest' | 'next' | 'dev' | 'alpha' {
   if (channel === 'stable') return 'latest';
   if (channel === 'preview') return 'next';
+  if (channel === 'alpha') return 'alpha';
   return 'dev';
 }
 
@@ -343,11 +344,7 @@ async function cmdUpdate(argv: string[], rawArgv: readonly string[] = process.ar
     await cmdCheck([
       'check',
       '--quiet',
-      ...(effective.channel === 'preview'
-        ? ['--preview']
-        : effective.channel === 'publicdev'
-          ? ['--dev']
-          : []),
+      `--channel=${effective.channel}`,
     ]);
   });
   const updatedToolName = resolveManagedCliToolNameForRing(effective.channel);

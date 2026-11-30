@@ -32,7 +32,6 @@ import { installDaemonMachineAdmissionTransport } from './machineAdmissionTransp
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { TrackedSession } from './types';
 import { MachineMetadata } from '@/api/types';
-import type { DaemonState } from '@/api/types';
 import type { SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { logger } from '@/ui/logger';
 import { DAEMON_STDERR_LOG_PATH_ENV } from '@/utils/logs/logRetention';
@@ -524,7 +523,7 @@ export async function startDaemon(
     );
   }
   const publicReleaseChannel = getReleaseRingCatalogEntry(configuration.publicReleaseRing)
-    .publicLabel as NonNullable<DaemonState['publicReleaseChannel']>;
+    .publicLabel;
 
   // One plugin-runtime retirement for every daemon exit: ordinary shutdown drains through it, a
   // self-restart runs it after handover, and the fatal startup exit runs it, so daemon-custody

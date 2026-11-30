@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { parseArgs } from 'node:util';
 import { admitNpmPublication } from '../release/admit-release.mjs';
-import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel } from '../release/lib/public-release-rings.mjs';
+import { formatPublicReleaseChannelChoices, normalizePublicReleaseChannel, resolveNpmDistTagForChannel } from '../release/lib/public-release-rings.mjs';
 import { assertCliManagedRuntimeTarballPublication } from './cli-managed-runtime-tarball.mjs';
 
 const CLI_PACKAGE_NAME = '@happier-dev/cli';
@@ -268,16 +268,14 @@ function ensurePublication(opts) {
 
 /**
  * @param {string} channel
- * @returns {'latest' | 'next' | 'dev'}
+ * @returns {'latest' | 'next' | 'dev' | 'alpha'}
  */
 function defaultDistTagForChannel(channel) {
   const channelId = normalizePublicReleaseChannel(channel);
   if (!channelId) {
     fail(`--channel must be ${formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] })} (got: ${channel})`);
   }
-  if (channelId === 'stable') return 'latest';
-  if (channelId === 'preview') return 'next';
-  return 'dev';
+  return resolveNpmDistTagForChannel(channelId);
 }
 
 /**

@@ -7,27 +7,30 @@ const RELEASE_RING_IDS = [
   'stable',
   'preview',
   'publicdev',
+  'alpha',
   'internalpreview',
   'internaldev',
 ];
 
-const PUBLIC_RELEASE_RING_IDS = ['stable', 'preview', 'publicdev'];
+const PUBLIC_RELEASE_RING_IDS = ['stable', 'preview', 'publicdev', 'alpha'];
 
 /** @typedef {'public' | 'internal'} ReleaseRingVisibility */
-/** @typedef {'stable' | 'preview' | 'dev'} PublicReleaseRingLabel */
+/** @typedef {'stable' | 'preview' | 'dev' | 'alpha'} PublicReleaseRingLabel */
 
 /**
  * @typedef {Object} ReleaseRingCatalogEntry
  * @property {typeof RELEASE_RING_IDS[number]} id
  * @property {ReleaseRingVisibility} visibility
  * @property {PublicReleaseRingLabel} publicLabel
- * @property {'main' | 'preview' | 'dev'} sourceBranch
- * @property {'stable' | 'preview' | 'publicdev' | null} manifestChannel
- * @property {'stable' | 'preview' | 'dev' | null} rollingReleaseSuffix
+ * @property {'main' | 'preview' | 'dev' | 'v0.3'} sourceBranch
+ * @property {'stable' | 'preview' | 'publicdev' | 'alpha' | null} manifestChannel
+ * @property {'stable' | 'preview' | 'dev' | 'alpha' | null} rollingReleaseSuffix
  * @property {'production' | 'preview' | ''} embeddedPolicyEnv
- * @property {'production' | 'preview' | 'development'} expoAppEnv
- * @property {'production' | 'preview' | 'dev' | 'internalpreview' | 'internaldev'} expoUpdatesChannel
- * @property {'happier' | 'happier-preview' | 'happier-dev' | 'happier-internalpreview' | 'happier-internaldev'} appScheme
+ * @property {'production' | 'preview' | 'alpha' | 'development'} expoAppEnv
+ * @property {'production' | 'preview' | 'dev' | 'alpha' | 'internalpreview' | 'internaldev'} expoUpdatesChannel
+ * @property {'happier' | 'happier-preview' | 'happier-dev' | 'happier-alpha' | 'happier-internalpreview' | 'happier-internaldev'} appScheme
+ * @property {string} [appBundleId]
+ * @property {string} [defaultHomeDirName]
  * @property {boolean} supportsMobileStoreSubmit
  */
 
@@ -71,6 +74,21 @@ const releaseRingCatalog = Object.freeze({
     expoUpdatesChannel: 'dev',
     appScheme: 'happier-dev',
     supportsMobileStoreSubmit: true,
+  },
+  alpha: {
+    id: 'alpha',
+    visibility: 'public',
+    publicLabel: 'alpha',
+    sourceBranch: 'v0.3',
+    manifestChannel: 'alpha',
+    rollingReleaseSuffix: 'alpha',
+    embeddedPolicyEnv: 'preview',
+    expoAppEnv: 'alpha',
+    expoUpdatesChannel: 'alpha',
+    appScheme: 'happier-alpha',
+    appBundleId: 'dev.happier.app.alpha',
+    defaultHomeDirName: '.happier-alpha',
+    supportsMobileStoreSubmit: false,
   },
   internalpreview: {
     id: 'internalpreview',
@@ -144,6 +162,7 @@ const releaseRingAliases = Object.freeze({
   'public-dev': 'publicdev',
   public_dev: 'publicdev',
   dev: 'publicdev',
+  alpha: 'alpha',
   internalpreview: 'internalpreview',
   'internal-preview': 'internalpreview',
   internal_preview: 'internalpreview',
@@ -196,6 +215,7 @@ function normalizePublicReleaseRingId(raw) {
  */
 function resolvePublicReleaseRingIdForLabel(label) {
   if (label === 'preview') return 'preview';
+  if (label === 'alpha') return 'alpha';
   if (label === 'dev') return 'publicdev';
   return 'stable';
 }
@@ -229,17 +249,19 @@ function normalizePublicReleaseRingLabel(raw) {
   if (!value) return '';
   if (value === 'stable' || value === 'production' || value === 'prod') return 'stable';
   if (value === 'preview' || value === 'next') return 'preview';
+  if (value === 'alpha') return 'alpha';
   if (value === 'dev' || value === 'publicdev' || value === 'public-dev' || value === 'public_dev') return 'dev';
   return '';
 }
 
 /**
  * @param {typeof PUBLIC_RELEASE_RING_IDS[number]} id
- * @returns {'happier' | 'hprev' | 'hdev'}
+ * @returns {'happier' | 'hprev' | 'hdev' | 'halpha'}
  */
 function resolveCliInvokerNameForPublicRing(id) {
   if (id === 'preview') return 'hprev';
   if (id === 'publicdev') return 'hdev';
+  if (id === 'alpha') return 'halpha';
   return 'happier';
 }
 
@@ -252,6 +274,7 @@ function resolvePublicReleaseRingIdForCliInvokerName(raw) {
   if (!value) return '';
   if (value === 'hprev') return 'preview';
   if (value === 'hdev') return 'publicdev';
+  if (value === 'halpha') return 'alpha';
   if (value === 'happier') return 'stable';
   return '';
 }

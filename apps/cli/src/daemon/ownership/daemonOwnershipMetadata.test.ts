@@ -37,6 +37,7 @@ describe('daemon ownership scalar import demand', () => {
     console.info(JSON.stringify({ eagerAuthorities: eagerAuthorities.length, eagerInputs: eager.size }));
     expect(eagerAuthorities).toEqual([]);
 
+    expect(DaemonPublicReleaseChannelLabelSchema.parse('alpha')).toBe('alpha');
     for (const channel of DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS) {
       expect(DaemonPublicReleaseChannelLabelSchema.parse(channel)).toBe(channel);
     }

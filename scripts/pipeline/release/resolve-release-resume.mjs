@@ -41,6 +41,7 @@ const RESUMABLE_VERIFIED_COMPLETION_SURFACES = new Map([
 ]);
 const TRUSTED_RELEASE_CONTROL_BRANCHES = new Set(['v0.3', 'dev', 'preview', 'main']);
 const RESUMABLE_WORKFLOW_EVENTS = new Map([
+  ['.github/workflows/nightly-alpha.yml', new Set(['workflow_dispatch'])],
   ['.github/workflows/nightly-dev.yml', new Set(['schedule', 'workflow_dispatch'])],
   ['.github/workflows/release.yml', new Set(['workflow_dispatch'])],
 ]);
@@ -189,7 +190,7 @@ function resolveDesktopArtifacts(artifacts, run, workflowSha, channel, allowLega
     const prefix = ['tauri-candidate-', 'tauri-updates-'].find((value) => artifact.name.startsWith(value));
     if (!prefix) continue;
     const suffix = artifact.name.slice(prefix.length);
-    const environment = ['dev', 'preview', 'production'].find((value) => suffix.startsWith(`${value}-`));
+    const environment = ['dev', 'preview', 'production', 'alpha'].find((value) => suffix.startsWith(`${value}-`));
     if (environment && environment !== channel) {
       if (allowLegacy) throw new Error('[release] desktop artifact channel does not match nightly');
       continue;

@@ -1,9 +1,11 @@
+import type { resolveCliInvokerNameForPublicRing } from '@happier-dev/release-runtime/releaseRings';
+
 import { isHappierRuntimePathWithinRoot, normalizeHappierRuntimePath } from '../runtimePathMatching.js';
 import type { HappierInstallation, HappierInstallationInventory } from '../types.js';
 
 export function resolvePreferredHappierCliInstallation(params: Readonly<{
     inventory: HappierInstallationInventory;
-    preferredCliCommand: 'happier' | 'hprev' | 'hdev' | null;
+    preferredCliCommand: ReturnType<typeof resolveCliInvokerNameForPublicRing> | null;
 }>): HappierInstallation | null {
     if (!params.preferredCliCommand) {
         return null;

@@ -1,13 +1,13 @@
-import type { z } from 'zod/mini';
+import { z } from 'zod/mini';
+import { listPublicReleaseRingLabels } from '@happier-dev/release-runtime/releaseRings';
+import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
 import {
-  MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS,
   MACHINE_DAEMON_STARTUP_SOURCE_VALUES,
-  MachineDaemonPublicReleaseChannelLabelSchema,
   MachineDaemonStartupSourceSchema,
 } from '@happier-dev/protocol/machines/ownership/daemonOwnership';
 
-export const DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = MACHINE_DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS;
-export const DaemonPublicReleaseChannelLabelSchema = MachineDaemonPublicReleaseChannelLabelSchema;
+export const DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS = listPublicReleaseRingLabels();
+export const DaemonPublicReleaseChannelLabelSchema = lazyZodSchema(() => z.enum(DAEMON_PUBLIC_RELEASE_CHANNEL_LABELS));
 
 export const DAEMON_STARTUP_SOURCE_VALUES = MACHINE_DAEMON_STARTUP_SOURCE_VALUES;
 

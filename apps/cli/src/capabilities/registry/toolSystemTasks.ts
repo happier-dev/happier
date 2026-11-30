@@ -102,7 +102,7 @@ export function createProtocolSystemTasksRunnerAdapter(
 
 export function createSystemTasksCapability(
   runner: SystemTasksRunnerAdapter = createUnsupportedRunner(),
-  canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli().canUpdateRemotely,
+  canUpdateCliRemotely: () => boolean = () => readCliUpdateFactsForThisCli()?.canUpdateRemotely === true,
 ): Capability {
   return {
     effects: { detect: ['private_read'], invoke: {

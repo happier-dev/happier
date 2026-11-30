@@ -5,6 +5,7 @@
 import { appendFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveNpmDistTagForChannel, resolvePublicReleaseSourceRef } from './lib/public-release-rings.mjs';
 import { parsePluginSelection } from './plugin-publication.mjs';
 
 /** @param {unknown} value @param {string} name */
@@ -36,8 +37,9 @@ function parseBoolean(value, name) {
  */
 export function resolveNpmReleaseInputs(input) {
   const channel = String(input.channel ?? '').trim();
-  if (channel !== 'dev' && channel !== 'preview' && channel !== 'production') {
-    throw new Error(`channel must be 'dev', 'preview', or 'production' (got '${channel || '<empty>'}')`);
+  const ring = normalizePublicReleaseChannel(channel);
+  if (!ring || channel !== formatPublicReleaseChannel(ring, { stableAlias: 'production' })) {
+    throw new Error(`channel must be 'dev', 'preview', 'alpha', or 'production' (got '${channel || '<empty>'}')`);
   }
 
   const requested = [
@@ -54,16 +56,16 @@ export function resolveNpmReleaseInputs(input) {
   }
 
   const npmTag = String(input.npmTag ?? '').trim();
-  const expectedTag = channel === 'dev' ? 'dev' : channel === 'preview' ? 'next' : 'latest';
+  const expectedTag = resolveNpmDistTagForChannel(ring);
   if (npmTag !== expectedTag) {
     throw new Error(`npm_tag must be '${expectedTag}' for channel='${channel}' (got '${npmTag}').`);
   }
 
   let sourceRef = String(input.sourceRef ?? '').trim();
-  if (sourceRef === 'auto') sourceRef = channel === 'dev' ? 'dev' : channel === 'preview' ? 'preview' : 'main';
-  const expectedSourceRef = channel === 'dev' ? 'dev' : channel === 'preview' ? 'preview' : 'main';
+  const expectedSourceRef = resolvePublicReleaseSourceRef(ring);
+  if (sourceRef === 'auto') sourceRef = expectedSourceRef;
   if (sourceRef !== expectedSourceRef && sourceRef !== String(input.authorizedSha ?? '').trim()) {
-    const label = channel === 'dev' ? 'Dev' : channel === 'preview' ? 'Preview' : 'Production';
+    const label = channel[0].toUpperCase() + channel.slice(1);
     throw new Error(`${label} releases must run from ${expectedSourceRef} (got source_ref='${sourceRef}').`);
   }
 

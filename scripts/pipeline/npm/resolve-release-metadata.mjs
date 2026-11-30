@@ -8,9 +8,14 @@ import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { fileURLToPath } from 'node:url';
 
+import { formatPublicReleaseChannel, normalizePublicReleaseChannel, resolveNpmDistTagForChannel, resolvePublicReleaseSourceRef } from '../release/lib/public-release-rings.mjs';
+
+import { ALPHA_ROLLING_VERSION_PATTERN } from '../release/lib/rolling-version-allocation.mjs';
+
 const VERSION_PATTERNS = Object.freeze({
   production: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/,
   preview: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-preview\.(?:[1-9]\d*)(?:\.(?:[1-9]\d*))?$/,
+  alpha: ALPHA_ROLLING_VERSION_PATTERN,
   dev: /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)-dev\.(?:[1-9]\d*)(?:\.(?:[1-9]\d*))?$/,
 });
 
@@ -33,7 +38,7 @@ function parseBoolean(value, name) {
   throw new Error(`${name} must be true or false`);
 }
 
-/** @param {string} version @param {string} productId @param {'dev' | 'preview' | 'production'} channel */
+/** @param {string} version @param {string} productId @param {keyof typeof VERSION_PATTERNS} channel */
 function validateVersion(version, productId, channel) {
   if (version.includes('\n') || version.includes('\r') || !VERSION_PATTERNS[channel].test(version)) {
     throw new Error(`npm release metadata rejected non-canonical ${productId} version`);
@@ -66,7 +71,7 @@ export function resolveNpmVersionSources(input) {
  * use the identical contract.
  *
  * @param {{
- *   channel: 'dev' | 'preview' | 'production';
+ *   channel: keyof typeof VERSION_PATTERNS;
  *   sourceRef: string;
  *   sha: string;
  *   npmTag: string;
@@ -76,11 +81,12 @@ export function resolveNpmVersionSources(input) {
  */
 export function resolveNpmReleaseMetadata(input) {
   const channel = String(input.channel ?? '');
-  if (channel !== 'dev' && channel !== 'preview' && channel !== 'production') {
+  const ring = normalizePublicReleaseChannel(channel);
+  if (!ring || channel !== formatPublicReleaseChannel(ring, { stableAlias: 'production' })) {
     throw new Error(`npm release metadata rejected unsupported channel '${channel || '<empty>'}'`);
   }
   const sourceRef = String(input.sourceRef ?? '').trim();
-  const expectedSourceRef = channel === 'dev' ? 'dev' : channel === 'preview' ? 'preview' : 'main';
+  const expectedSourceRef = resolvePublicReleaseSourceRef(ring);
   if (sourceRef !== expectedSourceRef) {
     throw new Error(`npm release metadata rejected ${channel} source ref '${sourceRef}'`);
   }
@@ -89,7 +95,7 @@ export function resolveNpmReleaseMetadata(input) {
     throw new Error('npm release metadata rejected an invalid source SHA');
   }
   const npmTag = String(input.npmTag ?? '').trim();
-  const expectedTag = channel === 'dev' ? 'dev' : channel === 'preview' ? 'next' : 'latest';
+  const expectedTag = resolveNpmDistTagForChannel(ring);
   if (npmTag !== expectedTag) {
     throw new Error(`npm release metadata rejected npm tag '${npmTag}' for ${channel}`);
   }
@@ -99,7 +105,7 @@ export function resolveNpmReleaseMetadata(input) {
   for (const [key, productId] of Object.entries(RELEASE_PACKAGE_FIELDS)) {
     if (!input.requested[key]) continue;
     const version = String(input.versions[key] ?? '');
-    versions[key] = validateVersion(version, productId, /** @type {'dev' | 'preview' | 'production'} */ (channel));
+    versions[key] = validateVersion(version, productId, /** @type {keyof typeof VERSION_PATTERNS} */ (channel));
   }
   return { sha, sourceRef, channel, npmTag, versions };
 }
@@ -135,11 +141,13 @@ function readProductionVersions(repoRoot, requested, serverRunnerDir) {
   return versions;
 }
 
-/** @param {string} repoRoot @param {Record<string, boolean>} requested @param {string} serverRunnerDir */
-function readPreviewVersions(repoRoot, requested, serverRunnerDir) {
+/** @param {string} repoRoot @param {Record<string, boolean>} requested @param {string} serverRunnerDir @param {string} channel */
+function readRollingVersions(repoRoot, requested, serverRunnerDir, channel) {
   const args = [
     path.join(CONTROL_REPO_ROOT, 'scripts/pipeline/run.mjs'),
     'npm-set-preview-versions',
+    '--channel',
+    channel,
     '--repo-root',
     repoRoot,
     '--publish-cli',
@@ -197,8 +205,8 @@ function main() {
   });
 
   const channel = String(values.channel ?? '').trim();
-  if (channel !== 'dev' && channel !== 'preview' && channel !== 'production') {
-    throw new Error(`--channel must be dev, preview, or production (got '${channel || '<empty>'}')`);
+  if (channel !== 'dev' && channel !== 'preview' && channel !== 'alpha' && channel !== 'production') {
+    throw new Error(`--channel must be dev, preview, alpha, or production (got '${channel || '<empty>'}')`);
   }
   const requested = {
     cli: parseBoolean(values['publish-cli'], '--publish-cli'),
@@ -228,12 +236,12 @@ function main() {
   });
   /** @type {Record<string, string>} */
   let versions;
-  if (channel === 'dev' || channel === 'preview') {
-    versions = readPreviewVersions(repoRoot, {
+  if (channel !== 'production') {
+    versions = readRollingVersions(repoRoot, {
       ...allocationRequested,
       pluginSdk: requested.pluginSdk && !admittedVersions.pluginSdk,
       sdk: requested.sdk && !admittedVersions.sdk,
-    }, serverRunnerDir);
+    }, serverRunnerDir, channel === 'alpha' ? channel : 'preview');
     Object.assign(versions, reusedVersions);
     if (requested.pluginSdk && admittedVersions.pluginSdk) versions.pluginSdk = admittedVersions.pluginSdk;
     if (requested.sdk && admittedVersions.sdk) versions.sdk = admittedVersions.sdk;

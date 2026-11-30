@@ -24,8 +24,8 @@ const RETRY_SOURCE_REF = 'refs/qualified-v4-payload-candidate';
  */
 export function resolveQualifiedV4NpmCliPayloadAdmission(input) {
   const channel = String(input.channel ?? '').trim();
-  if (channel !== 'preview' && channel !== 'production') {
-    throw new Error(`--channel must be 'preview' or 'production' (got '${channel || '<empty>'}')`);
+  if (channel !== 'preview' && channel !== 'production' && channel !== 'alpha') {
+    throw new Error(`--channel must be 'preview', 'production', or 'alpha' (got '${channel || '<empty>'}')`);
   }
 
   const sourceRef = String(input.sourceRef ?? '').trim();
@@ -40,8 +40,8 @@ export function resolveQualifiedV4NpmCliPayloadAdmission(input) {
 
   return {
     channel,
-    deployEnvironment: channel === 'production' ? 'production' : 'preview',
-    deployBranch: `deploy/${channel === 'production' ? 'production' : 'preview'}/server`,
+    deployEnvironment: channel,
+    deployBranch: `deploy/${channel}/server`,
     sourceRef,
     sourceSha,
   };

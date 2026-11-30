@@ -66,11 +66,13 @@ import { DaemonServiceError, readDaemonServiceFailureFacts, type ServiceOwnershi
 import { resolveDaemonServiceRuntimeTarget } from './runtimeTarget';
 import { resolveDaemonServiceInstallRuntimeTarget } from './resolveDaemonServiceInstallRuntimeTarget';
 import { resolveLinuxSystemUserPaths } from './resolveLinuxSystemUserPaths';
-import { getReleaseRingPublicLabel, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, getReleaseRingPublicLabel, normalizePublicReleaseRingId, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { resolveDaemonServiceNamespace } from '@happier-dev/cli-common/service';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import {
   DAEMON_SERVICE_MANAGED_CLI_RELEASE_CHANNEL_ENV_KEYS,
   resolveManagedCliReleaseChannelSync,
+  resolveFirstPartyComponentPublicReleaseVariant,
   doesCliLauncherUseInstallation,
   validateDesktopBundleId, readDesktopResourceOwnership, recordDesktopResourceUse, releaseDesktopResourceUse, withDesktopResourceOwnership,
 } from '@happier-dev/cli-common/firstPartyRuntime';
@@ -309,21 +311,17 @@ function parseDaemonServiceCliInvocation(argv: readonly string[]): Readonly<{
     if (a === '--ring') {
       const next = String(argv[i + 1] ?? '').trim().toLowerCase();
       if (!next || next.startsWith('-')) {
-        throw new Error('Missing value for --ring (expected stable|preview|dev)');
+        throw new Error('Missing value for --ring (expected stable|preview|dev|alpha)');
       }
-      if (next === 'stable') ring = 'stable';
-      else if (next === 'preview') ring = 'preview';
-      else if (next === 'dev') ring = 'publicdev';
-      else throw new Error(`Invalid --ring value "${next}" (expected stable|preview|dev)`);
+      ring = normalizePublicReleaseRingId(next) || null;
+      if (!ring) throw new Error(`Invalid --ring value "${next}" (expected stable|preview|dev|alpha)`);
       i += 1;
       continue;
     }
     if (a.startsWith('--ring=')) {
       const value = a.slice('--ring='.length).trim().toLowerCase();
-      if (value === 'stable') ring = 'stable';
-      else if (value === 'preview') ring = 'preview';
-      else if (value === 'dev') ring = 'publicdev';
-      else throw new Error(`Invalid --ring value "${value}" (expected stable|preview|dev)`);
+      ring = normalizePublicReleaseRingId(value) || null;
+      if (!ring) throw new Error(`Invalid --ring value "${value}" (expected stable|preview|dev|alpha)`);
       continue;
     }
     if (a === '--instance') {
@@ -1046,10 +1044,6 @@ export function resolveDaemonServiceCliRuntimeFromEnv(options: Readonly<{
     && Boolean(sudoInvokerUserPaths?.happierHomeDir)
     && !explicitHappierHomeDir
     && !String(processEnv.HAPPIER_HOME_DIR ?? '').trim();
-  const happierHomeDir = systemUserPaths?.happierHomeDir
-    || explicitHappierHomeDir
-    || (shouldPreferSudoInvokerHappierHomeDir ? sudoInvokerUserPaths?.happierHomeDir : null)
-    || configuration.happyHomeDir;
   const targetMode = options.targetMode ?? resolveDaemonServiceTargetModeFromText(processEnv.HAPPIER_DAEMON_SERVICE_TARGET_MODE || 'default-following');
   const activeServerIdRaw = String(options.activeServerId ?? '').trim()
     || String(processEnv.HAPPIER_ACTIVE_SERVER_ID ?? '').trim()
@@ -1086,6 +1080,14 @@ export function resolveDaemonServiceCliRuntimeFromEnv(options: Readonly<{
         runtimeTarget.nodePath,
       ],
     }).ringId;
+  const happierHomeDir = channel === 'alpha'
+    ? explicitHappierHomeDir || (processEnv.HAPPIER_HOME_DIR?.trim()
+      ? expandHomeDirPath(processEnv.HAPPIER_HOME_DIR, processEnv)
+      : join(userHomeDir, getReleaseRingCatalogEntry(channel).defaultHomeDirName ?? '.happier'))
+    : systemUserPaths?.happierHomeDir
+      || explicitHappierHomeDir
+      || (shouldPreferSudoInvokerHappierHomeDir ? sudoInvokerUserPaths?.happierHomeDir : null)
+      || configuration.happyHomeDir;
 
   return {
     platform,
@@ -1342,11 +1344,10 @@ function mapDaemonServiceListEntriesToInventory(
       return null;
     }
 
-    const installRoot = entry.releaseChannel === 'preview'
-      ? 'cli-preview'
-      : entry.releaseChannel === 'publicdev'
-        ? 'cli-dev'
-        : 'cli';
+    const { installRootName: installRoot } = resolveFirstPartyComponentPublicReleaseVariant({
+      componentId: 'happier-cli',
+      channel: entry.releaseChannel,
+    });
     const binaryName = entry.platform === 'win32' ? 'happier.exe' : 'happier';
     const binaryPath = join(happierHomeDir, installRoot, 'current', binaryName);
 
@@ -2010,9 +2011,11 @@ if (flags.help) { await printDaemonServiceHelp(flags.json); return; }
           return doesCliLauncherUseInstallation({ launcher, installationRoots: [flags.installRoot!] });
         })
         : discoveredEntries;
+      const namespace = resolveDaemonServiceNamespace(getReleaseRingPublicLabel(runtime.channel));
       const entries: DaemonServiceListEntry[] = [];
       const lastConsumerPaths = new Set<string>();
       for (const entry of installationEntries) {
+        if (resolveDaemonServiceNamespace(getReleaseRingPublicLabel(entry.releaseChannel)) !== namespace) continue;
         if (flags.desktopBundleId) {
           if (entry.verification !== 'verified') throw new Error(`Cannot verify background service ownership: ${entry.path}`);
           if (!entry.happierHomeDir || !happierHomeDirsMatch(entry.happierHomeDir, runtime.happierHomeDir, runtime.platform)) continue;

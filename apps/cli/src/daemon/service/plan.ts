@@ -1,7 +1,7 @@
 import { basename, join, win32 as win32Path } from 'node:path';
 
 import { withDaemonAllocatorEnvironment } from '../runtime/daemonAllocatorEnvironment';
-import { getReleaseRingCatalogEntry, type PublicReleaseRingId } from '@happier-dev/release-runtime/releaseRings';
+import { getReleaseRingCatalogEntry, type PublicReleaseRingId, type PublicReleaseRingLabel } from '@happier-dev/release-runtime/releaseRings';
 import {
   IROH_RELAY_POLICY_ENV_KEY,
   IROH_RELAY_URLS_ENV_KEY,
@@ -15,6 +15,7 @@ import {
   buildServicePath,
   buildSetWindowsScheduledTaskEnabledPowerShellCommand,
   HAPPIER_CRITICAL_SLICE_NAME,
+  resolveDaemonServiceNamespace,
   planServiceAction,
   renderSystemdServiceUnit,
   renderWindowsScheduledTaskWrapperPs1,
@@ -87,13 +88,14 @@ export type DaemonServiceUninstallPlan = Readonly<{
   commands: DaemonServicePlannedCommand[];
 }>;
 
-const DAEMON_SERVICE_LAUNCHD_LABEL_PREFIX = 'com.happier.cli.daemon';
-const DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX = 'happier-daemon';
+const legacyNamespace = resolveDaemonServiceNamespace('stable');
+const DAEMON_SERVICE_LAUNCHD_LABEL_PREFIX = legacyNamespace.launchd;
+const DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX = legacyNamespace.unit;
 
-const LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL = 'com.happier.cli.daemon';
-const LEGACY_DAEMON_SERVICE_SYSTEMD_UNIT_NAME = 'happier-daemon.service';
+const LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL = legacyNamespace.launchd;
+const LEGACY_DAEMON_SERVICE_SYSTEMD_UNIT_NAME = `${legacyNamespace.unit}.service`;
 
-export function resolveDaemonServiceChannelSegment(channel: PublicReleaseRingId): '' | 'preview' | 'dev' {
+export function resolveDaemonServiceChannelSegment(channel: PublicReleaseRingId): '' | Exclude<PublicReleaseRingLabel, 'stable'> {
   const label = getReleaseRingCatalogEntry(channel).publicLabel;
   return label === 'stable' ? '' : label;
 }
@@ -129,16 +131,17 @@ function resolveDaemonServiceIdentitySegment(params: Readonly<{
 }
 
 function shouldApplyRawLegacyDefaultFollowingCleanup(params: Readonly<{
+  channel: PublicReleaseRingId;
   targetMode: DaemonServiceTargetMode;
 }>): boolean {
-  return params.targetMode === 'default-following';
+  return params.channel !== 'alpha' && params.targetMode === 'default-following';
 }
 
 function shouldApplyLegacyChannelScopedDefaultFollowingCleanup(params: Readonly<{
   channel: PublicReleaseRingId;
   targetMode: DaemonServiceTargetMode;
 }>): boolean {
-  return params.targetMode === 'default-following'
+  return params.channel !== 'alpha' && params.targetMode === 'default-following'
     && resolveLegacyChannelScopedDefaultFollowingIdentitySegment(params.channel) !== null;
 }
 
@@ -147,7 +150,7 @@ export function resolveDaemonServiceLaunchdLabel(
   channel: PublicReleaseRingId = 'stable',
   targetMode: DaemonServiceTargetMode = 'pinned',
 ): string {
-  return `${DAEMON_SERVICE_LAUNCHD_LABEL_PREFIX}.${resolveDaemonServiceIdentitySegment({
+  return `${resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(channel).publicLabel).launchd}.${resolveDaemonServiceIdentitySegment({
     instanceId: instanceIdRaw,
     channel,
     targetMode,
@@ -159,7 +162,7 @@ export function resolveDaemonServiceSystemdUnitLabel(
   channel: PublicReleaseRingId = 'stable',
   targetMode: DaemonServiceTargetMode = 'pinned',
 ): string {
-  return `${DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX}.${resolveDaemonServiceIdentitySegment({
+  return `${resolveDaemonServiceNamespace(getReleaseRingCatalogEntry(channel).publicLabel).unit}.${resolveDaemonServiceIdentitySegment({
     instanceId: instanceIdRaw,
     channel,
     targetMode,
@@ -434,7 +437,7 @@ export function planDaemonServiceInstall(params: Readonly<{
         commands.push({ cmd: 'launchctl', args: ['kickstart', '-k', `gui/${uid}/${label}`] });
       } else {
       // Back-compat: if the legacy (non-instance) service is enabled, disable it so it won't auto-load on login.
-        if (shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })) {
+        if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
           commands.push({ cmd: 'launchctl', args: ['bootout', `gui/${uid}/${LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL}`] });
           commands.push({ cmd: 'launchctl', args: ['disable', `gui/${uid}/${LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL}`] });
         }
@@ -493,7 +496,7 @@ export function planDaemonServiceInstall(params: Readonly<{
     });
 
     const commands: DaemonServicePlannedCommand[] = [];
-    if (shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })) {
+    if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
       const legacyUnitLabel = DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX;
       commands.push({ cmd: 'schtasks', args: ['/End', '/TN', `Happier\\${legacyUnitLabel}`], ignoreFailure: true });
       commands.push({ cmd: 'schtasks', args: ['/Delete', '/F', '/TN', `Happier\\${legacyUnitLabel}`], ignoreFailure: true });
@@ -555,7 +558,7 @@ export function planDaemonServiceInstall(params: Readonly<{
   });
 
   const commands: DaemonServicePlannedCommand[] = [{ cmd: 'systemctl', args: [...prefix, 'daemon-reload'] }];
-  if (shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })) {
+  if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
     commands.push({
       cmd: 'systemctl',
       args: [...prefix, 'disable', '--now', LEGACY_DAEMON_SERVICE_SYSTEMD_UNIT_NAME],
@@ -631,7 +634,7 @@ export function planDaemonServiceUninstall(params: Readonly<{
               : [];
           })()
         : []),
-      ...(shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })
+      ...(shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })
         ? [join(params.userHomeDir, 'Library', 'LaunchAgents', `${LEGACY_DAEMON_SERVICE_LAUNCHD_LABEL}.plist`)]
         : []),
     ];
@@ -654,7 +657,7 @@ export function planDaemonServiceUninstall(params: Readonly<{
         }
       }
     }
-    if (shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })) {
+    if (shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })) {
       filesToRemove.push(win32Path.join(happierHomeDir, 'services', `${DAEMON_SERVICE_SYSTEMD_UNIT_PREFIX}.ps1`));
     }
     return finish(filesToRemove);
@@ -681,7 +684,7 @@ export function planDaemonServiceUninstall(params: Readonly<{
   return finish([
     unitPath,
     ...(legacyScopedDefaultUnitPath && legacyScopedDefaultUnitPath !== unitPath ? [legacyScopedDefaultUnitPath] : []),
-    ...(shouldApplyRawLegacyDefaultFollowingCleanup({ targetMode })
+    ...(shouldApplyRawLegacyDefaultFollowingCleanup({ channel, targetMode })
       ? [legacyUnitPath]
       : []),
   ]);

@@ -615,7 +615,7 @@ export type BootstrapMachineSyncRuntimeParams = Readonly<{
   happyHomeDir: string;
   happyLibDir: string;
   /** K5 (plan R13): this daemon's CLI update facts, published with its daemon-owned metadata. */
-  readCliUpdateFacts?: () => CliUpdateFacts;
+  readCliUpdateFacts?: () => CliUpdateFacts | undefined;
   /**
    * Calls `onChange` whenever an update attempt records its end (`last-update.json`), so a remote
    * update that ended without restarting this daemon is republished; returns the stop function.

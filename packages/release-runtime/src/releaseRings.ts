@@ -2,27 +2,30 @@ export const RELEASE_RING_IDS = [
   'stable',
   'preview',
   'publicdev',
+  'alpha',
   'internalpreview',
   'internaldev',
 ] as const;
 
 export type ReleaseRingId = (typeof RELEASE_RING_IDS)[number];
-export const PUBLIC_RELEASE_RING_IDS = ['stable', 'preview', 'publicdev'] as const;
+export const PUBLIC_RELEASE_RING_IDS = ['stable', 'preview', 'publicdev', 'alpha'] as const;
 export type PublicReleaseRingId = (typeof PUBLIC_RELEASE_RING_IDS)[number];
 export type ReleaseRingVisibility = 'public' | 'internal';
-export type PublicReleaseRingLabel = 'stable' | 'preview' | 'dev';
+export type PublicReleaseRingLabel = 'stable' | 'preview' | 'dev' | 'alpha';
 
 export interface ReleaseRingCatalogEntry {
   id: ReleaseRingId;
   visibility: ReleaseRingVisibility;
   publicLabel: PublicReleaseRingLabel;
-  sourceBranch: 'main' | 'preview' | 'dev';
-  manifestChannel: 'stable' | 'preview' | 'publicdev' | null;
-  rollingReleaseSuffix: 'stable' | 'preview' | 'dev' | null;
+  sourceBranch: 'main' | 'preview' | 'dev' | 'v0.3';
+  manifestChannel: 'stable' | 'preview' | 'publicdev' | 'alpha' | null;
+  rollingReleaseSuffix: 'stable' | 'preview' | 'dev' | 'alpha' | null;
   embeddedPolicyEnv: 'production' | 'preview' | '';
-  expoAppEnv: 'production' | 'preview' | 'development';
-  expoUpdatesChannel: 'production' | 'preview' | 'dev' | 'internalpreview' | 'internaldev';
-  appScheme: 'happier' | 'happier-preview' | 'happier-dev' | 'happier-internalpreview' | 'happier-internaldev';
+  expoAppEnv: 'production' | 'preview' | 'alpha' | 'development';
+  expoUpdatesChannel: 'production' | 'preview' | 'dev' | 'alpha' | 'internalpreview' | 'internaldev';
+  appScheme: 'happier' | 'happier-preview' | 'happier-dev' | 'happier-alpha' | 'happier-internalpreview' | 'happier-internaldev';
+  appBundleId?: string;
+  defaultHomeDirName?: string;
   supportsMobileStoreSubmit: boolean;
 }
 
@@ -65,6 +68,21 @@ const releaseRingCatalog = {
     expoUpdatesChannel: 'dev',
     appScheme: 'happier-dev',
     supportsMobileStoreSubmit: true,
+  },
+  alpha: {
+    id: 'alpha',
+    visibility: 'public',
+    publicLabel: 'alpha',
+    sourceBranch: 'v0.3',
+    manifestChannel: 'alpha',
+    rollingReleaseSuffix: 'alpha',
+    embeddedPolicyEnv: 'preview',
+    expoAppEnv: 'alpha',
+    expoUpdatesChannel: 'alpha',
+    appScheme: 'happier-alpha',
+    appBundleId: 'dev.happier.app.alpha',
+    defaultHomeDirName: '.happier-alpha',
+    supportsMobileStoreSubmit: false,
   },
   internalpreview: {
     id: 'internalpreview',
@@ -110,6 +128,7 @@ export function isPublicReleaseRingId(id: ReleaseRingId): boolean {
   return getReleaseRingCatalogEntry(id).visibility === 'public';
 }
 
+export function getReleaseRingPublicLabel<Id extends ReleaseRingId>(id: Id): (typeof releaseRingCatalog)[Id]['publicLabel'];
 export function getReleaseRingPublicLabel(id: ReleaseRingId): PublicReleaseRingLabel {
   return getReleaseRingCatalogEntry(id).publicLabel;
 }
@@ -123,6 +142,7 @@ const releaseRingAliases: Readonly<Record<string, ReleaseRingId>> = {
   'public-dev': 'publicdev',
   public_dev: 'publicdev',
   dev: 'publicdev',
+  alpha: 'alpha',
   internalpreview: 'internalpreview',
   'internal-preview': 'internalpreview',
   internal_preview: 'internalpreview',
@@ -157,6 +177,7 @@ export function normalizePublicReleaseRingId(raw: unknown): PublicReleaseRingId 
 
 export function resolvePublicReleaseRingIdForLabel(label: PublicReleaseRingLabel): PublicReleaseRingId {
   if (label === 'preview') return 'preview';
+  if (label === 'alpha') return 'alpha';
   if (label === 'dev') return 'publicdev';
   return 'stable';
 }
@@ -178,13 +199,15 @@ export function normalizePublicReleaseRingLabel(raw: unknown): PublicReleaseRing
   if (!value) return '';
   if (value === 'stable' || value === 'production' || value === 'prod') return 'stable';
   if (value === 'preview' || value === 'next') return 'preview';
+  if (value === 'alpha') return 'alpha';
   if (value === 'dev' || value === 'publicdev' || value === 'public-dev' || value === 'public_dev') return 'dev';
   return '';
 }
 
-export function resolveCliInvokerNameForPublicRing(id: PublicReleaseRingId): 'happier' | 'hprev' | 'hdev' {
+export function resolveCliInvokerNameForPublicRing(id: PublicReleaseRingId): 'happier' | 'hprev' | 'hdev' | 'halpha' {
   if (id === 'preview') return 'hprev';
   if (id === 'publicdev') return 'hdev';
+  if (id === 'alpha') return 'halpha';
   return 'happier';
 }
 
@@ -193,6 +216,7 @@ export function resolvePublicReleaseRingIdForCliInvokerName(raw: unknown): Publi
   if (!value) return '';
   if (value === 'hprev') return 'preview';
   if (value === 'hdev') return 'publicdev';
+  if (value === 'halpha') return 'alpha';
   if (value === 'happier') return 'stable';
   return '';
 }

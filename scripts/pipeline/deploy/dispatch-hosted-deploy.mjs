@@ -9,8 +9,8 @@ try {
   const environment = process.env.DEPLOY_ENVIRONMENT;
   const component = process.env.DEPLOY_COMPONENT;
   const repository = process.env.GH_REPO;
-  if (!['production', 'preview'].includes(environment) || !['server', 'ui'].includes(component)) {
-    throw new Error('Hosted deploy requires a production/preview environment and server/ui component');
+  if (!['production', 'preview', 'alpha'].includes(environment) || !['server', 'ui'].includes(component)) {
+    throw new Error('Hosted deploy requires a production/preview/alpha environment and server/ui component');
   }
   if (!/^[\w.-]+\/[\w.-]+$/.test(repository ?? '')) throw new Error('GH_REPO must name the deployment repository');
   // Treat the publisher output as data. deploy-hosted-images.mjs owns image validation.

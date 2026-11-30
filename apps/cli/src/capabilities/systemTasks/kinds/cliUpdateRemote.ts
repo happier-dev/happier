@@ -60,7 +60,7 @@ function readRequestedChannel(params: unknown): string | null {
  * and publishes `lastUpdate` in its update facts.
  */
 export function createCliUpdateRemoteTaskKind(deps: Readonly<{
-  readFacts: () => CliUpdateFacts;
+  readFacts: () => CliUpdateFacts | undefined;
   publicReleaseRing: PublicReleaseRingId;
   /**
    * This daemon's own program (the installed version being replaced): the entry script under a
@@ -75,6 +75,12 @@ export function createCliUpdateRemoteTaskKind(deps: Readonly<{
   return {
     async run(ctx) {
       const facts = deps.readFacts();
+      if (!facts) {
+        throw new SystemTaskExecutionError(
+          'cli_remote_update_unsupported',
+          'This machine cannot update its Happier CLI remotely. Use the local CLI to update it.',
+        );
+      }
       const requestedChannel = readRequestedChannel(ctx.params);
       if (requestedChannel !== null && requestedChannel !== facts.channel) {
         throw new SystemTaskExecutionError(
