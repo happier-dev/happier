@@ -2278,8 +2278,8 @@ sources. Machine re-admission submits a refresh to the existing mounted window;
 unchanged rows retain their identity while newly available sources merge in.
 
 A cold detail link can read its entry through the configured Account connection
-while the parent list is still loading. The mounted list header requests the
-list window when the layout keeps the list visible. A pushed detail can leave
+while the parent list is still loading. The shell uses the list header’s
+visibility to start the cold list read. A pushed detail can leave
 that read until Back. If the mount has no Account data binding, the window
 provides the connection roster for the restored route.
 

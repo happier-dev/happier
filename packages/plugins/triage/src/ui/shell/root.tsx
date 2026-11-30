@@ -183,7 +183,7 @@ import {
   type TriageSurfaceStateV1,
 } from '../state/surface.js';
 import { useTriageRefreshEligibilityNowV1 } from '../window/refreshEligibilityClock.js';
-import { useTriageListWindow, type TriageMountedListWindowV1 } from '../window/useTriageListWindow.js';
+import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
 import {
   planTriageConfigureSourceOffersV1,
@@ -425,10 +425,11 @@ export function resolveEffectiveConfiguredSourcesV1(input: Readonly<{
   }));
 }
 
-function TriageListViewDemand(props: Pick<TriageMountedListWindowV1, 'refresh' | 'readiness' | 'readOwner'> & Readonly<{
-  active: boolean;
-}>): null {
-  useTriageListWindowViewDemand(props.active, props.refresh, props.readiness, props.readOwner);
+function TriageColdListVisibility({ onChange }: Readonly<{ onChange(visible: boolean): void }>): null {
+  React.useLayoutEffect(() => {
+    onChange(true);
+    return () => onChange(false);
+  }, [onChange]);
   return null;
 }
 
@@ -677,6 +678,15 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     surface.selection !== null
     || hasPendingLaunch
     || (routedEntry !== null && (dataClient !== null || configuredSources.loaded))
+  );
+  const [coldListVisible, setColdListVisible] = React.useState(false);
+  // Keep view demand attached to the shell so the same window and activity
+  // survive toolbar moves. Collection reports visibility only for a cold detail.
+  useTriageListWindowViewDemand(
+    surfaceActivity.active && (!coldDetailCanQualifyWithoutWindow || coldListVisible),
+    window.refresh,
+    window.readiness,
+    window.readOwner,
   );
   const pinHandlers = React.useMemo(() => ({
     busyKey: marks.busyKey,
@@ -1062,9 +1072,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     })
   ), [configuredSources.loaded, configuredSources.sources, readSourceDescriptor, surfaceContext.targetedContributions, window.snapshot.configuredSources, window.snapshot.configuredSourcesReady]);
   const configuredSourcesReady = window.snapshot.configuredSourcesReady || configuredSources.loaded;
-  // Without Account data, a restored detail gets its connection roster from the list window.
-  const needsRosterFromWindow = dataClient === null && routedEntry !== null && !configuredSourcesReady
-    && !coldDetailCanQualifyWithoutWindow;
   const readRoutedEntryActivation = React.useCallback((entryRef: TriageEntryRefV1, windowSettled: boolean) => {
     if (!configuredSourcesReady) return null;
     // The lens effect can invalidate the rendered roster earlier in this commit.
@@ -2811,13 +2818,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const failureSlot = primaryNext === undefined ? failureLine
     : <Stack gap="small" align="flex-start">{failureLine}{primaryNext}</Stack>;
 
-  const listViewDemand = <TriageListViewDemand active={surfaceActivity.active}
-    refresh={window.refresh} readiness={window.readiness} readOwner={window.readOwner} />;
-
   return (
     <Screen safeArea style={TRIAGE_FILL_STYLE_V1}>
       <Stack gap="small" style={TRIAGE_FILL_STYLE_V1}>
-      {needsRosterFromWindow ? listViewDemand : null}
       {entryOpenFailure === null || entryOpenFailure.routed ? null : <>
         <Banner tone="warning"
           title={text('plugins.triage.surface.detail.noConnection.title', 'No connection to open this through')}
@@ -2900,8 +2903,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           loading={state.kind === 'initial'}
           header={(slots) => (
             <Stack gap="small">
-              {/* Collection mounts this header when it shows the list, including beside an open detail. */}
-              {needsRosterFromWindow ? null : listViewDemand}
+              {/* Collection mounts this header when the parent list is visible. */}
+              {coldDetailCanQualifyWithoutWindow ? <TriageColdListVisibility onChange={setColdListVisible} /> : null}
           <TriageOrderPlacement>{(orderedByTable) => renderListToolbar(slots, orderedByTable)}</TriageOrderPlacement>
               {/* A linked Session problem is a note under the toolbar: the page's name leads. A read in progress says
                   nothing here: each row's Agent cell already holds its place, so no line appears and goes and moves the list. */}
