@@ -24,6 +24,7 @@ import { PluginError } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import { buildCodexCloudAuthFile } from '../../auth/services/openai/cloud/authFile.js';
 import { createNativeAgentSessionInteractionOperations } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
+import { createNativeAgentSessionPublications } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionPublications';
 import { createSessionTurnLifecycle } from '@/agent/runtime/session/turn/lifecycle';
 import { runPermissionModePromptLoop } from '@/agent/runtime/runPermissionModePromptLoop';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
@@ -1044,6 +1045,90 @@ describe('native Codex attachment preparation', () => {
         },
         { permissionMode: policy.mode },
       );
+    },
+  );
+
+  it.each(['completed', 'failed', 'interrupted'] as const)(
+    'publishes and dispatches foreground steer only while a Codex turn is held (%s)',
+    async status => {
+      let emitUserMessage: (message: UserMessage) => void = () => { throw new Error('Queue binding missing'); };
+      const session = createMutableApiSessionClientFixture({ sessionId: 'actual-happier-session', overrides: {
+        onUserMessage(handler) { emitUserMessage = handler; },
+        async reconcileSessionInputForProviderDispatch() { return 'admitted'; },
+      } });
+      const publications = createNativeAgentSessionPublications({
+        session, agentId: 'codex', signal: new AbortController().signal, isCurrent: () => true,
+        supportsInFlightSteer: true,
+      });
+      const readCapabilities = () => session.getAgentStateSnapshot()?.capabilities;
+      try {
+        await withFixture(async ({ openConfiguredSession, requests, directory, emitNotification }) => {
+          const native = await openConfiguredSession();
+          const events: AgentSessionRuntimeEvent[] = [];
+          native.watch(event => events.push(event));
+          const host = createNativeAgentSessionInteractionOperations({
+            session: native, sessionId: session.sessionId, cwd: directory,
+            context: { agent: { id: 'codex' } } as AgentSessionRuntimeContext,
+            capabilities: { open: ['create'], delivery: ['newTurn', 'steer'], cancel: true, configuration: true },
+            initialConfiguration: { mode: { value: null, updatedAtMs: 0 }, model: { value: 'fixture-model', updatedAtMs: 0 },
+              permissionIntent: { value: 'read-only', updatedAtMs: 0 }, options: {} },
+            publications,
+          });
+          createPermissionModeQueueState({
+            session, agentTargetKey: 'codex', initialPermissionMode: 'read-only',
+            inFlightSteer: {
+              readActivePermissionMode: () => 'read-only',
+              isTurnInFlight: () => host.isTurnInFlight?.() === true,
+              supportsInFlightSteer: () => host.supportsInFlightSteer?.() === true,
+              canSteerPrompt: () => host.canSteerPrompt?.() === true,
+              steerText: (text, meta) => host.steerInFlightTurn(text, meta),
+              readStructuredInputDispatchServices: () => ({
+                reconcileSessionInputForProviderDispatch: input => session.reconcileSessionInputForProviderDispatch(input),
+              }),
+              registerProviderAcceptedEffect() {},
+            },
+          });
+          expect(readCapabilities()?.inFlightSteerAvailable).not.toBe(true);
+          expect(host.canSteerPrompt?.()).toBe(false);
+
+          host.beginTurnLifecycle();
+          await host.sendTurnPrompt('hold this turn', { localId: 'first', turnId: 'host-turn' });
+          expect(readCapabilities()).toMatchObject({
+            inFlightSteerSupported: true, inFlightSteerAvailable: true, inFlightSteerUnavailableReason: null,
+          });
+          expect(host.canSteerPrompt?.()).toBe(true);
+          emitUserMessage({ role: 'user', content: { type: 'text', text: 'same turn supplement' }, localId: 'steer', meta: {} });
+          await vi.waitFor(() => expect(requests.filter(request => request.method === 'turn/steer')).toEqual([
+            expect.objectContaining({ params: expect.objectContaining({
+              threadId: 'fresh-thread', expectedTurnId: 'provider-turn-1', clientUserMessageId: 'steer',
+              input: [expect.objectContaining({ type: 'text', text: expect.stringMatching(/same turn supplement$/) })],
+            }) }),
+          ]));
+          await vi.waitFor(() => expect(events).toContainEqual(expect.objectContaining({
+            kind: 'input-accepted', inputIds: ['steer'], delivery: { kind: 'steer', turnId: 'host-turn' },
+          })));
+          expect(requests.filter(request => request.method === 'turn/start')).toHaveLength(1);
+
+          const finished = host.waitForTurnCompletion();
+          emitNotification('turn/completed', { threadId: 'fresh-thread',
+            turn: { id: 'provider-turn-1', status, ...(status === 'failed' ? { error: { message: 'Native turn failed' } } : {}) },
+          });
+          if (status === 'failed') await expect(finished).rejects.toThrow();
+          else await finished;
+          expect(readCapabilities()?.inFlightSteerAvailable).toBe(false);
+          expect(host.canSteerPrompt?.()).toBe(false);
+        }, {
+          activeInput: publications.services.activeInput,
+          beforeTurnSteerResponse: ({ socket, params }) => {
+            socket.send(JSON.stringify({ method: 'item/completed', params: {
+              threadId: params.threadId, turnId: params.expectedTurnId,
+              item: { id: 'accepted-steer', type: 'userMessage', clientId: params.clientUserMessageId, content: params.input },
+            } }));
+          },
+        });
+      } finally {
+        publications.dispose();
+      }
     },
   );
 

@@ -1125,6 +1125,7 @@ export async function openCodexNativeAppServerSession(
     directory: request.cwd,
     happierSessionId: request.sessionId,
     ...(context.session.executionRunId !== undefined ? { executionRunId: context.session.executionRunId } : {}),
+    activeInput: context.session.services.activeInput,
     initialProviderSessionId: providerSessionId,
     appServerEndpoint: sharedAppServer?.endpoint,
     appServerTransport,

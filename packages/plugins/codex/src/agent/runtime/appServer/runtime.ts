@@ -341,6 +341,7 @@ type CodexAppServerRuntimeParams = CodexAppServerRuntimeTarget & Readonly<{
   host: CodexAppServerRuntimeHost;
   directory: string;
   initialProviderSessionId?: string | null;
+  activeInput?: AgentSessionRuntimeContext['session']['services']['activeInput'];
   appServerEndpoint?: string | null;
   appServerTransport?: 'daemonProxy' | null;
   initialModelId?: string | null;
@@ -1660,9 +1661,36 @@ export function createCodexAppServerRuntime(
     });
   };
 
+  const { activeInput } = params;
+  const canSteerPrompt = (): boolean => !disposed && pendingTurn !== null
+    && !pendingTurn.compaction && !pendingTurn.failureSettling;
+  let lastPublishedSteerAvailable: boolean | undefined;
+  const publishSteerAvailability = (): void => {
+    if (!activeInput) return;
+    const steerAvailable = canSteerPrompt();
+    if (lastPublishedSteerAvailable === steerAvailable) return;
+    lastPublishedSteerAvailable = steerAvailable;
+    try {
+      activeInput.publishStatus({
+        steerAvailable,
+        steerUnavailableReason: steerAvailable ? null : 'turn_settling',
+        stateUpdatedAtMs: Date.now(),
+        terminalComposerDraftPresent: false,
+        terminalComposerClearSupported: false,
+        inFlightConfigurationApplySupported: false,
+        pendingInputInterruptAndRunLocalId: null,
+        pendingInputInterruptAndRunStateAt: null,
+      });
+    } catch {
+      // The host can retire the Session publication scope before native cleanup.
+      params.host.logger.debug('Codex active-input status publication unavailable');
+    }
+  };
+
   const setActive = (nextActive: boolean): void => {
     active = nextActive;
     lastActivityAtMs = Date.now();
+    publishSteerAvailability();
   };
 
   const notificationMatchesPendingTurn = (notificationParams: unknown): boolean => {
@@ -2136,6 +2164,7 @@ export function createCodexAppServerRuntime(
     const issue = buildCodexAppServerTurnFailureIssue(failure, activeTurn);
     Object.assign(error, { runtimeIssueV1: issue });
     activeTurn.failureSettling = true;
+    publishSteerAvailability();
     publishToolEventsFromNotification('turn/interrupted', { threadId: activeTurn.threadId, turnId: activeTurn.agentTurnId });
     if (activeTurn.agentTurnId) terminatedProviderTurnIds.set(activeTurn.agentTurnId, activeTurn.sessionTurnId);
     flushAssistantReasoningProjection('abort');
@@ -3315,7 +3344,7 @@ export function createCodexAppServerRuntime(
     const activeTurn = pendingTurn;
     if (!activeTurn) throw new Error('Codex app-server steer requires an active turn');
     const assertActiveTurnSteerable = (): void => {
-      if (pendingTurn !== activeTurn) {
+      if (pendingTurn !== activeTurn || !canSteerPrompt()) {
         throw new Error('Codex app-server steer requires an active provider turn');
       }
     };
@@ -3505,6 +3534,8 @@ export function createCodexAppServerRuntime(
 
   const resetOrDisposeRuntime = async (): Promise<void> => {
     disposed = true;
+    publishSteerAvailability();
+    activeInputBinding?.dispose();
     modelsBinding?.dispose();
     modelListeners.clear();
     await realtimeConversation.dispose();
@@ -4019,9 +4050,7 @@ export function createCodexAppServerRuntime(
     isTurnInFlight() {
       return pendingTurn !== null;
     },
-    canSteerPrompt() {
-      return pendingTurn !== null;
-    },
+    canSteerPrompt,
     async steerPrompt(prompt, options) {
       const localInputId = readPendingLocalId(options?.localId);
       const localInputIds = [
@@ -4056,6 +4085,16 @@ export function createCodexAppServerRuntime(
       };
     },
   };
+
+  const activeInputBinding = activeInput?.bind({
+    isTurnInFlight: runtime.isTurnInFlight,
+    canSteer: canSteerPrompt,
+    onPromptQueued() {},
+    applyPermissionIntentDuringTurn: () => ({ status: 'unsupported' }),
+    clearTerminalComposer: () => ({ ok: false, status: 'unsupported' }),
+    interruptPendingInputAndRun: () => ({ ok: false, status: 'unsupported' }),
+  });
+  publishSteerAvailability();
 
   codexAppServerRuntimeStarters.set(runtime, async (options) => {
     assertConnectedAccountModelSelection(hasExplicitModelSelection, 'client_start');
