@@ -128,6 +128,41 @@ it('reads an Account approval through an external CLI client without a daemon, a
   });
 });
 
+it('shares descriptive Account mode from preparation to execution and re-reads it for each prepared invocation', async () => {
+  await withApprovalHome('cli-prepared-mode-scope-', async ({ home, serverId, serverIdentityId, alice, artifactId, features }) => {
+    const { readAccountEncryptionModeOnce } = await import('@/api/client/accountEncryptionMode');
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    let modeReads = 0;
+    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      if (new URL(String(url)).pathname === '/v1/account/encryption') modeReads++;
+      return await get(url, config);
+    });
+    const executor = createCliActionExecutorFromCredentials({
+      credentials: alice, serverId, serverApiUrl: home, serverIdentityId, externalActionClient: true,
+      // Model an admission credential provider that consumes descriptive Account mode.
+      readCredentials: async () => {
+        const mode = await readAccountEncryptionModeOnce({
+          credentials: alice,
+          usage: 'identity',
+          scope: { token: alice.token, serverBaseUrl: home },
+          request: () => axios.get(`${home}/v1/account/encryption`, { headers: { Authorization: `Bearer ${alice.token}` } }),
+        });
+        return mode.kind === 'resolved' ? alice : null;
+      },
+      resolveServerFeaturesSnapshot: async () => ({ status: 'ready', provenance: 'authenticated', features }),
+    });
+    for (const expectedModeReads of [1, 2]) {
+      const prepared = await executor.prepare('approval.request.get', { artifactId },
+        { surface: 'cli', authority: 'present_user', actionRequestId: `prepared-${expectedModeReads}` });
+      expect(prepared.kind).toBe('ready');
+      if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared));
+      expect(modeReads).toBe(expectedModeReads);
+      expect(await prepared.invocation.run()).toMatchObject({ ok: true, result: { artifactId } });
+      expect(modeReads).toBe(expectedModeReads);
+    }
+  });
+});
+
 it('skips approval probes on ordinary read-only actions, keeps live_only reads on live approval, and scopes encryption mode cache per invocation', async () => {
   const { createRequesterCurrentnessSocketHarness } = await import('@/testkit/backends/requesterCurrentnessSocketHarness');
   const { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema, ExternalActionResponseEnvelopeV1Schema,

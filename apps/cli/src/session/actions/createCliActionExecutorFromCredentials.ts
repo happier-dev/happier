@@ -1086,8 +1086,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const executorEncryptionModeCache = params.shareAccountEncryptionModeCache === true && !configuration.isDaemonProcess
     ? createScopedAccountEncryptionModeCache()
     : null;
-  const runWithActionServer = <T>(run: () => T): T => runWithScopedAccountEncryptionModeCache(
-    executorEncryptionModeCache ?? createScopedAccountEncryptionModeCache(),
+  const invocationEncryptionModeCache = () => executorEncryptionModeCache ?? createScopedAccountEncryptionModeCache();
+  const runWithActionServer = <T>(run: () => T, modeCache = invocationEncryptionModeCache()): T => runWithScopedAccountEncryptionModeCache(
+    modeCache,
     () => (fixedServerApiUrl ? runWithServerHttpBaseUrl(fixedServerApiUrl, run) : run()),
   );
   const { resolveServerFeaturesSnapshotForCredentials, enrichApprovalRoutingContext, resolveInvocationRoutingContext } =
@@ -1098,14 +1099,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     resolveReviewServices: async context => await runWithActionServer(async () =>
       await source.resolveReviewServices?.(context) ?? {}),
     prepare: async (...args) => {
-      const prepared = await runWithActionServer(async () => await source.prepare(...args));
+      const modeCache = invocationEncryptionModeCache();
+      const prepared = await runWithActionServer(async () => await source.prepare(...args), modeCache);
       if (prepared.kind !== 'ready') return prepared;
       const invocation = prepared.invocation;
       return {
         ...prepared,
         invocation: {
           ...invocation,
-          run: () => runWithActionServer(() => invocation.run()),
+          run: () => runWithActionServer(() => invocation.run(), modeCache),
         },
       };
     },
