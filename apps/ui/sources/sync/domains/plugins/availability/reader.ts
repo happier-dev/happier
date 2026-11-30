@@ -1,3 +1,4 @@
+import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import { compareCodeUnits } from '@/utils/strings/compareCodeUnits';
 import type {
     PackageAssetArchiveDescriptorV1,
@@ -474,7 +475,8 @@ export type PluginAccountAvailabilityReader = Readonly<{
     /** Acquires immutable code facts, then re-reads current Account admission. */
     ensureCurrentAccountExecution: (pluginId: string) => Promise<PluginAccountExecutionAdmission>;
     /** Exact target plus its declared suppliers; never a whole-inventory load. */
-    ensureAccountTargetDeclarations: (pluginId: string) => Promise<void>;
+    ensureAccountTargetDeclarations: (pluginId: string, options?: Readonly<{ targetedOnly: true }>) => Promise<void>;
+    readCurrentAccountTargetedDeclarations: (targetPluginId: string) => readonly TargetedContributionManifestDeclaration[];
     /** Current enabled declarations, including descriptive Machine-placed sources. */
     readCurrentAccountExecutionDeclarations: () => readonly Extract<PluginAccountExecutionSelectionV1, { kind: 'available' }>[];
     /** Demand-load exact bundled declarations for an opened contribution family. */
@@ -1498,6 +1500,8 @@ function readCurrentHostBundle(
     return bundles.length === 1 ? bundles[0]! : null;
 }
 
+type BundledTargetedDeclarationLoader = NonNullable<PluginHostBundledUiDeclaration['loadTargetedDeclarations']>[string];
+
 type BundledAccountExecution = NonNullable<Parameters<typeof resolvePluginAccountExecutionSelectionV1>[0]['bundled']>;
 
 type PreparedBundledUiDeclaration = PluginHostBundledUiDeclaration & Readonly<{
@@ -2376,7 +2380,8 @@ function createBoundReader(input: Readonly<{
     readObservationSnapshot: (pluginId?: string) => object | null;
     loadExactMaterializations?: (pluginId: string, signal: AbortSignal) => Promise<ExactPluginMaterializations | null>;
     ensureBundledDeclarations: (pluginIds: readonly string[]) => Promise<void>;
-    ensureTargetDeclarations: (pluginId: string) => Promise<void>;
+    ensureTargetDeclarations: (pluginId: string, targetedOnly: boolean) => Promise<void>;
+    readTargetedDeclaration: (loader: BundledTargetedDeclarationLoader) => TargetedContributionManifestDeclaration['manifest'] | undefined;
     /** Content-addressed release-less declaration bodies held for this scope, admitted once. */
     readDeclarationBody: (digest: string) => PluginPortableReleaseManifestV1 | undefined;
     ensureDeclarationBodies: (pluginId: string, digests: readonly string[]) => Promise<void>;
@@ -2454,8 +2459,32 @@ function createBoundReader(input: Readonly<{
             if (current.kind === 'unavailable' && current.code === 'plugin_ui_declaration_pending') await input.ensureBundledDeclarations([pluginId]);
             return input.readInitialFailure(pluginId) ?? readAccountExecutionSelection(input.readState(), input.scope, pluginId);
         },
-        ensureAccountTargetDeclarations: async (pluginId: string) => {
-            if (readProjectionForScope(input.readState(), input.scope)) await input.ensureTargetDeclarations(pluginId);
+        ensureAccountTargetDeclarations: async (pluginId, options) => {
+            if (readProjectionForScope(input.readState(), input.scope)) {
+                await input.ensureTargetDeclarations(pluginId, options?.targetedOnly === true);
+            }
+        },
+        readCurrentAccountTargetedDeclarations: targetPluginId => {
+            const state = input.readState();
+            const bundles = input.hostBundledUi ?? [];
+            const full = readAccountExecutionSelections(state, input.scope, bundles);
+            const available = new Set(full.map(selection => selection.manifest.id));
+            const declarations: TargetedContributionManifestDeclaration[] = full.map(selection => ({
+                manifest: selection.manifest, occurrenceId: selection.custodyId, sourceCustody: selection.sourceCustody,
+            }));
+            for (const bundle of bundles) {
+                const loader = bundle.loadTargetedDeclarations?.[targetPluginId];
+                if (!loader || available.has(bundle.pluginId)) continue;
+                const manifest = input.readTargetedDeclaration(loader);
+                if (!manifest) continue;
+                // The small asset describes the same immutable bundled version.
+                // Check current Account selection without admitting execution.
+                const selected = readAccountExecutionSelection(state, input.scope, bundle.pluginId, true);
+                if (selected.kind === 'available' && selected.release === null) {
+                    declarations.push({ manifest, occurrenceId: selected.custodyId, sourceCustody: selected.sourceCustody });
+                }
+            }
+            return declarations;
         },
         readCurrentAccountExecutionDeclarations: () => readAccountExecutionSelections(input.readState(), input.scope, input.hostBundledUi ?? []),
         ensureCurrentAccountExecutionDeclarations: async ({ family }) => {
@@ -2842,12 +2871,43 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
         }
         await Promise.all(pending);
     };
-    const ensureTargetDeclarations = async (pluginId: string) => {
-        await ensureBundledDeclarations(hostBundledUi.filter(bundle => {
-            if (bundle.pluginId !== pluginId && !bundle.targetedPluginIds?.includes(pluginId)) return false;
+    const targetedDeclarationLoads = new WeakMap<BundledTargetedDeclarationLoader, Readonly<{
+        ready: Promise<void>;
+        manifest?: TargetedContributionManifestDeclaration['manifest'];
+    }>>();
+    const loadTargetedDeclaration = (bundle: PreparedBundledUiDeclaration, targetPluginId: string,
+        loader: BundledTargetedDeclarationLoader): Promise<void> => {
+        const held = targetedDeclarationLoads.get(loader);
+        if (held) return held.ready;
+        const ready = Promise.resolve().then(loader).then(manifest => {
+            if (manifest.id !== bundle.pluginId || manifest.contributes.targetedPluginContributions.some(
+                row => row.target.pluginId !== targetPluginId)) {
+                throw Object.assign(new Error('Bundled Plugin UI targeted declaration identity mismatch'), { code: 'plugin_ui_declaration_invalid' });
+            }
+            targetedDeclarationLoads.set(loader, { ready, manifest: freezeDeepDeclaration(manifest) });
+        }).catch(error => {
+            targetedDeclarationLoads.delete(loader);
+            logPluginSurfaceDiagnostic({ pluginId: bundle.pluginId, contributionId: null, surfaceId: null }, {
+                kind: 'bundled_declaration_unavailable',
+                failureDiagnostic: readActionOutputDiagnostic(withActionFailureCauseDiagnostic({}, error, 'plugin_ui.bundled_declaration')),
+            });
+            throw error;
+        });
+        targetedDeclarationLoads.set(loader, { ready });
+        return ready;
+    };
+    const ensureTargetDeclarations = async (pluginId: string, targetedOnly: boolean) => {
+        const full: string[] = [];
+        const targeted: Promise<void>[] = [];
+        for (const bundle of hostBundledUi) {
+            if (bundle.pluginId !== pluginId && !bundle.targetedPluginIds?.includes(pluginId)) continue;
             const current = state && readAccountExecutionSelection(state, state.scope, bundle.pluginId);
-            return current?.kind === 'unavailable' && current.code === 'plugin_ui_declaration_pending';
-        }).map(bundle => bundle.pluginId));
+            if (current?.kind !== 'unavailable' || current.code !== 'plugin_ui_declaration_pending') continue;
+            const loader = targetedOnly ? bundle.loadTargetedDeclarations?.[pluginId] : undefined;
+            if (loader) targeted.push(loadTargetedDeclaration(bundle, pluginId, loader));
+            else full.push(bundle.pluginId);
+        }
+        await Promise.all([ensureBundledDeclarations(full), ...targeted]);
     };
     return Object.freeze({
         fail: (failure) => {
@@ -2982,6 +3042,7 @@ export function createPluginAccountAvailabilityReaderStore(input: (Readonly<{
                 loadExactMaterializations: input.loadExactMaterializations?.bind(undefined, scoped),
                 ensureBundledDeclarations,
                 ensureTargetDeclarations,
+                readTargetedDeclaration: loader => targetedDeclarationLoads.get(loader)?.manifest,
                 readDeclarationBody: (digest) => readDeclarationBody(scoped, digest),
                 ensureDeclarationBodies: (pluginId, digests) => ensureDeclarationBodies(scoped, pluginId, digests),
             });

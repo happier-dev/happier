@@ -4,7 +4,9 @@ import { createRequire } from 'node:module';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { PLUGIN_UI_PACKAGED_RESOURCES_DIRECTORY } from '../../../packages/cli-common/packageBuildOutputTargets.mjs';
-import { projectBundledPluginUiDeclaration, projectBundledPluginUiFirstPaintDeclaration } from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
+import {
+  projectBundledPluginUiDeclaration, projectBundledPluginUiExternalOperationDeclaration, projectBundledPluginUiFirstPaintDeclaration,
+} from '../../cli/scripts/build-owned/bundledPlugins/uiDeclarations.mjs';
 import { PLUGIN_PACKAGE_PREFIX, pluginPackageNameToPackageId, readBundledPluginPackageNames } from '../../cli/scripts/build-owned/bundledPluginMembership.ts';
 import { readBundledPluginUiDeclarationSource, renderBundledPluginUiDeclarationSource } from './bundledPluginUiDeclarationSource.mjs';
 import { resolveBrandMarkOpticalScale } from './brandMarkOpticalScale.mjs';
@@ -577,7 +579,7 @@ export async function collectBundledPluginUiArtifactSources(repoRoot, initialPlu
     pluginFailures, artifactRoots: publishedArtifactRoots, compilerRoots };
 }
 
-async function renderBundledPluginUiArtifactInventory(sources, declarations, packagedResources, declarationPaths, artifactRoots) {
+async function renderBundledPluginUiArtifactInventory(sources, declarations, packagedResources, declarationPaths, targetedDeclarationPaths, artifactRoots) {
   const lines = [
     '/**',
     ' * GENERATED FILE CONTRACT (APP-BUNDLED-PLUGIN-UI-ARTIFACTS)',
@@ -590,12 +592,13 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
     ' * packaged byte availability does not admit plugin declarations.',
     ' */',
     '',
-    "import { readBundledPluginUiDeclarationAsset } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';",
+    "import { readBundledPluginUiDeclarationAsset, readBundledPluginUiTargetedDeclarationAsset } from '@/sync/domains/plugins/availability/bundledPluginUiArtifactAssetReader';",
     '',
   ];
   lines.push(`// BUNDLED_PLUGIN_UI_ARTIFACT_ROOTS = ${JSON.stringify(artifactRoots)};`, '');
   const assetSymbolBySpecifier = new Map();
-  for (const files of [...sources.map(source => source.files), packagedResources]) {
+  for (const files of [...sources.map(source => source.files), packagedResources,
+    [...targetedDeclarationPaths.values()].map(({ path }) => ({ specifier: path }))]) {
     for (const file of files) {
       const specifier = file.specifier;
       if (assetSymbolBySpecifier.has(specifier)) continue;
@@ -618,7 +621,12 @@ async function renderBundledPluginUiArtifactInventory(sources, declarations, pac
   lines.push(
     "/** @type {ReadonlyArray<import('./bundledPluginUiArtifactInventory').PluginHostBundledUiDeclaration>} */",
     'export const BUNDLED_PLUGIN_UI_APP_DECLARATIONS = Object.freeze([',
-    ...[...declarationSymbolByPluginId].map(([, symbol]) => `  Object.freeze({ ...${symbol}, loadDeclaration: () => readBundledPluginUiDeclarationAsset(${symbol.replace('DECLARATION_', 'DECLARATION_ASSET_')}) }),`),
+    ...[...declarationSymbolByPluginId].map(([pluginId, symbol]) => {
+      const targeted = targetedDeclarationPaths.get(pluginId);
+      const declarationAsset = symbol.replace('DECLARATION_', 'DECLARATION_ASSET_');
+      const targetedLoader = targeted ? `, loadTargetedDeclarations: Object.freeze({ ${JSON.stringify(targeted.targetPluginId)}: () => readBundledPluginUiTargetedDeclarationAsset(${assetSymbolBySpecifier.get(targeted.path)}) })` : '';
+      return `  Object.freeze({ ...${symbol}, loadDeclaration: () => readBundledPluginUiDeclarationAsset(${declarationAsset})${targetedLoader} }),`;
+    }),
     ']);',
     '',
   );
@@ -781,18 +789,27 @@ export async function generateBundledPluginUiArtifacts({
     pluginId, ...diagnostic,
   }));
   const { computePluginUiArtifactSha256DigestV1 } = await import('@happier-dev/protocol/plugins/ui');
-  const declarationPaths = new Map();
-  for (const declaration of collected.declarations) {
-    const bytes = Buffer.from(renderBundledPluginUiDeclarationSource(declaration));
+  const publishDeclarationAsset = async (relativePath, bytes) => {
     const digest = computePluginUiArtifactSha256DigestV1(bytes).slice('sha256:'.length);
     const root = resolve(artifactStoreDir ?? dirname(outputPath), 'declarations', digest);
-    const path = join(root, 'declaration.json.bundle');
-    if (mode === 'write') await materializeArtifactGraph(root, [{ relativePath: 'declaration.json.bundle', bytes }], Boolean(artifactStoreDir));
+    const path = join(root, relativePath);
+    if (mode === 'write') await materializeArtifactGraph(root, [{ relativePath, bytes }], Boolean(artifactStoreDir));
     else if (!(await readFile(path)).equals(bytes)) throw new Error(`Bundled Plugin UI declaration is out of date: ${path}`);
-    declarationPaths.set(declaration.pluginId, path);
+    return path;
+  };
+  const declarationPaths = new Map();
+  const targetedDeclarationPaths = new Map();
+  for (const declaration of collected.declarations) {
+    declarationPaths.set(declaration.pluginId, await publishDeclarationAsset('declaration.json.bundle',
+      Buffer.from(renderBundledPluginUiDeclarationSource(declaration))));
+    const targeted = projectBundledPluginUiExternalOperationDeclaration(declaration);
+    if (targeted) {
+      const path = await publishDeclarationAsset('targeted-declaration.json.bundle', Buffer.from(JSON.stringify(targeted.manifest)));
+      targetedDeclarationPaths.set(declaration.pluginId, { targetPluginId: targeted.targetPluginId, path });
+    }
   }
   const output = await renderBundledPluginUiArtifactInventory(sources, collected.declarations, collected.packagedResources, declarationPaths,
-    collected.compilerRoots) + renderBundledPluginBrandMarks(brands.marks);
+    targetedDeclarationPaths, collected.compilerRoots) + renderBundledPluginBrandMarks(brands.marks);
   if (mode === 'check') {
     let current = null;
     try {

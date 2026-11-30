@@ -1,3 +1,4 @@
+import type { TargetedContributionManifestDeclaration } from '@happier-dev/cli-common/plugins/registration';
 import type { Asset } from 'expo-asset';
 import type { PluginUiArtifactDigestV1 } from '@happier-dev/protocol/plugins/ui';
 import type { PluginUiArtifactsManifestEntryV2 } from '@happier-dev/protocol/plugins/ui';
@@ -34,6 +35,8 @@ export type PluginHostBundledUiDeclaration = Readonly<{
     presentationManifest?: PluginPortableReleaseManifestV1;
     /** Exact build-owned declaration, acquired only for this plugin's demand. */
     loadDeclaration?: () => Promise<PluginHostBundledUiDeclaration>;
+    /** Exact declarations consumed by an external target with no supplied renderer. */
+    loadTargetedDeclarations?: Readonly<Record<string, () => Promise<TargetedContributionManifestDeclaration['manifest']>>>;
     /** Declaration suppliers needed when this plugin's contribution points are opened. */
     targetedPluginIds?: readonly string[];
     /** Exact compiler output, including portable Account activation exports. */

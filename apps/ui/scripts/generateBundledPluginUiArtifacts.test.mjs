@@ -277,6 +277,60 @@ test('declaration data stays outside Metro JavaScript as schema fields grow', as
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
+test('an external operation target loads only its bundled contribution and Actions', async () => {
+  const fixture = await createFixture();
+  try {
+    await addSecondPlugin(fixture.repoRoot);
+    const directory = join(fixture.repoRoot, 'packages/plugins/fixture/.happier-plugin');
+    const manifestPath = join(directory, 'plugin.json');
+    const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+    const action = { id: 'complete', title: 'Complete', scopes: ['global'], surfaces: ['plugin', 'ui'],
+      placementBindings: [], dangerLevel: 'safe', execution: { target: 'daemon' },
+      inputSchema: { type: 'object' }, resultSchema: { type: 'object' } };
+    manifest.contributes.actions = [action, { ...action, id: 'unrelated',
+      inputSchema: { type: 'object', description: 'outside-target'.repeat(10000) } }];
+    manifest.contributes.targetedPluginContributions = [{
+      id: 'completion', target: { pluginId: 'happier.second', pointId: 'completions' },
+      protocol: { id: 'acme.second/completions', version: 1 }, operations: { complete: 'complete' },
+    }];
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const generated = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
+    const inventory = readEmittedPluginUiInventory(await readFile(generated.outputPath, 'utf8'));
+    const supplier = inventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === 'happier.fixture');
+    assert.equal(typeof supplier.loadTargetedDeclarations?.['happier.second'], 'function');
+    const selected = await supplier.loadTargetedDeclarations['happier.second']();
+    const full = (await supplier.loadDeclaration()).normalizedManifest;
+    assert.deepEqual(JSON.parse(JSON.stringify(selected)), { id: full.id, contributes: {
+      actions: [full.contributes.actions.find(row => row.id === 'complete')],
+      targetedPluginContributions: full.contributes.targetedPluginContributions,
+      pluginContributionPoints: [], ui: { renderers: [] },
+    } });
+    const retainedPaths = resolveBundledPluginUiArtifactsInputPaths(generated.outputPath);
+    const scopedPaths = retainedPaths.filter(path => path.endsWith('/targeted-declaration.json.bundle'));
+    assert.equal(scopedPaths.length, 1);
+    assert.ok((await readFile(scopedPaths[0])).length < 2000);
+    assert.ok((await readFile(retainedPaths.find(path => path.endsWith('/declaration.json.bundle')
+      && JSON.parse(fs.readFileSync(path, 'utf8')).pluginId === 'happier.fixture'))).length > 100000);
+    manifest.contributes.actions[1].inputSchema.description += 'still outside the target';
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const regenerated = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
+    assert.deepEqual(resolveBundledPluginUiArtifactsInputPaths(regenerated.outputPath)
+      .filter(path => path.endsWith('/targeted-declaration.json.bundle')), scopedPaths);
+    const retainedPath = join(fixture.repoRoot, 'retained', 'inventory.js');
+    assert.equal(await retainBundledPluginUiArtifactsInventory({ inventoryPath: regenerated.outputPath, outputPath: retainedPath }), true);
+    assert.ok(resolveBundledPluginUiArtifactsInputPaths(retainedPath).includes(scopedPaths[0]));
+    manifest.contributes.targetedPluginContributions[0].surfaces = { preview: { renderer: 'fixture' } };
+    await writeFile(manifestPath, JSON.stringify(manifest));
+    const withSurface = await generateBundledPluginUiArtifacts({ repoRoot: fixture.repoRoot, mode: 'write' });
+    const withSurfaceInventory = readEmittedPluginUiInventory(await readFile(withSurface.outputPath, 'utf8'));
+    const surfaceSupplier = withSurfaceInventory.BUNDLED_PLUGIN_UI_APP_DECLARATIONS.find(row => row.pluginId === supplier.pluginId);
+    assert.equal(surfaceSupplier.loadTargetedDeclarations?.['happier.second'], undefined);
+    assert.deepEqual(Array.from(surfaceSupplier.targetedPluginIds), ['happier.second']);
+  } finally {
+    await rm(fixture.repoRoot, { recursive: true, force: true });
+  }
+});
+
 test('first-paint declaration bytes depend on discovery facts, not closed-surface schemas or copy', async () => {
   const fixture = await createFixture();
   try {
@@ -311,9 +365,9 @@ test('first-paint declaration bytes depend on discovery facts, not closed-surfac
   } finally { await rm(fixture.repoRoot, { recursive: true, force: true }); }
 });
 
-let declarationAssetReader;
+let declarationAssetReaders;
 function readEmittedPluginUiInventory(output, requireAsset = () => 1) {
-  if (!declarationAssetReader) {
+  if (!declarationAssetReaders) {
     const require = createRequire(import.meta.url);
     const { buildSync } = require('esbuild');
     const compiled = buildSync({
@@ -332,14 +386,14 @@ function readEmittedPluginUiInventory(output, requireAsset = () => 1) {
         }) },
       } : require(name),
     });
-    declarationAssetReader = module.exports.readBundledPluginUiDeclarationAsset;
+    declarationAssetReaders = module.exports;
   }
   // Native assets are the external boundary; the generated data stays real.
-  const source = output.replace(/^import \{ readBundledPluginUiDeclarationAsset \} from .+;$/m, '')
+  const source = output.replace(/^import \{ readBundledPluginUiDeclarationAsset(?:, readBundledPluginUiTargetedDeclarationAsset)? \} from .+;$/m, '')
     .replace(/^import \{ decodeBase64 \} from .+;$/m, '');
   return runInNewContext(`${source.replaceAll('export const ', 'const ').replaceAll('import(', 'loadDeclarationModule(')}\n({ BUNDLED_PLUGIN_UI_APP_DECLARATIONS, BUNDLED_PLUGIN_UI_APP_ARTIFACTS, BUNDLED_PLUGIN_BRAND_MARKS, BUNDLED_PLUGIN_PACKAGED_RESOURCES: typeof BUNDLED_PLUGIN_PACKAGED_RESOURCES === 'undefined' ? [] : BUNDLED_PLUGIN_PACKAGED_RESOURCES });`, {
-    require: asset => asset.endsWith('/declaration.json.bundle') ? asset : requireAsset(asset),
-    readBundledPluginUiDeclarationAsset: declarationAssetReader,
+    require: asset => /(?:^|[/-])declaration\.json\.bundle$/.test(asset) ? asset : requireAsset(asset),
+    ...declarationAssetReaders,
     decodeBase64,
     Uint8Array, loadDeclarationModule: specifier => import(pathToFileURL(specifier).href),
   });

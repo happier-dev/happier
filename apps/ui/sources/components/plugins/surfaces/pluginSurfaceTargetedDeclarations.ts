@@ -24,8 +24,7 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
     let machineSnapshot: TargetedContributionManifestSnapshot = { declarations: [] };
     const readDeclarations = (): readonly TargetedContributionManifestDeclaration[] => mergeTargetedContributionManifestDeclarations({
         targetPluginId: input.pluginId,
-        accountDeclarations: availability.readCurrentAccountExecutionDeclarations()
-            .map(row => ({ manifest: row.manifest, occurrenceId: row.custodyId, sourceCustody: row.sourceCustody })),
+        accountDeclarations: availability.readCurrentAccountTargetedDeclarations(input.pluginId),
         machineDeclarations: machineSnapshot.declarations,
     });
     const readSnapshot = (): TargetedContributionManifestSnapshot => ({ declarations: readDeclarations(),
@@ -41,7 +40,7 @@ export function createPluginSurfaceTargetedDeclarationSource(input: Readonly<{
                 }
             };
             assertCurrent();
-            await availability.ensureAccountTargetDeclarations(input.pluginId);
+            await availability.ensureAccountTargetDeclarations(input.pluginId, { targetedOnly: true });
             assertCurrent();
             if (input.isMachineAvailable?.() === false) return readSnapshot();
             if (onAccountReady && (machine || input.resolveMachine)) {

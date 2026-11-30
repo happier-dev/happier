@@ -31,6 +31,17 @@ export declare function projectBundledPluginUiDeclaration(
   input: ProjectionInput & { manifest: unknown },
 ): Promise<BundledPluginUiDeclaration>;
 
+/** Projects one foreign target's operation or descriptor bindings and referenced Actions. */
+export declare function projectBundledPluginUiExternalOperationDeclaration(
+  declaration: BundledPluginUiDeclaration,
+): {
+  targetPluginId: string;
+  manifest: Pick<PluginPortableReleaseManifestV1, 'id'> & {
+    contributes: Required<Pick<PluginPortableReleaseManifestV1['contributes'],
+      'actions' | 'targetedPluginContributions' | 'pluginContributionPoints'>> & { ui: { renderers: [] } };
+  };
+} | null;
+
 export declare function projectBundledPluginUiFirstPaintDeclaration(
   declaration: BundledPluginUiDeclaration,
 ): Promise<Omit<BundledPluginUiDeclaration, 'normalizedManifest'> & {
