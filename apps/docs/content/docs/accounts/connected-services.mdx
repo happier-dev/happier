@@ -49,6 +49,30 @@ From there you can:
 - inspect profile details such as provider email, account id, and quota meters
 - disconnect individual profiles
 
+### Read account usage
+
+In development builds, each service whose quota Happier reads itself (Claude
+subscription, Codex/ChatGPT, Gemini and Antigravity) has a **Read account usage**
+switch on its page under Settings -> Connected services, and on the matching
+agent's page under AI backends. When it is on, Happier checks the service's usage
+endpoint on the quota interval to show quota and reset times.
+
+- It is on by default, with no dialog, for every service except the Google ones.
+  Gemini and Antigravity keep it off by default and ask you to confirm first; for
+  them, adding an account to a pool also turns reads on for that pool's members
+  (see below).
+- Turning it off stops Happier's own usage checks (polling and pre-switch probes)
+  for that service's accounts. For Gemini and Antigravity, pool membership remains
+  a separate consent to read usage; remove an account from its pools to stop
+  those reads too. For services that read usage by default, turning the switch
+  off also stops reads for pool members. Usage the agent reports during a session,
+  such as Claude Code's rate-limit events, is still shown, because it needs no
+  extra request. Pools keep switching on failures and on that session-reported
+  usage.
+- While a session has recently reported an account's usage, Happier skips its own
+  check for that account until the reported figures go stale. Idle accounts are
+  checked as before.
+
 In the CLI:
 
 - `happier connect status`
@@ -91,15 +115,36 @@ copies of the same conversation are preserved as separate files. Antigravity
 continues to load the native shared copy under the original conversation ID; the
 imported `.happier-import-*` copy is not automatically merged or selected.
 
-Subscription meters use the selected account's Google quota response, including
-its returned windows and reset information. An account that has never run
-Antigravity has no Code Assist project yet; its first quota read completes the
-same free-tier setup the Antigravity CLI performs on its first run (a paid plan
-stays the account's plan), so the account's quota is known before its first
-session. Context usage is a separate ACP signal. Real sign-in, refresh, quota attribution and A→B→A pool resume are still
+In development builds Happier reads nothing about an Antigravity account from
+Google by default. Usage limits, reset times and verification requests come from
+the Antigravity CLI's own failure message in the session. Account status turns on
+in either of two ways, and neither needs the other:
+
+- The Antigravity **Read account usage** switch (off by default, under Connected
+  services or AI backends → Antigravity) turns it on for every connected
+  Antigravity account. A value set before this switch moved to the service is kept.
+- Adding accounts to an Antigravity **pool** turns it on for the pool's members.
+  Pools also use it to choose accounts and switch automatically.
+
+Both ask you to confirm first: Happier reads usage from Google's account service,
+which Google doesn't officially support for third-party apps, so turning it on is
+your choice. **Learn more** opens Google's page, **Cancel** leaves the setting off
+or doesn't create the pool, and **Continue** goes ahead. Pools created before this
+change keep working.
+
+When account status is on, Happier asks the installed Antigravity CLI itself for
+the account's usage (`agy -p /usage`, no model turn) on the existing quota
+interval, at most once per interval per account. Polling an account pauses after
+repeated failures and resumes when the account is next used or refreshed. The
+CLI onboards a never-used account on its own first run; Happier no longer does.
+If Google asks an account to verify its identity, the failed turn adds a session
+message. With account status on, it includes Google's verification link when one
+can be read; otherwise it asks you to sign in with that account in the
+Antigravity app or `agy` to complete verification, then resend.
+Context usage is a separate ACP signal. Real sign-in, refresh, quota attribution and A→B→A pool resume are still
 being validated; this section does not claim stable availability or completed
 authenticated/platform validation. The integration depends on Antigravity's OAuth
-client and an undocumented Google quota API, which Google may change.
+client and the CLI's `/usage` output, which Google may change.
 
 [Google's FAQ](https://www.antigravity.google/docs/faq/) says third-party access
 can lead to account suspension or termination, and consumer-plan account rotation
@@ -187,6 +232,12 @@ a request. A supported limit error that actually fails the Agent's main operatio
 still follows the pool's configured switching rules and limits. Create separate
 pools when different sessions should use different quota filters; provider-enforced
 usage and spending limits still apply.
+
+A rate limit moves the pool to another account only when the provider says it is
+that account's own limit. A plain `429`, or a throttle shared by the provider or a
+workspace, keeps the same account and retries after the provider's delay, because
+switching accounts would not get past it. Exhausted usage, credits and spending
+limits still switch accounts.
 
 Provider credits count as usable capacity. When an account's included limits are
 used up but the provider can still bill credits (Codex credits, Claude extra usage),
@@ -297,6 +348,10 @@ Supported methods:
 
 - paste redirect URL
 - in-app browser on native only
+
+In development builds Gemini quota reads follow the Antigravity rule: Happier reads
+a Gemini account's quota only when the Gemini backend's **Show quota and account
+status** setting is on or the account is in a Gemini pool.
 
 ### GitHub
 
@@ -522,6 +577,14 @@ To switch when about a tenth of the allowance is left, set it to 10, not 90.
 Codex and Claude pool sessions apply a switch in the middle of a turn: the
 request already in flight finishes on the previous account and the next request
 uses the new one, so a long turn moves on instead of failing at the limit.
+
+Other agents can't change accounts in the middle of a turn. Antigravity has to
+restart to use another account, and OpenCode and Pi pick up a new account
+between turns. For these agents, a switch at the threshold waits until the
+current turn ends, however long the turn runs, and never interrupts it. If the
+turn reaches the usage limit first, the pool switches then, as it does for any
+usage-limit failure. The pool's **Soft switch threshold** row lists the agents
+that switch this way.
 
 In development builds, Claude pool launches let Happier manage usage-limit
 recovery by default. In the pool's Behavior section, **Let Claude wait for usage

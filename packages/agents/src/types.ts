@@ -202,9 +202,31 @@ export type AgentCore = Readonly<{
     connectedServices?: Readonly<{
       supportedServiceIds: ReadonlyArray<ConnectedServiceId>;
       quotaResetServiceIds?: ReadonlyArray<ConnectedServiceId>;
+      /**
+       * Connected services whose quota/usage Happier reads itself (polling and probes), declared by
+       * the agent that owns the reader. Each gets one "Read account usage" switch. `defaultEnabled`
+       * is its value when unset; a default-off service keeps provider-account features (quota
+       * reads, onboarding, verification lookups, automatic switching) to pool members until the
+       * switch is on, and `confirmBeforeEnabling` asks in a dialog before either. Resolved by
+       * `packages/agents/src/connectedServices/poolConsent.ts`.
+       */
+      accountUsageReads?: ReadonlyArray<Readonly<{
+        serviceId: ConnectedServiceId;
+        defaultEnabled: boolean;
+        confirmBeforeEnabling: boolean;
+        learnMoreUrl?: string;
+      }>>;
       providerStateSharing?: ConnectedServicesProviderStateSharingCapability;
       sessionAuthSwitch?: Readonly<{
         continuityMode: 'hot_apply' | 'restart_same_home' | 'restart_shared_state_required';
+        /**
+         * When an automatic account switch (a pool's preventive soft-threshold switch) reaches a
+         * running session: `mid_turn` applies it to the next request of the current turn;
+         * `turn_end` (default when absent) waits until the current turn ends. The CLI's
+         * `runtimeAuthApply` lifecycle fact decides this at runtime; the backend catalog test keeps
+         * this declaration equal to it.
+         */
+        accountSwitchTiming?: 'mid_turn' | 'turn_end';
         supportedTransitions?: ReadonlyArray<AgentSessionAuthSwitchTransition>;
         providerStateSharingRequired?: Readonly<{
           serviceIds?: ReadonlyArray<ConnectedServiceId>;

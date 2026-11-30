@@ -17,7 +17,9 @@ export function buildPowerShellCommand(args: readonly string[]): string {
 }
 
 export function buildEncodedPowerShellCommand(args: readonly string[]): string {
-  const script = buildPowerShellCommand(args);
-  const encodedScript = Buffer.from(script, 'utf16le').toString('base64');
-  return `powershell.exe -NoProfile -NonInteractive -EncodedCommand ${encodedScript}`;
+  return `powershell.exe ${buildEncodedPowerShellArgs(buildPowerShellCommand(args)).join(' ')}`;
+}
+
+export function buildEncodedPowerShellArgs(script: string): string[] {
+  return ['-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
 }

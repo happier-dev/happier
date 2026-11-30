@@ -88,7 +88,16 @@ function createLayoutAnimationBuilderMock(presetName: string) {
     return make({ presetName });
 }
 
-export function createReanimatedModuleMock() {
+export type ReanimatedModuleMockOptions = Readonly<{
+    /**
+     * Finish every `withTiming` at once and call its completion callback (finished = true), as the
+     * real engine does when an animation ends. Off by default: most suites only read end values.
+     * Turn it on where the next step of a sequence is started from a completion callback.
+     */
+    completeTimings?: boolean;
+}>;
+
+export function createReanimatedModuleMock(options: ReanimatedModuleMockOptions = {}) {
     const Animated = {
         View: 'Animated.View',
         ScrollView: 'Animated.ScrollView',
@@ -223,9 +232,12 @@ export function createReanimatedModuleMock() {
         useSharedValue,
         withDelay: <T,>(_delayMs: number, animation: T): T => animation,
         withRepeat: <T,>(value: T): T => value,
+        // A sequence settles on its last step, like `withTiming` settling on its target.
+        withSequence: <T,>(...animations: T[]): T => animations[animations.length - 1]!,
         withSpring: <T,>(value: T): T => value,
-        withTiming: <T,>(value: T, config?: ReanimatedTimingConfig): T => {
+        withTiming: <T,>(value: T, config?: ReanimatedTimingConfig, callback?: (finished?: boolean) => void): T => {
             assertEasingIsWorkletLike(config?.easing);
+            if (options.completeTimings && callback) queueMicrotask(() => callback(true));
             return value;
         },
     };

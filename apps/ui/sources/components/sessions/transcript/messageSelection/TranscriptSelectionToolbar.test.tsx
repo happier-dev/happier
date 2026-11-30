@@ -25,7 +25,7 @@ vi.mock('@/modal', () => ({
     Modal: { alert: vi.fn() },
 }));
 
-function ToolbarHarness(props: { sendEnabled?: boolean; onSend?: () => void; maxWidth?: number }) {
+function ToolbarHarness(props: { sendEnabled?: boolean; onSend?: () => void; onExport?: (ids: ReadonlySet<string>) => void; maxWidth?: number }) {
     const actions = useTranscriptSelectionActions();
     return (
         <>
@@ -40,6 +40,7 @@ function ToolbarHarness(props: { sendEnabled?: boolean; onSend?: () => void; max
                 roleLabels={{ user: 'You', assistant: 'Assistant' }}
                 sendToSessionEnabled={props.sendEnabled === true}
                 onSendToSession={props.onSend}
+                onExportSelection={props.onExport}
                 maxWidth={props.maxWidth}
             />
         </>
@@ -65,7 +66,15 @@ async function pressByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, t
     });
 }
 
-async function renderToolbar(props: { sendEnabled?: boolean; onSend?: () => void; maxWidth?: number } = {}) {
+// DropdownMenu opens, and runs a picked item, on the next frame.
+async function pressAndSettleByTestId(screen: Awaited<ReturnType<typeof renderScreen>>, testID: string): Promise<void> {
+    await pressByTestId(screen, testID);
+    await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 150));
+    });
+}
+
+async function renderToolbar(props: { sendEnabled?: boolean; onSend?: () => void; onExport?: (ids: ReadonlySet<string>) => void; maxWidth?: number } = {}) {
     keyboardShortcutHandlersMock.mockClear();
     setClipboardStringSafeMock.mockClear();
     return renderScreen(
@@ -82,7 +91,7 @@ describe('TranscriptSelectionToolbar', () => {
         expect(screen.findAllByTestId('transcript-selection-toolbar')).toHaveLength(0);
     });
 
-    it('shows count, copy, select all, and cancel actions in selection mode', async () => {
+    it('shows count, copy, an overflow menu, and an exit control on one row in selection mode', async () => {
         const screen = await renderToolbar();
 
         await pressByTestId(screen, 'enter-a');
@@ -91,8 +100,30 @@ describe('TranscriptSelectionToolbar', () => {
         expect(countNode).not.toBeNull();
         expect(countNode!.props.children).toBe('1 message selected');
         expect(findAllPressablesByTestId(screen, 'transcript-selection-copy')).toHaveLength(1);
-        expect(findAllPressablesByTestId(screen, 'transcript-selection-select-all')).toHaveLength(1);
-        expect(findAllPressablesByTestId(screen, 'transcript-selection-cancel')).toHaveLength(1);
+        expect(findAllPressablesByTestId(screen, 'transcript-selection-more')).toHaveLength(1);
+        const cancel = findPressableByTestId(screen, 'transcript-selection-cancel');
+        expect(cancel.props.accessibilityLabel).toBe('Exit selection mode');
+        // Secondary actions live behind the overflow, so the bar never wraps.
+        expect(findAllPressablesByTestId(screen, 'transcript-selection-select-all')).toHaveLength(0);
+        const actionsRow = screen.findByTestId('transcript-selection-toolbar-actions');
+        const flatStyle = Object.assign({}, ...[actionsRow?.props.style].flat(Infinity).filter(Boolean));
+        expect(flatStyle.flexDirection).toBe('row');
+        expect(flatStyle.flexWrap ?? 'nowrap').toBe('nowrap');
+    });
+
+    it('reaches Select all and Export selected through the overflow menu', async () => {
+        const onExport = vi.fn();
+        const screen = await renderToolbar({ onExport });
+
+        await pressByTestId(screen, 'enter-a');
+        await pressAndSettleByTestId(screen, 'transcript-selection-more');
+        await pressAndSettleByTestId(screen, 'transcript-selection-select-all');
+        expect(screen.findByTestId('transcript-selection-toolbar-count')!.props.children).toBe('2 messages selected');
+
+        await pressAndSettleByTestId(screen, 'transcript-selection-more');
+        await pressAndSettleByTestId(screen, 'transcript-selection-export');
+        expect(onExport).toHaveBeenCalledTimes(1);
+        expect([...onExport.mock.calls[0]![0]].sort()).toEqual(['a', 'b']);
     });
 
     it('constrains itself to the transcript content width when a max width is provided', async () => {

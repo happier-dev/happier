@@ -13,7 +13,7 @@
 
   **Open source · Self-hostable · End-to-end encrypted**
 
-  <p><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a></p>
+  <p><a href="README.md">English</a> | <a href="README.ja.md">日本語</a> | <a href="README.zh-CN.md">简体中文</a> | <a href="README.ko.md">한국어</a> | <a href="README.es.md">Español</a> | <a href="README.tr.md">Türkçe</a></p>
 
   <p>
     <a href="#get-started">Get started</a> ·
@@ -419,6 +419,16 @@ Happier is built in the open, and it grows through real feedback. If something f
 - Code, docs and development setup: [CONTRIBUTING.md](CONTRIBUTING.md)
 
 A clear issue is often worth more than a pull request: say what you did, what you expected, and what happened instead.
+
+## Supporters
+
+Happier is independent and open source. These are the people who help keep it going. [Become a supporter](https://happier.dev/plans).
+
+<p align="center">
+  <a href="https://happier.dev/supporters">
+    <img alt="Happier supporters" src="https://stats.happier.dev/supporters.svg" />
+  </a>
+</p>
 
 ## Why “Happier”?
 

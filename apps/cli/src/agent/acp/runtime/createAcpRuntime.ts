@@ -5,6 +5,7 @@ import { reconcileAcpCatalogRows } from '@/agent/acp/reconcileAcpCatalogRows';
 import { logger } from '@/ui/logger';
 import type { AgentBackend, AgentMessage, McpServerConfig } from '@/agent';
 import type { AgentPromptPayload } from '@/agent/core/AgentPromptPayload';
+import type { AgentCancelOptions } from '@/agent/core/AgentBackend';
 import type { InFlightSteerPromptOptions } from '@/agent/runtime/permission/bindPermissionModeQueue';
 import type { CatalogAgentId } from '@/backends/types';
 import {
@@ -73,10 +74,11 @@ import { isGenericSubAgentToolName, readPendingLocalId } from '@happier-dev/prot
 import { canonicalizeToolNameV2 } from '@/agent/tools/normalization';
 import type {
   ProviderPromptSubmissionCallbacks,
+  ProviderPromptTurnOwner,
   ProviderPromptWithMeta,
   ProviderTurnCompletionResult,
 } from '@/agent/runtime/providerPromptSubmission';
-import { ProviderPromptSubmissionRejectedBeforeEffectError } from '@/agent/runtime/providerPromptSubmission';
+import { ProviderPromptSubmissionRejectedBeforeEffectError, ProviderPromptSubmissionUnconfirmedError } from '@/agent/runtime/providerPromptSubmission';
 import {
   computePendingModelOverrideApplication,
   computePendingSessionModeOverrideApplication,
@@ -273,9 +275,11 @@ function stringifySessionConfigOptionValue(value: string | number | boolean | nu
 }
 
 export type AcpRuntime = Readonly<{
+  promptTurnOwner?: ProviderPromptTurnOwner;
   getSessionId: () => string | null;
   /**
-   * Whether this runtime supports "steering" additional user input into an already running turn.
+   * Whether this runtime can "steer" additional user input into an already running turn now; false while
+   * the backend's running prompt waits on a provider permission or question answer.
    */
   supportsInFlightSteer: () => boolean;
   /**
@@ -283,7 +287,7 @@ export type AcpRuntime = Readonly<{
    */
   isTurnInFlight: () => boolean;
   beginTurn: () => void;
-  cancel: () => Promise<void>;
+  cancel: (options?: AgentCancelOptions) => Promise<void>;
   reset: () => Promise<void>;
   startOrLoad: (opts: { resumeId?: string | null; importHistory?: boolean; deferPendingDrain?: boolean }) => Promise<string>;
   /**
@@ -297,6 +301,8 @@ export type AcpRuntime = Readonly<{
   setSessionMode: (modeId: string) => Promise<void>;
   /** Restore the backend's mapped permission policy when a native mode override is cleared. */
   clearSessionModeOverride?: () => Promise<void>;
+  /** Apply the session's current permission mode to the running provider session; false means it needs a restart. */
+  applyPermissionModeInPlace?: () => Promise<boolean>;
   /**
    * Request a provider-native ACP session model change when supported.
    * No-op when unsupported or when the session has not been started/loaded.
@@ -323,6 +329,8 @@ export type AcpRuntime = Readonly<{
 
 export type AcpRuntimeSteerPromptOptions = InFlightSteerPromptOptions & Readonly<{
   onProviderPromptAccepted?: () => void;
+  /** The provider refused this steer before it took effect; the running turn continues without it. */
+  onProviderPromptRejected?: () => void;
 }>;
 
 export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | 'dispose'> & {
@@ -345,6 +353,8 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
    */
   setSessionMode?: (sessionId: string, modeId: string) => Promise<void>;
   clearSessionModeOverride?: (sessionId: string) => Promise<void>;
+  /** Take the current permission mode without a restart; false when the agent cannot. */
+  applyPermissionModeInPlace?: (sessionId: string) => Promise<boolean>;
   /**
    * Optional provider-native ACP session model change (UNSTABLE in ACP; may be unsupported).
    */
@@ -366,6 +376,8 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
     prompt: string,
     options?: AcpRuntimeSteerPromptOptions,
   ) => Promise<AcpPromptSubmissionEvidence>;
+  /** Optional: false while a steer prompt cannot reach the running turn (see AcpBackend). */
+  isInFlightSteerWindowOpen?: () => boolean;
   setPlanStatePublisher?: (
     publisher: (snapshot: NormalizedAcpPlanSnapshot) => Promise<void>,
   ) => void;
@@ -489,6 +501,10 @@ export function createAcpRuntime(params: {
   mcpServers: Record<string, McpServerConfig>;
   permissionHandler: AcpPermissionHandler;
   onThinkingChange: (thinking: boolean) => void;
+  /** Hosts that publish presence from onThinkingChange own both its mode and delivery. */
+  keepAliveOwner?: 'host' | 'runtime';
+  promptTurnOwner?: ProviderPromptTurnOwner;
+  onProviderTurnCompleted?: (result: ProviderTurnCompletionResult) => void;
   ensureBackend: () => Promise<AcpRuntimeBackend>;
   /** Provider opt-in for binding backend session open to the enclosing runner cancellation. */
   getSessionOpenAbortSignal?: () => AbortSignal | undefined;
@@ -514,7 +530,7 @@ export function createAcpRuntime(params: {
    * session id that a successful load must return. The provider still receives
    * the original reference; the generic identity binder remains strict.
    */
-  resolveExpectedVendorSessionIdForResume?: (resumeReference: string) => string | null;
+  resolveExpectedVendorSessionIdForResume?: (resumeReference: string) => string | null | Promise<string | null>;
   /**
    * Optional in-flight steer support.
    *
@@ -607,6 +623,10 @@ export function createAcpRuntime(params: {
   };
   turnAssistantPreviewTracker?: TurnAssistantPreviewTracker;
 }): AcpRuntime {
+  const setThinking = (thinking: boolean): void => {
+    params.onThinkingChange(thinking);
+    if (params.keepAliveOwner !== 'host') params.session.keepAlive(thinking, 'remote');
+  };
   let backend: AcpRuntimeBackend | null = null;
   let backendPromise: Promise<AcpRuntimeBackend> | null = null;
   let messageForwarder: ReturnType<typeof createAcpAgentMessageForwarder> | null = null;
@@ -800,6 +820,15 @@ export function createAcpRuntime(params: {
     return result;
   };
 
+  const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
+    resetModelOutputSegment(turn.modelOutputState);
+    turn.lastModelOutputText = '';
+    turn.accumulatedThinkingText = '';
+    if (streamedTranscriptWriter.hasPendingSegments()) {
+      return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
+    }
+  };
+
   const closeOpenStreamedTranscriptSegmentsBeforeTurn = () => {
     if (!streamedTranscriptWriter.hasPendingSegments()) return;
     void enqueueTurnSettlement(async () => {
@@ -911,8 +940,7 @@ export function createAcpRuntime(params: {
     stopPendingPump();
     publishInFlightSteerCapabilities(false);
     resetTurnState();
-    params.onThinkingChange(false);
-    params.session.keepAlive(false, 'remote');
+    setThinking(false);
     return turn;
   };
 
@@ -976,7 +1004,14 @@ export function createAcpRuntime(params: {
       error instanceof AcpPromptSubmissionPhaseError
       && error.phase === 'rejected_before_effect'
     ) {
-      throw createRejectedBeforeProviderEffectError(error, 'provider_rejected_before_acceptance');
+      // A backend that knows why it refused (e.g. temporarily unavailable) keeps that reason.
+      throw createRejectedBeforeProviderEffectError(
+        error.cause instanceof ProviderPromptSubmissionRejectedBeforeEffectError ? error.cause : error,
+        'provider_rejected_before_acceptance',
+      );
+    }
+    if (error instanceof AcpPromptSubmissionPhaseError && error.phase === 'effect_may_have_occurred') {
+      throw new ProviderPromptSubmissionUnconfirmedError();
     }
     return rethrowPromptError(error, turn);
   };
@@ -1386,8 +1421,7 @@ export function createAcpRuntime(params: {
     if (turn.turnAborted) return true;
     turn.turnAborted = true;
     if (turn === turnState) {
-      params.onThinkingChange(false);
-      params.session.keepAlive(false, 'remote');
+      setThinking(false);
     }
     return enqueueTurnSettlement(() => settlePromptFailure(detailRaw, turn));
   };
@@ -1403,12 +1437,14 @@ export function createAcpRuntime(params: {
     }
     const terminalTurn = captureTerminalTurn(turn);
     if (turn === turnState) retireCurrentTurn();
+    const nextTurnState = turnState;
     const permissionSettlement = abortPendingAcpPermissionRequests(
       params.permissionHandler,
       turn.turnAborted ? 'ACP runtime turn aborted' : 'ACP runtime turn ended',
       (error) => {
         logger.debug(`[${params.provider}] Failed to abort pending permission requests at turn boundary`, error);
       },
+      { keepRetainedPastTurn: !turn.turnAborted },
     );
     turn.settlement = enqueueTurnSettlement(async () => {
       if (turn.pendingTurnOutcome?.kind === 'failed') {
@@ -1500,6 +1536,17 @@ export function createAcpRuntime(params: {
         clearToolCallCache();
         reportTurnMediaOverflow(turn);
         params.turnAssistantPreviewTracker?.reset();
+      }
+
+      if (
+        params.promptTurnOwner === 'provider'
+        && terminalTurn.providerTurnId
+        && turnState === nextTurnState
+        && turnState.currentTurnId === null
+        && !turn.turnAborted
+        && (!turn.pendingTurnOutcome || turn.pendingTurnOutcome.kind === 'completed')
+      ) {
+        params.onProviderTurnCompleted?.({ assistantText: turn.modelOutputState.turnText || null });
       }
     });
     return turn.settlement;
@@ -1644,24 +1691,15 @@ export function createAcpRuntime(params: {
       return true;
     };
 
-    const closeModelOutputSegment = (turn: RuntimeTurnState): void | Promise<void> => {
-      resetModelOutputSegment(turn.modelOutputState);
-      turn.lastModelOutputText = '';
-      if (streamedTranscriptWriter.hasPendingSegments()) {
-        return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined);
-      }
-    };
-
     b.onMessage((msg: AgentMessage) => {
       if (handlerGeneration !== runtimeMetadataPublicationGeneration) return;
       if (handleProviderSessionInfoMessage(msg)) return;
       if (msg.type === 'status') {
         if (msg.status === 'running' && !turnState.turnInFlight && !turnState.currentTurnId) {
           ensureCurrentTurnId();
-          params.onThinkingChange(true);
-          params.session.keepAlive(true, 'remote');
+          setThinking(true);
         }
-        if (isModelOutputSegmentBoundary(msg) && !readMessageSidechainId(msg)) {
+        if (isModelOutputSegmentBoundary(msg, turnState.modelOutputState) && !readMessageSidechainId(msg)) {
           const turn = turnState;
           void enqueueTurnSettlement(() => closeModelOutputSegment(turn));
         }
@@ -1707,12 +1745,14 @@ export function createAcpRuntime(params: {
           void abortPendingAcpPermissionRequests(params.permissionHandler, 'ACP runtime status:error', (error) => {
             logger.debug(`[${params.provider}] Failed to abort pending permission requests after status:error`, error);
           });
-          params.onThinkingChange(false);
-          params.session.keepAlive(false, 'remote');
+          setThinking(false);
         }
-        if (msg.status === 'idle' && (!turnState.turnInFlight || msg.turnFinished)) {
+        if (msg.status === 'idle' && (!turnState.turnInFlight || msg.turnFinished || msg.turnCancelled)) {
           const turn = turnState;
-          const completion = msg.turnFinished ? waitForTurnResponse(b, turn) : undefined;
+          if (msg.turnCancelled && !turn.turnAborted && (turn.currentTurnId || turn.turnInFlight)) {
+            rememberTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' }, turn);
+          }
+          const completion = msg.turnFinished && !msg.turnCancelled ? waitForTurnResponse(b, turn) : undefined;
           void flushCapturedTurn(turn, completion).catch((error) => {
             logger.infoFile(`[${params.provider}] Failed to settle provider turn`, error);
           });
@@ -1954,9 +1994,7 @@ export function createAcpRuntime(params: {
               threadForwarder.forward(msg);
               break;
             }
-            resetModelOutputSegment(turn.modelOutputState);
-            turn.lastModelOutputText = '';
-            return streamedTranscriptWriter.flushAll({ reason: 'tool-call-boundary' }).then(() => undefined).finally(() => {
+            return Promise.resolve(closeModelOutputSegment(turn)).finally(() => {
               forwarder.forward(msg);
             });
           }
@@ -2236,7 +2274,7 @@ export function createAcpRuntime(params: {
           && isThinkingToolName(msg.type === 'tool-result'
             ? toolNameByCallId.get(msg.callId)?.toolName ?? msg.toolName
             : msg.toolName);
-        if (isModelOutputSegmentBoundary(msg) && !thinkingToolBoundary && !sidechainId) {
+        if (isModelOutputSegmentBoundary(msg, turn.modelOutputState) && !thinkingToolBoundary && !sidechainId) {
           const segmentFlush = closeModelOutputSegment(turn);
           if (segmentFlush) return segmentFlush.then(applyMessage);
         }
@@ -2501,6 +2539,10 @@ export function createAcpRuntime(params: {
       rethrowAcpPromptSubmissionError(error, turn);
     }
     await callbacks.onProviderPromptSubmitted?.();
+    if (submissionEvidence?.kind === 'terminal_handoff') {
+      callbacks.onProviderPromptHandedOff?.();
+      return;
+    }
 
     let responseCompletion: Promise<AcpTurnOutcome | void> | null = null;
     try {
@@ -2544,7 +2586,8 @@ export function createAcpRuntime(params: {
 
   return {
     getSessionId: () => sessionId,
-    supportsInFlightSteer: () => inFlightSteerEnabled,
+    promptTurnOwner: params.promptTurnOwner ?? 'host',
+    supportsInFlightSteer: () => inFlightSteerEnabled && backend?.isInFlightSteerWindowOpen?.() !== false,
     isTurnInFlight: () => turnState.turnInFlight,
 
     async isProviderNativeCommand(prompt: string): Promise<boolean> {
@@ -2565,8 +2608,7 @@ export function createAcpRuntime(params: {
       publishInFlightSteerCapabilities(true);
       ensureCurrentTurnId();
       startPendingPumpIfNeeded();
-      params.onThinkingChange(true);
-      params.session.keepAlive(true, 'remote');
+      setThinking(true);
       try {
         params.hooks?.onBeginTurn?.();
       } catch (e) {
@@ -2574,19 +2616,34 @@ export function createAcpRuntime(params: {
       }
     },
 
-    async cancel(): Promise<void> {
+    async cancel(options?: AgentCancelOptions): Promise<void> {
       if (!sessionId) return;
       const providerSessionId = sessionId;
       const turn = turnState;
+      if (params.promptTurnOwner === 'provider') {
+        const requestedTurnId = turn.currentTurnId;
+        // The loaded provider owns this Stop. Do not reopen the backend or wait on Session I/O
+        // before dispatching, since a replacement terminal connection could own another turn.
+        const cancellation = backend?.cancel(providerSessionId);
+        const permissionSettlement = abortPendingAcpPermissionRequests(params.permissionHandler, 'Aborted by user');
+        try {
+          await cancellation;
+          if (requestedTurnId && turnState === turn && turn.currentTurnId === requestedTurnId && !turn.settlement) {
+            rememberTurnOutcome({ kind: 'aborted', stopReason: 'cancelled' }, turn);
+          }
+        } finally {
+          await permissionSettlement;
+        }
+        return;
+      }
       turn.turnAborted = true;
       turn.pendingTurnOutcome = { kind: 'aborted', stopReason: 'cancelled' };
       stopPendingPump();
       publishInFlightSteerCapabilities(false);
-      params.onThinkingChange(false);
-      params.session.keepAlive(false, 'remote');
+      setThinking(false);
       try {
         const b = await ensureBackend();
-        await b.cancel(providerSessionId);
+        await b.cancel(providerSessionId, options);
       } finally {
         if (turnState === turn) await flushCapturedTurn(turn);
         else await pendingTurnSettlement;
@@ -2615,8 +2672,7 @@ export function createAcpRuntime(params: {
         resetTurnState();
         clearToolCallCache();
         stopPendingPump();
-        params.onThinkingChange(false);
-        params.session.keepAlive(false, 'remote');
+        setThinking(false);
         messageForwarder?.dispose();
         messageForwarder = null;
         stopObservingProviderTurnEvents?.();
@@ -2682,10 +2738,11 @@ export function createAcpRuntime(params: {
           ? {
               kind: 'resume',
               expectedVendorSessionId: params.resolveExpectedVendorSessionIdForResume
-                ? params.resolveExpectedVendorSessionIdForResume(resumeReference) ?? ''
+                ? (await params.resolveExpectedVendorSessionIdForResume(resumeReference)) ?? ''
                 : resumeReference,
             }
           : { kind: 'create' };
+        assertRuntimeGeneration(operationGeneration);
         const opened = await identityBinding.open({
           intent,
           openSession: async (identityContext) => {
@@ -2780,6 +2837,12 @@ export function createAcpRuntime(params: {
       await b.clearSessionModeOverride?.(sessionId);
     },
 
+    async applyPermissionModeInPlace(): Promise<boolean> {
+      if (!sessionId) return false;
+      const b = await ensureBackend();
+      return await b.applyPermissionModeInPlace?.(sessionId) === true;
+    },
+
     async setSessionModel(modelId: string): Promise<void> {
       await applySessionModelControl(modelId);
     },
@@ -2839,7 +2902,14 @@ export function createAcpRuntime(params: {
       if (!b.sendSteerPrompt && !b.sendSteerPromptWithEvidence) {
         throw new Error(`${params.provider} ACP backend does not support in-flight steer`);
       }
-      const { onProviderPromptAccepted, ...deliveryIdentity } = options ?? {};
+      // ACP output carries no message identity, so the reply to a steered message would extend
+      // the assistant row streamed before it. Cut that row in provider-event order; the steer is
+      // not held behind the row's durable commit.
+      const steeredTurn = turnState;
+      void enqueueTurnSettlement(() => closeModelOutputSegment(steeredTurn)).catch((error) => {
+        logger.infoFile(`[${params.provider}] Failed to close the assistant row before a steer`, error);
+      });
+      const { onProviderPromptAccepted, onProviderPromptRejected, ...deliveryIdentity } = options ?? {};
       let submissionEvidence: AcpPromptSubmissionEvidence | null = null;
       if (b.sendSteerPromptWithEvidence) {
         submissionEvidence = await b.sendSteerPromptWithEvidence(
@@ -2855,7 +2925,11 @@ export function createAcpRuntime(params: {
       if (submissionEvidence?.kind === 'effect_may_have_occurred') {
         void submissionEvidence.finalResponseEvidence.then(
           () => onProviderPromptAccepted?.(),
-          () => undefined,
+          (error: unknown) => {
+            if (error instanceof AcpPromptSubmissionPhaseError && error.phase === 'rejected_before_effect') {
+              onProviderPromptRejected?.();
+            }
+          },
         );
       } else {
         onProviderPromptAccepted?.();

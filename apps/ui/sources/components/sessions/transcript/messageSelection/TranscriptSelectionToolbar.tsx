@@ -1,9 +1,11 @@
 import * as React from 'react';
 import { Platform, Pressable, View } from 'react-native';
-import { StyleSheet } from 'react-native-unistyles';
+import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
+import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { GlassPanel } from '@/components/ui/glass/GlassPanel';
+import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { Text } from '@/components/ui/text/Text';
 import { useKeyboardShortcutHandlers } from '@/keyboard/KeyboardShortcutProvider';
 import type { KeyboardShortcutHandlers } from '@/keyboard/runtime';
@@ -28,10 +30,12 @@ export function TranscriptSelectionToolbar(props: Readonly<{
     roleLabels: Readonly<{ user: string; assistant: string }>;
     sendToSessionEnabled: boolean;
     maxWidth?: number;
+    onExportSelection?: (selectedIds: ReadonlySet<string>) => void;
     onSendToSession?: (messages: ReadonlyArray<TranscriptSelectionToolbarMessage>) => void | Promise<void>;
 }>): React.ReactElement | null {
     const state = useTranscriptSelectionState();
     const actions = useTranscriptSelectionActions();
+    const [moreMenuOpen, setMoreMenuOpen] = React.useState(false);
     const [busyAction, setBusyAction] = React.useState<'copy' | 'send' | null>(null);
     const [copySucceeded, setCopySucceeded] = React.useState(false);
     const copyFeedbackTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -101,6 +105,30 @@ export function TranscriptSelectionToolbar(props: Readonly<{
 
     if (!state.isSelectionMode) return null;
 
+    const actionDisabled = selectedMessages.length === 0 || busyAction != null;
+    const moreItems: DropdownMenuItem[] = [
+        {
+            id: 'selectAll',
+            testID: 'transcript-selection-select-all',
+            title: t('transcript.selection.selectAll'),
+        },
+    ];
+    if (props.onExportSelection) {
+        moreItems.push({
+            id: 'export',
+            testID: 'transcript-selection-export',
+            title: t('transcriptExport.selection'),
+            disabled: actionDisabled,
+        });
+    }
+    const handleMoreSelect = (itemId: string) => {
+        if (itemId === 'selectAll') {
+            actions.selectAll(props.selectableMessagesInOrder.map((message) => message.id));
+        } else if (itemId === 'export' && !actionDisabled) {
+            props.onExportSelection?.(new Set(selectedMessages.map((message) => message.id)));
+        }
+    };
+
     const hasMaxWidth = typeof props.maxWidth === 'number' && Number.isFinite(props.maxWidth);
 
     return (
@@ -112,21 +140,21 @@ export function TranscriptSelectionToolbar(props: Readonly<{
             >
                 <GlassPanel radius={TRANSCRIPT_SELECTION_TOOLBAR_RADIUS} shadowLevel={3} style={styles.panel}>
                     <View style={styles.statusTextGroup}>
-                        <Text testID="transcript-selection-toolbar-count" style={styles.countText}>
+                        <Text testID="transcript-selection-toolbar-count" numberOfLines={1} style={styles.countText}>
                             {t('transcript.selection.selectedCount', { count: state.count })}
                         </Text>
                         {copySucceeded ? (
-                            <Text testID="transcript-selection-copy-feedback" style={styles.feedbackText}>
+                            <Text testID="transcript-selection-copy-feedback" numberOfLines={1} style={styles.feedbackText}>
                                 {t('transcript.selection.copySuccess')}
                             </Text>
                         ) : null}
                     </View>
-                    <View style={styles.actions}>
+                    <View testID="transcript-selection-toolbar-actions" style={styles.actions}>
                         <ToolbarButton
                             testID="transcript-selection-copy"
                             label={t('transcript.selection.copy')}
                             accessibilityLabel={t('transcript.selection.copyA11y', { count: state.count })}
-                            disabled={selectedMessages.length === 0 || busyAction != null}
+                            disabled={actionDisabled}
                             onPress={handleCopy}
                         />
                         {props.sendToSessionEnabled && props.onSendToSession ? (
@@ -134,18 +162,33 @@ export function TranscriptSelectionToolbar(props: Readonly<{
                                 testID="transcript-selection-send"
                                 label={t('transcript.selection.send')}
                                 accessibilityLabel={t('transcript.selection.sendA11y', { count: state.count })}
-                                disabled={selectedMessages.length === 0 || busyAction != null}
+                                disabled={actionDisabled}
                                 onPress={handleSend}
                             />
                         ) : null}
-                        <ToolbarButton
-                            testID="transcript-selection-select-all"
-                            label={t('transcript.selection.selectAll')}
-                            onPress={() => actions.selectAll(props.selectableMessagesInOrder.map((message) => message.id))}
+                        <DropdownMenu
+                            open={moreMenuOpen}
+                            onOpenChange={setMoreMenuOpen}
+                            items={moreItems}
+                            onSelect={handleMoreSelect}
+                            placement="top"
+                            variant="slim"
+                            matchTriggerWidth={false}
+                            maxWidthCap={240}
+                            popoverAnchorAlign="end"
+                            popoverPortalWebTarget="body"
+                            trigger={({ toggle }) => (
+                                <ToolbarIconButton
+                                    testID="transcript-selection-more"
+                                    icon="dots-three"
+                                    accessibilityLabel={t('common.moreActions')}
+                                    onPress={toggle}
+                                />
+                            )}
                         />
-                        <ToolbarButton
+                        <ToolbarIconButton
                             testID="transcript-selection-cancel"
-                            label={t('transcript.selection.cancel')}
+                            icon="x"
                             accessibilityLabel={t('transcript.selection.exitA11y')}
                             onPress={actions.exit}
                         />
@@ -178,6 +221,27 @@ function ToolbarButton(props: Readonly<{
     );
 }
 
+function ToolbarIconButton(props: Readonly<{
+    testID: string;
+    icon: IconName;
+    accessibilityLabel: string;
+    onPress: () => void;
+}>): React.ReactElement {
+    const { theme } = useUnistyles();
+    return (
+        <Pressable
+            testID={props.testID}
+            accessibilityRole="button"
+            accessibilityLabel={props.accessibilityLabel}
+            onPress={props.onPress}
+            hitSlop={4}
+            style={({ pressed }) => [styles.iconButton, pressed ? styles.actionButtonPressed : null]}
+        >
+            <Icon name={props.icon} size={ICON_SIZE.md} color={theme.colors.text.secondary} />
+        </Pressable>
+    );
+}
+
 const styles = StyleSheet.create((theme) => ({
     // Full-width band that insets the bar from the screen edges; centers the
     // capped-width surface so it lines up with the composer beneath it.
@@ -199,7 +263,10 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 14,
         paddingVertical: 10,
     },
+    // Takes the remaining width and truncates, so the actions always fit on one row.
     statusTextGroup: {
+        flex: 1,
+        minWidth: 0,
         gap: 2,
     },
     countText: {
@@ -210,6 +277,7 @@ const styles = StyleSheet.create((theme) => ({
     },
     actions: {
         flexDirection: 'row',
+        flexShrink: 0,
         alignItems: 'center',
         gap: 8,
     },
@@ -218,6 +286,13 @@ const styles = StyleSheet.create((theme) => ({
         paddingHorizontal: 10,
         paddingVertical: 6,
         backgroundColor: theme.colors.button.secondary.background,
+    },
+    iconButton: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        borderRadius: 10,
+        minWidth: 32,
+        minHeight: 32,
     },
     actionButtonPressed: {
         backgroundColor: theme.colors.state.neutral.background,

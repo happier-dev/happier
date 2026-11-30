@@ -132,7 +132,7 @@ describe('createGeminiConnectedServiceRuntimeAuthAdapter', () => {
 
     await expect(adapter.probeQuota({
       target: { agentId: 'gemini' },
-      selection: { record: buildGeminiOauthRecord() },
+      selection: { groupId: 'group-gemini', record: buildGeminiOauthRecord() },
     })).resolves.toEqual({
       status: 'unsupported',
       reason: 'gemini_code_assist_project_unavailable',
@@ -154,11 +154,27 @@ describe('createGeminiConnectedServiceRuntimeAuthAdapter', () => {
 
     await expect(adapter.probeQuota({
       target: { agentId: 'gemini' },
-      selection: { record: buildGeminiOauthRecord() },
+      selection: { groupId: 'group-gemini', record: buildGeminiOauthRecord() },
     })).resolves.toEqual({
       status: 'unsupported',
       reason: 'gemini_code_assist_request_failed',
     });
+  });
+
+  it('makes no Code Assist request for an account outside every pool', async () => {
+    const requestedUrls: string[] = [];
+    const adapter = createGeminiConnectedServiceRuntimeAuthAdapter({
+      fetchRuntime: async (url) => {
+        requestedUrls.push(url);
+        return Response.json({});
+      },
+    });
+
+    await expect(adapter.probeQuota({
+      target: { agentId: 'gemini' },
+      selection: { record: buildGeminiOauthRecord() },
+    })).resolves.toEqual({ status: 'unsupported', reason: 'pool_consent_required' });
+    expect(requestedUrls).toEqual([]);
   });
 
   it('returns unsupported for native check-now contexts without connected-service OAuth records', async () => {
@@ -211,11 +227,31 @@ describe('createGeminiConnectedServiceRuntimeAuthAdapter', () => {
       groupId: 'group-gemini',
       credentialRevision: 'csr_abcdefghijklmnopqrstuv',
       retryAfterMs: 150_000,
-      quotaScope: 'account',
       // Honest provenance: this classification is derived from text evidence heuristics over
       // provider error payloads, not a structured provider error contract (RD-OPI-6 analogue).
       source: 'stable_provider_message',
     });
+  });
+
+  it('does not give provider capacity or an unqualified 429 an account scope', () => {
+    const adapter = createGeminiConnectedServiceRuntimeAuthAdapter();
+    const selection = { serviceId: 'gemini', groupId: 'group-gemini', profileId: 'gemini-work' };
+
+    const capacity = adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'gemini' },
+      error: { code: 503, message: 'The model is overloaded. Please try again later.' },
+      selection,
+    });
+    expect(capacity).toMatchObject({ kind: 'capacity' });
+    expect(capacity?.quotaScope).toBeUndefined();
+
+    const throttle = adapter.classifyRuntimeAuthFailure({
+      target: { agentId: 'gemini' },
+      error: { code: 429, message: 'Rate limit exceeded' },
+      selection,
+    });
+    expect(throttle).toMatchObject({ kind: 'rate_limit' });
+    expect(throttle?.quotaScope).toBeUndefined();
   });
 
   it('keeps restart-rematerialize adoption pending until the first matching provider outcome', async () => {

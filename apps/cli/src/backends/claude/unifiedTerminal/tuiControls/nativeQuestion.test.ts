@@ -265,6 +265,16 @@ describe('native Claude AskUserQuestion (2.1.304 captures)', () => {
     expect(parsed).toMatchObject({ kind: 'question', tabs: null });
     expect(matchesClaudeNativeQuestionScreen(parsed!, input.questions)).toBe(true);
     expect(matchesClaudeNativeQuestionScreen(parsed!, [input.questions[0]!, ...input.questions])).toBe(false);
+    // Claude 2.1.330 shows its upward scroll indicator before the wrapped key hints.
+    const scrolled = screen.replace('Enter to select · Tab/Arrow keys to navigate · Esc to cancel',
+      ' ↑ 8 more lines\nEnter to select · Tab/Arrow keys to navigate · Esc\nto cancel');
+    const scrolledState = parseClaudeScreenState(scrolled);
+    expect(scrolledState.nativeQuestionPresentation).not.toBeNull();
+    expect(matchesClaudeNativeQuestionScreen(scrolledState.nativeQuestionPresentation!, input.questions)).toBe(true);
+    const singleLine = parseClaudeNativeQuestionScreen(scrolled.replace('↑ 8 more lines', '↑ 1 more line'));
+    expect(singleLine).not.toBeNull();
+    expect(matchesClaudeNativeQuestionScreen(singleLine!, input.questions)).toBe(true);
+    expect(parseClaudeNativeQuestionScreen(scrolled.replace('↑ 8 more lines', 'Unknown control'))).toBeNull();
     expect(matchesClaudeNativeQuestionScreen(parseClaudeNativeQuestionScreen(screen.split('\n').slice(1).join('\n'))!, input.questions)).toBe(true);
     const width = screen.split('\n').find((line) => /^─+$/u.test(line))!.length;
     const split = screen.split('\n').map((line) => `${line.padEnd(width + 4)}Unrelated adjacent panel`).join('\n');

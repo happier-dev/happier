@@ -11,6 +11,7 @@ const pattern = new RegExp([
     codePattern,
 ].map((token) => token.source).join('|'), 'g');
 const styledContentPattern = new RegExp(`${codePattern.source}|${linkPattern.source}`, 'g');
+const boldContentPattern = new RegExp(`${codePattern.source}|${linkPattern.source}`, 'g');
 
 const autoLinkPattern = /\b((?:https?:\/\/|www\.)[^\s<]+)/g;
 const trailingPunctuationPattern = /[.,)\]}]+$/;
@@ -89,12 +90,24 @@ function parseStyledSpans(inner: string, styles: MarkdownSpan['styles']): Markdo
         if (!linkText || !destination) continue;
         if (match.index > lastIndex) {
             pushMergedSpans(spans, splitPlainTextWithAutoLinks(inner.slice(lastIndex, match.index), styles));
+function parseBoldSpans(inner: string, header: boolean): MarkdownSpan[] {
+    const styles: MarkdownSpan['styles'] = header ? [] : ['bold'];
+    const spans: MarkdownSpan[] = [];
+    let lastIndex = 0;
+
+    for (const match of inner.matchAll(boldContentPattern)) {
+        const { linkText, destination } = match.groups!;
+        // Keep code and unfinished link syntax literal inside bold text.
+        if (!linkText || !destination) continue;
+        if (match.index > lastIndex) {
+            spans.push({ styles: [...styles], text: inner.slice(lastIndex, match.index), url: null });
         }
         spans.push(explicitLinkSpan(linkText, destination, [...styles]));
         lastIndex = match.index + match[0].length;
     }
     if (lastIndex < inner.length) {
         pushMergedSpans(spans, splitPlainTextWithAutoLinks(inner.slice(lastIndex), styles));
+        spans.push({ styles, text: inner.slice(lastIndex), url: null });
     }
     return spans;
 }
@@ -113,6 +126,9 @@ export function parseMarkdownSpans(markdown: string, header: boolean) {
             spans.push(...parseStyledSpans(bold, header ? [] : ['bold']));
         } else if (italic) {
             spans.push(...parseStyledSpans(italic, header ? [] : ['italic']));
+            spans.push(...parseBoldSpans(bold, header));
+        } else if (italic) {
+            spans.push({ styles: header ? [] : ['italic'], text: italic, url: null });
         } else if (linkText) {
             spans.push(destination
                 ? explicitLinkSpan(linkText, destination)

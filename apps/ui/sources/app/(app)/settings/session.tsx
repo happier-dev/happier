@@ -99,6 +99,8 @@ export default React.memo(function SessionSettingsScreen() {
                 ? { sessionTitleUpdates: raw.sessionTitleUpdates }
                 : {}),
             ...(raw.responseOptions === 'disabled' ? { responseOptions: 'disabled' as const } : {}),
+            ...(raw.planStepsGuidance === false ? { planStepsGuidance: false } : {}),
+            ...(raw.visualSuggestions === false ? { visualSuggestions: false } : {}),
         };
     }, [codingPromptBehavior]);
     const titleUpdatesModeItems = React.useMemo(getCodingPromptTitleUpdatesModeItems, []);
@@ -115,6 +117,15 @@ export default React.memo(function SessionSettingsScreen() {
         if (itemId !== 'disabled' && itemId !== 'initial' && itemId !== 'ongoing') return;
         setSessionTitleUpdatesMode(itemId);
     }, [setSessionTitleUpdatesMode]);
+    const setCodingPromptSwitch = React.useCallback(
+        (key: 'planStepsGuidance' | 'visualSuggestions', enabled: boolean) => {
+            setCodingPromptBehavior({
+                ...normalizedCodingPromptBehavior,
+                [key]: enabled,
+            } satisfies CodingPromptBehaviorV1);
+        },
+        [normalizedCodingPromptBehavior, setCodingPromptBehavior],
+    );
     const setCodingPromptResponseOptionsEnabled = React.useCallback(
         (enabled: boolean) => {
             setCodingPromptBehavior({
@@ -438,6 +449,12 @@ export default React.memo(function SessionSettingsScreen() {
                     subtitle={t('settingsSession.providerLimits.entrySubtitle')}
                     icon={<Icon name="speedometer" size={29} color={theme.colors.accent.indigo} />}
                     onPress={() => router.push('/settings/session/provider-limits')}
+                />
+                <Item
+                    title={t('settingsSession.localHistory.title')}
+                    subtitle={t('settingsSession.localHistory.openHint')}
+                    icon={<Icon name="clock-counter-clockwise" size={29} color={theme.colors.accent.indigo} />}
+                    onPress={() => router.push('/settings/session/local-history')}
                 />
                 <Item
                     title={t('settingsSession.resume.title')}
@@ -1065,6 +1082,34 @@ export default React.memo(function SessionSettingsScreen() {
                     }}
                     items={titleUpdatesModeItems}
                     onSelect={handleSessionTitleUpdatesModeSelect}
+                />
+                <Item
+                    testID="settings-session-plan-steps-guidance"
+                    title={t('settingsSession.promptPersonalization.planStepsGuidanceTitle')}
+                    subtitle={t('settingsSession.promptPersonalization.planStepsGuidanceDescription')}
+                    icon={<Icon name="list-checks" size={29} color={theme.colors.accent.green} />}
+                    rightElement={
+                        <Switch
+                            value={normalizedCodingPromptBehavior.planStepsGuidance}
+                            onValueChange={(next) => setCodingPromptSwitch('planStepsGuidance', Boolean(next))}
+                        />
+                    }
+                    showChevron={false}
+                    onPress={() => setCodingPromptSwitch('planStepsGuidance', !normalizedCodingPromptBehavior.planStepsGuidance)}
+                />
+                <Item
+                    testID="settings-session-visual-suggestions"
+                    title={t('settingsSession.promptPersonalization.visualSuggestionsTitle')}
+                    subtitle={t('settingsSession.promptPersonalization.visualSuggestionsDescription')}
+                    icon={<Icon name="chart-bar" size={29} color={theme.colors.accent.orange} />}
+                    rightElement={
+                        <Switch
+                            value={normalizedCodingPromptBehavior.visualSuggestions}
+                            onValueChange={(next) => setCodingPromptSwitch('visualSuggestions', Boolean(next))}
+                        />
+                    }
+                    showChevron={false}
+                    onPress={() => setCodingPromptSwitch('visualSuggestions', !normalizedCodingPromptBehavior.visualSuggestions)}
                 />
                 <Item
                     title={t('settingsSession.promptPersonalization.askAgentToSuggestReplyOptionsTitle')}

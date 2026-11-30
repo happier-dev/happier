@@ -1358,50 +1358,7 @@ describe("pendingMessageService (shared sessions)", () => {
         });
     });
 
-    it("leaves legacy materialization pending when it collides with divergent transcript content", async () => {
-        const owner = await createAccount("owner");
-        const session = await createSession(owner.id);
-        const localId = `legacy-materialize-conflict-${randomUUID()}`;
-
-        await expect(enqueuePendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            localId,
-            ciphertext: "cipher-legacy-pending-authoritative",
-        })).resolves.toMatchObject({ ok: true });
-
-        await db.session.update({ where: { id: session.id }, data: { seq: 1 } });
-        await db.sessionMessage.create({
-            data: {
-                sessionId: session.id,
-                seq: 1,
-                localId,
-                messageRole: "user",
-                content: { t: "encrypted", c: "cipher-legacy-stale-transcript" },
-            },
-        });
-
-        const materialized = await materializeNextPendingMessage({ actorUserId: owner.id, sessionId: session.id });
-        expect(materialized.ok).toBe(false);
-        if (materialized.ok) throw new Error("expected materialization conflict");
-        expect(materialized.error).toBe("transcript-conflict");
-
-        await expect(db.sessionMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { content: true, messageRole: true },
-        })).resolves.toEqual({ content: { t: "encrypted", c: "cipher-legacy-stale-transcript" }, messageRole: "user" });
-        await expect(db.sessionPendingMessage.findUniqueOrThrow({
-            where: { sessionId_localId: { sessionId: session.id, localId } },
-            select: { status: true, deliveryState: true, deliveryBlockedReason: true, content: true },
-        })).resolves.toEqual({
-            status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
-            content: { t: "encrypted", c: "cipher-legacy-pending-authoritative" },
-        });
-    });
-
-    it("leaves provider materialization pending when it collides with divergent transcript content", async () => {
+    it("blocks a conflicting pending claim once and resumes FIFO after dismissal", async () => {
         const owner = await createAccount("owner");
         const session = await createSession(owner.id);
         const localId = `provider-materialize-conflict-${randomUUID()}`;
@@ -1421,14 +1378,19 @@ describe("pendingMessageService (shared sessions)", () => {
             ciphertext: "cipher-provider-stale-transcript",
         });
 
-        const materialized = await materializeNextPendingMessage({
-            actorUserId: owner.id,
-            sessionId: session.id,
-            deliveryState: "provider",
+        const laterId = randomUUID();
+        const scope = { actorUserId: owner.id, sessionId: session.id };
+        const later = await enqueuePendingMessage({ ...scope, localId: laterId, ciphertext: "cipher-later" });
+        if (!later.ok) throw new Error("could not enqueue the later prompt");
+
+        const state = { pendingCount: 2, pendingBlockedCount: 1, pendingVersion: later.pendingVersion + 1 };
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true,
+            didMaterialize: false,
+            pendingStateChanged: true,
+            participantCursorsPending: [expect.objectContaining({ accountId: owner.id })],
+            ...state,
         });
-        expect(materialized.ok).toBe(false);
-        if (materialized.ok) throw new Error("expected materialization conflict");
-        expect(materialized.error).toBe("transcript-conflict");
 
         await expect(db.sessionMessage.findUniqueOrThrow({
             where: { sessionId_localId: { sessionId: session.id, localId } },
@@ -1439,9 +1401,19 @@ describe("pendingMessageService (shared sessions)", () => {
             select: { status: true, deliveryState: true, deliveryBlockedReason: true, content: true },
         })).resolves.toEqual({
             status: "queued",
-            deliveryState: null,
-            deliveryBlockedReason: null,
+            deliveryState: "blocked",
+            deliveryBlockedReason: "unknown",
             content: { t: "encrypted", c: "cipher-provider-pending-authoritative" },
+        });
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true, didMaterialize: false, deferredReason: "waiting_for_predecessor", ...state,
+        });
+
+        await expect(dismissPendingDelivery({ ...scope, localId })).resolves.toMatchObject({
+            ok: true, pendingCount: 1, pendingBlockedCount: 0,
+        });
+        await expect(materializeNextPendingMessage(scope)).resolves.toMatchObject({
+            ok: true, didMaterialize: true, message: { localId: laterId },
         });
     });
 

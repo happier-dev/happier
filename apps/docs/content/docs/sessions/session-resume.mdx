@@ -122,6 +122,16 @@ If the session is running and attachable, Happier uses the same attachment as `h
 
 An active session that cannot be attached fails with a clear error; Happier does not start another agent as a fallback. Archived sessions and stopped sessions without the required resume information also fail.
 
+### Resume in the background
+
+In development builds, use `--background` when the session should stay online after the calling terminal or script exits.
+
+```bash
+happier resume <session-id> --background
+```
+
+Pass a full session ID or an unambiguous prefix. The session’s machine must have a reachable Happier daemon. Happier waits for the daemon to confirm the session is ready, then returns to your shell. If the daemon cannot resume the session, the command exits with an error.
+
 ## Resume status in the CLI table
 
 The `RESUME` column is a quick summary:
@@ -171,6 +181,9 @@ Attach can mean different things depending on how the session was started:
 ## Resume vs Direct sessions
 
 Direct sessions are provider-native sessions that Happier can inspect or follow, but that Happier does not fully own yet.
+
+Development daemons can also open compressed Codex rollouts (`.jsonl.zst`) from
+the machine's native session history, including archived sessions.
 
 For those sessions:
 

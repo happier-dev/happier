@@ -1,6 +1,6 @@
 {
   "name": "@happier-dev/cli",
-  "version": "0.2.22",
+  "version": "0.2.25",
   "description": "Mobile and Web client for Claude Code and Codex",
   "author": "Leeroy Brun <leeroy.brun@gmail.com>",
   "license": "MIT",
@@ -182,10 +182,8 @@
     "ws-node": "npm:ws@^8.18.3",
     "zod": "4.6.7"
   },
-  "optionalDependencies": {
-    "@huggingface/transformers": "^3.8.1"
-  },
   "devDependencies": {
+    "@huggingface/transformers": "^3.8.1",
     "@eslint/compat": "^1",
     "@types/archiver": "^7.0.0",
     "@types/node": ">=20",

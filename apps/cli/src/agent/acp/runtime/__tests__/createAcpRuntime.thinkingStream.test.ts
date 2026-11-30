@@ -22,6 +22,7 @@ const readSegmentState = (meta: Record<string, unknown> | undefined): string => 
 async function createRuntimeWithThinkingCommits(): Promise<{
   backend: ReturnType<typeof createFakeAcpRuntimeBackend>;
   thinkingCommits: () => ThinkingCommit[];
+  committedRows: () => Array<{ type: string; text: string }>;
   flushTurn: ReturnType<typeof createAcpRuntime>['flushTurn'];
 }> {
   const backend = createFakeAcpRuntimeBackend({ sessionId: 'sess_main' });
@@ -54,6 +55,14 @@ async function createRuntimeWithThinkingCommits(): Promise<{
         body: call.body,
         segmentState: readSegmentState(call.meta),
       })),
+    committedRows: () => {
+      const rows = new Map<string, { type: string; text: string }>();
+      for (const call of durableCalls) {
+        const body = call.body as { type: string; text?: string; message?: string };
+        rows.set(call.localId, { type: body.type, text: body.text ?? body.message ?? '' });
+      }
+      return [...rows.values()];
+    },
     flushTurn: () => runtime.flushTurn(),
   };
 }
@@ -122,5 +131,24 @@ describe('createAcpRuntime (thinking stream reconciliation)', () => {
     await harness.flushTurn();
 
     expect(lastCommittedText(harness.thinkingCommits())).toBe('first thoughtsecond thought');
+  });
+
+  it('starts new rows when the model reasons again after replying, without splitting on a restating snapshot', async () => {
+    const harness = await createRuntimeWithThinkingCommits();
+    harness.backend.emit(thinkingDelta('Plan the audit.'));
+    harness.backend.emit({ type: 'model-output', textDelta: 'Launched four audits.' });
+    harness.backend.emit(thinkingDelta('One audit finished.'));
+    harness.backend.emit({ type: 'model-output', textDelta: 'Release audit is complete.' });
+    // pi message_end restates the current message; it is not a new reasoning step.
+    harness.backend.emit(thinkingSnapshot('One audit finished.'));
+    harness.backend.emit({ type: 'model-output', fullText: 'Release audit is complete.', fullTextScope: 'segment' });
+    await harness.flushTurn();
+
+    expect(harness.committedRows()).toEqual([
+      { type: 'thinking', text: 'Plan the audit.' },
+      { type: 'message', text: 'Launched four audits.' },
+      { type: 'thinking', text: 'One audit finished.' },
+      { type: 'message', text: 'Release audit is complete.' },
+    ]);
   });
 });

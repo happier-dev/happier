@@ -21,7 +21,6 @@ import {
     type ToolViewDetailLevelSetting,
 } from '@/components/tools/normalization/policy/resolveToolViewDetailDefaultsForChromeMode';
 import { isGenericSubAgentToolName } from '@happier-dev/protocol/tools/v2';
-import { parsePermissionIntentAlias } from '@happier-dev/agents';
 import { Icon } from '@/components/ui/icons/Icon';
 import { PromptCardLayout } from '@/components/tools/shell/presentation/PromptCardLayout';
 
@@ -102,23 +101,6 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
         const isShellTool = normalizedLower === 'bash' || normalizedLower === 'execute' || normalizedLower === 'shell' || normalizedLower === 'codexbash';
         return isShellTool ? null : subtitle;
     }, [headerText.normalizedToolName, headerText.subtitle, isPreviewVisible]);
-    const showRuntimeModeContext = React.useMemo(() => {
-        const requestCreatedAt = typeof props.request.createdAt === 'number' && Number.isFinite(props.request.createdAt)
-            ? props.request.createdAt
-            : null;
-        const permissionModeUpdatedAt = typeof props.metadata?.permissionModeUpdatedAt === 'number' && Number.isFinite(props.metadata.permissionModeUpdatedAt)
-            ? props.metadata.permissionModeUpdatedAt
-            : null;
-        const permissionIntent = typeof props.metadata?.permissionMode === 'string'
-            ? parsePermissionIntentAlias(props.metadata.permissionMode)
-            : null;
-
-        return requestCreatedAt !== null
-            && permissionModeUpdatedAt !== null
-            && permissionModeUpdatedAt > requestCreatedAt
-            && permissionIntent === 'yolo';
-    }, [props.metadata?.permissionMode, props.metadata?.permissionModeUpdatedAt, props.request.createdAt]);
-
     const [headerActions, setHeaderActions] = React.useState<React.ReactNode | null>(null);
     const chrome = props.chrome ?? 'card';
 
@@ -131,7 +113,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
             <PromptCardLayout
                 maxHeightPx={props.maxHeightPx}
                 bodyTestID="permission-prompt-scroll-body"
-                footer={showRuntimeModeContext ? null : (
+                footer={
                     <View style={styles.actions}>
                         <PermissionFooter
                             embedded={true}
@@ -151,7 +133,7 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                             disabledReason={props.disabledReason}
                         />
                     </View>
-                )}
+                }
             >
                 <View style={styles.header}>
                     <View style={styles.icon}>
@@ -180,14 +162,6 @@ export const PermissionPromptCard = React.memo(function PermissionPromptCard(pro
                         </Pressable>
                     ) : null}
                 </View>
-
-                {showRuntimeModeContext ? (
-                    <View testID="permission-prompt-runtime-mode-context" style={styles.runtimeModeContext}>
-                        <Text style={styles.runtimeModeContextText}>
-                            {t('session.resuming')}
-                        </Text>
-                    </View>
-                ) : null}
 
                 {isPreviewVisible ? (
                     <View style={styles.preview}>
@@ -273,15 +247,6 @@ const styles = StyleSheet.create((theme) => ({
         paddingLeft: PROMPT_CARD_TEXT_COLUMN_START,
         paddingRight: PROMPT_CARD_HORIZONTAL_PADDING,
         paddingBottom: 0,
-    },
-    runtimeModeContext: {
-        paddingLeft: PROMPT_CARD_TEXT_COLUMN_START,
-        paddingRight: PROMPT_CARD_HORIZONTAL_PADDING,
-        paddingBottom: 8,
-    },
-    runtimeModeContextText: {
-        color: theme.colors.text.secondary,
-        fontSize: 12,
     },
     actions: {
         paddingLeft: PROMPT_CARD_TEXT_COLUMN_START,

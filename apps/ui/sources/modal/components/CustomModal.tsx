@@ -55,6 +55,7 @@ function areChromeConfigsEqual(
             && a.titleTestID === b.titleTestID
             && a.subtitleTestID === b.subtitleTestID
             && a.closeButtonTestID === b.closeButtonTestID
+            && a.header === b.header
             && a.layout === b.layout
             && a.bodyScroll === b.bodyScroll
             && areDimensionOptionsEqual(
@@ -95,6 +96,7 @@ function mergeChromeConfig(
             titleTestID: override.titleTestID !== undefined ? override.titleTestID : base.titleTestID,
             subtitleTestID: override.subtitleTestID !== undefined ? override.subtitleTestID : base.subtitleTestID,
             closeButtonTestID: override.closeButtonTestID !== undefined ? override.closeButtonTestID : base.closeButtonTestID,
+            header: override.header !== undefined ? override.header : base.header,
             layout: override.layout !== undefined ? override.layout : base.layout,
             bodyScroll: override.bodyScroll !== undefined ? override.bodyScroll : base.bodyScroll,
             dimensions: mergedDimensions,
@@ -136,7 +138,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
             onClose={onClose}
             accessibilityLabel={typeof chrome?.title === 'string' ? chrome.title : undefined}
             closeOnBackdrop={config.closeOnBackdrop ?? true}
-            showBackdrop={showBackdrop}
+            showBackdrop={showBackdrop && config.backdrop !== 'none'}
             zIndexBase={zIndexBase}
             webPortalTarget={config.webPortalTarget ?? null}
         >
@@ -151,6 +153,7 @@ export function CustomModal({ config, onClose, showBackdrop = true, visible, zIn
                     titleTestID={chrome.titleTestID}
                     subtitleTestID={chrome.subtitleTestID}
                     closeButtonTestID={chrome.closeButtonTestID}
+                    header={chrome.header ?? 'bar'}
                     layout={chrome.layout ?? 'fit'}
                     bodyScroll={chrome.bodyScroll ?? 'none'}
                     dimensions={chrome.dimensions}

@@ -417,6 +417,16 @@ describe('Codex provider credits', () => {
     }
   });
 
+  it('marks credits spent when the app-server snapshot reports its spend control reached', () => {
+    // codex app-server-protocol v2 `RateLimitSnapshot.spendControlReached` (account.rs, sol S2 Codex #1).
+    expect(creditMeter(mapCodexRateLimitPayloadToQuotaMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: true },
+    }, 1_000))).toMatchObject({ isExhausted: true });
+    expect(creditMeter(mapCodexRateLimitPayloadToQuotaMeters({
+      rateLimits: { credits: { hasCredits: true, unlimited: false, balance: '120' }, spendControlReached: null },
+    }, 1_000))).toMatchObject({ isExhausted: false });
+  });
+
   it('adds no credit meter for accounts without credits', () => {
     expect(creditMeter(mapCodexRateLimitPayloadToQuotaMeters({
       rate_limit: { primary_window: spentWindow },
