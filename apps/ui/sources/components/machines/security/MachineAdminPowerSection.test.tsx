@@ -4,7 +4,7 @@ import {
   presentMachineAuthorityV1,
   type MachineAuthorityInputV1,
 } from '@happier-dev/protocol';
-import { MachineAdminAccessMutationResultV1Schema, MachineElevatedResultV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
+import { MachineAdminAccessMutationResultV1Schema, MachineElevatedResultV1Schema, type MachineAdminAccessObservationV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { ActionOperationFailureV1Schema } from '@happier-dev/protocol/actions/operations/v1';
 
 import { findTestInstanceByTypeWithProps, renderScreen } from '@/dev/testkit';
@@ -32,7 +32,7 @@ import { settleAdminAccessInspect } from './useMachineAdminAccessInspect';
 
 installMachinesSettingsCommonModuleMocks();
 
-type Observation = NonNullable<MachineAuthorityInputV1['observation']>;
+type Observation = MachineAdminAccessObservationV1;
 const observation = (overrides: Partial<Observation> = {}): Observation => ({
   version: 1,
   observedAt: 1,
@@ -44,6 +44,7 @@ const observation = (overrides: Partial<Observation> = {}): Observation => ({
   groupMembership: { state: 'current' },
   passwordlessSudoToRoot: 'denied',
   managedDropIn: 'absent',
+  tailscaledOperator: { authorization: 'unknown' },
   ...overrides,
 });
 function authority(input: MachineAuthorityInputV1): MachineAuthorityModel {
@@ -385,8 +386,7 @@ const deniedIssue = {
 };
 
 describe('Administrator access → Preauthorized while the Machine still denies passwordless sudo', () => {
-  // The wire observation also carries the operator fact the presentation input leaves out.
-  const denied = { ...observation(), tailscaledOperator: { authorization: 'unknown' as const } };
+  const denied = observation();
   const base = { mode: 'preauthorized' as const, observation: denied, canManage: true, online: true };
 
   it('shows the Machine’s own steps once read, and only the typed cause as a diagnostic', () => {

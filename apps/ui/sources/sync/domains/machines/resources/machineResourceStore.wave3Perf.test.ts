@@ -6,13 +6,15 @@ import { createMachineResourceStore } from './machineResourceStore';
 function makeSnapshot(sampledAt: number): MachineVitalsSnapshotV1 {
     return {
         state: 'reporting',
-        cadenceMs: 2_000,
         sample: {
+            v: 1,
             sampledAt,
-            cpu: { busyPct: 25, cores: 8 },
-            memory: { usedBytes: 4_000, totalBytes: 16_000 },
-            disk: { usedBytes: 100_000, totalBytes: 500_000 },
-            network: { rxBytesPerSec: 100, txBytesPerSec: 50 },
+            intervalMs: 2_000,
+            cpu: { reported: true, busyPct: 25 },
+            memory: { reported: true, usedBytes: 4_000, availableBytes: 12_000, totalBytes: 16_000,
+                pressure: { level: 'calm', source: 'psi' } },
+            disk: { reported: true, volumes: [] },
+            network: { reported: true, rxBps: 100, txBps: 50 },
         },
         series5m: { cpu: [], memory: [], networkRx: [], networkTx: [] },
     };
@@ -28,7 +30,7 @@ describe('machineResourceStore Wave 3 metadata publish watch stability', () => {
             ok: true,
             value: makeSnapshot(1_000),
         }));
-        const historyClient = vi.fn(async () => ({ ok: false as const, reason: 'unavailable' as const }));
+        const historyClient = vi.fn(async () => ({ ok: false as const, reason: 'request_failed' as const }));
         const store = createMachineResourceStore({ snapshotClient, watchClient, historyClient }, () => 1_000);
         const key = { serverId: 'srv-1', machineId: 'mach-1', expectedAccountId: 'acc-1' };
         const release = store.demand({ ...key, view: 'summary' }, () => {});
@@ -38,15 +40,13 @@ describe('machineResourceStore Wave 3 metadata publish watch stability', () => {
             // Publish metadata while watch is parked; must pass { resumeWatch: false } so
             // entry.watchRecoveryRequested is NOT set while the watch is active.
             store.setPublishedHost(key, {
-                hostname: 'host-a',
-                platform: 'linux',
-                arch: 'x64',
-                cpuCores: 8,
-                totalMemoryBytes: 16_000,
+                logicalCores: 8,
+                memoryTotalBytes: 16_000,
+                bootedAt: 0,
             });
             store.setPublishedAttention(key, {
-                level: 'elevated',
-                reasons: ['cpu'],
+                level: 'look',
+                reasons: [{ kind: 'guard_out_of_steps', key: 'guard', level: 'look', since: 1_000, metric: 'memory' }],
             });
 
             // Now retire the active watch (older_happier -> status: 'unavailable').
@@ -57,15 +57,13 @@ describe('machineResourceStore Wave 3 metadata publish watch stability', () => {
 
             // Subsequent metadata publications after retirement must also never re-arm watchClient.
             store.setPublishedAttention(key, {
-                level: 'normal',
+                level: 'calm',
                 reasons: [],
             });
             store.setPublishedHost(key, {
-                hostname: 'host-b',
-                platform: 'linux',
-                arch: 'x64',
-                cpuCores: 16,
-                totalMemoryBytes: 32_000,
+                logicalCores: 16,
+                memoryTotalBytes: 32_000,
+                bootedAt: 0,
             });
             for (let i = 0; i < 6; i++) await Promise.resolve();
             expect(watchClient).toHaveBeenCalledTimes(1);

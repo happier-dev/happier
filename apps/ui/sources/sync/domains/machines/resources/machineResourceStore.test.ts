@@ -162,7 +162,7 @@ describe('machine resources subscription owner', () => {
       await settle();
       if (legacy) {
         expect(h.watchClient).toHaveBeenCalledTimes(1);
-        h.watches[0]?.answer.resolve({ ok: true, value: { v: 1, changed: true, samples: [sample(62_000)] } });
+        h.watches[0]?.answer.resolve({ ok: true, value: { changed: true, samples: [sample(62_000)] } });
         await settle();
         expect(h.watchClient).toHaveBeenCalledTimes(2);
         expect(open).toHaveBeenCalledTimes(1);

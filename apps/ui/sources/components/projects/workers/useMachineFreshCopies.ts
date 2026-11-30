@@ -22,7 +22,7 @@ import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executo
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/executor/types';
 
 type CopyFacts = Readonly<{ lastCleanSyncAtMs: number | null; sizeBytes: number | null; review: WorkspaceSyncCommittedCopyReviewResult | null }>;
-export type MachineFreshCopy = MachineFreshCopyRow & CopyFacts & Readonly<{ name: string; sourceRefId: string; sourceMachineId: string }>;
+export type MachineFreshCopy = MachineFreshCopyRow & CopyFacts & Readonly<{ name: string; sourceRefId: string; sourceMachineId: string | undefined }>;
 export type MachineFreshCopyNotice = Readonly<{
   relationshipId: string;
   /** Captured before retirement; the relationship may disappear before file removal settles. */

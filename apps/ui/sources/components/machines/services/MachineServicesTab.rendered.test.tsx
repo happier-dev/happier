@@ -234,7 +234,7 @@ it('shows a watched service in Machine Overview from the same live Resource as S
     const hook = await renderHook(() => ({
         overview: useManagedInventory(query).operationalFamilies.watchedService,
         services: useMachineServicesList({ serverId, machineId, active: true }),
-    }), { wrapper: InboxArtifactSourceBoundary });
+    }), { wrapper: ({ children }) => <InboxArtifactSourceBoundary>{children}</InboxArtifactSourceBoundary> });
     try {
         await vi.waitFor(() => expect(hook.getCurrent().services.rows?.map(service => service.serviceId)).toEqual([watchId]));
         await vi.waitFor(() => expect(hook.getCurrent().overview.rows.map(watch => watch.native.watchId)).toEqual([watchId]));

@@ -70,7 +70,7 @@ describe('machine add commands', () => {
             const address = server.address();
             if (!address || typeof address === 'string') throw new Error('Expected HTTP listener');
             const homeUrl = `http://127.0.0.1:${address.port}`;
-            const guestCli = readServerGuestCliIdentity({ HAPPIER_DEV_GUEST_CLI_EXPORT: '1',
+            const guestCli = readServerGuestCliIdentity({ NODE_ENV: 'test', HAPPIER_DEV_GUEST_CLI_EXPORT: '1',
                 HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA: JSON.stringify({ archives: [
                     { target: { os: 'linux', arch: 'x64' }, sha256: digest, archivePath },
                 ] }),
@@ -250,6 +250,7 @@ INSTALLER
         const windows = buildMachineAddCommand({ ...home, kind: 'sshMachine', os: 'windows', sshDraft: draft });
         expect(posix).toContain("--identity-file 'C:\\keys\\O'\"'\"'Brien key'");
         expect(windows).toContain("--identity-file 'C:\\keys\\O''Brien key'");
+        if (posix === null || windows === null) throw new Error('Expected POSIX and PowerShell commands');
         expect(posix + windows).not.toContain('secret');
         expect(posix + windows).not.toContain('--ssh-user');
     });

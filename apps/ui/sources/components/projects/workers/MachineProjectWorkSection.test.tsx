@@ -262,7 +262,7 @@ async function setup(
       },
       approvalsUpdate: ({ artifactId, request }) => approvalArtifacts.writeApprovalRequestArtifact({
         artifactId, request, read,
-        write: (basis, header, body) => account.updateArtifact(artifactId, header, body, basis),
+        write: async (basis, header, body) => { await account.updateArtifact(artifactId, header, body, basis); },
       }),
       isApprovalExecutionOriginCurrent: async ({ origin }) => isApprovalExecutionOriginCurrentForAccountContext({
         origin, accountServerId: account.serverId, accountId: account.accountId,

@@ -319,7 +319,7 @@ describe('provisioner picker demand', () => {
       [createControllerMachineFixture({ id: controller.machineId, installationId: controller.installationId, activeAt: Date.now() })]);
     const { ProjectsAddMenu } = await import('@/components/projects/ProjectsAddMenu');
     const attached = vi.fn();
-    const onAdd = vi.fn<import('@/components/projects/ProjectsAddMenu').ProjectsAddMenuRemote['onAdd']>(async input => {
+    const onAdd = vi.fn<import('@/components/projects/useRemoteWorkspaceAddItem').ProjectsAddMenuRemote['onAdd']>(async input => {
       attached(await input.attach({ signal: new AbortController().signal, onApprovalPending: vi.fn() }));
     });
     const screen = await renderScreen(<ProjectsAddMenu testID="add-project" machines={[]} onAdd={vi.fn()} remote={{ serverId, onAdd }} />, {
@@ -1587,7 +1587,8 @@ describe('provisioner picker demand', () => {
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [controller]);
     const offer = provisioners[0]!;
     const { PLUGIN_MANIFEST: coder } = await import('../../../../../../../packages/plugins/machine-coder/src/manifest');
-    const attachment = coder.contributes.machineProvisioners[0]!;
+    const attachment = coder.contributes.machineProvisioners?.[0];
+    if (!attachment) throw new Error('Expected the Coder provisioner contribution');
     const catalog = createDeferred<void>();
     await answerControllerAction(serverId, '/v1/actions/machines.provisioners.list', {
       select: async value => {
@@ -2552,7 +2553,7 @@ describe('Add a sandbox sheet (the catalog as Kind → Set up → Preset)', () =
     function Host() {
       const [footer, setFooter] = React.useState<React.ReactNode>(null);
       const setChrome = React.useCallback((chrome: { footer?: React.ReactNode } | null) => setFooter(chrome?.footer ?? null), []);
-      const sheet = React.useMemo(() => <MachineIsolationAddSandboxModal {...({ onClose: () => {}, setChrome } as never)}
+      const sheet = React.useMemo(() => <MachineIsolationAddSandboxModal onClose={() => {}} setChrome={setChrome}
         serverId={serverId} controller={controller} machineName="devbox" useFor="sessions" onAdded={() => {}} />, [setChrome]);
       return <>{sheet}{footer}</>;
     }

@@ -95,8 +95,8 @@ describe('separate users reviewed setup', () => {
     } } as const;
     it.each([
         { kind: 'unchanged' as const, status: { kind: 'unavailable', code: 'agent_user_missing' } as const,
-            message: () => t('machines.sharing.fallback.prerequisites.agent_user_missing') },
-        { kind: 'accepted' as const, status: groupRefreshStatus, message: () => groupRefreshDetail },
+            message: (): string => t('machines.sharing.fallback.prerequisites.agent_user_missing') },
+        { kind: 'accepted' as const, status: groupRefreshStatus, message: (): string => groupRefreshDetail },
     ])('shows the typed prerequisite after an otherwise $kind Repair', async ({ kind, status, message }) => {
         const preview = { kind: 'ready', policy: { enabled: true, memberProvisioning: 'linuxUsersV1' },
             metadataVersion: 1, status: { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' },

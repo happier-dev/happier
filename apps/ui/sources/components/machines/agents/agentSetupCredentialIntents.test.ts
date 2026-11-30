@@ -45,7 +45,7 @@ describe('setup credential selection through the canonical purpose Action', () =
                     connectedAccounts: [{ purpose: 'model', service }, { purpose: 'tools', service: otherService }] } : null;
             },
             async mutatePurposeBindings(mutate) {
-                const next = mutate(stored, {});
+                const next = mutate(stored);
                 if (next) stored = QualifiedConnectedAccountPurposeBindingsV1RecordSchema.parse(next.purposeBindings);
             },
         };

@@ -123,11 +123,11 @@ it('updates collection status for phase-only changes and retains terminal setup 
     const row = () => hook.getCurrent().sections.flatMap(section => section.rows)[0]!;
     const initialPresence = row().presence;
     try {
-        const busy = { ...snapshot, progress: { kind: 'phase' as const, phase: 'managed.intent.busy' } };
+        const busy = { ...snapshot, progress: { kind: 'phase' as const, phase: 'managed.intent.busy', label: 'Busy' } };
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [busy] }));
         expect(row().presence).toBe(t('managedRetention.busy'));
         await act(async () => actionOperationStore.mergeSnapshots({ serverId: HOME, snapshots: [{ ...busy, revision: 2,
-            progress: { kind: 'phase', phase: 'managed.intent.draining' } }] }));
+            progress: { kind: 'phase', phase: 'managed.intent.draining', label: 'Draining' } }] }));
         expect(row().presence).toBe(t('managedRetention.draining'));
         const setup: ActionOperationSnapshotV1 = { ...snapshot, operationId: 'setup', actionId: 'machines.setup.apply', createdAt: 10,
             scope: { accountId: SCOPE.accountId, machineId: managed.enrolledMachineId! },

@@ -17,8 +17,9 @@ describe('New Session Machine policy proposal', () => {
     it('updates the mounted authoring proposal from its synced snapshot and draft choice', async () => {
         const policy = machineIsolationMetadataFieldV1.defaultValue();
         const snapshot = readMachineIsolationSnapshotFromMetadataV1({ metadata: { isolationPolicyV1: policy }, metadataVersion: 1 });
-        const hook = await renderHook(({ current, override }: { current: typeof snapshot; override?: 'directly' }) =>
-            useMachineIsolationProposedOutcome(current, 'sessions', override), { initialProps: { current: snapshot } });
+        const initialProps: { current: typeof snapshot; override?: 'directly' } = { current: snapshot };
+        const hook = await renderHook(({ current, override }) =>
+            useMachineIsolationProposedOutcome(current, 'sessions', override), { initialProps });
         try {
             expect(hook.getCurrent()).toMatchObject({ status: 'proposed', choice: { kind: 'directly' } });
             const updated = readMachineIsolationSnapshotFromMetadataV1({ metadata: { isolationPolicyV1: { ...policy,

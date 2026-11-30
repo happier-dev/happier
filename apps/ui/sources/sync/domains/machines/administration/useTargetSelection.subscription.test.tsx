@@ -1,5 +1,6 @@
 import { act } from 'react-test-renderer';
 import { createRequire } from 'node:module';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createSessionFixture, createRenderCommitCounter, renderHook, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
@@ -319,7 +320,7 @@ describe('machine administration target demand', () => {
             let destination = '';
             await dispatchProviderRecoveryAction({
                 router: { push: route => { destination = String(route); } },
-                recovery: { action: 'review_connection', connectionId: 'home-local-connection', machine: sessionTarget },
+                recovery: { action: 'review_connection', connectionId: ProviderConnectionIdSchema.parse('home-local-connection'), machine: sessionTarget },
             });
             const params = new URL(destination, 'https://happier.example.test').searchParams;
             providerRecoveryRoute.params = Object.fromEntries(params);

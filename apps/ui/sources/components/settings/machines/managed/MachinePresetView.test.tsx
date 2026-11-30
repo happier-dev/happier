@@ -944,6 +944,7 @@ describe('reachable preset detail', () => {
       } } };
     const operational = replaceManagedMachinePresetPreparationV1({ presetId: preset.id, mode: 'plain',
       content: stored.content, expectedOperationId: null, prepared });
+    if (!operational) throw new Error('Expected preset preparation to be replaced');
     harness.answer(serverId, '/v1/machines/presets/get', { body: { kind: 'found', preset: {
       ...stored, content: operational.content,
     } } });

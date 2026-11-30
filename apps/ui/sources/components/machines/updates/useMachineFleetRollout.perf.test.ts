@@ -42,10 +42,8 @@ describe('UI-3 Fleet Updates Rollout concurrency contract', () => {
       machineId: `machine-${index + 1}`,
       name: `box-${index + 1}`,
       online: true,
-      pendingSecurity: 1,
-      pendingAll: 2,
-      rebootNeeded: false,
-      stale: false,
+      installationId: null,
+      platform: 'linux',
     }));
 
     const deferreds = new Map<string, ReturnType<typeof createDeferred<unknown>>>();
@@ -129,15 +127,16 @@ describe('UI-3 Fleet Updates Rollout concurrency contract', () => {
       await preparePromise;
     });
 
-    expect(hook.getCurrent().rollout.kind).toBe('review');
-    if (hook.getCurrent().rollout.kind === 'review') {
-      expect(hook.getCurrent().rollout.targets.map((t) => t.machine.machineId)).toEqual([
+    const { rollout } = hook.getCurrent();
+    expect(rollout.kind).toBe('review');
+    if (rollout.kind === 'review') {
+      expect(rollout.targets.map((target) => target.machine.machineId)).toEqual([
         'machine-1',
         'machine-2',
         'machine-3',
         'machine-6',
       ]);
-      expect(hook.getCurrent().rollout.nothing).toEqual(['box-4', 'box-5']);
+      expect(rollout.nothing).toEqual(['box-4', 'box-5']);
     }
   });
 });

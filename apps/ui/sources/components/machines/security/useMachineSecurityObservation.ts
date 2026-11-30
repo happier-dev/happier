@@ -38,7 +38,7 @@ export function useMachineSecurityObservation(input: UseMachineUpdatesInput) {
     }
     void refresh('settled');
   }, [admin, adminMode, isolation, isolationPolicy, options.enabled, projection?.updates, publishedUpdates, reachability, refresh]);
-  const status = input.reachable === false ? 'offline'
+  const status: 'offline' | 'ready' | 'failed' | 'unsupported' | 'reading' = input.reachable === false ? 'offline'
     : projection ? 'ready'
     : failure ? 'failed'
     : updates.read.kind === 'settled' ? 'unsupported' : 'reading';

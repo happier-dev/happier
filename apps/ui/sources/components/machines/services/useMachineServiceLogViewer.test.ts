@@ -193,7 +193,7 @@ describe('native log viewer authority withdrawal', () => {
         let current: ManagedServiceNativeLogResultV1 = { kind: 'page', page: {
             sourceRevision: 'deployment', text: '', nextCursor: null, truncated: false,
         } };
-        const content = (result: unknown) => {
+        const content = (result: unknown): { contentType: string; bytesBase64: string; digest: `sha256:${string}` } => {
             const bytes = Buffer.from(JSON.stringify(result));
             return { contentType: 'application/json', bytesBase64: bytes.toString('base64'),
                 digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}` };

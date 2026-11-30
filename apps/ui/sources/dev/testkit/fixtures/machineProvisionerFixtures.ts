@@ -17,7 +17,7 @@ import { defineMachineProvisionerPreparationSchemas, defineMachineProvisionerSch
 /** Account preset editors consume portable declarations, not a controller's live catalog. */
 export function createMachineProvisionerEditorManifestFixture(input: Readonly<{
     pluginId: string; descriptor: MachineProvisionerContributionV1; optionsInputHints?: PluginActionInputHintsV2;
-}>) {
+}>): PluginPortableReleaseManifestV1 {
     const { descriptor } = input;
     const launch = rehydrateCanonicalProtocolComposableSchema(descriptor.launchSchema);
     const resource = rehydrateCanonicalProtocolComposableSchema(descriptor.resourceSchema);
@@ -49,10 +49,10 @@ export function createMachineProvisionerEditorManifestFixture(input: Readonly<{
     return PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: input.pluginId,
         version: '1.0.0', displayName: descriptor.title, runtime: { apiVersion: 1 }, entrypoints: { daemon: './dist/index.js' },
         hostAccess: { required: [], optional: [] }, contributes: { machineProvisioners: [descriptor],
-            actions: contracts.map(([id, inputSchema, resultSchema]) => ({ id, title: id,
+            actions: [...contracts.map(([id, inputSchema, resultSchema]) => ({ id, title: id,
                 scopes: ['machine'], surfaces: ['cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'safe', inputSchema, resultSchema,
-                ...(id === descriptor.actions.options && input.optionsInputHints ? { inputHints: input.optionsInputHints } : {}) })).concat(
-                    !preparation || !preparationRoles ? [] : [
+                ...(id === descriptor.actions.options && input.optionsInputHints ? { inputHints: input.optionsInputHints } : {}) })),
+                ...(!preparation || !preparationRoles ? [] : [
                         { id: preparation.actions.build, title: preparation.actions.build,
                             scopes: ['machine'], surfaces: ['cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'writesRemote',
                             confirmation: { title: 'Build prepared fixture?', body: 'Provider charges apply.' },
@@ -64,7 +64,8 @@ export function createMachineProvisionerEditorManifestFixture(input: Readonly<{
                             scopes: ['machine'], surfaces: ['cli', 'plugin'], execution: { target: 'daemon' }, dangerLevel: 'destructive',
                             confirmation: { title: 'Delete prepared fixture?', body: 'This permanently deletes the fixture.' },
                             inputSchema: preparationRoles.destroyInput.jsonSchema, resultSchema: preparationRoles.destroyResult.jsonSchema },
-                    ]) } });
+                    ]),
+            ] } });
 }
 
 /** The admitted portable release supplies editor declarations without contacting a controller. */

@@ -124,6 +124,7 @@ async function serveReboot(reply: () => MachineRebootResultV1 | Promise<MachineR
     select: async body => {
       const authorized = ExternalActionExecutionAuthorizationRequestV1Schema.safeParse(body);
       const envelope = ExternalActionRequestEnvelopeV1Schema.parse(authorized.success ? authorized.data.envelope : body);
+      if (envelope.requestId === undefined) throw new Error('Expected a reboot request ID');
       requests.push({ requestId: envelope.requestId, input: envelope.input });
       return { body: ExternalActionResponseEnvelopeV1Schema.parse({
         v: 1, requestId: envelope.requestId, actionId: 'machines.reboot', execution: { ok: true, result: await reply() },

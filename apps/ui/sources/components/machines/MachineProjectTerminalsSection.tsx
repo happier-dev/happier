@@ -24,7 +24,7 @@ export function MachineProjectTerminalsSection(props: Readonly<{ machineId: stri
             title={resolveWorkspaceRefDisplayName(ref)} subtitle={ref.rootPath} onPress={() => {
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 const admitted = resolveProjectTerminalScope(buildProjectPaneScopeId(ref.id, ref.serverId), {
-                    serverId: ref.serverId, workspaceId: ref.id, machineId: ref.machineId, rootPath: ref.rootPath,
+                    serverId: ref.serverId, workspaceId: ref.id, machineId: props.machineId, rootPath: ref.rootPath,
                 });
                 if (!lifetime?.isCurrent() || !admitted?.lifetime.isCurrent()) return;
                 router.push(resolveProjectRoutePathForSurface({ workspaceRefId: admitted.workspace.workspaceId,

@@ -78,7 +78,7 @@ function finishedRun(
     throw new Error('expected a machineSetup operation');
   const steps = projectMachineSetupStepChecklist(
     snapshot.domainRef,
-    (label) => label.fallback,
+    (label) => typeof label === 'string' ? label : label.fallback,
   )!;
   return { operation, steps };
 }

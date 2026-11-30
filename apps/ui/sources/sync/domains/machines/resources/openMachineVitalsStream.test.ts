@@ -56,12 +56,12 @@ vi.mock('../peer/mediation/stream/relayStartRpc', () => ({
 
 vi.mock('@/sync/domains/server/serverRuntime', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/server/serverRuntime')>(),
-    getActiveServerSnapshot: (...args: unknown[]) => mocks.getActiveServerSnapshot(...args),
+    getActiveServerSnapshot: mocks.getActiveServerSnapshot,
 }));
 
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>(),
-    getServerProfileById: (...args: unknown[]) => mocks.getServerProfileById(...args),
+    getServerProfileById: mocks.getServerProfileById,
     resolveServerProfileScopeId: (profile: { id: string }) => profile.id,
     resolveServerProfileScopeIdForIdentifier: (id: string) => id,
     areServerProfileIdentifiersEquivalent: (a: string, b: string) => a === b,
