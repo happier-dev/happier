@@ -15,7 +15,7 @@ export type HostDatabaseActivityResource<T> = Readonly<{
   getSnapshot(): Readonly<{ value: T | null; loading: boolean; error: unknown }>;
   subscribe(listener: () => void): () => void;
   refresh(): Promise<void>;
-  retainAutoRefresh(demand: Readonly<{ intervalMs: number }>): () => void;
+  retainAutoRefresh(demand: Readonly<{ intervalMs: number; refreshOnRetain?: false }>): () => void;
   invalidate(): void;
   dispose(): void;
 }>;

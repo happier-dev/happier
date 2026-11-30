@@ -15,6 +15,7 @@ import { createDatabaseCompletionSource } from './completions.js';
 import { createWorkbenchPaneState, workbenchPaneKey, type WorkbenchPaneIdentity, type WorkbenchPaneState } from './state.js';
 import { selectRelationChanges } from './apply.js';
 import { projectConsoleParameterSlots, readConsoleStatementLayout } from './consoleSelection.js';
+import type { ConsoleExecution } from './console.js';
 
 const paneState = createWorkbenchPaneState();
 
@@ -244,6 +245,18 @@ export function useDatabaseCompletions(targetKey: string, relation?: DatabaseRel
 }
 
 export function useDatabaseConsole(targetKey: string) {
+    const controller = useWorkbenchInstance().console(targetKey);
+    const getHistory = useCallback(() => controller.text.get().history, [controller]);
+    const history = useSyncExternalStore(controller.text.subscribe, getHistory, getHistory);
+    const subscribeExecution = useCallback((listener: () => void) => controller.execution.subscribe('run', listener), [controller]);
+    const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
+    const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
+    return useMemo(() => ({ history, ...execution, setText: controller.setText, setMode: controller.setMode,
+        run: controller.run, explain: controller.explain, cancel: controller.cancel }), [controller, execution, history]);
+}
+
+/** The editor pane owns live text, selection and parameter inputs. Run and Explain read them from the controller. */
+export function useDatabaseConsoleEditor(targetKey: string, mode: ConsoleExecution['mode']) {
     const instance = useWorkbenchInstance();
     const location = useWorkbenchLocation();
     const completionSource = useDatabaseCompletions(targetKey, location.relation);
@@ -252,23 +265,18 @@ export function useDatabaseConsole(targetKey: string) {
     const subscribeSelection = useCallback((listener: () => void) => controller.selection.subscribe('selection', listener), [controller]);
     const getSelection = useCallback(() => controller.selection.get('selection'), [controller]);
     const selection = useSyncExternalStore(subscribeSelection, getSelection, getSelection);
-    const subscribeExecution = useCallback((listener: () => void) => controller.execution.subscribe('run', listener), [controller]);
-    const getExecution = useCallback(() => controller.execution.get('run'), [controller]);
-    const execution = useSyncExternalStore(subscribeExecution, getExecution, getExecution);
     const subscribeParameters = useCallback((listener: () => void) => controller.parameterInputs.subscribe('parameters', listener), [controller]);
     const getParameters = useCallback(() => controller.parameterInputs.get('parameters'), [controller]);
     const parameterInputs = useSyncExternalStore(subscribeParameters, getParameters, getParameters);
     const engine = instance.target(targetKey).engine;
     const statementLayout = useMemo(() => readConsoleStatementLayout(text.sql, engine), [text.sql, engine]);
-    const parameterSlots = useMemo(() => projectConsoleParameterSlots(text.sql, selection, execution.mode, engine, statementLayout),
-        [text.sql, selection, execution.mode, engine, statementLayout]);
+    const parameterSlots = useMemo(() => projectConsoleParameterSlots(text.sql, selection, mode, engine, statementLayout),
+        [text.sql, selection, mode, engine, statementLayout]);
     const onSelection = useCallback((range: CodeEditorSelectionRange | null) => { if (range) controller.setSelection(range); }, [controller]);
     const editorProps = useMemo(() => ({ value: text.sql, onChange: controller.setEditorText, onSelection, completionSource,
         language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text.sql]);
-    return useMemo(() => ({ text: text.sql, history: text.history, selection, parameterInputs, parameterSlots, ...execution,
-        setText: controller.setText, setSelection: controller.setSelection, setMode: controller.setMode, setParameters: controller.setParameters, setParameterInputs: controller.setParameterInputs,
-        run: controller.run, explain: controller.explain, cancel: controller.cancel,
-        editorProps, flushDraft: controller.flushDraft }), [controller, text, selection, parameterInputs, parameterSlots, execution, editorProps]);
+    return { text: text.sql, parameterInputs, parameterSlots, setParameterInputs: controller.setParameterInputs,
+        editorProps, flushDraft: controller.flushDraft };
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {
     const instance = useWorkbenchInstance();
@@ -344,12 +352,17 @@ function useRetainedDatabaseActivity(targetKey: string, request: ActivityRead, p
     const subscribe = useCallback((listener: () => void) => resource?.subscribe(listener) ?? (() => undefined), [resource]);
     const get = useCallback(() => resource?.getSnapshot() ?? noActivity, [resource]);
     const snapshot = useSyncExternalStore(subscribe, get, get);
+    // Keep the first sample and manual Refresh available while the Account cadence loads.
     useEffect(() => {
-        if (!resource || offline || intervalMs === null) return;
-        return resource.retainAutoRefresh({ intervalMs });
+        if (!resource || offline) return;
+        return resource.retainAutoRefresh({ intervalMs: 0 });
+    }, [resource, offline]);
+    useEffect(() => {
+        if (!resource || offline || intervalMs === null || intervalMs === 0) return;
+        return resource.retainAutoRefresh({ intervalMs, refreshOnRetain: false });
     }, [resource, offline, intervalMs]);
     return useMemo(() => ({ observation: snapshot.value ?? undefined,
-        loading: snapshot.loading || (resource !== undefined && intervalMs === null && !offline), error: snapshot.error,
+        loading: snapshot.loading, error: snapshot.error,
         supported: resource !== undefined, offline, autoRefreshEnabled: (intervalMs ?? 0) > 0 && !offline, refresh: () => resource?.refresh() }),
     [snapshot, resource, intervalMs, offline]);
 }

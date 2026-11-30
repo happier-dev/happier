@@ -62,7 +62,7 @@ export function createDatabaseActivityController<T>(resource: DatabaseActivityRe
         refresh,
         invalidate: () => { if (scheduler.hasDemand('activity')) void refresh(); },
         dispose: () => { scheduler.dispose(); cancel(); },
-        retainAutoRefresh: (demand: Readonly<{ intervalMs: number }>) => {
+        retainAutoRefresh: (demand: Pick<PresentedAutoRefreshDemand, 'intervalMs' | 'refreshOnRetain'>) => {
             const release = scheduler.retain(demand);
             let retained = true;
             return () => {

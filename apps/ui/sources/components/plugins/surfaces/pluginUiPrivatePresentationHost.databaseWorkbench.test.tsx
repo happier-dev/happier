@@ -142,6 +142,8 @@ describe('mounted database workbench host owners', () => {
         let revision = 1;
         let interval = 12_000;
         let settingsReads = 0;
+        let releaseSettings!: () => void;
+        const coldSettings = new Promise<void>(resolve => { releaseSettings = resolve; });
         const { PLUGIN_MANIFEST } = await import('@happier-dev/plugins-database-workbench/manifest');
         const declaration = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
         const { id: pluginId, version } = declaration;
@@ -162,6 +164,7 @@ describe('mounted database workbench host owners', () => {
                     return Response.json({ status: 'updated', revision: ++revision });
                 }
                 settingsReads += 1;
+                await coldSettings;
                 return Response.json({ status: 'present', revision,
                     content: { t: 'plain', v: { v: 1, values: { activityRefreshIntervalMs: interval } } } });
             },
@@ -228,6 +231,10 @@ describe('mounted database workbench host owners', () => {
             expect(operation).not.toHaveBeenCalled();
             expect(settingsReads).toBe(0);
             await activity.rerender(true);
+            await advance(0);
+            expect(operation).toHaveBeenCalledTimes(1);
+            expect(activity.getCurrent().autoRefreshEnabled).toBe(false);
+            releaseSettings();
             await vi.waitFor(() => {
                 expect(settingsReads).toBeGreaterThan(0);
                 expect(activity.getCurrent().autoRefreshEnabled).toBe(true);
@@ -267,6 +274,7 @@ describe('mounted database workbench host owners', () => {
             await activity.rerender(true);
             await vi.waitFor(() => expect(operation).toHaveBeenCalledTimes(beforeManual + 2));
         } finally {
+            releaseSettings();
             await activity.unmount();
             instance.close();
             storage.setState(initial, true);

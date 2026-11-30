@@ -4453,11 +4453,11 @@ Resource observation; no new connection or subscription is created. Resource
 delivery still suppresses unchanged digests, so a domain snapshot that signals
 own writes must change its bytes. Database demands publish
 `DatabaseDemandSnapshotV1 { descriptor, ownWriteRevision, relationRevisions }`.
-Unknown-table writes increment the target revision; Apply increments the latest
-revision for its changed relation. The current per-relation projection retains
-changes to several tables when writes coalesce before a read, even when descriptor
-metadata is stable. Consumers compare both target and relation revisions. This
-projection clears with its existing demand; it is not a retained event history.
+Unknown-table writes increment the target revision. Apply records the latest
+revision for its changed relation. An exact relation revision refreshes row
+data and keeps the loaded Structure. A revision gap refreshes the target
+because the snapshot carries only the latest relation stamp. The revision
+projection clears with its Resource demand.
 
 The host owns `/projects/<workspaceRefId>/plugins/<pluginId>/<localId>` and its
 encoded local subpaths, preserving qualified Home and checkout route context.
@@ -8822,8 +8822,10 @@ Detail input as the surface `launchInput`. An invalidation rereads that Action.
 Closing the surface or retiring the source occurrence disposes the admitted
 producer. The finite Action remains the owner of the finding result.
 
-Database Workbench Activity uses the finite read Action's standalone connection
-for each sample. The mounted database Resource serializes operations on its
+Database Workbench Activity starts its first sample while the Account refresh
+cadence loads. When the cadence arrives it schedules subsequent samples.
+Each sample uses the finite read Action's standalone connection.
+The mounted database Resource serializes operations on its
 held connection, so using that connection for Activity would queue the lock
 diagnostic behind the operation it is meant to diagnose. PostgreSQL relation
 listings and storage estimates read `pg_class` and `pg_index` without

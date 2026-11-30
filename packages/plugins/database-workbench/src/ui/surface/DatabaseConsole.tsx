@@ -25,7 +25,8 @@ import {
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
 import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
-import { useDatabaseAccess, useDatabaseConsole, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
+import { useDatabaseAccess, useDatabaseConsole, useDatabaseConsoleEditor, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
+import type { ConsoleExecution } from '../console.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { projectColumn } from '../projections.js';
 import { CellText } from './cells.js';
@@ -233,14 +234,14 @@ function editorPosition(document: string, offset: number) {
   return { line: lines.length, character: lines[lines.length - 1]!.length };
 }
 
-/** SQL against this database: read by default, write only by choice, Explain beside Run. */
-export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>) {
-  const translate = usePluginTranslation();
-  const instance = useWorkbenchInstance();
-  const sql = useDatabaseConsole(props.targetKey);
+function DatabaseConsoleEditor(props: Readonly<{
+  targetKey: string;
+  mode: ConsoleExecution['mode'];
+  error: ConsoleExecution['error'];
+}>) {
+  const sql = useDatabaseConsoleEditor(props.targetKey, props.mode);
   const [editor, setEditor] = React.useState<CodeEditorHandle | null>(null);
-  const positionedError = sql.error?.positionedIn === sql.text ? sql.error : undefined;
-  const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
+  const positionedError = props.error?.positionedIn === sql.text ? props.error : undefined;
   React.useEffect(() => {
     if (!editor) return;
     if (!positionedError?.range || positionedError.positionedIn === undefined) {
@@ -253,6 +254,40 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
       startLine: start.line, startCharacter: start.character, endLine: end.line, endCharacter: end.character,
       message: positionedError.message }]);
   }, [editor, positionedError]);
+  return (
+    <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
+      <Stack grow>
+        <CodeEditor
+          {...sql.editorProps}
+          onCommit={sql.flushDraft}
+          ref={setEditor}
+          presentation="framed"
+          showLineNumbers
+        />
+      </Stack>
+      {/* One field per placeholder of each selected statement, from the dialect lexer (D41). */}
+      {sql.parameterSlots.map((slots, statement) => (
+        <ConsoleParameters
+          key={statement}
+          slots={slots}
+          inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
+          onChange={(inputs) =>
+            sql.setParameterInputs(
+              sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
+            )
+          }
+        />
+      ))}
+    </Stack>
+  );
+}
+
+/** SQL against this database: read by default, write only by choice, Explain beside Run. */
+export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: WorkbenchLaunchInput['scope'] }>) {
+  const translate = usePluginTranslation();
+  const instance = useWorkbenchInstance();
+  const sql = useDatabaseConsole(props.targetKey);
+  const nativeErrorCode = sql.result && !sql.result.ok && 'cause' in sql.result ? sql.result.cause?.code : undefined;
   const descriptor = instance.target(props.targetKey);
   const access = useDatabaseAccess(props.targetKey, false);
   const machineLabel = useDatabaseTargets(props.scope).targets.find((candidate) => candidate.targetKey === props.targetKey)?.machineLabel ?? null;
@@ -312,30 +347,7 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
         />
       ) : null}
       {/* A blur can publish pending SQL during a Run press. Keep parameter changes inside the editor pane so they cannot move the toolbar under the pointer. */}
-      <Stack gap="medium" grow style={EDITOR_PANE_STYLE}>
-        <Stack grow>
-          <CodeEditor
-            {...sql.editorProps}
-            onCommit={sql.flushDraft}
-            ref={setEditor}
-            presentation="framed"
-            showLineNumbers
-          />
-        </Stack>
-        {/* One field per placeholder of each selected statement, from the dialect lexer (D41). */}
-        {sql.parameterSlots.map((slots, statement) => (
-          <ConsoleParameters
-            key={statement}
-            slots={slots}
-            inputs={sql.parameterInputs[statement] ?? NO_PARAMETERS}
-            onChange={(inputs) =>
-              sql.setParameterInputs(
-                sql.parameterSlots.map((_slots, at) => (at === statement ? inputs : sql.parameterInputs[at] ?? NO_PARAMETERS)),
-              )
-            }
-          />
-        ))}
-      </Stack>
+      <DatabaseConsoleEditor targetKey={props.targetKey} mode={sql.mode} error={sql.error} />
       <Row gap="small" align="center">
         <Select
           label={translate('plugins.database.console.mode', 'Mode')}

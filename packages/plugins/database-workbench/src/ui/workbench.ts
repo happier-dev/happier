@@ -44,13 +44,14 @@ type ReviewScope = Pick<WorkbenchChange, 'targetKey' | 'relation'>;
 type DraftRow = ReviewScope & Pick<WorkbenchChange, 'rowKey'>;
 const draftKey = (row: DraftRow) => key([row.targetKey, row.relation, row.rowKey]);
 const reviewKey = (scope: ReviewScope) => key([scope.targetKey, scope.relation]);
+type RelationResourceScope = Readonly<{ relation: DatabaseRelationV1; kind: 'rows' | 'structure' }>;
 type ApplyConflict = Extract<WorkbenchApplyOutcome, { kind: 'conflict' }>;
 
 /** A physical workbench occurrence owns this object until close/Account retirement. */
 export function createWorkbenchInstance(options: WorkbenchOptions) {
     const { client } = options;
     const reads = new AbortController();
-    const resources = new Map<string, { targetKey?: string; relation?: DatabaseRelationV1; resource: { invalidate(): void; dispose?(): void } }>();
+    const resources = new Map<string, { targetKey?: string; scope?: RelationResourceScope; resource: { invalidate(): void; dispose?(): void } }>();
     const targets = new Map<string, DatabaseDescriptorV1>();
     const local = createKeyedState<WorkbenchLocation>(() => options.location);
     const widths = createKeyedState<Readonly<Record<string, number>>>(() => ({}));
@@ -62,7 +63,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     let closed = false;
     if (options.selectedTarget) targets.set(workbenchTargetKey(options.selectedTarget.target), options.selectedTarget);
     function resource<T>(
-        resourceKey: string, load: () => Promise<T>, targetKey?: string, relation?: DatabaseRelationV1,
+        resourceKey: string, load: () => Promise<T>, targetKey?: string, scope?: RelationResourceScope,
         equivalent?: (previous: T, next: T) => boolean,
     ): WorkbenchResource<T> {
         if (closed) throw new Error('Workbench instance is closed');
@@ -70,7 +71,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         // Each private key is bound to one loader/result type for this instance.
         if (held) return held.resource as WorkbenchResource<T>;
         const value = createResource(load, equivalent);
-        resources.set(resourceKey, { targetKey, relation, resource: value as WorkbenchResource<unknown> });
+        resources.set(resourceKey, { targetKey, scope, resource: value as WorkbenchResource<unknown> });
         return value;
     }
     function target(targetKey: string): DatabaseDescriptorV1 {
@@ -78,17 +79,19 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         if (!descriptor) throw new Error('Select a discovered database target first');
         return descriptor;
     }
-    function invalidate(targetKey?: string, relation?: DatabaseRelationV1) {
+    function invalidate(targetKey?: string, relation?: DatabaseRelationV1, rowsOnly = false) {
         for (const held of resources.values()) {
             if (targetKey !== undefined && held.targetKey !== targetKey) continue;
-            if (relation && (!held.relation || !sameRelation(held.relation, relation))) continue;
+            if (relation && (!held.scope || !sameRelation(held.scope.relation, relation))) continue;
+            if (rowsOnly && held.scope?.kind !== 'rows') continue;
             held.resource.invalidate();
         }
     }
-    const unsubscribe = client.subscribeOwnWrites(change => invalidate(workbenchTargetKey(change.target), change.relation));
+    // Only edits.apply publishes an exact relation. SQL writes and lost revisions still refresh the target.
+    const unsubscribe = client.subscribeOwnWrites(change => invalidate(workbenchTargetKey(change.target), change.relation, change.relation !== undefined));
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
-        return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, relation);
+        return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, { relation, kind: 'structure' });
     }
     type RelationFilters = Pick<DatabaseRelationsListInputV1, 'schema' | 'search' | 'exactName'>;
     type RelationCursor = DatabaseRelationsListInputV1['page']['after'];
@@ -248,7 +251,7 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
         relationSummary(targetKey: string, relation: DatabaseRelationV1) {
             return resource(key(['relationSummary', targetKey, relation]), async () =>
                 (await readRelationCatalogue(targetKey, { schema: relation.schema, exactName: relation.name }, 1)).relations[0],
-                targetKey, relation);
+                targetKey, { relation, kind: 'rows' });
         },
         structure,
         page(location: WorkbenchLocation) {
@@ -310,13 +313,13 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                         const value = success(await client.operation({ operation: 'cell.read', target: target(location.targetKey).target,
                             relation, key: row.identity!.key, column, range }, reads.signal), 'cell.read');
                         return { value: value.value, completeness: value.completeness };
-                    }, location.targetKey, relation);
+                    }, location.targetKey, { relation, kind: 'rows' });
                     await cell.demand();
                     const held = cell.get();
                     if (held.status === 'failed') throw held.error;
                     return held.data!;
                 }
-            }, location.targetKey, relation);
+            }, location.targetKey, { relation, kind: 'rows' });
         },
         access(targetKey: string) { return resource(key(['access', targetKey]), () => client.access(target(targetKey).target, reads.signal), targetKey); },
         console(targetKey: string): WorkbenchConsole {

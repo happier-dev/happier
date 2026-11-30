@@ -126,7 +126,7 @@ it('shares one admitted demand when the same target arrives in a different prope
   }
 });
 
-it.each([true, false])('reads one baseline per mount and refreshes both workbenches from producer revisions (watch digest: %s)', async withDigest => {
+it.each(['snapshot', 'digest', 'legacy'] as const)('reuses watch bytes when supplied and refreshes both workbenches from producer revisions (%s)', async watch => {
   const directory = await mkdtemp(join(tmpdir(), 'dbw-host-demand-'));
   const path = join(directory, 'database.sqlite');
   const database = openSqliteDatabaseSync(path);
@@ -198,8 +198,8 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
       async watchResource(...args) {
         const handle = await hostApi.watchResource(...args);
         subscriptionId = handle.subscriptionId;
-        // Older admitted watches expose the subscription without a baseline digest.
-        return withDigest ? handle : { subscriptionId, dispose: handle.dispose };
+        if (watch === 'snapshot') return { ...handle, initialSnapshot: await content() };
+        return watch === 'digest' ? handle : { subscriptionId, dispose: handle.dispose };
       },
     };
     const targetKey = workbenchTargetKey(target);
@@ -214,7 +214,8 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
     const pages = instances.flatMap(instance => ['first', 'second'].map(name => instance.page({ ...instance.local.get('location'), relation: { schema: 'main', name } })));
     await Promise.all(pages.map(page => page.demand()));
     for (const page of pages) expect(page.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'before' });
-    expect(resourceReads).toBe(mounts.length);
+    const baselineReads = watch === 'snapshot' ? 0 : mounts.length;
+    expect(resourceReads).toBe(baselineReads);
     const before = [...readInvocations];
     const held = pages.map(page => page.get().data);
     for (const { producer } of producers) await producer.notify!({ target: { ...target, savedSecretId: 'unrelated' } });
@@ -233,13 +234,13 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
       for (const index of [0, 2]) expect(pages[index]?.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'after' });
     });
     for (const index of [1, 3]) expect(pages[index]?.get().data).toBe(held[index]);
-    expect(readInvocations.slice(before.length).sort()).toEqual(['relation.structure', 'relation.structure', 'rows.read', 'rows.read']);
+    expect(readInvocations.slice(before.length)).toEqual(['rows.read', 'rows.read']);
     for (const { producer } of producers) await producer.notify!({ target, relation: { schema: 'main', name: 'second' } });
     await vi.waitFor(async () => {
       await Promise.all(pages.map(page => page.demand()));
       for (const page of pages) expect(page.get().data?.rows[0]?.cells[1]).toMatchObject({ value: 'after' });
     });
-    expect(resourceReads).toBe(3 * mounts.length);
+    expect(resourceReads).toBe(baselineReads + 2 * mounts.length);
     const beforeGap = readInvocations.length;
     const gapSnapshots = pages.map(page => page.get().data);
     // The host delivers only the most recent level-triggered invalidation.
@@ -253,7 +254,7 @@ it.each([true, false])('reads one baseline per mount and refreshes both workbenc
       await Promise.all(pages.map(page => page.demand()));
       for (const [index, page] of pages.entries()) expect(page.get().data).not.toBe(gapSnapshots[index]);
     });
-    expect(resourceReads).toBe(4 * mounts.length);
+    expect(resourceReads).toBe(baselineReads + 3 * mounts.length);
     expect(readInvocations.slice(beforeGap).filter(operation => operation === 'rows.read')).toHaveLength(pages.length);
     expect(connections).toBe(2);
     expect(reads).toBeGreaterThan(0);

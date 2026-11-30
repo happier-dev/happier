@@ -80,8 +80,8 @@ export function createHostWorkbenchClient(
         admission = hostApi.watchResource(resource, listener, selected).then(handle => {
           subscriptionId = handle.subscriptionId;
           changed();
-          // The watch tracks invalidations. Workbench still needs the descriptor bytes.
-          return { subscriptionId: handle.subscriptionId, dispose: handle.dispose };
+          // Forward the host snapshot to the shared store. A digest alone cannot supply the descriptor.
+          return { ...handle, admittedDigest: undefined };
         }, error => {
           if ('environment' in target && isPluginError(error)
             && (error.code === 'plugin_resource_transport_unavailable' || error.code === 'plugin_resource_transport_not_supported')) {

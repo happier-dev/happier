@@ -2234,6 +2234,8 @@ describe('Database workbench surfaces', () => {
     let consoleContext: RenderContext | undefined;
     const daemon = daemonAnswers([descriptor]);
     const renderResult = vi.fn();
+    const renderHeader = vi.fn();
+    let setSelection: (value: { start: number; end: number }) => void;
     let saved: JsonValue = { sql, history: [] };
     let retired = false;
     const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => {
@@ -2253,11 +2255,13 @@ describe('Database workbench surfaces', () => {
         targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
       useMountedWorkbenchAddress(context, instance, targetKey);
+      if (instance) setSelection = instance.console(targetKey).setSelection;
       const environment = projectHappierUiEnvironment(context.surface);
       const measuredEnvironment = { ...environment, localization: {
         ...environment.localization,
         translate: ((key, fallback, values) => {
           if (key === 'plugins.database.console.result') renderResult();
+          if (key === 'plugins.database.console.title') renderHeader();
           return environment.localization.translate(key, fallback, values);
         }) satisfies typeof environment.localization.translate,
       } };
@@ -2317,6 +2321,10 @@ describe('Database workbench surfaces', () => {
               source: 'transport', code: 'ECONNRESET', message: 'Connection reset during COMMIT',
             } } };
           }
+          if (request.requestId === 'run-selection') {
+            expect(request.preparation?.input).toMatchObject({ statement: { sql: 'SELECT id' } });
+            return { ok: true, result: { ok: true, operation: 'statement.run', results: [] } };
+          }
           if (request.requestId !== 'run-console') return;
           expect(request.preparation?.input).toMatchObject({ statement: { sql } });
           return { ok: true, result: { ok: true, operation: 'statement.run', results: [{
@@ -2339,6 +2347,7 @@ describe('Database workbench surfaces', () => {
       expect(await fixture.getByText('2002 · 3003 · 4,004')).toBeTruthy();
       expect(renderResult).toHaveBeenCalled();
       renderResult.mockClear();
+      renderHeader.mockClear();
       deviceState.mockClear();
       const editor = document.querySelector<HTMLTextAreaElement>('textarea[aria-label="Code"]')!;
       async function editDraft(draft: string) {
@@ -2357,7 +2366,8 @@ describe('Database workbench surfaces', () => {
       expect({
         writes: deviceState.mock.calls.filter(([request]) => request.operation === 'write').length,
         resultRenders: renderResult.mock.calls.length,
-      }).toEqual({ writes: 1, resultRenders: 0 });
+        headerRenders: renderHeader.mock.calls.length,
+      }).toEqual({ writes: 1, resultRenders: 0, headerRenders: 0 });
       await editDraft(sql);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
       expect(clear?.request).toMatchObject({ action: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1) });
@@ -2384,6 +2394,14 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.queryByText('Connection reset during COMMIT')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
+
+      renderHeader.mockClear();
+      for (const at of [2, 4, 6]) await act(async () => setSelection({ start: at, end: at }));
+      expect(renderHeader).toHaveBeenCalledTimes(0);
+      await act(async () => setSelection({ start: 0, end: 'SELECT id'.length }));
+      await act(async () => { run?.publish({ kind: 'prepare', requestId: 'run-selection' }); });
+      await settle();
+      expect(await fixture.getByText('Done')).toBeTruthy();
 
       const lastEdit = 'SELECT 42 AS last_edit';
       await editDraft(lastEdit);

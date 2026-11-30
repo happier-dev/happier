@@ -134,9 +134,11 @@ it('retains opened pages across switches and only reads on new demand, Refresh o
         await page.demand();
         expect(calls, 'Apply settlement waits for the same own-write push as every other workbench').toEqual(before);
         expect(page.get().data).toBe(refreshed);
+        firstId = '9007199254740996';
         ownWrite?.({ target: descriptor.target, relation });
         await page.demand();
-        expect(calls.slice(before.length).sort()).toEqual(['relation.structure', 'rows.read']);
+        expect(page.get().data?.rows[0]?.cells).toEqual([{ type: 'integer', value: firstId }]);
+        expect(calls.slice(before.length)).toEqual(['rows.read']);
         expect(otherPage.get().data).toBe(untouched);
         const afterOwnWrite = calls.length;
         await laterPage.demand();
