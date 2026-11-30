@@ -1,13 +1,15 @@
 // @happier-test-preparation source-condition
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
+import { installSourceAdmissionFixture, installSourcePreparationInputs } from './testkit/core/source_runtime_fixture.mjs';
 import { once } from 'node:events';
-import { readFileSync, watch } from 'node:fs';
+import { readFileSync, readdirSync, watch } from 'node:fs';
 import { createTempFixture } from './testkit/core/temp_fixture.mjs';
 import { runNodeCapture } from './testkit/core/run_node_capture.mjs';
 import { withPatchedProcessEnv } from './testkit/core/env_scope.mjs';
@@ -514,11 +516,10 @@ for (const owned of [true, false]) {
   });
 }
 
-async function createRestartPreflightFixture(t, scriptPath) {
+async function createRestartPreflightFixture(t, scriptPath, stackName = 'restart-preflight') {
   const fixture = await createTempFixture(t, { prefix: 'hstack-restart-preflight-' });
   const storageDir = fixture.path('stacks');
   const rootDir = fixture.path('repo');
-  const stackName = 'restart-preflight';
   const baseDir = join(storageDir, stackName);
   const runtimeStatePath = join(baseDir, 'stack.runtime.json');
   const markerPath = fixture.path('replacement-started');
@@ -562,7 +563,7 @@ async function createRestartPreflightFixture(t, scriptPath) {
     startedAt: '2026-10-21T10:00:00.000Z', ports: { server: await pickNextFreeTcpPort(49191) },
     sentinel: 'incumbent', processes: {} };
   await writeFile(runtimeStatePath, JSON.stringify(incumbent));
-  return { rootDir, stackName, runtimeStatePath, markerPath, incumbent };
+  return { fixture, rootDir, stackName, runtimeStatePath, markerPath, incumbent };
 }
 
 test('dev restart retires the producer at the next publication release while two publishers keep building', { timeout: 15_000 }, async t => {
@@ -630,6 +631,173 @@ test('dev restart retires the producer at the next publication release while two
     releaseFirst.resolve();
     thirdQueued.resolve();
     await Promise.allSettled([restart, first, second, alternating]);
+  }
+});
+
+async function runServingRestartIncumbent(t, { stackName, runtimeStatePath, incumbent }) {
+  const baseDir = dirname(runtimeStatePath);
+  const owner = spawn(process.execPath, ['--input-type=module', '-e', `
+    import {createServer} from 'node:http';
+    const server = createServer((_, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ status: 'ok', service: 'happier-server', generation: 'incumbent' }));
+    });
+    server.listen(0, '127.0.0.1', () => process.send(server.address().port));
+  `], { detached: process.platform !== 'win32', stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+    env: { ...process.env, HAPPIER_STACK_STACK: stackName,
+      HAPPIER_STACK_ENV_FILE: join(baseDir, 'env'), HAPPIER_STACK_PROCESS_KIND: 'infra' } });
+  t.after(async () => {
+    if (owner.exitCode === null && owner.signalCode === null) { owner.kill('SIGKILL'); await once(owner, 'exit'); }
+  });
+  const [port] = await once(owner, 'message');
+  const { readProcessInstanceFingerprintSync } = await import('@happier-dev/cli-common/processInstance');
+  await writeFile(runtimeStatePath, JSON.stringify({ ...incumbent, ownerPid: owner.pid, ports: { server: port },
+    processInstances: { owner: { pid: owner.pid, fingerprint: readProcessInstanceFingerprintSync(owner.pid) } } }));
+  return {
+    owner,
+    async probe() {
+      const response = await fetch(`http://127.0.0.1:${port}/health`);
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).generation, 'incumbent');
+    },
+  };
+}
+
+test('repo-dev restart preserves the serving incumbent when its replacement bundle cannot be prepared', { timeout: 30_000 }, async t => {
+  const fixture = await createRestartPreflightFixture(t, 'dev.mjs', 'repo-dev-a1cc5e0671');
+  const { rootDir, stackName, markerPath } = fixture;
+  const { probe } = await runServingRestartIncumbent(t, fixture);
+  await probe();
+  await assert.rejects(stackEnvRunner.runStackScriptWithStackEnv({
+    rootDir, stackName, scriptPath: 'dev.mjs',
+    args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
+    extraEnv: { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName, HAPPIER_STACK_RUNTIME_MODE: 'source' },
+  }), error => error?.code?.startsWith('source_runtime_producer_'));
+  await probe();
+  await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+});
+
+test('repo-dev restart serves through producer contention and selects the completed replacement before dispatch', {
+  timeout: 45_000, skip: process.platform !== 'linux',
+}, async t => {
+  withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: undefined });
+  const input = await createRestartPreflightFixture(t, 'dev.mjs', 'repo-dev-a1cc5e0671');
+  const { fixture, rootDir, stackName, runtimeStatePath, markerPath } = input;
+  const baseDir = dirname(runtimeStatePath);
+  // Model only a scratch checkout and the admission host. Use the actual source
+  // producer, captured graph, publication records, retirement, and process dispatch.
+  const native = await installSourceAdmissionFixture(fixture.root);
+  await installSourcePreparationInputs(rootDir, 'server');
+  await writeFile(join(rootDir, 'package.json'), JSON.stringify({ private: true, workspaces: ['apps/*'] }));
+  const serverDir = join(rootDir, 'apps/server');
+  for (const dir of ['sources', 'scripts', 'node_modules']) await mkdir(join(serverDir, dir));
+  await writeFile(join(serverDir, 'package.json'), JSON.stringify({ name: '@happier-dev/server', type: 'module',
+    scripts: { start: 'node --experimental-strip-types sources/main.ts' } }));
+  await writeFile(join(serverDir, 'tsconfig.json'), '{}');
+  await writeFile(join(serverDir, 'scripts/migrate.full.deploy.ts'), 'export const migration = true;');
+  await writeFile(join(serverDir, 'sources/main.light.ts'), `
+    import {createServer} from 'node:http';
+    createServer((_, response) => {
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ status: 'ok', service: 'happier-server', generation: 'replacement' }));
+    }).listen(Number(process.env.PORT), '127.0.0.1');
+  `);
+  await symlink(dirname(createRequire(import.meta.url).resolve('esbuild/package.json')), join(serverDir, 'node_modules/esbuild'));
+  await writeFile(join(baseDir, 'dev-targets.json'), JSON.stringify({ version: 3, targets: [],
+    runtimePlacement: { server: { mode: 'local' }, daemon: { mode: 'local' } },
+    commandExecution: { mode: 'local' } }));
+  await writeFile(join(rootDir, 'scripts/dev.mjs'), `
+    import assert from 'node:assert/strict';
+    import {writeFile} from 'node:fs/promises';
+    import {startDevServer} from ${JSON.stringify(new URL('./utils/dev/server.mjs', import.meta.url).href)};
+    import {killProcessTree} from ${JSON.stringify(new URL('./utils/proc/proc.mjs', import.meta.url).href)};
+    const stackBaseDir = ${JSON.stringify(baseDir)};
+    const stackName = ${JSON.stringify(stackName)};
+    const serverPort = Number(process.env.HAPPIER_STACK_SERVER_PORT);
+    const internalServerUrl = 'http://127.0.0.1:' + serverPort;
+    const {serverProc, sourceRuntimeLaunchSpec} = await startDevServer({
+      serverComponentName: 'happier-server-light',
+      serverDir: ${JSON.stringify(serverDir)},
+      autostart: { baseDir: stackBaseDir, stackName },
+      baseEnv: process.env, serverPort, internalServerUrl, restart: true, children: [],
+      sourceRuntimeOptions: { repoDir: ${JSON.stringify(rootDir)}, stackBaseDir },
+      preparedSourceIdentity: process.env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY,
+    });
+    try {
+      const response = await fetch(internalServerUrl + '/health');
+      assert.equal(response.status, 200);
+      assert.equal((await response.json()).generation, 'replacement');
+      await writeFile(${JSON.stringify(markerPath)}, sourceRuntimeLaunchSpec.identity);
+    } finally {
+      await killProcessTree(serverProc, 'SIGTERM');
+    }
+  `);
+  const env = {
+    HAPPIER_STACK_REPO_DIR: rootDir,
+    HAPPIER_STACK_STORAGE_DIR: dirname(baseDir),
+    HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName,
+    HAPPIER_STACK_STACK: stackName,
+    HAPPIER_STACK_RUNTIME_MODE: 'source',
+    HAPPIER_DB_PROVIDER: 'postgres',
+    HAPPIER_STACK_SHARED_DB_SOURCE_STACK: '',
+    HAPPIER_STACK_SHARED_DB_SOURCE_ENV_FILE: '',
+    DATABASE_URL: 'postgresql://fixture:fixture@127.0.0.1:5432/fixture',
+    NODE_OPTIONS: native.env.NODE_OPTIONS,
+  };
+  const built = await native.build({ repoDir: rootDir, stackBaseDir: baseDir, component: 'server',
+    serverComponent: 'happier-server-light', dbProvider: 'postgres', devStartup: true, env: { ...native.env, ...env } });
+  const { owner, probe } = await runServingRestartIncumbent(t, input);
+  const { sourceRuntimeProducerBuildLockPath } = await import('./build/build_source_runtime.mjs');
+  const { observeWorkspaceBundleLockPriority, withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
+  const producer = sourceRuntimeProducerBuildLockPath(baseDir);
+  const publication = join(dirname(producer), 'publication.lock');
+  const hold = async (lock, lockPath) => {
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const finished = lock(async () => {
+      entered.resolve();
+      await release.promise;
+    }, { lockPath, signal: t.signal, timeoutMs: null });
+    await Promise.race([entered.promise, finished]);
+    return async () => { release.resolve(); await finished; };
+  };
+  const releaseBuild = await hold(withWorkspaceBundleLock, producer);
+  const releasePublication = await hold(withJsonOwnerFileLock, publication);
+  const publicationWaiters = `${publication}.waiters`;
+  const publicationTickets = () => JSON.stringify(readdirSync(publicationWaiters).filter(name => name.startsWith('exclusive-')));
+  const observer = createFileChangeObserver([dirname(producer), publicationWaiters]);
+  let restart;
+  try {
+    const preparing = observer.wait({ snapshot: '[]', readSnapshot: publicationTickets,
+      maxWaitMs: 15_000, signal: t.signal });
+    restart = stackEnvRunner.runStackScriptWithStackEnv({ rootDir, stackName, scriptPath: 'dev.mjs',
+      args: ['--restart', '--no-daemon', '--no-ui', '--no-browser'], extraEnv: env });
+    await Promise.race([preparing, restart.then(() => assert.fail('restart completed before publication read'))]);
+    assert.notEqual(publicationTickets(), '[]');
+    await probe();
+    await releaseBuild();
+    await probe();
+    await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+    // Once the bundle is admitted, the final retirement still honors the lease.
+    const releaseRetirement = await hold(withWorkspaceBundleLock, producer);
+    try {
+      const retiring = observer.wait({ snapshot: '[]', readSnapshot: () => observeWorkspaceBundleLockPriority(producer),
+        maxWaitMs: 15_000, signal: t.signal });
+      await releasePublication();
+      await Promise.race([retiring, restart.then(() => assert.fail('restart completed before retirement grant'))]);
+      await probe();
+      assert.notEqual(observeWorkspaceBundleLockPriority(producer), '[]');
+    } finally {
+      await releaseRetirement();
+    }
+    await restart;
+    assert.equal(await readFile(markerPath, 'utf8'), built.identity);
+    assert.ok(owner.exitCode !== null || owner.signalCode !== null);
+  } finally {
+    observer.close();
+    await releaseBuild();
+    await releasePublication();
+    await Promise.allSettled([restart]);
   }
 });
 

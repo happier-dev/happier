@@ -1405,8 +1405,12 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       logSourceRuntimePhase('server', 'replacement-smoke', started, undefined, logger);
     }
   }
+  return { activate: () => activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) };
+}
+
+export async function activatePreparedSourceRuntimeSelection({ stackBaseDir, components, ui, pending }) {
   const sourceRoot = join(stackBaseDir, 'source-runtime');
-  return { activate: () => pending.publishSelection(() => withSourceBundlePublicationCustody({
+  return await pending.publishSelection(() => withSourceBundlePublicationCustody({
     bundleRoot: join(dirname(stackBaseDir), 'source-bundles'), signal: pending.signal, operation: 'activation',
   }, async () => {
     const previous = new Map();
@@ -1433,7 +1437,7 @@ export async function admitSourceRuntimeReload({ stackBaseDir, components, ui, p
       }
       throw error;
     }
-  })) };
+  }));
 }
 
 async function buildSourceRuntimeBundleInProcess({ repoDir, outputDir, component, serverComponent, dbProvider, retainedPluginUiInventoryPath, retainedRuntime, sharedSourceInputs, pinCheckout, env = process.env, signal }) {

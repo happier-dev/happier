@@ -6,6 +6,7 @@ import { killProcessTree } from './utils/proc/proc.mjs';
 import { spawnProc } from './utils/proc/proc.mjs';
 import { getComponentDir, getDefaultAutostartPaths, getRepoDir, getRootDir } from './utils/paths/paths.mjs';
 import { killPortListeners, observeTcpPortAvailability } from './utils/net/ports.mjs';
+import { beginPendingSourceStart } from './runtime/shared/pending_source_start.mjs';
 import { fetchHappierHealth, getServerComponentName, resolveServerReadyTimeoutMs, waitForServerReady } from './utils/server/server.mjs';
 import { prepareStackRelay } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
@@ -261,6 +262,10 @@ async function main() {
     baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE ?? '',
   ).trim() === '1';
   delete baseEnv.HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE;
+  const preparedServerIdentity = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY ?? '').trim();
+  const preparedServerRequest = String(baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST ?? '').trim();
+  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
+  delete baseEnv.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
   const stackCtx = resolveStackContext({ env: baseEnv, autostart });
   const { stackMode, runtimeStatePath, stackName, envPath, ephemeral } = stackCtx;
   const borrowedExpoProducerStackName = String(baseEnv.HAPPIER_STACK_EXPO_SOURCE_STACK ?? '').trim();
@@ -724,45 +729,52 @@ async function main() {
         assertServerPrismaProviderMatches({ serverComponentName, serverDir });
         await requireDir(serverComponentName, serverDir);
       }
-      return await startDevServer({
-      serverComponentName,
-      serverDir,
-      autostart,
-      cliHomeDir,
-      baseEnv: parentServerRestartPreflightAlreadyDone
-        ? { ...baseEnv, HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE: '1' }
-        : baseEnv,
-      serverPort,
-      serverBindPort,
-      internalServerUrl: serverBackendInternalUrl,
-      canonicalServerUrl,
-      publicServerUrl,
-      envPath,
-      stackMode,
-      runtimeStatePath,
-      serverAlreadyRunning,
-      restart,
-      admitPriorBuildsImmediately: true,
-      sourceRuntimeOptions: sourceRuntimeOptions,
-      priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
-        ? priorRuntimeServer.launchSpec
-        : null,
-      children,
-      serverProxyRuntime: proxyPlan.mode === 'proxy'
-        ? {
-            enabled: true,
-            proxyPid: proxyPlan.proxyController?.pid,
-            mode: 'proxy',
-          }
-        : proxyPlan.mode === 'directFallback'
-          ? {
-              enabled: true,
-              proxyPid: null,
-              mode: 'directFallback',
-              fallbackReason: proxyPlan.fallbackReason,
-            }
-          : null,
-    });
+      const preparedSource = preparedServerRequest && await beginPendingSourceStart({ repoDir,
+        stackBaseDir: autostart.baseDir, requestId: preparedServerRequest, activation: true, env: baseEnv });
+      try {
+        return await startDevServer({
+          serverComponentName,
+          serverDir,
+          autostart,
+          cliHomeDir,
+          baseEnv: parentServerRestartPreflightAlreadyDone
+            ? { ...baseEnv, HAPPIER_STACK_SERVER_RESTART_PREFLIGHT_ALREADY_DONE: '1' }
+            : baseEnv,
+          serverPort,
+          serverBindPort,
+          internalServerUrl: serverBackendInternalUrl,
+          canonicalServerUrl,
+          publicServerUrl,
+          envPath,
+          stackMode,
+          runtimeStatePath,
+          serverAlreadyRunning,
+          restart,
+          admitPriorBuildsImmediately: true,
+          sourceRuntimeOptions,
+          preparedSourceIdentity: preparedServerIdentity,
+          priorRuntimeServerLaunchSpec: priorRuntimeServer.admitted
+            ? priorRuntimeServer.launchSpec
+            : null,
+          children,
+          serverProxyRuntime: proxyPlan.mode === 'proxy'
+            ? {
+                enabled: true,
+                proxyPid: proxyPlan.proxyController?.pid,
+                mode: 'proxy',
+              }
+            : proxyPlan.mode === 'directFallback'
+              ? {
+                  enabled: true,
+                  proxyPid: null,
+                  mode: 'directFallback',
+                  fallbackReason: proxyPlan.fallbackReason,
+                }
+              : null,
+        });
+      } finally {
+        if (preparedSource) await preparedSource.dispose();
+      }
     })());
   }
   if (!startupDecision.startServer && !localDaemonWaitsForRemoteServer) {

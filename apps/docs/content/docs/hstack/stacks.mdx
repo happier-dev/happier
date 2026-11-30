@@ -276,7 +276,7 @@ These are four policies over the same owners: source validation reads source and
 
 For the checkout-derived repository producer, `dev.mjs` automatically requests publication after successful non-destructive server/daemon preparation. Live activation remains separately fenced when newer source arrives, so a superseded restart does not discard useful completed bytes. The background publisher keeps one publication in flight, coalesces later requests into one trailing identity recomputation, reconciles web/server/daemon identities on restart, preserves the current snapshot and source services on failure, and does not restart consumers.
 
-In 0.3 development, `hstack stack dev <name> --restart` queues for the source-bundle lease when restarting its build producer. The current stack keeps serving while the restart waits for its turn, with no separate publication wait deadline.
+In 0.3 development, `hstack stack dev <name> --restart` queues for the source-bundle lease when restarting its build producer. For a repository producer with a local server, the current server keeps serving while the replacement source bundle is prepared and while the restart waits for its turn. If preparation fails, the incumbent keeps serving. The lease wait has no separate deadline. After the lease is granted, the restart retires the incumbent and starts the prepared bundle.
 
 ## Controlled stacks for agent QA
 

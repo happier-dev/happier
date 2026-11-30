@@ -30,7 +30,7 @@ import {
 } from '../utils/proc/cliDistBuildLock.mjs';
 import { coercePort } from '../utils/server/port.mjs';
 import { resolveStackServerEndpoint } from '../utils/server/urls.mjs';
-import { waitForServerReady } from '../utils/server/server.mjs';
+import { getServerComponentName, waitForServerReady } from '../utils/server/server.mjs';
 import { resolveStackOwnedListenPid } from '../utils/server/listener_ownership.mjs';
 import { parseArgs } from '../utils/cli/args.mjs';
 import { resolveDevServerConnection } from '../utils/dev/resolveDevServerConnection.mjs';
@@ -60,7 +60,8 @@ import { readBackgroundServicePublication } from './background_server_publicatio
 import { spawnBackgroundStackRunner } from './background_runner.mjs';
 import { resolveStackRuntimeLaunchContext } from '../runtime/launch/resolveStackRuntimeLaunchContext.mjs';
 import { prepareSourceRuntimeReload, resolveSourceRuntimeReloadArguments } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
-import { SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
+import { beginPendingSourceStart, SOURCE_START_SUPERSEDED_MARKER, supersededError } from '../runtime/shared/pending_source_start.mjs';
+import { isRepoStackIdentityName } from '../utils/stack/repo_stack_identity.mjs';
 import { resolveRuntimeBuildAuthority } from '../runtime/shared/runtime_build_authority.mjs';
 import { restoreSourceSelectionRollback, settleSourceSelectionRollback } from '../runtime/shared/source_selection_rollback.mjs';
 import { isBorrowedExpoConsumer, projectBorrowedExpoWebappEnv, resolveSourceQaUiMode } from '../runtime/shared/borrowed_expo.mjs';
@@ -671,7 +672,7 @@ export async function cleanupFailedRestartAttempt({
 
 // Hold the producer's publication lease through retirement so admitting a
 // build cannot race the restart. Release it before the replacement starts.
-async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env }, stop) {
+async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env, signal }, stop) {
   const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
     createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return await stop();
@@ -679,6 +680,7 @@ async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env },
   return await withWorkspaceBundleLock(stop, {
     lockPath: sourceRuntimeProducerBuildLockPath(baseDir),
     env,
+    signal,
     // The lock owner's ordinary wait keeps its priority through publication contention.
     timeoutMs: null,
     staleAfterMs: Infinity,
@@ -695,6 +697,7 @@ export async function stopObservedStackForRestart({
   scriptPath,
   json = false,
   preserveDaemon = true,
+  preparationSignal,
 } = {}) {
   const expectedOwnerPid = incumbentRuntimeState?.ownerPid == null ? null : Number(incumbentRuntimeState.ownerPid);
   const expectedOwnerStartedAt = normalizeStackRuntimeOwnerStartedAt(incumbentRuntimeState?.startedAt);
@@ -726,6 +729,7 @@ export async function stopObservedStackForRestart({
   // lock-acquisition deadline. Reuse the executor's file-change completion signal.
   const dependencies = { cleanupExecutorLockOptions: { timeoutMs: Number.POSITIVE_INFINITY } };
   const stop = async () => {
+    preparationSignal?.throwIfAborted();
     const stopped = await stopStackWithEnv(input, dependencies);
     if (stopped.stopAuthorization?.authorized === true && stopped.finalization?.finalized !== true) {
       const reusePreparedSource = env?.HAPPIER_STACK_PREPARED_SOURCE_RELOAD === '1';
@@ -746,7 +750,7 @@ export async function stopObservedStackForRestart({
     }
     return stopped;
   };
-  return scriptPath === 'dev.mjs' ? await withDevRestartProducerLease(input, stop) : await stop();
+  return scriptPath === 'dev.mjs' ? await withDevRestartProducerLease({ ...input, signal: preparationSignal }, stop) : await stop();
 }
 
 export function shouldPreserveDaemonForRestart({
@@ -782,9 +786,9 @@ async function assertOccupiedRecoveryAuxiliaryPortOwnedByStack({
   );
 }
 
-async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode },
+async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env, runtimeMode, prepareLocalServer },
   { runCaptureResult: capture, runProcess }) {
-  if (args.includes('--no-dev-targets')) return;
+  const targetsEnabled = !args.includes('--no-dev-targets');
   const sourceDir = getRepoDir(rootDir, env);
   const flushRequiredTargets = async (targets, requiredTargets) => {
     if (!requiredTargets.length) return;
@@ -802,6 +806,7 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
     }
   };
   if (scriptPath === 'run.mjs') {
+    if (!targetsEnabled) return;
     if (runtimeMode?.mode !== 'source') {
       // Source preparation may have finished hours ago. Probe the same current
       // placement/sync owner as run.mjs, even for an already-prepared reload.
@@ -821,6 +826,10 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
   const { flags, kv } = parseArgs(args);
   const connection = resolveDevServerConnection({ flags, kv, env,
     resolvedLocalUrls: { internalServerUrl: '', publicServerUrl: '' } });
+  if (!targetsEnabled) {
+    if (connection.startServer) await prepareLocalServer(kv);
+    return;
+  }
   const { config } = await loadDevTargetsConfig({ stackName, env, allowMissing: true });
   const policy = resolveDevTargetExecutionPolicy(config, { serverRequested: connection.startServer });
   const borrowedExpo = isBorrowedExpoConsumer({ consumerStackName: stackName,
@@ -829,6 +838,7 @@ async function preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptP
     requested: { server: connection.startServer,
       daemon: resolveStackDaemonStartRequested({ env, noDaemon: flags.has('--no-daemon') }),
       expo: !borrowedExpo && (!flags.has('--no-ui') || isMobileRequestedForDevScript({ args, env })) } });
+  if (plans.local.server) await prepareLocalServer(kv);
   await flushRequiredTargets(config.targets,
     plans.targets.filter(plan => Object.values(plan.services).some(Boolean)).map(plan => plan.target));
 }
@@ -980,6 +990,9 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
       };
       let preservedDaemonForRestart = false;
       let preserveDaemonForRestart = true;
+      let pendingDevSource;
+      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY;
+      delete env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST;
       let restartIdentityDaemons = [];
       const skippedIdentityDaemons = [];
 
@@ -1005,7 +1018,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
 
         // Restart semantics (stack mode):
         // - Non-watch source starts preflight before stopping the old stack.
-        // - Watch starts admit valid prior source outputs first; the dev owner refreshes source in the background.
+        // - The local repo-dev producer prepares its current server bundle before retiring the old stack.
         // - Recheck current placement/sync readiness after preparation, before retiring the incumbent.
         // - Stop only stack-owned processes (runner, daemon, Expo, etc.)
         // - Never kill arbitrary port listeners
@@ -1040,14 +1053,24 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         }
         if (wantsRestart && !wantsJson) {
           if (isTrueRestart) {
-            // A failed preflight must escape before either retirement path or
-            // replacement publication can touch the incumbent lifecycle.
-            // Every wait the replacement start would make happens here, while
-            // the incumbent still serves; retirement is followed only by start
-            // and readiness (reload 201 waited ~10 min after retirement).
+            // Keep the incumbent serving through dependency, source and target preparation.
             await waitForStackRuntimeDependencies(runtimeStatePath, { env });
+            let preparedDevServer;
+            const prepareLocalServer = async kv => {
+              if (!wasRunning || !isRepoStackIdentityName(stackName)) return;
+              const authority = resolveRuntimeBuildAuthority({ rootDir, consumerStackName: stackName, env,
+                createRepoIdentityIfMissing: false });
+              if (authority.producerStackName !== stackName) return;
+              const repoDir = getRepoDir(rootDir, env);
+              pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
+              const serverComponentName = getServerComponentName({ kv, env });
+              const { prepareDevServerRestartSource } = await import('../utils/dev/server.mjs');
+              preparedDevServer = await prepareDevServerRestartSource({ repoDir, stackBaseDir: baseDir,
+                serverComponentName, serverDir: getComponentDir(rootDir, serverComponentName, env),
+                env, pending: pendingDevSource });
+            };
             await preflightRestartDevTargets({ rootDir, stackName, baseDir, scriptPath, args, env,
-              runtimeMode: runtimeLaunchContext.runtimeMode }, { runCaptureResult: capture, runProcess });
+              runtimeMode: runtimeLaunchContext.runtimeMode, prepareLocalServer }, { runCaptureResult: capture, runProcess });
             const identityEndpoint = await resolveStackServerEndpoint({ env, stackName, runtimeState });
             // The source run owner refreshes preserved identities with its exact
             // selected launch, including retained-runtime adoption. Other paths
@@ -1073,9 +1096,18 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
               incumbentRuntimeState: runtimeState,
               scriptPath,
               preserveDaemon: preserveDaemonForRestart,
+              preparationSignal: pendingDevSource?.signal,
             });
             preservedDaemonForRestart = preserveDaemonForRestart
               && stopResult?.stopAuthorization?.authorized === true;
+            if (preparedDevServer) {
+              if (stopResult?.stopAuthorization?.authorized !== true) throw supersededError('Dev restart lost its incumbent');
+              const { activatePreparedSourceRuntimeSelection } = await import('../build/build_source_runtime.mjs');
+              await activatePreparedSourceRuntimeSelection({ stackBaseDir: baseDir,
+                components: { server: preparedDevServer }, pending: pendingDevSource });
+              env.HAPPIER_STACK_DEV_PREPARED_SERVER_IDENTITY = preparedDevServer.identity;
+              env.HAPPIER_STACK_DEV_PREPARED_SERVER_REQUEST = pendingDevSource.requestId;
+            }
           }
         }
         if (shouldAttachToLiveBackgroundRuntime({ background, wantsRestart, existingRuntimeStatus })) {
@@ -1693,6 +1725,7 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
         }
         throw error;
       } finally {
+        await pendingDevSource?.dispose();
         // Deferred by the restart's stop: never on the reload's critical path.
         if (restartDeferredBrowserCleanup) {
           await retireStackQaBrowsersAfterStop({ rootDir, stackName, baseDir, env });

@@ -646,15 +646,36 @@ export async function stopStackOwnedServerForRestart(
   return { stopped: Boolean(stopPid), pid: recordedPid };
 }
 
-async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false, currentServerDir }) {
+export async function prepareDevServerRestartSource({ repoDir, stackBaseDir, serverComponentName, serverDir, env, pending }) {
+  const serverEnv = { ...env, HAPPIER_STACK_DEV_AUTO_REFRESH_DEPS: '1' };
+  const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
+  applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: stackBaseDir, serverDir, serverEnv, dbProvider });
+  const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
+  return await buildSourceRuntimeBundle({ repoDir, stackBaseDir, pending, component: 'server',
+    serverComponent: serverComponentName, dbProvider, env: serverEnv, devStartup: true });
+}
+
+function applyDevServerLightDatabaseEnv({ serverComponentName, baseDir, serverDir, serverEnv, dbProvider }) {
+  if (serverComponentName !== 'happier-server-light') return;
+  applyServerLightEnvDefaults({ baseEnv: serverEnv, serverEnv, baseDir });
+  if (dbProvider === 'postgres') applyRuntimeServerDatabaseEnv({ env: serverEnv, serverDir });
+}
+
+async function prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv, reuseSelected = false,
+  currentServerDir, preparedIdentity }) {
   const { buildSourceRuntimeBundle } = await import('../../build/build_source_runtime.mjs');
   const dbProvider = applyServerHostDatabaseProviderEnv({ serverComponentName, env: serverEnv });
   const logger = sourceRuntimeOptions.logger ?? console;
-  logger.log(`[local] server: preparing ${reuseSelected ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
+  const selection = preparedIdentity ? true : reuseSelected;
+  if (!preparedIdentity) logger.log(`[local] server: preparing ${selection ? 'retained' : 'current'} source generation (${serverComponentName}/${dbProvider})`);
   const built = await buildSourceRuntimeBundle({ ...sourceRuntimeOptions, component: 'server',
     serverComponent: serverComponentName, dbProvider,
-    env: serverEnv, devStartup: true, reuseSelected,
-    waitForSourceChanges: reuseSelected === 'if-available' });
+    env: serverEnv, devStartup: !preparedIdentity, reuseSelected: selection,
+    waitForSourceChanges: selection === 'if-available' });
+  if (preparedIdentity && built.identity !== preparedIdentity) {
+    throw Object.assign(new Error('[local] selected server source changed after restart preparation'),
+      { code: 'source_bundle_unavailable' });
+  }
   logger.log(`[local] server: ${built.lastGreen ? 'retained' : 'captured'} source generation ${built.identity} ready`);
   const launchSpec = { ...resolveServerRuntimeLaunchSpec({ sourceRuntimeLaunch: built,
     migrationsEnabled: resolveServerMigrationsEnabled(serverEnv), env: serverEnv,
@@ -766,6 +787,7 @@ export async function startDevServer({
   admitPriorBuildsImmediately = false,
   priorRuntimeServerLaunchSpec = null,
   sourceRuntimeOptions = null,
+  preparedSourceIdentity,
   children,
   spawnOptions = {},
   quiet = false,
@@ -811,12 +833,9 @@ export async function startDevServer({
     throw new Error('[local] mysql requires an explicit DATABASE_URL before managed infra startup');
   }
 
-  if (serverComponentName === 'happier-server-light') {
-    applyServerLightEnvDefaults({ baseEnv: serverEnv, serverEnv, baseDir: autostart.baseDir });
-    if (dbProvider === 'postgres') applyRuntimeServerDatabaseEnv({ env: serverEnv, serverDir });
-  }
+  applyDevServerLightDatabaseEnv({ serverComponentName, baseDir: autostart.baseDir, serverDir, serverEnv, dbProvider });
   let usePriorRuntime = Boolean(
-    priorRuntimeServerLaunchSpec?.source === 'runtime'
+    !preparedSourceIdentity && priorRuntimeServerLaunchSpec?.source === 'runtime'
     && serverEnv.HAPPIER_STACK_SERVER_CPU_PROF !== '1'
     && String(priorRuntimeServerLaunchSpec?.command ?? '').trim(),
   );
@@ -865,7 +884,8 @@ export async function startDevServer({
   const ensureWorkspacePackagesBuiltBeforeSpawn = async () => {
     if (sourceRuntimeOptions) {
       sourceRuntimeLaunchSpec = await prepareCapturedDevServer({ sourceRuntimeOptions, serverComponentName, serverEnv,
-        reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false, currentServerDir: restart ? serverDir : undefined });
+        reuseSelected: admitPriorBuildsImmediately ? 'if-available' : false, currentServerDir: restart ? serverDir : undefined,
+        preparedIdentity: preparedSourceIdentity });
       return;
     }
     try {
