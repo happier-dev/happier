@@ -148,7 +148,8 @@ export function buildCreateArgs(launch: LimaLaunch & Readonly<{ instance: string
         // The Ubuntu recipe owns its guest packages. Leave other custom Linux images to their package setup.
         'if command -v apt-get >/dev/null 2>&1 && ! command -v bwrap >/dev/null 2>&1; then',
         '  export DEBIAN_FRONTEND=noninteractive',
-        '  apt-get update',
+        // Package resolution needs the package indices. Leave description translations to ordinary updates.
+        '  apt-get update --no-list-cleanup -o Acquire::Languages=none',
         '  apt-get install -y --no-install-recommends bubblewrap',
         'fi',
         '',

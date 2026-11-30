@@ -225,9 +225,14 @@ describe('public Lima native leaf', () => {
     const prefix = '.provision += ';
     const provision = args.find((arg, index) => args[index - 1] === '--set' && arg.startsWith(prefix));
     expect(provision).toBeDefined();
-    expect(JSON.parse(provision!.slice(prefix.length))).toContainEqual({
+    const scripts = JSON.parse(provision!.slice(prefix.length));
+    expect(scripts).toContainEqual({
       mode: 'dependency',
       script: expect.stringMatching(/apt-get install[^\n]*\bbubblewrap\b/u),
+    });
+    expect(scripts).toContainEqual({
+      mode: 'dependency',
+      script: expect.stringMatching(/apt-get update --no-list-cleanup -o Acquire::Languages=none\b/u),
     });
   });
 
