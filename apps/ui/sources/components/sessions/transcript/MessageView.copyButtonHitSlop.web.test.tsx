@@ -51,7 +51,7 @@ describe('MessageView (copy button target, web)', () => {
         standardCleanup();
     });
 
-    it('keeps selectable message actions visible across rows while selection mode is active on web', async () => {
+    it('hides message actions while the selection gutter can select another row on web', async () => {
         const { getStorage } = await import('@/sync/domains/state/storage');
         getStorage().getState().applySettingsLocal({ transcriptMessageSelectionEnabled: true });
         const { MessageView } = await import('./MessageView');
@@ -91,12 +91,18 @@ describe('MessageView (copy button target, web)', () => {
             screen.findByTestId('transcript-message-select:m1')!.props.onPress();
         });
 
-        const secondSelect = screen.findByTestId('transcript-message-select:m2');
-        expect(secondSelect).not.toBeNull();
-        expect(secondSelect!.props.accessibilityRole).toBe('checkbox');
-        expect(secondSelect!.props.accessibilityState).toEqual({ checked: false });
-        // Selection mode reveals every eligible row's actions, not just the hovered one.
-        expect(readRevealOpacity(screen.findByTestId('transcript-message-actions:m2')?.props.style)).toBe(1);
+        for (const id of ['m1', 'm2']) {
+            expect(screen.findByTestId(`transcript-message-actions:${id}`)).toBeNull();
+            expect(screen.findByTestId(`transcript-message-select:${id}`)).toBeNull();
+            expect(screen.findByTestId(`transcript-message-copy:${id}`)).toBeNull();
+        }
+        const secondCheckbox = screen.findHostByTestId('transcript-message-select-checkbox:m2');
+        expect(secondCheckbox).not.toBeNull();
+        expect(secondCheckbox!.props.role ?? secondCheckbox!.props.accessibilityRole).toBe('checkbox');
+        expect(secondCheckbox!.props['aria-checked']).toBe(false);
+        await screen.pressByTestIdAsync('transcript-message-select-checkbox:m2');
+        expect(screen.findHostByTestId('transcript-message-select-checkbox:m1')!.props['aria-checked']).toBe(true);
+        expect(screen.findHostByTestId('transcript-message-select-checkbox:m2')!.props['aria-checked']).toBe(true);
     });
 
     it('does not use hitSlop on web (avoids overlapping hit targets for sibling actions)', async () => {
