@@ -50,6 +50,8 @@ export interface SelectionTile<T extends string> {
     badge?: string;
     /** Card tiles: a quiet fact about the option right now ("Showing now"), one quiet line under its description. */
     status?: string;
+    /** Card tiles: a quiet word at the end of the title line, before the selection mark ("Last used"). */
+    note?: string;
     /** Card tiles: `middle` keeps an address, path or id description on one line that gives up its middle. */
     subtitleTruncation?: 'middle';
     /** Card tiles: what the option's footer says, in words, for the tile's accessible name. */

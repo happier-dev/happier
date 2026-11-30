@@ -156,6 +156,11 @@ export const HAPPIER_BADGE_METRICS = Object.freeze({
   // With the 14pt caption/pill line this is the lab's 20pt fact (`.l12-pill`).
   verticalPadding: 3,
   gap: 5,
+  /**
+   * `size="compact"`: a badge inside a field value or a tight row (a picker's "New" after a resource name), one micro line
+   * with the least room around it so it sits within the field's line (lab deploy-target-step-1129 dt9 `.m9-badge`).
+   */
+  compact: Object.freeze({ horizontalPadding: 5, verticalPadding: 1 }),
 });
 
 /** The fully rounded badge shape (`shape="capsule"`); a press target wrapping one follows the same radius. */
@@ -179,6 +184,8 @@ export function HappierBadge(
     borderColor?: string;
     /** `rect` (default): the shared status geometry. `capsule`: fully rounded, for a badge that is a control. */
     shape?: 'rect' | 'capsule';
+    /** `regular` (default), or `compact` for a badge inside a field value or a tight row. */
+    size?: 'regular' | 'compact';
     radius?: number;
     horizontalPadding?: number;
     verticalPadding?: number;
@@ -214,9 +221,9 @@ export function HappierBadge(
               ? HAPPIER_BADGE_CAPSULE_RADIUS_PX
               : (props.radius ?? HAPPIER_BADGE_METRICS.radius),
           paddingHorizontal:
-            props.horizontalPadding ?? HAPPIER_BADGE_METRICS.horizontalPadding,
+            props.horizontalPadding ?? (props.size === 'compact' ? HAPPIER_BADGE_METRICS.compact : HAPPIER_BADGE_METRICS).horizontalPadding,
           paddingVertical:
-            props.verticalPadding ?? HAPPIER_BADGE_METRICS.verticalPadding,
+            props.verticalPadding ?? (props.size === 'compact' ? HAPPIER_BADGE_METRICS.compact : HAPPIER_BADGE_METRICS).verticalPadding,
         },
         props.style,
       ]}

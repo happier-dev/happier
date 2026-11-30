@@ -1360,8 +1360,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         <WideStepColumn>
             <SelectionTiles
                 variant="card"
-                // Option F: the glyph sits inline at the title's size (lab 16 px), the card's text at the compact step.
-                density="compact"
+                // The comfortable card with its mark column, as every selection grid reads (lab deploy-target-step-1129
+                // dt12 onboarding "after"): the mark beside the title, the description and footer on the text edge.
                 accessibilityLabel={t('setupOnboarding.preAuthTitle')}
                 options={relayChoices as Array<SelectionTile<string>>}
                 value={relayChoices.find((choice) => choice.selected)?.id ?? null}

@@ -4,6 +4,7 @@ import { View } from 'react-native';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import { Modal } from '@/modal';
+import { FLOW_CARD_DIMENSIONS } from '@/modal/components/card/commandSurfaceCard';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import { t } from '@/text';
 import type { QualifiedMachineV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
@@ -69,7 +70,7 @@ export function newAppDialogPresentation(sourceStep = true) {
       testID: 'newApp.dialog',
       scrollHost: sourceStep ? 'body' as const : 'bounded' as const,
       phonePresentation: 'sheet' as const,
-      dimensions: { width: 640, maxHeightRatio: 0.88, size: 'lg' as const },
+      dimensions: FLOW_CARD_DIMENSIONS,
     },
   };
 }

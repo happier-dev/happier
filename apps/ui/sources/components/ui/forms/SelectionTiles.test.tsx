@@ -275,6 +275,26 @@ describe('SelectionTiles', () => {
     expect(shown.every((node) => node.props.numberOfLines === 1)).toBe(true);
   });
 
+  it('shows a card\'s title note on its title line and announces it with the choice (Deploy an app Where: Last used)', async () => {
+    const { SelectionTiles } = await import('./SelectionTiles');
+    const screen = await renderScreen(
+      <SelectionTiles
+        options={[
+          { id: 'vercel', title: 'Vercel', subtitle: 'Hosting from the makers of Next.js', note: 'Last used' },
+          { id: 'workers', title: 'Cloudflare Workers', subtitle: 'Runs at the edge' },
+        ]}
+        value="vercel"
+        onChange={vi.fn()}
+        testIdPrefix="where"
+      />,
+    );
+    const noted = screen.findByTestId('where:vercel')!;
+    expect(noted.props.accessibilityLabel).toBe('Vercel, Last used, Hosting from the makers of Next.js');
+    expect(noted.findAll((node) => node.props.children === 'Last used' && typeof node.type === 'string').length).toBeGreaterThan(0);
+    const plain = screen.findByTestId('where:workers')!;
+    expect(plain.findAll((node) => node.props.children === 'Last used').length).toBe(0);
+  });
+
   it('drops to one column when two tiles would be narrower than the asked minimum', async () => {
     const { SelectionTiles } = await import('./SelectionTiles');
     const options = [

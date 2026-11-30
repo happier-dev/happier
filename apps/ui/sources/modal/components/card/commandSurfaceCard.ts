@@ -34,6 +34,17 @@ export const CATALOG_SURFACE_CARD_DIMENSIONS: ModalCardDimensionOptions = Object
 });
 
 /**
+ * A guided flow's card (Deploy an app): one frame for every step, so the dialog never changes width as the person walks
+ * it. Wide enough for its two-sided steps (Where's two columns of places, Setup's "Your code" beside the platform card,
+ * lab deploy-target-step-1129 dt5 width sweep); height follows the step.
+ */
+export const FLOW_CARD_DIMENSIONS: ModalCardDimensionOptions = Object.freeze({
+    width: 720,
+    maxHeightRatio: 0.88,
+    size: 'lg',
+});
+
+/**
  * The catalog list beside an open item's details: the Collection's split minima and list share inside
  * `CATALOG_SURFACE_CARD_DIMENSIONS` (the list keeps a readable name, description and facts line; the details take the rest).
  */

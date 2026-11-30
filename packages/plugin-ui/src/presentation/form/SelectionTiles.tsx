@@ -59,6 +59,11 @@ export type HappierSelectionTileOption<T extends string, I extends string = stri
    */
   status?: string;
   /**
+   * Card tiles: a quiet word at the end of the title line, before the selection mark ("Last used"): a fact about this
+   * option for this person, never a pill; it is part of the tile's accessible name.
+   */
+  note?: string;
+  /**
    * Card tiles: `middle` keeps the description on one line and gives up its middle (an address, a path or an id has
    * no word to wrap at, so it never breaks mid-word); the tile still announces all of it.
    */
@@ -1110,7 +1115,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
         const glyphColor = props.colors.glyph;
         // A card whose body sits below draws its glyph at the title's size, beside the title alone.
         const below = props.descriptionPlacement === 'below' && !sheet;
-        const glyphSize = compact || below ? 16 : 29;
+        const glyphSize = compact || below ? 16 : CARD_MARK_GLYPH_PX;
         const hasSubtitle = typeof option.subtitle === 'string' && option.subtitle.trim().length > 0;
         // A reserved description line lays the tile out like its described siblings.
         const subtitleLine = hasSubtitle || anySubtitle;
@@ -1175,7 +1180,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
               testID={tileTestID}
               accessibilityRole={action === undefined ? selectionAccessibilityRole : 'button'}
               // The badge is visible text that qualifies the choice ("Recommended"), so it is part of the name too.
-              accessibilityLabel={[option.title, option.badge ?? null, hasSubtitle ? option.subtitle : null, option.status ?? null, option.footerLabel ?? null].filter(Boolean).join(', ')}
+              accessibilityLabel={[option.title, option.badge ?? null, option.note ?? null, hasSubtitle ? option.subtitle : null, option.status ?? null, option.footerLabel ?? null].filter(Boolean).join(', ')}
               accessibilityState={action !== undefined ? { disabled }
                 : props.selectionMode === 'multiple'
                 ? { checked: selected, disabled }
@@ -1213,7 +1218,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                 <View style={[styles.titleRow, sheet || compact && (!subtitleLine || hasPreview) ? styles.titleRowCentered : null]}>
                   {option.mark || glyph ? <View style={[styles.iconSlot, compact || below ? styles.iconSlotCompact : null]}>
                     {option.mark ? (
-                      <HappierSelectionTileMarkSizeContext.Provider value={compact || below ? CARD_ICON_BOX_PX.compact : null}>
+                      <HappierSelectionTileMarkSizeContext.Provider value={compact || below ? CARD_ICON_BOX_PX.compact : CARD_MARK_GLYPH_PX}>
                         {option.mark}
                       </HappierSelectionTileMarkSizeContext.Provider>
                     ) : glyph ? props.renderGlyph({ glyph, size: glyphSize, color: glyphColor }) : null}
@@ -1232,7 +1237,7 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                       ) : null}
                     </View>
                     {below ? null : hasSubtitle
-                      ? subtitleText('cardSubtitle')
+                      ? <View style={styles.subtitleBeside}>{subtitleText('cardSubtitle')}</View>
                       : anySubtitle ? (
                         // An empty line of the description's height: no text, so the tile's name stays its own.
                         <View pointerEvents="none" aria-hidden style={{ minHeight: resolveHappierTypeScale(
@@ -1247,7 +1252,12 @@ function CardSelectionTiles<T extends string, I extends string>(props: HappierCh
                   </View>
                 </View>
                 {markBeside ? null : (
-                  <View style={styles.selectionAccessory} pointerEvents="none" aria-hidden>
+                  <View style={[styles.selectionAccessory, sheet || compact && (!subtitleLine || hasPreview) ? null
+                    // The mark (and a title note) sit centred on the title's first line, however tall the mark column
+                    // or the wrapped name runs (lab deploy-target-step-1129 dt11/dt12).
+                    : { minHeight: resolveHappierTypeScale(resolveHappierSelectionTileText('cardTitle', { compact }).role, Platform.OS).lineHeight }]}
+                    pointerEvents="none" aria-hidden>
+                    {option.note && !sheet ? props.renderText({ role: 'badge', text: option.note, selected, compact, numberOfLines: 1 }) : null}
                     {/* A tile marks only the chosen card, with a check beside its ink outline (lab f1src), or by the outline
                         alone (`selectionMark="outline"`); a sheet's cells keep the one single-choice mark (`RadioMark`)
                         that a table's or a list's radio draws. */}
@@ -1377,6 +1387,8 @@ const CARD_ICON_BOX_PX = {
   comfortable: 32,
   compact: Platform.OS === 'ios' ? 18 : 20,
 } as const;
+/** A comfortable card's glyph or identity mark inside its 32 box (lab deploy-target-step-1129 dt12, the mark column). */
+const CARD_MARK_GLYPH_PX = 28;
 
 /**
  * Host-only: the size an identity mark draws at in a tile's title-sized mark slot (a compact card, or a card whose body
@@ -1541,11 +1553,12 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     },
     // Tiles of one row share its height; the press target takes the slack so a footer (readiness) sits
     // on the same line in every tile of the row however long the descriptions above it run.
+    // One 12 inset on every side (lab deploy-target-step-1129 dt11/dt12); no height floor: a card is as tall as what it
+    // says, and the cards of one row still share the row's height.
     tilePressable: {
       flexGrow: 1,
       paddingHorizontal: 12,
-      paddingVertical: 14,
-      minHeight: 92,
+      paddingVertical: 12,
     },
     tileCompact: {
       paddingHorizontal: 10,
@@ -1579,7 +1592,10 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     selectionAccessory: {
       flexDirection: 'row',
       alignItems: 'center',
-      gap: 6,
+      gap: 8,
+    },
+    subtitleBeside: {
+      marginTop: 2,
     },
     headerRowCentered: {
       alignItems: 'center',
@@ -1590,7 +1606,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       marginTop: -4,
       paddingLeft: 12 + CARD_ICON_BOX_PX.comfortable + 10,
       paddingRight: 12,
-      paddingBottom: 14,
+      paddingBottom: 12,
       gap: 8,
     },
     footerCompact: {
@@ -1643,7 +1659,7 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
       alignItems: 'flex-end',
       justifyContent: 'space-between',
       gap: 6,
-      paddingTop: 14,
+      paddingTop: 12,
       paddingRight: 12,
       paddingBottom: 8,
     },
@@ -1667,12 +1683,12 @@ function createTileStyles(colors: HappierSelectionTilesColors) {
     titleRowCentered: {
       alignItems: 'center',
     },
+    // The mark column: a 32 box top-aligned with the title (lab dt12 B).
     iconSlot: {
       width: CARD_ICON_BOX_PX.comfortable,
       height: CARD_ICON_BOX_PX.comfortable,
       alignItems: 'center',
       justifyContent: 'center',
-      marginTop: 1,
     },
     iconSlotCompact: {
       width: CARD_ICON_BOX_PX.compact,

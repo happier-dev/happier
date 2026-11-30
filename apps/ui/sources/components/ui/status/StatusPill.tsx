@@ -100,6 +100,8 @@ export type StatusPillProps = Readonly<{
      * capsule chips (the composer status row).
      */
     shape?: 'rect' | 'capsule';
+    /** `compact`: inside a field value or a tight row (a picker's "New"), the shared badge's compact geometry. */
+    size?: 'regular' | 'compact';
     /** A trailing mark (the caret of a badge that opens a popover). */
     trailing?: React.ReactNode;
     testID?: string;
@@ -170,6 +172,7 @@ export function StatusPill(props: StatusPillProps): React.ReactElement {
             color={foregroundColor}
             backgroundColor={plain ? 'transparent' : state.background}
             shape={props.shape}
+            {...(props.size ? { size: props.size } : {})}
             {...(plain ? { horizontalPadding: 0, verticalPadding: 0 } : {})}
             // Core's RN style prop crosses into the portable badge style at this one adapter boundary.
             // A truncating pill shrinks with its row, so its label can ellipsize instead of spilling out.
