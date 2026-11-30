@@ -18,6 +18,12 @@ type SessionItemProps = Omit<
 
 vi.mock('react-native-reanimated', () => ({}));
 installSessionShellCommonModuleMocks({
+    unistyles: async () => {
+        const { createUnistylesMock } = await import('@/dev/testkit/mocks/unistyles');
+        const base = await createUnistylesMock();
+        // react-native-web reports a 1px hairline; the shared mock leaves it undefined.
+        return { ...base, StyleSheet: { ...base.StyleSheet, hairlineWidth: 1 } };
+    },
     reactNative: async () => {
         const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
         return createReactNativeWebMock({
@@ -170,6 +176,23 @@ describe('SessionItem colour', () => {
         const plain = await renderSessionItem(baseProps());
         expect(plain.findByTestId('session-item-appearance-stripe:sess_1')).toBeNull();
         await plain.unmount();
+    });
+
+    it('keeps the stripe fill at its intended width once the hairline border is drawn', async () => {
+        const { StyleSheet } = await import('react-native');
+        const fillWidth = (screen: Awaited<ReturnType<typeof renderSessionItem>>) => {
+            const style = StyleSheet.flatten(screen.findByTestId('session-item-appearance-stripe:sess_1')!.props.style) as { width: number; borderWidth?: number };
+            return style.width - 2 * (style.borderWidth ?? 0);
+        };
+        const rowModel = (overrides: Partial<SessionItemProps> = {}) => createSessionItemTestRowModel(baseProps(overrides), { appearanceColor: { kind: 'accent', key: 'orange' } });
+
+        const regular = await renderSessionItem(baseProps({ rowModel: rowModel() }));
+        expect(fillWidth(regular)).toBeGreaterThanOrEqual(3);
+        await regular.unmount();
+
+        const minimal = await renderSessionItem(baseProps({ compact: true, compactMinimal: true, rowModel: rowModel({ compact: true, compactMinimal: true }) }));
+        expect(fillWidth(minimal)).toBeGreaterThanOrEqual(2);
+        await minimal.unmount();
     });
 
     it('offers the session colour only on servers that store it, and writes through the list owner', async () => {
