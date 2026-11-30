@@ -14,6 +14,7 @@ import {
 } from '@happier-dev/plugin-sdk/reviews';
 import { settleAtMostOnceProviderWrite } from '@happier-dev/triage-sources/runtime';
 import { GITHUB_RESPONSE_FAILURE_CODE } from '../../observations/githubResponseFailure.js';
+import { decodeGithubJsonResponse, type GithubApiResponseV1 } from '../../observations/githubApiClient.js';
 
 import { sendGithubRestRequest as send } from './http.js';
 
@@ -342,6 +343,24 @@ function supportsGithubReviewEntry(
  * access it), compares the observed head, dispatches once, and folds a fresh
  * source observation into every post-dispatch outcome.
  */
+function publicationResponseRecord(body: unknown, marker: string | null): Readonly<{ providerId: string; body: string }> | undefined {
+  if (typeof body !== 'object' || body === null || marker === null) return undefined;
+  const row = body as Readonly<Record<string, unknown>>;
+  const id = typeof row.id === 'number' && Number.isSafeInteger(row.id) ? String(row.id)
+    : typeof row.id === 'string' && row.id.length > 0 ? row.id : null;
+  if (id === null || typeof row.body !== 'string') return undefined;
+  const matched = matchReviewCommentPublicationMarkerV1([{ externalRef: id, body: row.body }], marker);
+  return matched.kind === 'unique' ? { providerId: id, body: row.body } : undefined;
+}
+
+function publicationRestResponseRecord(response: GithubApiResponseV1, marker: string | null) {
+  try {
+    return publicationResponseRecord(decodeGithubJsonResponse(response), marker);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function publishGithubPullRequestReview(
   input: Readonly<{
     localRef: GithubTriageEntryLocalRefV1;
@@ -356,9 +375,12 @@ export async function publishGithubPullRequestReview(
     return Object.freeze({ kind: 'rejected' as const, reason: 'invalid_input' as const });
   }
   const repositories = openResolver(dependencies);
-  const current = reduce(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
-  );
+  const [currentRead, capability] = await Promise.all([
+    readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    preflightGithubPublicationCapability({ localRef: input.localRef, route: input.route,
+      operation: 'pullRequestSubmitReview' }, dependencies),
+  ]);
+  const current = reduce(currentRead);
   if (!current.ok) {
     return Object.freeze({
       kind: 'rejected' as const,
@@ -397,11 +419,6 @@ export async function publishGithubPullRequestReview(
   }
   const verdictSummaryEntryIndexes = new Set(publicationRouting.verdictSummaryEntryIndexes);
 
-  const capability = await preflightGithubPublicationCapability({
-    localRef: input.localRef,
-    route: input.route,
-    operation: 'pullRequestSubmitReview',
-  }, dependencies);
   if (!capability.ok) {
     return Object.freeze({
       kind: 'rejected' as const,
@@ -491,24 +508,28 @@ export async function publishGithubPullRequestReview(
 
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
+    responseReview?: Readonly<{ providerId: string; body: string }>,
   ): Promise<GithubPullRequestReviewPublicationOutcomeV1> => {
     const unconfirmedDispatch = dispatchFailure?.code === GITHUB_RESPONSE_FAILURE_CODE.reviewOwnPullRequest
       ? { kind: 'failed' as const, code: dispatchFailure.code }
       : { kind: 'uncertain' as const };
-    const reviewRead = verdictMarker === null && summaryEntries.length === 0
+    const [reviewRead, confirmedComments] = await Promise.all([
+      responseReview !== undefined ? { reviews: [responseReview], failure: null, incomplete: false }
+      : verdictMarker === null && summaryEntries.length === 0
       ? Object.freeze({ reviews: [], failure: null, incomplete: false })
-      : await readGithubPullRequestReviewPublicationRecords({
+      : readGithubPullRequestReviewPublicationRecords({
         route: input.route,
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
-      }, dependencies);
-    const confirmedComments = entryMarkers.length === 0
+      }, dependencies),
+      (responseReview !== undefined ? comments.length === 0 : entryMarkers.length === 0)
       ? Object.freeze({ comments: [], failure: null, incomplete: false })
-      : await readGithubPullRequestReviewCommentRecords({
+      : readGithubPullRequestReviewCommentRecords({
         route: input.route,
         number: input.localRef.entryId,
         repositoryId: readGithubRepositoryIdFromCollisionScope(input.localRef.collisionScope),
-      }, dependencies);
+      }, dependencies),
+    ]);
     const publication = validateReviewCommentPublicationResultAgainstPlanV1(
       input.publicationPlan,
       claim,
@@ -582,17 +603,10 @@ export async function publishGithubPullRequestReview(
           })(),
       },
     );
-    const settlementFailure = await recordGithubPublicationSettlement(
-      input.settlePublicationDispatch,
-      claim,
-      publication,
-    );
-    const confirmedPullRequest = await confirm(
-      input.localRef,
-      input.route,
-      repositories,
-      dependencies,
-    );
+    const [settlementFailure, confirmedPullRequest] = await Promise.all([
+      recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication),
+      confirm(input.localRef, input.route, repositories, dependencies),
+    ]);
     const readFailure = reviewRead.failure !== null
       ? toTriageFailure(reviewRead.failure)
       : confirmedComments.failure !== null
@@ -652,7 +666,9 @@ export async function publishGithubPullRequestReview(
   const responseFailure = !isGithubSuccessStatus(written.response.status)
     ? toTriageFailure(classifyGithubResponseFailure(written.response, dependencies.now()))
     : undefined;
-  return await reconcile(responseFailure);
+  const responseReview = responseFailure === undefined
+    ? publicationRestResponseRecord(written.response, verdictMarker) : undefined;
+  return await reconcile(responseFailure, responseReview);
 }
 
 /**
@@ -674,9 +690,15 @@ export async function publishGithubPullRequestComment(
   dependencies: GithubMutationDependenciesV1,
 ): Promise<GithubPullRequestReviewPublicationOutcomeV1> {
   const repositories = openResolver(dependencies);
-  const current = reduce(
-    await readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
-  );
+  const [currentRead, capability, thread] = await Promise.all([
+    readGithubPullRequest(input.localRef, input.route, repositories, dependencies),
+    preflightGithubPublicationCapability({ localRef: input.localRef, route: input.route,
+      operation: input.mode === 'create' ? 'pullRequestReviewCommentCreate' : 'pullRequestThreadReply' }, dependencies),
+    input.mode === 'reply' && input.threadId !== undefined
+      ? preflightGithubReviewThread({ localRef: input.localRef, route: input.route, threadId: input.threadId }, dependencies)
+      : Promise.resolve({ ok: true as const }),
+  ]);
+  const current = reduce(currentRead);
   if (!current.ok) {
     return Object.freeze({ kind: 'rejected' as const, reason: 'admission_failed' as const, failure: current.failure });
   }
@@ -716,11 +738,6 @@ export async function publishGithubPullRequestComment(
       observation: current.observation,
     });
   } else {
-    const thread = await preflightGithubReviewThread({
-      localRef: input.localRef,
-      route: input.route,
-      threadId: input.threadId,
-    }, dependencies);
     if (!thread.ok) {
       return Object.freeze({
         kind: 'rejected' as const,
@@ -731,13 +748,6 @@ export async function publishGithubPullRequestComment(
     }
   }
 
-  const capability = await preflightGithubPublicationCapability({
-    localRef: input.localRef,
-    route: input.route,
-    operation: input.mode === 'create'
-      ? 'pullRequestReviewCommentCreate'
-      : 'pullRequestThreadReply',
-  }, dependencies);
   if (!capability.ok) {
     return Object.freeze({
       kind: 'rejected' as const,
@@ -790,8 +800,11 @@ export async function publishGithubPullRequestComment(
 
   const reconcile = async (
     dispatchFailure?: TriageSourceFailureV1,
+    responseComment?: Readonly<{ providerId: string; body: string }>,
   ): Promise<GithubPullRequestReviewPublicationOutcomeV1> => {
-    const comments = input.mode === 'reply'
+    const comments = responseComment !== undefined
+      ? { comments: [responseComment], failure: null, incomplete: false }
+      : input.mode === 'reply'
       ? await readGithubReviewThreadReplyPublicationRecords({
         localRef: input.localRef,
         route: input.route,
@@ -828,12 +841,10 @@ export async function publishGithubPullRequestComment(
         verdict: { kind: 'notRequested' },
       },
     );
-    const settlementFailure = await recordGithubPublicationSettlement(
-      input.settlePublicationDispatch,
-      claim,
-      publication,
-    );
-    const confirmed = await confirm(input.localRef, input.route, repositories, dependencies);
+    const [settlementFailure, confirmed] = await Promise.all([
+      recordGithubPublicationSettlement(input.settlePublicationDispatch, claim, publication),
+      confirm(input.localRef, input.route, repositories, dependencies),
+    ]);
     return Object.freeze({
       kind: 'settled' as const,
       publication,
@@ -888,7 +899,9 @@ export async function publishGithubPullRequestComment(
       body: { ...projected!, commit_id: input.publicationPlan.headRevision! },
     });
     if (!written.ok) return await reconcile(written.failure);
-    if (isGithubSuccessStatus(written.response.status)) return await reconcile();
+    if (isGithubSuccessStatus(written.response.status)) return await reconcile(
+      undefined, publicationRestResponseRecord(written.response, marker),
+    );
     const failure = toTriageFailure(
       classifyGithubResponseFailure(written.response, dependencies.now()),
     );
@@ -906,7 +919,7 @@ export async function publishGithubPullRequestComment(
       ? await rejectedPublication(written.failure)
       : await reconcile(written.failure);
   }
-  return await reconcile();
+  return await reconcile(undefined, publicationResponseRecord(written.comment, marker));
 }
 
 /* ---------------------------------------------------------------------- merge */

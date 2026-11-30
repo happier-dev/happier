@@ -396,8 +396,7 @@ function resultForStoppedCreate(
   plan: ReviewCommentPublicationPlanV1,
   claim: ReviewCommentClaimPublicationDispatchResponseV1,
   orderedPlanIndexes: readonly number[],
-  failedSequenceIndex: number,
-  failedOutcome: Readonly<{ kind: 'failed'; code: string; message?: string }> | Readonly<{ kind: 'uncertain' }>,
+  attemptedOutcomes: readonly (ReviewCommentPublicationResultV1['entries'][number]['outcome'] | null)[],
 ): ReviewCommentPublicationResultV1 {
   return validateReviewCommentPublicationResultAgainstPlanV1(plan, claim, {
     publicationPlanId: claim.publicationPlanId,
@@ -411,11 +410,9 @@ function resultForStoppedCreate(
       return {
       happierCommentId: entry.happierCommentId,
       publicationCorrelationId: claim.entries[index]!.publicationCorrelationId,
-      outcome: sequenceIndex >= 0 && sequenceIndex < failedSequenceIndex
-        ? { kind: 'uncertain' }
-        : sequenceIndex === failedSequenceIndex
-          ? failedOutcome
-          : { kind: 'skippedPriorFailure' },
+      outcome: sequenceIndex >= 0 && sequenceIndex < attemptedOutcomes.length
+        ? attemptedOutcomes[sequenceIndex] ?? { kind: 'uncertain' }
+        : { kind: 'skippedPriorFailure' },
       };
     }),
     verdict: plan.verdict === null || claim.verdict === null
@@ -658,7 +655,11 @@ export async function publishGitlabMergeRequestReview(
   // DiscussionNote is excluded from GitLab's Notes API. Discussions includes
   // both inline threads and ordinary notes, so a mixed review reconciles once
   // through that collection; summary-only plans retain the ordinary Notes read.
-  const publishedBefore = await readRawCollection(
+  const publishedBefore: RawCollectionRead = claim.disposition === 'dispatch' && claim.priorResult === null
+    && claim.instructions.entries.every((instruction) => instruction === 'dispatch')
+    && (claim.instructions.verdict === null || claim.instructions.verdict === 'dispatch')
+    ? { ok: true, rows: [], allIds: [] }
+    : await readRawCollection(
     routing.inlineEntryIndexes.length > 0 ? discussionsUrl(current) : notesUrl(current),
     current,
   );
@@ -746,71 +747,59 @@ export async function publishGitlabMergeRequestReview(
     ? [{ spec, planIndex }]
     : []);
   const draftIds: string[] = [];
-  for (let index = 0; index < inlineSpecs.length; index += 1) {
-    const spec = inlineSpecs[index]!.spec;
-    const existing = matchRawCollectionMarker(initialDrafts.rows, spec.marker);
-    if (existing.kind === 'unique') {
-      draftIds.push(existing.externalRef);
-      continue;
-    }
-    if (existing.kind === 'duplicate') {
-      return await settlePublication(
-        resultForStoppedCreate(
-          plan,
-          claim,
-          inlineSpecs.map((candidate) => candidate.planIndex),
-          index,
-          { kind: 'uncertain' },
-        ),
-        { class: 'unsupportedContract', code: 'gitlab-publication-marker-duplicate' },
-      );
-    }
-    const created = await sendJson(current, {
-      url: draftsCollectionUrl(current),
-      method: 'POST',
-      body: { note: spec.body, ...(spec.position === undefined ? {} : { position: spec.position }) },
-    });
-    if (created.kind === 'failed') {
-      const failed = outcomeFailure(created);
-      if (failed.outcome.kind === 'uncertain') {
+  // Overlap a pair of creates while retaining the stop-on-failure boundary
+  // between pairs. Every already-started effect is accounted for before settling.
+  for (let offset = 0; offset < inlineSpecs.length; offset += 2) {
+    const batch = inlineSpecs.slice(offset, offset + 2);
+    const results = await Promise.all(batch.map(async (_, batchIndex) => {
+      const index = offset + batchIndex;
+      const spec = inlineSpecs[index]!.spec;
+      const existing = matchRawCollectionMarker(initialDrafts.rows, spec.marker);
+      if (existing.kind === 'unique') {
+        return { ok: true as const, id: existing.externalRef };
+      }
+      if (existing.kind === 'duplicate') {
+        return { ok: false as const, outcome: { kind: 'uncertain' as const },
+          failure: { class: 'unsupportedContract' as const, code: 'gitlab-publication-marker-duplicate' } };
+      }
+      const created = await sendJson(current, {
+        url: draftsCollectionUrl(current),
+        method: 'POST',
+        body: { note: spec.body, ...(spec.position === undefined ? {} : { position: spec.position }) },
+      });
+      if (created.kind === 'failed') {
+        const failed = outcomeFailure(created);
+        if (failed.outcome.kind === 'uncertain') {
+          const reread = await readRawCollection(draftsListUrl(current), current);
+          const found = reread.ok ? matchRawCollectionMarker(reread.rows, spec.marker) : null;
+          if (found?.kind === 'unique') {
+            return { ok: true as const, id: found.externalRef };
+          }
+        }
+        return { ok: false as const, outcome: failed.outcome, failure: failed.failure };
+      }
+      const id = externalId(record(created.response.body)?.id);
+      if (id === null) {
         const reread = await readRawCollection(draftsListUrl(current), current);
         const found = reread.ok ? matchRawCollectionMarker(reread.rows, spec.marker) : null;
         if (found?.kind === 'unique') {
-          draftIds.push(found.externalRef);
-          continue;
+          return { ok: true as const, id: found.externalRef };
         }
+        return { ok: false as const, outcome: { kind: 'uncertain' as const },
+          failure: { class: 'unsupportedContract' as const, code: 'gitlab-draft-create-response-undecodable' } };
       }
-      return await settlePublication(
-        resultForStoppedCreate(
-          plan,
-          claim,
-          inlineSpecs.map((candidate) => candidate.planIndex),
-          index,
-          failed.outcome,
-        ),
+      return { ok: true as const, id };
+    }));
+    const failedIndex = results.findIndex((result) => !result.ok);
+    if (failedIndex >= 0) {
+      const failed = results[failedIndex]!;
+      if (!failed.ok) return await settlePublication(
+        resultForStoppedCreate(plan, claim, inlineSpecs.map((candidate) => candidate.planIndex),
+          [...draftIds.map(() => null), ...results.map((result) => result.ok ? null : result.outcome)]),
         failed.failure,
       );
     }
-    const id = externalId(record(created.response.body)?.id);
-    if (id === null) {
-      const reread = await readRawCollection(draftsListUrl(current), current);
-      const found = reread.ok ? matchRawCollectionMarker(reread.rows, spec.marker) : null;
-      if (found?.kind === 'unique') {
-        draftIds.push(found.externalRef);
-        continue;
-      }
-      return await settlePublication(
-        resultForStoppedCreate(
-          plan,
-          claim,
-          inlineSpecs.map((candidate) => candidate.planIndex),
-          index,
-          { kind: 'uncertain' },
-        ),
-        { class: 'unsupportedContract', code: 'gitlab-draft-create-response-undecodable' },
-      );
-    }
-    draftIds.push(id);
+    for (const result of results) if (result.ok) draftIds.push(result.id);
   }
 
   const entryOutcomes: Array<RecordValue | undefined> = plan.entries.map((entry, index) =>
@@ -840,16 +829,21 @@ export async function publishGitlabMergeRequestReview(
       entryOutcomes[planIndex] = failed.outcome;
       continue;
     }
+  }
+  const acceptedIndexes = inlineSpecs.filter(({ planIndex }) => entryOutcomes[planIndex] === undefined);
+  if (acceptedIndexes.length > 0) {
     const reread = await readRawCollection(discussionsUrl(current), current);
-    const confirmed = reread.ok ? matchRawCollectionMarker(reread.rows, spec.marker) : null;
-    if (confirmed?.kind !== 'unique') {
-      terminalFailure = reread.ok
-        ? { class: 'unsupportedContract', code: 'gitlab-draft-publish-unconfirmed' }
-        : reread.failure;
-      entryOutcomes[planIndex] = { kind: 'uncertain' };
-      continue;
+    for (const { spec, planIndex } of acceptedIndexes) {
+      const confirmed = reread.ok ? matchRawCollectionMarker(reread.rows, spec.marker) : null;
+      if (confirmed?.kind === 'unique') {
+        entryOutcomes[planIndex] = { kind: 'published', externalRef: confirmed.externalRef };
+      } else {
+        terminalFailure ??= reread.ok
+          ? { class: 'unsupportedContract', code: 'gitlab-draft-publish-unconfirmed' }
+          : reread.failure;
+        entryOutcomes[planIndex] = { kind: 'uncertain' };
+      }
     }
-    entryOutcomes[planIndex] = { kind: 'published', externalRef: confirmed.externalRef };
   }
 
   let verdictOutcome: RecordValue = plan.verdict === null || claim.verdict === null
@@ -973,6 +967,7 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
   context: PluginAccountActionContext;
   preflight: Extract<GitlabMutationPreflight<TRow>, Readonly<{ ok: true }>>;
   readUrl: string;
+  responseKind: 'discussion' | 'note';
   requireCollection?: (collection: Extract<RawCollectionRead, { ok: true }>) => boolean;
   buildWrite: (markedBody: string, correlationId: string) => Readonly<{
     url: string;
@@ -1050,6 +1045,15 @@ async function publishSingleComment<TRow extends PublicationObservedRow>(options
       failed.failure,
     );
   }
+  if (sent.kind === 'ok') {
+    const body = record(sent.response.body);
+    const id = options.responseKind === 'discussion'
+      ? externalId(record(Array.isArray(body?.notes) ? body.notes[0] : undefined)?.id)
+      : externalId(body?.id);
+    if (id !== null) return await settlePublication(
+      singleEntryPublication(options.plan, claim, { kind: 'published', externalRef: id }),
+    );
+  }
   const after = await readRawCollection(options.readUrl, options.preflight);
   const found = after.ok ? matchRawCollectionMarker(after.rows, marker) : null;
   const failure = sent.kind === 'failed'
@@ -1115,6 +1119,7 @@ export async function publishGitlabMergeRequestReviewComment(
     context,
     preflight: current,
     readUrl: discussionsUrl(current),
+    responseKind: 'discussion',
     buildWrite: async (_markedBody, correlationId) => {
       const spec = await projectEntry(plan.entries[0]!, plan, revisions.start!, correlationId, 'inline');
       return spec === null || spec.kind !== 'entry' ? null : {
@@ -1155,6 +1160,7 @@ export async function publishGitlabMergeRequestThreadReply(
     context,
     preflight: current,
     readUrl: discussionsUrl(current),
+    responseKind: 'note',
     requireCollection: (collection) => collection.allIds.includes(request.discussionId),
     buildWrite: (markedBody) => ({
       url: `${buildGitlabItemUrl(current.route)}/discussions/${encodeURIComponent(request.discussionId)}/notes`,
@@ -1192,6 +1198,7 @@ export async function publishGitlabIssueComment(
     context,
     preflight: current,
     readUrl: collectionUrl,
+    responseKind: 'note',
     buildWrite: (markedBody) => ({
       url: `${buildGitlabItemUrl(current.route)}/notes`,
       body: { body: markedBody },

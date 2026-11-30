@@ -3,7 +3,7 @@ import {
 } from './testkit/githubMutation.test-support.js';
 import type { ConnectedAccountMaterialization } from '@happier-dev/plugin-sdk/connected-accounts';
 import { PluginError } from '@happier-dev/plugin-sdk';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { pluginActionRequiresPresentUserIntent, PluginActionContributionV2Schema } from '@happier-dev/protocol';
 import { PLUGIN_MANIFEST } from '../manifest.js';
 import { activate, activateAccount } from '../activate.js';
@@ -1102,6 +1102,8 @@ function transportFor(input: Readonly<{
   mergeStatuses?: readonly Readonly<Record<string, unknown>>[];
   branchRules?: StubHttpResponse;
   mergeStatusResponse?: StubHttpResponse;
+  beforeResponse?: (request: RecordedGithubRequest) => Promise<void>;
+  beforeSettlement?: () => Promise<void>;
 }>) {
   let read = 0;
   let reviewerRead = 0;
@@ -1134,6 +1136,7 @@ function transportFor(input: Readonly<{
         throw input.settlementError;
       }
       const plan = actionInput as Readonly<Record<string, unknown>>;
+      if (plan.settlement !== undefined) await input.beforeSettlement?.();
       const entries = Array.isArray(plan.entries) ? plan.entries : [];
       const disposition = input.claimDisposition ?? 'dispatch';
       return {
@@ -1154,7 +1157,8 @@ function transportFor(input: Readonly<{
         priorResult: input.priorPublicationResult ?? null,
       };
     },
-    respond: (request: RecordedGithubRequest): StubHttpResponse | undefined => {
+    respond: async (request: RecordedGithubRequest): Promise<StubHttpResponse | undefined> => {
+      await input.beforeResponse?.(request);
       const path = new URL(request.url).pathname;
       if (request.method === 'GET' && path === PULL_REQUEST_PATH) {
         if (input.readStatus !== undefined && read > 0) {
@@ -1231,7 +1235,8 @@ function transportFor(input: Readonly<{
                 },
                 comments: {
                   nodes,
-                  pageInfo: { hasPreviousPage: false, startCursor: null },
+                  pageInfo: { hasPreviousPage: threadPublicationRead < pages.length,
+                    startCursor: threadPublicationRead < pages.length ? `page-${threadPublicationRead}` : null },
                 },
               },
             },
@@ -1757,6 +1762,126 @@ describe('GitHub pull-request review publication', () => {
   function commentRecord(body: string, id = 992) {
     return { id, body };
   }
+
+  describe('publication cost contracts', () => {
+    const commentBody = `Comment\n\n<!-- happier-review-comment:v1:${COMMENT_CORRELATION_ID} -->`;
+    const reviewBody = `Review\n\n<!-- happier-review-verdict:v1:${VERDICT_CORRELATION_ID} -->`;
+    const threadCrawls = (stub: StubGithubTransport) => stub.requests.filter(request =>
+      new URL(request.url).pathname === GRAPHQL_PATH
+      && String((readRecordedJsonBody(request) as { query: string }).query).includes('GithubReviewThreadPublicationComments'));
+    const collectionReads = (stub: StubGithubTransport, path: string) => stub.requests.filter(request =>
+      request.method === 'GET' && new URL(request.url).pathname === path);
+
+    it.each(['review', 'comment', 'reply'] as const)('overlaps independent %s preflights before claiming dispatch', async kind => {
+      let release!: () => void;
+      const held = new Promise<void>(resolve => { release = resolve; });
+      let firstPullRequest = true;
+      const stub = transportFor({ reads: [pullRequestBody()], beforeResponse: async request => {
+        if (request.method === 'GET' && new URL(request.url).pathname === PULL_REQUEST_PATH && firstPullRequest) {
+          firstPullRequest = false;
+          await held;
+        }
+      } });
+      const pending = kind === 'review' ? publishGithubPullRequestReviewAction(publicationInput(), stub.context)
+        : kind === 'comment' ? createGithubPullRequestReviewCommentAction(standaloneInput(), stub.context)
+          : replyToGithubPullRequestThreadAction(threadReplyInput(), stub.context);
+      try {
+        await vi.waitFor(() => {
+          expect(entryReads(stub)).toHaveLength(1);
+          expect(collectionReads(stub, REPOSITORY_PATH)).toHaveLength(1);
+          if (kind === 'reply') expect(stub.requests.some(request => new URL(request.url).pathname === GRAPHQL_PATH
+            && String((readRecordedJsonBody(request) as { query: string }).query).includes('GithubReviewThread('))).toBe(true);
+        });
+        expect(stub.claimedPlans).toHaveLength(0);
+        expect(writes(stub)).toHaveLength(0);
+      } finally {
+        release();
+        await pending;
+      }
+    });
+
+    it.each([200, 201])('uses the authoritative %s reply ID without crawling thread history', async status => {
+      const stub = transportFor({ reads: [pullRequestBody()], write: json({ data: {
+        addPullRequestReviewThreadReply: { comment: { id: 'fresh-reply', body: commentBody } },
+      } }, status) });
+      const result = GithubPullRequestThreadReplyResultV1Schema.parse(
+        await replyToGithubPullRequestThreadAction(threadReplyInput(), stub.context));
+      expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: {
+        kind: 'published', externalRef: 'fresh-reply',
+      } }] } });
+      expect(threadCrawls(stub)).toHaveLength(0);
+      expect(writes(stub)).toHaveLength(1);
+      expect(entryReads(stub)).toHaveLength(2);
+    });
+
+    it('uses the authoritative standalone comment ID without crawling all PR comments', async () => {
+      const stub = transportFor({ reads: [pullRequestBody()], write: json(commentRecord(commentBody, 999), 201) });
+      expect(await createGithubPullRequestReviewCommentAction(standaloneInput(), stub.context))
+        .toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '999' } }] } });
+      expect(collectionReads(stub, `${PULL_REQUEST_PATH}/comments`)).toHaveLength(0);
+      expect(writes(stub)).toHaveLength(1);
+    });
+
+    it.each([false, true])('uses the authoritative review ID and reads only necessary inline comments (inline: %s)', async inline => {
+      const stub = transportFor({ reads: [pullRequestBody()], write: json(reviewRecord(reviewBody), 200),
+        reviewCommentPublicationReads: [[commentRecord(commentBody)]] });
+      const result = await publishGithubPullRequestReviewAction(publicationInput({ publicationPlan:
+        publicationPlan({ entries: inline ? [publicationEntry] : [] }),
+      }), stub.context);
+      expect(result).toMatchObject({ kind: 'settled', publication: { verdict: { outcome: { kind: 'published', externalRef: '991' } } } });
+      if (result.kind === 'settled' && inline) expect(result.publication.entries[0]?.outcome)
+        .toEqual({ kind: 'published', externalRef: '992' });
+      expect(collectionReads(stub, REVIEWS_PATH)).toHaveLength(0);
+      expect(collectionReads(stub, `${PULL_REQUEST_PATH}/comments`)).toHaveLength(inline ? 1 : 0);
+    });
+
+    it.each(['lost', 'missing-id', 'missing-body', 'wrong-marker', 'reconcile'] as const)(
+      'exhausts thread history after %s without replaying a reply', async mode => {
+        const comment = mode === 'missing-id' ? { body: commentBody }
+          : mode === 'missing-body' ? { id: 'fresh-reply' }
+            : { id: 'fresh-reply', body: 'No publication marker' };
+        const stub = transportFor({ reads: [pullRequestBody()], claimDisposition: mode === 'reconcile' ? 'reconcile' : 'dispatch',
+          write: mode === 'lost' ? new Error('reply answer lost') : json({ data: { addPullRequestReviewThreadReply: { comment } } }),
+          threadPublicationReads: [[{ id: 'unrelated-reply', body: 'Unrelated history' }], [{ id: 'recovered-reply', body: commentBody }]],
+        });
+        expect(await replyToGithubPullRequestThreadAction(threadReplyInput(), stub.context))
+          .toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: 'recovered-reply' } }] } });
+        expect(threadCrawls(stub)).toHaveLength(2);
+        expect(writes(stub)).toHaveLength(mode === 'reconcile' ? 0 : 1);
+      });
+
+    it('overlaps review/comment recovery crawls and settlement with the final PR read', async () => {
+      let releaseReads!: () => void;
+      let releaseSettlement!: () => void;
+      const readsHeld = new Promise<void>(resolve => { releaseReads = resolve; });
+      const settlementHeld = new Promise<void>(resolve => { releaseSettlement = resolve; });
+      let settling = false;
+      const stub = transportFor({ reads: [pullRequestBody()], write: new Error('review answer lost'),
+        reviewPublicationReads: [[reviewRecord(reviewBody)]], reviewCommentPublicationReads: [[commentRecord(commentBody)]],
+        beforeResponse: async request => {
+          const path = new URL(request.url).pathname;
+          if (request.method === 'GET' && (path === REVIEWS_PATH || path === `${PULL_REQUEST_PATH}/comments`)) await readsHeld;
+        },
+        beforeSettlement: async () => { settling = true; await settlementHeld; },
+      });
+      const pending = publishGithubPullRequestReviewAction(publicationInput(), stub.context);
+      try {
+        await vi.waitFor(() => {
+          expect(collectionReads(stub, REVIEWS_PATH)).toHaveLength(1);
+          expect(collectionReads(stub, `${PULL_REQUEST_PATH}/comments`)).toHaveLength(1);
+        });
+        releaseReads();
+        await vi.waitFor(() => { expect(settling).toBe(true); expect(entryReads(stub)).toHaveLength(2); });
+      } finally {
+        releaseReads();
+        releaseSettlement();
+        const result = await pending;
+        expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published' } }],
+          verdict: { outcome: { kind: 'published' } } } });
+        expect(writes(stub)).toHaveLength(1);
+      }
+    });
+  });
 
   it('publishes a review through the native service identity without an invented connected account', async () => {
     const nativeToken = 'review-native-token-kept-local';

@@ -177,6 +177,99 @@ function discussion(id: number, body: string, individualNote = false) {
 }
 
 describe('gitlab/merge-request/submit-review', () => {
+  it('overlaps draft creation and confirms ten inline publishes with one three-page crawl', async () => {
+    const entries = Array.from({ length: 10 }, (_, index) => ({
+      ...plan().entries[0]!, happierCommentId: `comment-${index + 1}`,
+    }));
+    const correlations = entries.map((entry, index) => ({
+      happierCommentId: entry.happierCommentId, publicationCorrelationId: String(index).repeat(43),
+    }));
+    const drafts = new Map<number, string>();
+    const published: Array<{ id: number; body: string }> = [];
+    const transport = createTransport((request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+      if (request.url === DRAFTS_LIST_URL) return { status: 200, body: [] };
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        const id = drafts.size + 81;
+        drafts.set(id, String(bodyOf(request).note));
+        return { status: 201, body: { id } };
+      }
+      if (request.method === 'PUT') {
+        const id = Number(request.url.split('/').at(-2));
+        published.push({ id: id + 100, body: drafts.get(id)! });
+        return { status: 204 };
+      }
+      if (request.url.startsWith(DISCUSSIONS_LIST_URL)) {
+        const page = Number(new URL(request.url).searchParams.get('page') ?? '1');
+        return { status: 200,
+          body: published.slice((page - 1) * 4, page * 4).map((note) => discussion(note.id, note.body)),
+          headers: page < 3 ? { link: `<${DISCUSSIONS_LIST_URL}&page=${page + 1}>; rel="next"` } : {},
+        };
+      }
+      return undefined;
+    });
+    Object.assign(transport.context.services, { actions: { async execute() {
+      return { disposition: 'dispatch', dispatchToken: 'dispatch-token-1', publicationPlanId: PLAN_ID,
+        entries: correlations, verdict: null,
+        instructions: { entries: entries.map(() => 'dispatch'), verdict: null }, priorResult: null };
+    } } });
+    // Hold each genuine host HTTP call for one microtask so serial and overlapping
+    // requests have different observable in-flight counts without a timing gate.
+    const http = transport.context.services.http;
+    const requestHttp = http.request.bind(http);
+    let activeCreates = 0;
+    let peakCreates = 0;
+    Object.assign(http, { async request(...args: Parameters<typeof requestHttp>) {
+      const creating = args[0].method === 'POST' && args[0].url === DRAFTS_URL;
+      if (creating) peakCreates = Math.max(peakCreates, ++activeCreates);
+      try {
+        await Promise.resolve();
+        return await requestHttp(...args);
+      } finally {
+        if (creating) activeCreates -= 1;
+      }
+    } });
+
+    const result = await publishGitlabMergeRequestReview(actionInput({ publicationPlan: plan({ entries, verdict: null }) }), transport.context);
+
+    expect(result).toMatchObject({ kind: 'settled', publication: {
+      entries: entries.map((_entry, index) => ({ outcome: { kind: 'published', externalRef: String(index + 181) } })),
+    } });
+    expect(transport.requests.filter((request) => request.url.startsWith(DISCUSSIONS_LIST_URL))).toHaveLength(3);
+    expect(transport.requests).toHaveLength(26);
+    expect(peakCreates).toBe(2);
+    expect(transport.requests.findIndex((request) => request.url.startsWith(DISCUSSIONS_LIST_URL)))
+      .toBeGreaterThan(transport.requests.findLastIndex((request) => request.method === 'PUT'));
+  });
+
+  it('settles a successful in-flight draft after its peer fails without dispatching the next pair', async () => {
+    const entries = Array.from({ length: 3 }, (_, index) => ({
+      ...plan().entries[0]!, happierCommentId: `comment-${index + 1}`,
+    }));
+    let creates = 0;
+    const transport = createTransport((request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+      if (request.url === DRAFTS_LIST_URL || request.url === DISCUSSIONS_LIST_URL) return { status: 200, body: [] };
+      if (request.method === 'POST' && request.url === DRAFTS_URL) {
+        creates += 1;
+        return creates === 1 ? { status: 422, body: { message: 'invalid position' } } : { status: 201, body: { id: 82 } };
+      }
+      return undefined;
+    });
+    Object.assign(transport.context.services, { actions: { async execute() {
+      return { disposition: 'dispatch', dispatchToken: 'dispatch-token-1', publicationPlanId: PLAN_ID,
+        entries: entries.map((entry, index) => ({ happierCommentId: entry.happierCommentId, publicationCorrelationId: String(index).repeat(43) })),
+        verdict: null, instructions: { entries: entries.map(() => 'dispatch'), verdict: null }, priorResult: null };
+    } } });
+
+    const result = await publishGitlabMergeRequestReview(actionInput({ publicationPlan: plan({ entries, verdict: null }) }), transport.context);
+
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [
+      { outcome: { kind: 'failed' } }, { outcome: { kind: 'uncertain' } }, { outcome: { kind: 'skippedPriorFailure' } },
+    ] } });
+    expect(creates).toBe(2);
+    expect(transport.requests.some((request) => request.method === 'PUT')).toBe(false);
+  });
   it.each(['claim', 'settlement'] as const)('retains typed %s failure identity beside publication truth', async (phase) => {
     const error = new PluginError({ code: 'review_claim_denied', retryable: false, details: { requestId: 'request-gitlab-publication' } });
     const transport = phase === 'settlement' ? settlementFailureTransport(error) : createTransport((request) => {
@@ -256,7 +349,6 @@ describe('gitlab/merge-request/submit-review', () => {
     expect(transport.requests.map((request) => `${request.method} ${request.url}`)).toEqual([
       `GET ${ITEM_URL}`,
       `GET ${DRAFTS_LIST_URL}`,
-      `GET ${DISCUSSIONS_LIST_URL}`,
       `POST ${DRAFTS_URL}`,
       `PUT ${DRAFTS_URL}/81/publish`,
       `GET ${DISCUSSIONS_LIST_URL}`,
@@ -268,7 +360,7 @@ describe('gitlab/merge-request/submit-review', () => {
     ]);
     expect(transport.claimCount()).toBe(2);
     expect(published).toHaveLength(2);
-    expect(bodyOf(transport.requests[3])).toMatchObject({
+    expect(bodyOf(transport.requests[2])).toMatchObject({
       note: `Please explain this constant.\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->`,
       position: {
         base_sha: OBSERVED_BASE,
@@ -450,7 +542,8 @@ describe('gitlab/merge-request/submit-review', () => {
 
   it('reconciles an undecodable successful create by exact marker without retrying the POST', async () => {
     let draftReads = 0;
-    let notesReads = 0;
+    let publishedFirst = false;
+    let publishedSecond = false;
     let createCount = 0;
     const transport = createStubGitlabTransport({ respond: (request) => {
       if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
@@ -462,10 +555,9 @@ describe('gitlab/merge-request/submit-review', () => {
       }
       if (request.method === 'GET' && request.url === NOTES_LIST_URL) return { status: 200, body: [] };
       if (request.method === 'GET' && request.url === DISCUSSIONS_LIST_URL) {
-        notesReads += 1;
-        return { status: 200, body: notesReads === 1 ? [] : [
-          discussion(91, `Published\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->`),
-          ...(notesReads >= 3 ? [discussion(92, `Second\n\n<!-- happier-review-comment:v1:${SUMMARY_ENTRY_CORRELATION} -->`)] : []),
+        return { status: 200, body: [
+          ...(publishedFirst ? [discussion(91, `Published\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->`)] : []),
+          ...(publishedSecond ? [discussion(92, `Second\n\n<!-- happier-review-comment:v1:${SUMMARY_ENTRY_CORRELATION} -->`)] : []),
         ] };
       }
       if (request.method === 'POST' && request.url === DRAFTS_URL) {
@@ -473,9 +565,13 @@ describe('gitlab/merge-request/submit-review', () => {
         return createCount === 1 ? { status: 201 } : { status: 201, body: { id: 82 } };
       }
       if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/81/publish`) {
+        publishedFirst = true;
         throw new Error('simulated publish response loss');
       }
-      if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/82/publish`) return { status: 200, body: {} };
+      if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/82/publish`) {
+        publishedSecond = true;
+        return { status: 200, body: {} };
+      }
       return undefined;
     } });
     (transport.context.services as unknown as { actions: { execute: Function } }).actions = {
@@ -751,18 +847,20 @@ describe('gitlab/merge-request/submit-review', () => {
   });
 
   function settlementFailureTransport(settlementError: Error) {
-    let notesReads = 0;
+    let published = false;
     return createTransport((request) => {
       if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
       if (request.method === 'GET' && request.url === DRAFTS_LIST_URL) return { status: 200, body: [] };
       if (request.method === 'GET' && request.url === DISCUSSIONS_LIST_URL) {
-        notesReads += 1;
-        return { status: 200, body: notesReads === 1 ? [] : [discussion(91,
+        return { status: 200, body: !published ? [] : [discussion(91,
           `Published\n\n<!-- happier-review-comment:v1:${ENTRY_CORRELATION} -->`,
         )] };
       }
       if (request.method === 'POST' && request.url === DRAFTS_URL) return { status: 201, body: { id: 81 } };
-      if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/81/publish`) return { status: 200, body: {} };
+      if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/81/publish`) {
+        published = true;
+        return { status: 200, body: {} };
+      }
       return undefined;
     }, { settlementError });
   }
@@ -949,19 +1047,21 @@ describe('gitlab/merge-request/submit-review', () => {
     { boundary: 'host reported answer loss', error: new PluginError({ code: 'outcome_unknown' }), outcome: 'uncertain' },
     { boundary: 'credential refusal before dispatch', error: new PluginError({ code: 'credential_unavailable' }), outcome: 'failed' },
   ] as const)('keeps a confirmed summary ref without repeating approve after $boundary', async ({ error, outcome }) => {
-    let notesReads = 0;
+    let published = false;
     const transport = createStubGitlabTransport({
       respond: (request) => {
         if (request.method === 'GET' && request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
         if (request.method === 'GET' && request.url === DRAFTS_LIST_URL) return { status: 200, body: [] };
         if (request.method === 'GET' && request.url === NOTES_LIST_URL) {
-          notesReads += 1;
-          return { status: 200, body: notesReads === 1 ? [] : [{
+          return { status: 200, body: !published ? [] : [{
             id: 92, body: `Summary\n\n<!-- happier-review-verdict:v1:${VERDICT_CORRELATION} -->`,
           }] };
         }
         if (request.method === 'POST' && request.url === DRAFTS_URL) return { status: 201, body: { id: 82 } };
-        if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/82/publish`) return { status: 200, body: {} };
+        if (request.method === 'PUT' && request.url === `${DRAFTS_URL}/82/publish`) {
+          published = true;
+          return { status: 200, body: {} };
+        }
         if (request.method === 'POST' && request.url === `${ITEM_URL}/approve`) {
           throw error;
         }
@@ -1020,6 +1120,32 @@ function installSingleClaim(
 }
 
 describe('GitLab single-comment publication Actions', () => {
+  it.each([200, 201, 'lost'] as const)('uses the created discussion note ID or reconciles a lost answer (%s)', async (answer) => {
+    let markedBody = '';
+    const transport = createStubGitlabTransport({ respond: (request) => {
+      if (request.url === ITEM_URL) return { status: 200, body: mergeRequestBody() };
+      if (request.url === DISCUSSIONS_LIST_URL) return { status: 200,
+        body: markedBody === '' ? [] : [discussion(101, markedBody)] };
+      if (request.method === 'POST' && request.url === DISCUSSIONS_URL) {
+        markedBody = String(bodyOf(request).body);
+        if (answer === 'lost') throw new Error('connection reset after creation');
+        return { status: answer, body: discussion(101, markedBody) };
+      }
+      return undefined;
+    } });
+    installSingleClaim(transport);
+
+    const result = await publishGitlabMergeRequestReviewComment(actionInput({ publicationPlan: plan({ verdict: null }) }), transport.context);
+
+    expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '101' } }] } });
+    expect(transport.requests.filter((request) => request.url === DISCUSSIONS_LIST_URL)).toHaveLength(answer === 'lost' ? 2 : 1);
+    expect(transport.requests.filter((request) => request.method === 'POST')).toHaveLength(1);
+    installSingleClaim(transport, { disposition: 'reconcile' });
+    const reconciled = await publishGitlabMergeRequestReviewComment(actionInput({ publicationPlan: plan({ verdict: null }) }), transport.context);
+    expect(reconciled).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '101' } }] } });
+    expect(transport.requests.filter((request) => request.method === 'POST')).toHaveLength(1);
+  });
+
   it.each([
     ['unsupported anchor', { ...plan().entries[0], anchor: { kind: 'hunk', filePath: 'src/index.ts', hunkId: 'h1' } }],
     ['stale diff snapshot', { ...plan().entries[0], snapshot: {
@@ -1202,6 +1328,7 @@ describe('GitLab single-comment publication Actions', () => {
       publicationPlan,
     }, transport.context);
     expect(result).toMatchObject({ kind: 'settled', publication: { entries: [{ outcome: { kind: 'published', externalRef: '102' } }] } });
+    expect(reads).toBe(1);
   });
 
   it('publishes and parses an issue comment through the issue observation boundary', async () => {
@@ -1240,5 +1367,6 @@ describe('GitLab single-comment publication Actions', () => {
       observed: { iid: '7', state: 'opened' },
       publication: { entries: [{ outcome: { kind: 'published', externalRef: '103' } }] },
     });
+    expect(reads).toBe(1);
   });
 });

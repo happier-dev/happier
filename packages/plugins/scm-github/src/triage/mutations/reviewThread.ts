@@ -210,7 +210,7 @@ export async function preflightGithubReviewThread(
 export async function sendGithubReviewThreadReply(
   input: Readonly<{ threadId: string; body: string }>,
   dependencies: GithubReviewThreadDependenciesV1,
-): Promise<Readonly<{ ok: true }> | Readonly<{
+): Promise<Readonly<{ ok: true; comment: Readonly<{ id: string; body: string }> | null }> | Readonly<{
   ok: false;
   failure: TriageSourceFailureV1;
   mayHaveChanged: boolean;
@@ -219,7 +219,12 @@ export async function sendGithubReviewThreadReply(
     query: REPLY_TO_THREAD_MUTATION,
     variables: { threadId: input.threadId, body: input.body },
   }, dependencies);
-  return answered.ok ? Object.freeze({ ok: true as const }) : answered;
+  if (!answered.ok) return answered;
+  const payload = answered.data.addPullRequestReviewThreadReply;
+  const comment = isRecord(payload) ? payload.comment : null;
+  return Object.freeze({ ok: true as const, comment:
+    isRecord(comment) && typeof comment.id === 'string' && comment.id.length > 0 && typeof comment.body === 'string'
+      ? { id: comment.id, body: comment.body } : null });
 }
 
 /** Exhausts one exact GraphQL thread for response-loss marker reconciliation. */
