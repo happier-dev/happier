@@ -36,6 +36,7 @@ async function resolveUseSignInPlacement(
   } catch {
     // The sign-in projection leaves scope absent while the Machine policy is unread.
   }
+  return undefined;
 }
 
 function projectSignInScope(placement: NonNullable<ReturnType<typeof resolveHostRequesterTerminalPlacementForHost>>): AgentSignInScope {

@@ -22,7 +22,7 @@ function untilSettledOrAborted(readable: Promise<void>, signal?: AbortSignal): P
 /** Both Machine work-kind and native Agent isolation read the same daemon binding. */
 export async function readSettledMachineIsolationPolicy<T>(input: Readonly<{
   read(): T;
-  isUnread(snapshot: T): boolean;
+  isUnread(snapshot: NoInfer<T>): boolean;
   awaitReadable?: HostAgentIsolationLaunchContext['awaitReadable'];
   signal?: AbortSignal;
 }>): Promise<T> {
