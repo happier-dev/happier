@@ -32,7 +32,7 @@ import {
     readDirectorySourceCompletedEvidenceAllowedByIdsInTx,
     resolveDirectorySourceProviderKind,
 } from '@/app/teams/directory/directorySourcePolicy';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
 import {
     ACCOUNT_DISPLAY_PROFILE_SELECT,
@@ -366,7 +366,7 @@ async function resolveHomeCompanyChoicesByEmail(
     const publishedIds = new Set(projectHomeAuthenticationActions(homeMethods, request)
         .filter((action) => action.presentation.providerKind === 'workos_sso')
         .map((action) => action.methodId));
-    const connections = await inTx(async (tx) =>
+    const connections = await inReadSnapshot(async (tx) =>
         (await listTeamIdentityConnectionsInTx(tx, { teamId: null }))
             .filter((connection) => connection.state === 'connected'
                 && connection.providerKind === 'workos_sso'
@@ -387,7 +387,7 @@ async function resolveHomeCompanyChoicesByEmail(
         }));
         const matches = matching.filter((connection) => connection !== null);
         if (matches.length === 0) return { status: 'unavailable' };
-        return await inTx(async (tx) => {
+        return await inReadSnapshot(async (tx) => {
             const current = await listTeamIdentityConnectionsInTx(tx, { teamId: null });
             for (const connection of connections) {
                 const latest = current.find((candidate) => candidate.id === connection.id);
@@ -543,7 +543,7 @@ async function resolveTeamAuthEntry(
     home: JoinScreenHomeIdentity,
 ): Promise<AuthEntryProjectionV1> {
     const { env, principal, emailDeliveryReady } = request;
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const teamContext = await resolveTeamAuthEntryContextInTx(tx, { teamId });
         if (teamContext === null) return unavailableTeamProjection('entry_not_available');
         const homeAvailability = await captureHomeAuthenticationAvailabilityInTx(tx, { env, emailDeliveryReady });
@@ -730,7 +730,7 @@ async function resolveInvitationAuthEntry(
     principal: AuthEntryPrincipal | null,
     home: JoinScreenHomeIdentity,
 ): Promise<AuthEntryProjectionV1> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const held = 'continuation' in scope && principal
             ? await readTeamInvitationPostAuthContinuationInTx(tx, {
                 continuation: scope.continuation, accountId: principal.accountId,
@@ -794,7 +794,7 @@ export async function resolveAuthEntry(
         const verificationToken = input.scope.token;
         const home = await resolveJoinScreenHomeIdentity(context.env);
         const emailDeliveryReady = context.emailDeliveryReady ?? await isAuthEmailDeliveryReady({ env: context.env });
-        return await inTx(async (tx) => {
+        return await inReadSnapshot(async (tx) => {
             const operation = await readNativeAuthOneTimeOperation(tx, {
                 purpose: 'verify_native_email',
                 token: verificationToken,

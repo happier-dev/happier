@@ -2,8 +2,8 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 
 import {
     describeLinkedIds,
@@ -56,23 +56,19 @@ describe("identityProviderCatalog runtime resolution (SQLite integration)", () =
         expect(runtimes.map(({ reference }) => reference.source)).toEqual(["built_in", "deployment"]);
     });
 
-    it("reads deployment configuration before starting the descriptor transaction and refreshes it on the next call", async () => {
+    it("captures deployment configuration before reading the descriptor snapshot", async () => {
         const path = join(harness.baseDir, "oidc-providers.json");
         const env = { AUTH_PROVIDERS_CONFIG_PATH: path };
         writeFileSync(path, JSON.stringify([oidcEntry("before")]));
-        const transaction = db.$transaction;
-        // Change the file at the real database boundary to distinguish when the
-        // catalog captures deployment configuration.
-        db.$transaction = new Proxy(transaction, {
-            apply(target, receiver, args: unknown[]) {
+        const stop = observeSqliteRequests({ before: request => {
+            if (request.model === "IdentityProviderInstance") {
                 writeFileSync(path, JSON.stringify([oidcEntry("after")]));
-                return Reflect.apply(target, receiver, args);
-            },
-        });
+            }
+        } });
         try {
             expect((await listProviderDescriptors(env)).map(({ reference }) => reference.id)).toEqual(["github", "before"]);
         } finally {
-            db.$transaction = transaction;
+            stop();
         }
         expect((await listProviderDescriptors(env)).map(({ reference }) => reference.id)).toEqual(["github", "after"]);
     });
@@ -117,10 +113,10 @@ describe("identityProviderCatalog runtime resolution (SQLite integration)", () =
         const env = envWith(oidcEntry("acme"));
         const bound = (await resolveOAuthRuntimeById(env, "acme"))!.reference;
 
-        await expect(resolveRuntime({ env, reference: bound, purpose: "oauth_callback" })).resolves.toMatchObject({
-            ok: true,
-            reference: bound,
-        });
+        const runtime = await captureSqliteTransactionModes("IdentityProviderInstance", () =>
+            resolveRuntime({ env, reference: bound, purpose: "oauth_callback" }));
+        expect(runtime.result).toMatchObject({ ok: true, reference: bound });
+        expect(runtime).toMatchObject({ readSnapshots: 1, writeTransactions: 0 });
 
         const rotated = envWith(oidcEntry("acme", { clientSecret: "rotated" }));
         await expect(
@@ -150,13 +146,14 @@ describe("identityProviderCatalog runtime resolution (SQLite integration)", () =
     });
 
     it("describes presentation leaves for many linked ids at once and omits unknown ids", async () => {
-        const presentation = await describeLinkedIds({
+        const presentation = await captureSqliteTransactionModes("IdentityProviderInstance", () => describeLinkedIds({
             env: envWith(oidcEntry("acme")),
             providerIds: ["github", " ACME ", "github", "removed-provider"],
-        });
+        }));
 
-        expect([...presentation.keys()].sort()).toEqual(["acme", "github"]);
-        expect(presentation.get("github")?.extractLinkedProvider).toBeTypeOf("function");
+        expect([...presentation.result.keys()].sort()).toEqual(["acme", "github"]);
+        expect(presentation.result.get("github")?.extractLinkedProvider).toBeTypeOf("function");
+        expect(presentation).toMatchObject({ readSnapshots: 1, writeTransactions: 0 });
     });
 
     it("derives the one callback URL an administrator must register at the provider", () => {

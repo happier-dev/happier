@@ -18,7 +18,7 @@ import {
     provisionFreshAccountInTx,
 } from "@/app/auth/provisionFreshAccountInTx";
 import { consumeNativeAuthOneTimeOperationInTx, readNativeAuthOneTimeOperation } from "@/app/auth/email/nativeAuthOneTimeOperations";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import {
     prepareE2eeAccountPasswordCredentialV1,
     preparePlainAccountPasswordCredentialV1,
@@ -113,7 +113,7 @@ export function registerNativeEmailPasswordRoutes(app: Fastify, params: Readonly
             throw new Error("Same-service Home descriptor identity mismatch");
         }
         const admissionTargetsTeam = body.admission.kind === "team_invitation"
-            || await inTx(async (tx) => {
+            || await inReadSnapshot(async (tx) => {
                 const operation = await readNativeAuthOneTimeOperation(tx, {
                     purpose: "verify_native_email",
                     token: body.admission.token,

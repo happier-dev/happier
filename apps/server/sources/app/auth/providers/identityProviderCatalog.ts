@@ -24,7 +24,7 @@ import {
     type ProviderReference,
     type ProviderRuntimePurpose,
 } from "@/app/auth/providers/providerReference";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import {
@@ -459,7 +459,7 @@ export async function listProviderDescriptors(
 ): Promise<readonly ProviderDescriptorResolution[]> {
     // The deployment config may come from a file. Capture it before opening a transaction.
     const snapshot = resolveDeploymentProviderSnapshot(env);
-    return await inTx(tx => listProviderDescriptorsInTx(tx, env, context, undefined, undefined, snapshot));
+    return await inReadSnapshot(tx => listProviderDescriptorsInTx(tx, env, context, undefined, undefined, snapshot));
 }
 
 export async function listProviderDescriptorsInTx(
@@ -1130,7 +1130,7 @@ async function resolveModuleWithReference(
     context: ProviderCatalogContext,
     purpose: ProviderRuntimePurpose = "oauth_start",
 ): Promise<Readonly<{ module: ProviderModule; reference: ProviderReference }> | null> {
-    return await inTx(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
+    return await inReadSnapshot(async (tx) => await resolveModuleWithReferenceInTx(tx, env, id, context, purpose));
 }
 
 /** Resolves the whole provider module plus its current reference in the Home context. */
@@ -1205,7 +1205,7 @@ export async function resolveRuntime(input: {
     reference: ProviderReference;
     purpose: ProviderRuntimePurpose;
 }): Promise<ProviderRuntimeResult> {
-    return await inTx(async (tx) => await resolveRuntimeInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveRuntimeInTx(tx, input));
 }
 
 export async function resolveRuntimeInTx(tx: Tx, input: {
@@ -1244,7 +1244,7 @@ export async function describeLinkedIds(input: {
 }): Promise<ReadonlyMap<AuthProviderId, ProviderPresentation>> {
     if (input.providerIds.length === 0) return new Map();
     const snapshot = resolveDeploymentProviderSnapshot(input.env);
-    return await inTx(tx => describeLinkedIdsInTx(tx, input, snapshot));
+    return await inReadSnapshot(tx => describeLinkedIdsInTx(tx, input, snapshot));
 }
 
 export async function describeLinkedIdsInTx(tx: Tx, input: {

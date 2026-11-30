@@ -3,7 +3,7 @@ import { NATIVE_AUTH_EMAIL_VERIFY_REQUEST_PATH_V1, NATIVE_AUTH_EMAIL_VERIFY_PREV
 import { normalizeVerifiedEmail } from '@happier-dev/protocol/auth/verifiedEmail';
 import { parseAccountPasswordCredentialV1 } from '@happier-dev/protocol/auth/accountPasswordCredential';
 
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 import { readNativeAuthOneTimeOperation } from "@/app/auth/email/nativeAuthOneTimeOperations";
 import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCatalog";
 import { type Fastify } from "../../types";
@@ -53,7 +53,7 @@ export function registerNativeAuthEmailOperationRoutes(
         const recipient = normalizeVerifiedEmail(request.body.email);
         const emailDeliveryReady = recipient ? await deps.isDeliveryReady() : false;
         const invitation = recipient && emailDeliveryReady && request.body.admission
-            ? await inTx(async (tx) => {
+            ? await inReadSnapshot(async (tx) => {
                 const resolved = await resolveTeamInvitationMailboxVerificationAdmissionInTx(tx, {
                     token: request.body.admission!.token,
                 });
@@ -108,7 +108,7 @@ export function registerNativeAuthEmailOperationRoutes(
         reply.header(NO_REFERRER_HEADER, NO_REFERRER_VALUE);
         const recipient = normalizeVerifiedEmail(request.body.email);
         if (recipient && await deps.isDeliveryReady()) {
-            const eligible = await inTx(async (tx) => {
+            const eligible = await inReadSnapshot(async (tx) => {
                 if (!await isEffectiveHomeAuthMethodActionEnabledInTx(tx, {
                     env: deps.env,
                     methodId: "email_password",
@@ -174,7 +174,7 @@ export function registerNativeAuthEmailOperationRoutes(
         },
     }, async (request, reply) => {
         reply.header(NO_REFERRER_HEADER, NO_REFERRER_VALUE);
-        const operation = await inTx(async (tx) => await readNativeAuthOneTimeOperation(tx, {
+        const operation = await inReadSnapshot(async (tx) => await readNativeAuthOneTimeOperation(tx, {
             purpose: "verify_native_email",
             token: request.body.token,
         }));
@@ -208,7 +208,7 @@ export function registerNativeAuthEmailOperationRoutes(
         // Reset preview discloses validity only. The destination mailbox is
         // already known to whoever opened the link, and echoing any Account
         // fact here would weaken the generic request response.
-        const operation = await inTx(async (tx) => await readNativeAuthOneTimeOperation(tx, {
+        const operation = await inReadSnapshot(async (tx) => await readNativeAuthOneTimeOperation(tx, {
             purpose: "reset_plain_password",
             token: request.body.token,
         }));

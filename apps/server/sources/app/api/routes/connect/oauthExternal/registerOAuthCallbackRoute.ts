@@ -40,7 +40,7 @@ import {
     persistGitHubAppManifestSetupContinuation,
 } from "@/app/integrations/github/githubManagedAppManifest";
 import { readDirectoryProvisionedIdentityCandidatesInTx } from "@/app/teams/directory/provisionedIdentityBinding";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { completeSupporterGitHubLink } from "@/app/supporter/supporterLinks";
 
@@ -697,7 +697,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     if (team?.admissionMode === "provisioned") {
                         const exactSourceIdentity = provider.getDirectoryIdentityMatch?.(profile) ?? null;
                         const matches = exactSourceIdentity
-                            ? await inTx((tx) => readDirectoryProvisionedIdentityCandidatesInTx(tx, {
+                            ? await inReadSnapshot((tx) => readDirectoryProvisionedIdentityCandidatesInTx(tx, {
                                 teamId,
                                 match: exactSourceIdentity,
                             }))
@@ -733,7 +733,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 let usernameReason: "invalid_login" | "login_taken" | null = null;
 
                 if (loginUsername) {
-                    const availability = await inTx(tx => readUsernameAvailabilityInTx(tx, alreadyLinked?.accountId ?? '', loginUsername, requestHomeEnv));
+                    const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx, alreadyLinked?.accountId ?? '', loginUsername, requestHomeEnv));
                     if (availability.availability === 'invalid' || availability.availability === 'reserved') {
                         if (!isAlreadyLinked) {
                             usernameRequired = true;
@@ -958,7 +958,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     requireUsername = true;
                     usernameReason = "invalid_login";
                 } else {
-                    const availability = await inTx(tx => readUsernameAvailabilityInTx(tx, userId!, loginUsername, requestHomeEnv));
+                    const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx, userId!, loginUsername, requestHomeEnv));
                     if (availability.availability === 'invalid' || availability.availability === 'reserved') {
                         requireUsername = true;
                         usernameReason = "invalid_login";

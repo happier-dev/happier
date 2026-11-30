@@ -7,7 +7,7 @@ import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fas
 import { db } from '@/storage/db';
 import { auth } from '@/app/auth/auth';
 import { registerAuthEntryRoute } from '@/app/api/routes/auth/registerAuthEntryRoute';
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { inTx } from '@/storage/inTx';
 import { createTeamInvitationInTx } from '@/app/teams/invitations/invitationLifecycle';
@@ -143,7 +143,9 @@ describe('resolveAuthEntry', () => {
                 method: 'POST', url: '/v1/auth/entry', remoteAddress,
                 payload: { v: 1, scope: { kind: 'home' } },
             });
-            const privateEntry = await entry('127.0.0.1');
+            const { result: privateEntry, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("HomeGovernancePolicy", () =>
+                entry('127.0.0.1'));
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 2, writeTransactions: 0 });
             expect(privateEntry.statusCode, privateEntry.body).toBe(200);
             expect(privateEntry.headers['cache-control']).toBe('no-store');
             expect(privateEntry.json()).toMatchObject({ state: 'ready', scope: { kind: 'home' } });

@@ -20,7 +20,7 @@ import { resolveAccountDirectoryFeature } from "@/app/features/accountDirectoryF
 import { readHomeGovernancePolicyInTx, resolveTeamProviderKindPolicy, type HomeGovernancePolicyRecord } from "@/app/home/governance/governancePolicy";
 import { applyHomeAuthenticationPolicyToEnv } from "@/app/home/governance/homeAuthenticationPolicyEnv";
 import { readTeamIdentityConnectionInTx } from "@/app/teams/identity/teamIdentityConnectionLifecycle";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, type Tx } from "@/storage/inTx";
 import type { TeamOAuthAdmissionSource } from "@/app/teams/memberships/teamOAuthAdmissionSource";
 import type { TeamAuthenticationReadCapture } from '@/app/auth/entry/teamAuthenticationReadCapture';
 
@@ -164,7 +164,7 @@ export async function resolveEffectiveHomeAuthMethodsInTx(
 export async function resolveEffectiveHomeAuthMethods(
     input: Readonly<{ env: NodeJS.ProcessEnv; emailDeliveryReady?: boolean }>,
 ): Promise<EffectiveHomeAuthMethodsResult> {
-    return await inTx(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveEffectiveHomeAuthMethodsInTx(tx, input));
 }
 
 export async function isEffectiveHomeAuthMethodActionEnabledInTx(
@@ -261,5 +261,5 @@ export async function isEffectiveHomeAuthMethodActionEnabled(
         admission?: HomeAuthMethodAdmissionContext;
     }>,
 ): Promise<boolean> {
-    return await inTx(async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await isEffectiveHomeAuthMethodActionEnabledInTx(tx, input));
 }

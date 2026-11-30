@@ -38,7 +38,7 @@ import {
     verifyAccountContentKeyBinding,
     type VerifiedAccountContentKeyBinding,
 } from "@/app/encryption/accountContentKeyAdmission";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import {
     replaceAccountForProviderResetInTx,
     type ProviderResetAccountReplacementResult,
@@ -434,7 +434,7 @@ export function registerExternalAuthFinalizeRoute(app: Fastify) {
             proposedUsername = suggested;
         }
 
-        const availability = await inTx(tx => readUsernameAvailabilityInTx(tx,
+        const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx,
             oldAccountForReset?.id ?? existingAccount?.id ?? '', proposedUsername, requestHomeEnv));
         if (availability.availability === 'invalid' || availability.availability === 'reserved') {
             return reply.code(400).send({ error: usernameProvidedRaw ? 'invalid-username' : 'username-required' });

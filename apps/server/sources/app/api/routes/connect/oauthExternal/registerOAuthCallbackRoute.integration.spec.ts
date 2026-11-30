@@ -1,9 +1,10 @@
-import Fastify from "fastify";
+import Fastify, { type FastifyInstance, type FastifyRequest } from "fastify";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-type-provider-zod";
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { createOidcProviderModule } from "@/app/auth/providers/oidc/oidcProviderModuleFactory";
 import { deploymentConfiguredOidcNetworkPolicy } from "@/app/oauth/providers/oidc/oidcDiscovery";
@@ -19,6 +20,24 @@ import { encryptString } from "@/modules/encrypt";
 import { inTx } from "@/storage/inTx";
 
 const { trackApp, closeTrackedApps } = createAppCloseTracker();
+
+async function authenticateAs(app: FastifyInstance, accountId: string): Promise<void> {
+    const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId, kind: "account" }));
+    const token = await auth.createToken(accountId, undefined, {
+        kind: "account",
+        authority: "present_user",
+        signIn: { existing: signInId },
+    });
+    const credential = await auth.verifyToken(token);
+    if (!credential?.signIn || credential.tokenEpoch === undefined) throw new Error("Missing current sign-in for fixture");
+    app.decorate("authenticate", async (request: FastifyRequest) => {
+        request.userId = credential.userId;
+        request.authTokenKind = credential.authTokenKind;
+        request.authAuthority = credential.authority;
+        request.authSignInId = credential.signIn?.id;
+        request.authTokenEpoch = credential.tokenEpoch;
+    });
+}
 
 const workosExchange = vi.hoisted(() => vi.fn());
 // WorkOS is the external SDK boundary; catalog, normalization, OAuth and storage stay real.
@@ -88,11 +107,7 @@ describe("OAuth callback provider security binding", () => {
             app.setSerializerCompiler(serializerCompiler);
             trackApp(app);
             // Only the authenticated HTTP principal and external OIDC service are boundaries.
-            app.decorate('authenticate', async (request: { userId: string; authTokenKind: string; authAuthority: string }) => {
-                request.userId = account.id;
-                request.authTokenKind = 'account';
-                request.authAuthority = 'present_user';
-            });
+            await authenticateAs(app, account.id);
             const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof connectConnectExternalRoutes>[0];
             connectConnectExternalRoutes(typed);
             registerOAuthCallbackRoute(typed);
@@ -443,11 +458,7 @@ describe("OAuth callback provider security binding", () => {
         app.setSerializerCompiler(serializerCompiler);
         trackApp(app);
         // The authenticated HTTP adapter is the system boundary; linking, policy and storage stay real.
-        app.decorate("authenticate", async (request: { userId: string; authTokenKind: string; authAuthority: string }) => {
-            request.userId = account.id;
-            request.authTokenKind = "account";
-            request.authAuthority = "present_user";
-        });
+        await authenticateAs(app, account.id);
         const typed = app.withTypeProvider<ZodTypeProvider>() as unknown as Parameters<typeof connectConnectExternalRoutes>[0];
         connectConnectExternalRoutes(typed);
         registerOAuthCallbackRoute(typed);
@@ -663,15 +674,7 @@ describe("OAuth callback provider security binding", () => {
         app.setValidatorCompiler(validatorCompiler);
         app.setSerializerCompiler(serializerCompiler);
         trackApp(app);
-        app.decorate("authenticate", async (request: {
-            userId: string;
-            authTokenKind: string;
-            authAuthority: string;
-        }) => {
-            request.userId = account.id;
-            request.authTokenKind = "account";
-            request.authAuthority = "present_user";
-        });
+        await authenticateAs(app, account.id);
         const typed = app.withTypeProvider<ZodTypeProvider>() as any;
         connectConnectExternalRoutes(typed);
         registerOAuthCallbackRoute(typed);

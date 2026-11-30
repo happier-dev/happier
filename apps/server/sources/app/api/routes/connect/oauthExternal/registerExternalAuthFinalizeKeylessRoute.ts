@@ -27,7 +27,7 @@ import { resolveKeylessAccountsAvailability } from "@/app/features/e2ee/resolveK
 import { deriveAccountEncryptionCurrentnessFromRow } from "@/app/encryption/accountContentKeyAdmission";
 import { shouldDenyPublicSignupProvisioningAction } from "@/app/integrations/publicUrl/publicSignupProvisioningPolicy";
 import { provisionFreshAccountInTx } from "@/app/auth/provisionFreshAccountInTx";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { isCurrentAccountDirectoryOAuthTarget } from "./accountDirectoryOAuthTarget";
 import { AccountDirectoryRouteErrorResponseV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { ExternalOAuthFinalizeAuthSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
@@ -441,7 +441,7 @@ export function registerExternalAuthFinalizeKeylessRoute(app: Fastify) {
 
         if (desiredUsername) {
             const proposedUsername = desiredUsername;
-            const availability = await inTx(tx => readUsernameAvailabilityInTx(tx, '', proposedUsername, requestHomeEnv));
+            const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx, '', proposedUsername, requestHomeEnv));
             if (availability.availability === 'invalid' || availability.availability === 'reserved') {
                 if (usernameProvidedRaw) return reply.code(400).send({ error: 'invalid-username' });
                 desiredUsername = null;

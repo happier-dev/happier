@@ -9,7 +9,7 @@ import {
     PresentUserRequiredResponseSchema,
     requirePresentUser,
 } from "@/app/api/utils/requirePresentUser";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { readCachedServerIdentityIdForHotPath } from "@/app/serverIdentity/serverIdentity";
 import { evaluateProvisioningResponsePolicy } from "./provisioningResponsePolicy";
 import { BOX_BUNDLE_MIN_BYTES } from '@happier-dev/protocol/crypto/boxBundleFormat';
@@ -303,7 +303,7 @@ export function registerAccountAuthRoutes(app: Fastify): void {
 
         const publicKeyHex = privacyKit.encodeHex(publicKey);
         const accountAuthPolicy = resolveAccountAuthRequestPolicyFromEnv(requestHomeEnv);
-        const classifyCurrentCompletion = async () => await inTx(async (tx) => {
+        const classifyCurrentCompletion = async () => await inReadSnapshot(async (tx) => {
             const now = new Date();
             const pairing = await tx.authPairingSession.findFirst({
                 where: {

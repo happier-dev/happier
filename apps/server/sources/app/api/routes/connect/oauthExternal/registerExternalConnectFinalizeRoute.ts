@@ -23,7 +23,7 @@ import {
 } from "./oauthSecurityBinding";
 import { oauthExternalFinalizeErrorHandler } from "./oauthExternalFinalizeErrorHandler";
 import { ExternalOAuthFinalizeConnectRequestSchema, ExternalOAuthFinalizeConnectSuccessResponseSchema } from '@happier-dev/protocol/auth/externalOAuth';
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { isEffectiveHomeAuthMethodActionEnabledInTx } from "@/app/auth/methods/effectiveHomeAuthMethods";
 import {
     AuthenticationEvidenceLimitError,
@@ -108,7 +108,7 @@ export function registerExternalConnectFinalizeRoute(app: Fastify) {
         const isTeamAdmission = parsedValue.securityBinding?.purpose === "team_admission";
         await requireCurrentOAuthPendingRuntime(bindingInput);
 
-        const availability = await inTx(tx => readUsernameAvailabilityInTx(tx, request.userId, request.body.username, requestHomeEnv));
+        const availability = await inReadSnapshot(tx => readUsernameAvailabilityInTx(tx, request.userId, request.body.username, requestHomeEnv));
         if (availability.availability === 'invalid' || availability.availability === 'reserved') {
             return reply.code(400).send({ error: 'invalid-username' });
         }
