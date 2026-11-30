@@ -4,6 +4,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { db, getDbProviderFromEnv, initDbPostgres, shutdownDbClient } from '@/storage/db';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
+import { prismaRuntime } from '@/storage/prisma';
 import { TEAM_CREDENTIAL_ONLY_USAGE_SOURCES } from '../usageSourceClassifier';
 import { captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './readUsageAnalyticsBatch';
 import { usageEventSelect } from './loadUsageEventsForQuery';
@@ -18,6 +19,77 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
     afterAll(shutdownDbClient);
 
     it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('postgres'));
+    it('transfers grouped historical coverage with the selected 30-day bodies', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        try {
+            const query = UsageAnalyticsQueryRequestSchema.parse({
+                dateRange: { startMs: Date.UTC(2026, 0, 1), endMs: Date.UTC(2026, 0, 31) },
+            });
+            await db.$executeRaw`
+                INSERT INTO "UsageEvent" ("id", "accountId", "observedAt", "agentId", "source", "scope",
+                    "inputTokens", "totalTokens", "metadata", "updatedAt")
+                SELECT ${account.id} || '-' || n, ${account.id},
+                    CASE WHEN n <= 49000 THEN timestamp '2025-11-01' + n * interval '1 second'
+                    ELSE timestamp '2026-01-01' + (n - 49000) * interval '1 second' END,
+                    'codex', 'runtime', 'turn_delta', 1, 1,
+                    jsonb_build_object('usageAccounting',
+                        CASE WHEN n <= 49000 THEN '{"path":"runtime","status":"partial","historyComplete":false}'::jsonb
+                        ELSE '{"path":"runtime","status":"available","historyComplete":true}'::jsonb END,
+                        'diagnostics', repeat('d', 512), 'eventKey', n),
+                    now()
+                FROM generate_series(1, 50000) AS n`;
+            await db.$executeRawUnsafe('ANALYZE "UsageEvent"');
+            const counts = { statements: 0, rows: 0, bytes: 0 };
+            let statement: ReturnType<typeof prismaRuntime.sql> | undefined;
+            const snapshot = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(new Proxy(tx, {
+                get(target, property, receiver) {
+                    if (property !== '$queryRaw') return Reflect.get(target, property, receiver);
+                    return async (...args: unknown[]) => {
+                        const rows: unknown = await Reflect.apply(target.$queryRaw, target, args);
+                        if (Array.isArray(rows) && typeof rows[0]?.payload === 'string') {
+                            statement = args[0] as ReturnType<typeof prismaRuntime.sql>;
+                            counts.statements++;
+                            counts.rows += rows.length;
+                            for (const row of rows) counts.bytes += Buffer.byteLength(row.payload);
+                        }
+                        return rows;
+                    };
+                },
+            }) as Tx, account.id, [query]));
+            if (!statement) throw new Error('The packed SQL statement did not execute');
+            const explain = await db.$queryRaw<Array<{ 'QUERY PLAN': string }>>(prismaRuntime.sql`
+                EXPLAIN (ANALYZE, BUFFERS) ${statement}`);
+            console.info(JSON.stringify({ kind: 'usage-50k-postgres', ...counts,
+                explain: explain.map(row => row['QUERY PLAN']) }));
+            const { results: [result] } = await projectUsageAnalyticsBatch(snapshot, [query], false);
+            if (!result || !('value' in result)) throw new Error('Usage query failed');
+            expect(result.value.totals.tokens.total).toBe(1000);
+            expect(result.value.coverage?.sources).toEqual(expect.arrayContaining([
+                expect.objectContaining({ source: 'runtime', status: 'partial', eventCount: 49000 }),
+                expect.objectContaining({ source: 'runtime', status: 'available', eventCount: 1000 }),
+            ]));
+            expect(result.value.coverage?.reasons).toContain('incomplete_history');
+            // A co-captured unlimited demand exercises the independent full-body
+            // accounting path for the same public result, including coverage.
+            const unlimited = UsageAnalyticsQueryRequestSchema.parse({});
+            const reference = await inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, account.id, [query, unlimited]));
+            const normalizeCoverageOrder = (batch: Awaited<ReturnType<typeof projectUsageAnalyticsBatch>>) =>
+                batch.results.map(row => 'value' in row && row.value.coverage ? { ...row, value: {
+                    ...row.value, coverage: { ...row.value.coverage,
+                        reasons: [...row.value.coverage.reasons].sort(),
+                        sources: [...row.value.coverage.sources].sort((a, b) =>
+                            JSON.stringify(a).localeCompare(JSON.stringify(b))),
+                    },
+                } } : row);
+            const full = await projectUsageAnalyticsBatch(reference, [query], false);
+            expect(normalizeCoverageOrder({ v: 1, results: [result] })).toEqual(normalizeCoverageOrder(full));
+            expect(counts.statements).toBe(1);
+            expect(counts.rows, 'old history should cross storage once per evidence group').toBe(1001);
+        } finally {
+            await db.account.delete({ where: { id: account.id } });
+        }
+    });
+
     it('reads covered history once and retains selective hydration when the window changes', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // The diagnosed Account's 90D query returned this many rows in both evidence and body reads.
@@ -96,7 +168,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
 
             const narrow = await capture(160);
             expect(narrow.cost, 'a changed window keeps complete coverage evidence without hydrating unrelated bodies')
-                .toEqual({ evidenceRows: eventCount + 3, bodyRows: 0, bodyMetadataRows: 0 });
+                .toEqual({ evidenceRows: 4, bodyRows: 0, bodyMetadataRows: 0 });
             const narrowResult = narrow.result.results[0]!;
             if (!('value' in narrowResult)) throw new Error('Narrow Usage query failed');
             // No event falls inside the narrow window. An empty measured sum

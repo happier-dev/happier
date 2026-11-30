@@ -61,7 +61,7 @@ export const usageEventEvidenceSelect = {
     modelId: true, projectKey: true, workspaceId: true, machineId: true, source: true, metadata: true,
     scope: true, isCumulative: true, teamCredentialResourceId: true, teamCredentialActorAccountId: true,
     teamCredentialExternalApiKeyId: true, teamCredentialSourceCredentialId: true,
-} as const satisfies Record<Exclude<keyof ScopedUsageEvidenceDbRow, 'accountingEvidence'>, true>;
+} as const satisfies Record<Exclude<keyof ScopedUsageEvidenceDbRow, 'accountingEvidence' | 'historicalEventCount'>, true>;
 
 function usageEventWhere(accountId: string, endMs: number | undefined): Prisma.UsageEventWhereInput {
     return { accountId, observedAt: endMs === undefined ? undefined : { lt: new Date(endMs) },
@@ -152,22 +152,4 @@ export async function loadUsageEventsForQuery(tx: Tx, accountId: string,
         }
     }
     return reads < 2 ? rows : rows.sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime());
-}
-
-/** Read each linked Session's required history through its own released report cutoff. */
-export async function loadLinkedModernUsageHistory(tx: Tx, accountId: string,
-    cutoffs: ReadonlyMap<string, number>): Promise<Map<string, UsageQueryEvent[]>> {
-    const history = new Map<string, UsageQueryEvent[]>([...cutoffs.keys()].map(id => [id, []]));
-    const excludedSources = [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES, 'legacy_usage_report'];
-    for (const chunk of portableQueryChunks({ values: [...cutoffs], bindingsPerValue: 2,
-        fixedBindings: excludedSources.length + 3 })) {
-        const rows = await tx.usageEvent.findMany({
-            where: { accountId, source: { notIn: excludedSources },
-                OR: chunk.map(([sessionId, cutoff]) => ({ sessionId, observedAt: { lte: new Date(cutoff) } })) },
-            select: usageEventSelect,
-            orderBy: { observedAt: 'asc' },
-        });
-        for (const row of rows) history.get(row.sessionId!)!.push(row);
-    }
-    return history;
 }

@@ -103,7 +103,9 @@ and requires no database setting.
 In 0.3 development source, ordinary PostgreSQL Usage batches capture coherent
 `UsageEvent` and retained `UsageReport` facts in one statement without an
 interactive transaction. Bounded reads capture historical identity and coverage
-evidence alongside conservative candidate token and monetary bodies. Canonical
+evidence alongside conservative candidate token and monetary bodies. PostgreSQL
+groups independent historical coverage by filter and query-end membership and
+reads complete candidate bodies by ID. Canonical
 metadata admission and reconciliation follow the read; selected subjects retain
 their full pre-window history and global ordering. Unbounded members retain the
 full-history read. Tariff configuration uses the Home snapshot owner, followed
@@ -113,35 +115,10 @@ capture. SQLite and MySQL retain the composing accounting snapshot reader.
 Service, v1, v2 and batch projection service pending I/O through the same
 cooperative accounting and pricing owner; synchronous internal projectors drain
 the same reconciler steps.
-Usage writes update those authoritative facts without maintaining a reconciled
-projection. In the 0.3 development implementation, compact private activity
-requests with Session membership lazily materialize canonical grouped pricing,
-calendar and membership facts in the existing `UsageAccountingProjection` store.
-The capture owner compares complete-content daily source witnesses in the same
-read snapshot. Reduced source identity/order, grouped coverage and legacy-bridge
-facts live in day containers; raw event metadata remains in the event store.
-Changed source days admit metadata to identify affected subjects, whose missing
-retained events are hydrated by primary key in that snapshot. After commit, the
-existing reconciler replays their complete history,
-replacing earlier derived outputs. Selective source-day, Session and subject
-routing keeps unrelated checkpoints out of the read. Canonical unpriced operands
-are retained by local day, alongside reduced calendar, membership and grouped
-pricing facts. Changed subjects replace their operands; only affected days run
-contribution projection. The response merges retained day facts without restoring
-unchanged contributions. Changed chunks are published with a replacement head
-containing all retained day facts and pricing reuse. Matching requests and safe
-end-only movement within the terminal local hour reuse the already-priced compact
-projection when the money owner proves identical catalog content, overrides and
-pricing mode. A private read-owned checkpoint retains exact tariff operands and
-money provenance; changed projections calculate tariffs only for new operands.
-Calendar targets also reuse selected money when complete atomic pricing inputs
-and ordered membership are equal, skipping unchanged merges and money folds.
-Price-input changes reprice and replace that checkpoint without replaying events. Public populations and mixed rich/detail demands
-for the same population retain the ordinary path. Distinct compact and ordinary
-populations use separate coherent captures, so the compact witness/hydration
-snapshot does not retain the ordinary accounting read. Publication happens after the read snapshot, with
-conditional replacement and atomic source witnesses; startup and event writes
-perform no projection maintenance. No schema or migration change is required.
+Usage writes update authoritative accounting facts. Compact Activity uses the
+same batch capture and projection for calendar, grouped pricing and Session
+membership. Team credential spend counters use their separate `teamSpend`
+records in `UsageAccountingProjection`.
 
 Usage token presentation resolves each admitted contribution at the Protocol
 `resolveUsageMeasuredTokens` owner: use its reported total, otherwise the sum
@@ -149,8 +126,7 @@ of measured parts as a floor. `addUsageMeasuredTokens` conserves that decision
 through grouped accounting, pricing facts and retained summaries. Raw reported
 totals remain separate; an aggregate containing floors carries their provenance
 instead of recomputing a fallback from aggregated counters. Overview, Costs,
-breakdowns and Work consume that same result. Activity summary version 9
-invalidates the earlier aggregate semantics and rebuilds from existing facts.
+breakdowns and Work consume that same result.
 
 ## API layer
 `startApi()` in `sources/app/api/api.ts` wires the HTTP server:

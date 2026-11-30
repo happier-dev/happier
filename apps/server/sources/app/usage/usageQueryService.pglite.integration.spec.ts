@@ -279,7 +279,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
         expect(projectUsageAnalytics(captured, request).totals.tokens.total).toBe(110);
     });
 
-    it('keeps same-population detail in one accounting capture and isolates distinct compact-summary snapshots', async () => {
+    it('keeps same-population detail in one accounting capture for compact and detail sibling demands', async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         await db.usageEvent.create({ data: { accountId: account.id, observedAt: new Date(100),
             agentId: 'codex', source: 'runtime', scope: 'turn_delta', totalTokens: 7 } });
@@ -302,25 +302,21 @@ describe('Usage analytics PostgreSQL event transport', () => {
         // This database-boundary observer handles the interactive overload used by the real snapshot owner.
         db.$transaction = acquire as unknown as typeof db.$transaction;
         try {
-            const shared = await captureUsageAnalyticsBatch(account.id, [activity, detail], undefined,
-                { contributionQueries: [detail], sessionQueries: [activity] });
-            expect(shared.activitySummary).toBeUndefined();
+            const shared = await captureUsageAnalyticsBatch(account.id, [activity, detail]);
             const sharedSnapshots = [...shared.snapshots.values()];
             expect(sharedSnapshots[0]!.rows).toBe(sharedSnapshots[1]!.rows);
             const otherCompact = { ...activity, timeZoneOffsetMinutes: 60 };
-            const compactSiblings = await captureUsageAnalyticsBatch(account.id, [activity, otherCompact], undefined,
-                { contributionQueries: [], sessionQueries: [activity, otherCompact] });
-            expect(compactSiblings.activitySummary).toBeUndefined();
+            const compactSiblings = await captureUsageAnalyticsBatch(account.id, [activity, otherCompact]);
             const compactSnapshots = [...compactSiblings.snapshots.values()];
             expect(compactSnapshots[0]!.rows).toBe(compactSnapshots[1]!.rows);
             const distinct = { ...detail, dateRange: { startMs: 50, endMs: 200 } };
-            const split = await captureUsageAnalyticsBatch(account.id, [activity, distinct], undefined,
-                { contributionQueries: [distinct], sessionQueries: [activity] });
-            expect(split.activitySummary?.query).toEqual(activity);
-            expect(split.snapshots.size).toBe(2);
+            const distinctDemands = await captureUsageAnalyticsBatch(account.id, [activity, distinct]);
+            const distinctSnapshots = [...distinctDemands.snapshots.values()];
+            expect(distinctSnapshots).toHaveLength(2);
+            expect(distinctSnapshots[0]!.rows).toBe(distinctSnapshots[1]!.rows);
             expect(normalAccountingReadsInTransaction).toBe(0);
             expect(projectUsageAnalytics(sharedSnapshots[1]!, detail).totals.tokens.total).toBe(7);
-            expect(projectUsageAnalytics([...split.snapshots.values()][0]!, distinct).totals.tokens.total).toBe(7);
+            expect(projectUsageAnalytics(distinctSnapshots[1]!, distinct).totals.tokens.total).toBe(7);
         } finally { db.$transaction = transaction; }
     });
 
@@ -489,7 +485,8 @@ describe('Usage analytics PostgreSQL event transport', () => {
             const literal = (value: unknown): string => {
                 if (typeof value === 'string') return `E'${value.replaceAll('\\', '\\\\').replaceAll("'", "''")}'`;
                 if (Array.isArray(value)) return `ARRAY[${value.map(literal).join(',')}]::text[]`;
-                throw new Error('Candidate fixture binds text and text arrays only');
+                if (typeof value === 'number' && Number.isSafeInteger(value)) return String(value);
+                throw new Error('Candidate fixture binds text, text arrays, and safe integers only');
             };
             const statement = candidateSql;
             const generic = await inTx(async tx => {
@@ -769,6 +766,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
             rows: baselineRows, legacyReports: captured.legacyReports, priceCatalog: captured.priceCatalog,
             messageCountsBySession: undefined,
         }, request));
-        expect(count).toMatchObject({ reads: 1, ormRows: 0, rowCounts: [101_518], metadataRows: 101_518, bodyRows: 33_502 });
+        expect(count).toMatchObject({ reads: 1, ormRows: 0, rowCounts: [33_503], metadataRows: 33_503, bodyRows: 33_502 });
     });
 });

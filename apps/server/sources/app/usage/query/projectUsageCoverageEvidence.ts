@@ -1,6 +1,6 @@
 import type { UsageAccountingCoverageReason, UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { ScopedUsageEventRow } from './resolveScopedUsageContributions';
-import { readScopedUsageAccountingEvidence } from './scopedUsageEventRow';
+import { readScopedUsageAccountingEvidence, type ScopedUsageEvidenceRow } from './scopedUsageEventRow';
 
 export interface UsageCoverageEvidence {
     sources: UsageAnalyticsCoverage['sources'];
@@ -41,8 +41,8 @@ export function mergeUsageCoverageEvidence(parts: readonly UsageCoverageEvidence
 }
 
 /** After reconciliation, coverage needs producer groups rather than historical row bodies. */
-export function projectUsageCoverageEvidence(rows: readonly Pick<ScopedUsageEventRow,
-    'source' | 'machineId' | 'metadata' | 'accountingEvidence'>[]): UsageCoverageEvidence {
+export function projectUsageCoverageEvidence(rows: readonly (Pick<ScopedUsageEventRow, 'source' | 'machineId' | 'metadata' | 'accountingEvidence'>
+    & Pick<ScopedUsageEvidenceRow, 'historicalEventCount'>)[]): UsageCoverageEvidence {
     const sources = new Map<string, UsageAnalyticsCoverage['sources'][number]>();
     const reasons = new Set<UsageAccountingCoverageReason>();
     for (const row of rows) {
@@ -61,7 +61,7 @@ export function projectUsageCoverageEvidence(rows: readonly Pick<ScopedUsageEven
             source, path, status,
             ...(row.machineId ? { machineId: row.machineId } : {}),
             ...(captureKind ? { captureKind } : {}),
-            eventCount: 1,
+            eventCount: row.historicalEventCount ?? 1,
             ...(asOfMs !== undefined ? { asOfMs } : {}),
             ...(accounting?.historyComplete !== undefined ? { historyComplete: accounting.historyComplete } : {}),
         }, previous));

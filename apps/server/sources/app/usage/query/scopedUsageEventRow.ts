@@ -117,8 +117,10 @@ type UsageEvidenceField = 'id' | 'sessionId' | 'observedAt' | 'createdAt' | 'age
     | 'teamCredentialResourceId' | 'teamCredentialActorAccountId' | 'teamCredentialExternalApiKeyId'
     | 'teamCredentialSourceCredentialId';
 
-export type ScopedUsageEvidenceDbRow = Pick<ScopedUsageEventDbRow, UsageEvidenceField | 'accountingEvidence'>;
+export type ScopedUsageEvidenceDbRow = Pick<ScopedUsageEventDbRow, UsageEvidenceField | 'accountingEvidence'>
+    & { historicalEventCount?: number };
 export type ScopedUsageEvidenceRow = Pick<ScopedUsageEventRow, UsageEvidenceField>
+    & Pick<ScopedUsageEvidenceDbRow, 'historicalEventCount'>
     & { accountingEvidence: ScopedUsageAccountingEvidence };
 
 function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedUsageAccountingEvidence, readSubject = readNativeSubject) {
@@ -189,18 +191,24 @@ function readCostBreakdown(value: string | null): Record<string, number> | undef
  * honest unknown/none sentinels instead of failing a whole usage query or
  * inventing a cost fact.
  */
+const billingContexts = new Set(Object.values(
+    UsageObservationCostSchema.shape.billingContext._zod.def.innerType._zod.def.entries));
+const costSources = new Set(Object.values(
+    UsageObservationCostSchema.shape.costSource._zod.def.innerType._zod.def.entries));
+
+function includesStoredEnum<Value extends string>(values: ReadonlySet<Value>, value: string | null): value is Value {
+    return value !== null && (values as ReadonlySet<string>).has(value);
+}
+
 function readBillingContext(value: string | null): NonNullable<UsageObservationCost["billingContext"]> {
-    if (value === null) return "unknown";
-    const parsed = UsageObservationCostSchema.shape.billingContext.safeParse(value);
-    return parsed.success && parsed.data !== undefined ? parsed.data : "unknown";
+    return includesStoredEnum(billingContexts, value) ? value : "unknown";
 }
 
 function readCostSource(value: string | null, cost: UsageObservationCost): NonNullable<UsageObservationCost["costSource"]> {
     // Retained rows predate provenance columns. Positive named monetary columns
     // remain witnessed facts; zero defaults cannot establish a free price.
     const source = value === null ? resolveUsageCostBasis(cost, "auto")?.source ?? "none" : value;
-    const parsed = UsageObservationCostSchema.shape.costSource.safeParse(source);
-    return parsed.success && parsed.data !== undefined ? parsed.data : "none";
+    return includesStoredEnum(costSources, source) ? source : "none";
 }
 
 export function toScopedUsageEventRow(row: ScopedUsageEventDbRow): ScopedUsageEventRow {

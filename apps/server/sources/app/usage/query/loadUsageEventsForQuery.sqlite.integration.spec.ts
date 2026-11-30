@@ -5,8 +5,6 @@ import { inReadSnapshot } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { createDbMaintenanceClient, onDbClientQuery } from '@/storage/prismaClientConstruction';
-import { captureUsageActivityRoutingInTx } from './usageActivitySummaryRouting';
-import { readUsageActivitySourceChanges } from './usageActivitySummaryStore';
 import { loadUsageEventsForQuery } from './loadUsageEventsForQuery';
 
 describe('loadUsageEventsForQuery SQLite transport', () => {
@@ -85,22 +83,4 @@ describe('loadUsageEventsForQuery SQLite transport', () => {
             expect(binds.length).toBeLessThanOrEqual(6);
         } finally { await client.$disconnect(); await db.account.delete({ where: { id: account.id } }); }
     });
-
-    it('admits a real warm-routing import spanning 500 changed historical days', async () => {
-        const { account, data, request } = await seedDays(500);
-        try {
-            const capture = await inReadSnapshot(async tx => {
-                const changes = await readUsageActivitySourceChanges(tx, account.id, request.dateRange?.endMs);
-                expect(changes).toHaveLength(500);
-                return captureUsageActivityRoutingInTx(tx, account.id, request, changes, {
-                    sourceDays: [], subjectKeys: [], sessionKeys: [], sourceCoverage: [], reportSources: [],
-                    legacyReports: [], subjectCount: 0, projectionDays: [],
-                });
-            });
-            expect(capture.discoveryEventsRead).toBe(data.length);
-            expect(new Set(capture.rows.map(row => row.id))).toEqual(new Set(data.map(row => row.id)));
-            expect(capture.sourceDays.size).toBe(500);
-        } finally { await db.account.delete({ where: { id: account.id } }); }
-    });
-
 });

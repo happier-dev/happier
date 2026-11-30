@@ -45,14 +45,34 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const hints = prismaRuntime.sql`CASE WHEN jsonb_typeof("metadata") = 'object' THEN "metadata"
         WHEN jsonb_typeof("metadata") = 'string' AND pg_input_is_valid("metadata" #>> '{}', 'jsonb')
         THEN CAST("metadata" #>> '{}' AS jsonb) END`;
-    // Materialize only join keys. Retaining complete metadata here makes each
-    // historical join sort and spill that content again before the final read.
     const identities = prismaRuntime.sql`"id", "sessionId", "agentId", "machineId", "source", "observedAt",
         (${hints}) #>> '{accountingSubject,sourceRootKey}' AS root,
         (${hints}) #>> '{accountingSubject,nativeSessionKey}' AS native,
         COALESCE('key:' || ((${hints}) #>> '{usageAccounting,nativeSessionKey}'),
             'id:' || regexp_replace((${hints}) #>> '{usageAccounting,nativeSessionId}', '[^a-zA-Z0-9]', '', 'g')) AS producer`;
     const allHistory = queries.some(query => query.dateRange?.startMs === undefined);
+    const evidenceKeys = Object.keys(usageEventEvidenceSelect);
+    const groupKeys = evidenceKeys.filter(key => !['id', 'observedAt', 'createdAt', 'metadata'].includes(key));
+    const groupColumns = prismaRuntime.join(groupKeys.map(key => prismaRuntime.raw(`"${key}"`)));
+    const historyDimensions = prismaRuntime.join(groupKeys.filter(key =>
+        !['sessionId', 'agentId', 'machineId', 'source'].includes(key)).map(key => prismaRuntime.raw(`"${key}"`)));
+    // Independently identified observations outside every window cannot seed replay.
+    // Keep full evidence for legacy bridges, linked/native identity and runtime ordering.
+    const canGroup = prismaRuntime.sql`"sessionId" IS NULL AND "source" <> 'legacy_usage_report'
+        AND ("metadata" IS NULL OR (jsonb_typeof("metadata") = 'object'
+            AND NOT ("metadata" ? 'accountingSubject')
+            AND ("metadata" #> '{usageAccounting,nativeSessionKey}') IS NULL
+            AND ("metadata" #> '{usageAccounting,nativeSessionId}') IS NULL
+            AND ("metadata" #> '{usageAccounting,runtimeEventOrder}') IS NULL))`;
+    // An out-of-window row can still precede one query's end and follow another's.
+    // Bucket only rows that have the same membership at every requested end.
+    const ends = [...new Set(queries.flatMap(query => query.dateRange?.endMs === undefined
+        ? [] : [query.dateRange.endMs]))].sort((left, right) => left - right);
+    const endPartition = ends.length
+        ? prismaRuntime.sql`CASE ${prismaRuntime.join(ends.map((value, index) =>
+            prismaRuntime.sql`WHEN "observedAt" < CAST(${new Date(value).toISOString()} AS timestamp) THEN ${index}::int`), ' ')}
+            ELSE ${ends.length}::int END`
+        : prismaRuntime.sql`0::int`;
     // Window and history scans share account, end and source predicates. With
     // non-null observedAt, the time complement excludes the same unique rows
     // without joining and materializing the captured identities again.
@@ -61,7 +81,12 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         FROM "UsageEvent" WHERE "accountId" = ${accountId} ${end}
             AND "source" NOT IN (${sources}) AND (${windows})
     ), history AS MATERIALIZED (
-        SELECT ${identities}
+        SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
+            CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
+            CASE WHEN ${canGroup} THEN
+                CASE WHEN "metadata" ? 'usageAccounting'
+                    THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
+                ELSE "metadata" END AS "metadata"
         FROM "UsageEvent" WHERE "accountId" = ${accountId} ${end}
             AND "source" NOT IN (${sources})
             AND NOT (${windows})
@@ -91,12 +116,22 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         UNION SELECT h."id" FROM history h JOIN producers p
             ON h."machineId" IS NOT DISTINCT FROM p."machineId" AND h."agentId" IS NOT DISTINCT FROM p."agentId"
             AND h.producer = p.producer
+    ), historical_coverage AS (
+        SELECT min(h."id") AS "id", min(h."observedAt") AS "observedAt", min(h."createdAt") AS "createdAt",
+            ${groupColumns}, h."metadata", count(*) AS "historicalEventCount"
+        FROM history h LEFT JOIN candidates c ON c."id" = h."id"
+        WHERE c."id" IS NULL
+        GROUP BY ${groupColumns}, h."metadata", h."endPartition", h."exactId"
     )`;
-    const selected = allHistory ? prismaRuntime.sql`TRUE` : prismaRuntime.sql`c."id" IS NOT NULL`;
-    const evidenceKeys = new Set(Object.keys(usageEventEvidenceSelect));
-    const columns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
-        evidenceKeys.has(key) ? prismaRuntime.raw(`e."${key}"`)
-            : prismaRuntime.sql`CASE WHEN ${selected} THEN ${prismaRuntime.raw(`e."${key}"`)} END AS ${prismaRuntime.raw(`"${key}"`)}`));
+    const bodyColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key => prismaRuntime.raw(`e."${key}"`)));
+    const evidenceColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
+        evidenceKeys.includes(key) ? prismaRuntime.raw(`h."${key}"`) : prismaRuntime.sql`NULL`));
+    const bodies = allHistory ? prismaRuntime.sql`
+        FROM "UsageEvent" e WHERE e."accountId" = ${accountId} ${end} AND e."source" NOT IN (${sources})`
+        : prismaRuntime.sql`FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
+    const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
+        UNION ALL SELECT 'evidence', ${evidenceColumns}, NULL, NULL, NULL, h."historicalEventCount"
+        FROM historical_coverage h`;
     const reportColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
         Object.hasOwn(usageReportSelect, key) ? prismaRuntime.raw(`r."${key}"`) : prismaRuntime.sql`NULL`));
     const reportSelect = prismaRuntime.join(Object.keys(usageReportSelect).map(key => prismaRuntime.raw(`"${key}"`)));
@@ -107,19 +142,19 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
             SELECT ${reportSelect}
             FROM "UsageReport" WHERE "accountId" = ${accountId} ${reportEnd}
         ) ${candidates}
-        SELECT CASE WHEN ${selected} THEN 'body' ELSE 'evidence' END AS "captureKind", ${columns},
-            NULL::text AS "reportKey", NULL::jsonb AS "reportData", NULL::timestamp AS "reportUpdatedAt"
-        FROM "UsageEvent" e ${allHistory ? prismaRuntime.empty : prismaRuntime.sql`LEFT JOIN candidates c ON c."id" = e."id"`}
-        WHERE e."accountId" = ${accountId} ${end} AND e."source" NOT IN (${sources})
+        SELECT 'body' AS "captureKind", ${bodyColumns},
+            NULL::text AS "reportKey", NULL::jsonb AS "reportData", NULL::timestamp AS "reportUpdatedAt",
+            NULL::bigint AS "historicalEventCount"
+        ${bodies} ${evidence}
         UNION ALL (SELECT 'report' AS "captureKind", ${reportColumns},
-            r."key" AS "reportKey", r."data" AS "reportData", r."updatedAt" AS "reportUpdatedAt"
+            r."key" AS "reportKey", r."data" AS "reportData", r."updatedAt" AS "reportUpdatedAt", NULL
         FROM retained_reports r ORDER BY ${reportOrder})`;
     // Prisma materializes a native result cell for every selected column. Keep
     // accounting values in one text cell, with field order derived from the
     // select owner, while dates retain the database driver's native decoding.
     // Nest JSONB metadata directly so only historical strings need another parse.
     return tx.$queryRaw<PackedUsageAccountingRow[]>(prismaRuntime.sql`
-        SELECT jsonb_build_array(${prismaRuntime.join(payloadKeys.map(key => prismaRuntime.raw(`c."${key}"`)))})::text AS payload,
+        SELECT jsonb_build_array(${prismaRuntime.join(payloadKeys.map(key => prismaRuntime.raw(`c."${key}"`)))}, c."historicalEventCount")::text AS payload,
             c."observedAt", c."createdAt", c."reportUpdatedAt"
         FROM (${capture}) c`);
 }
@@ -135,6 +170,10 @@ function createPackedUsageAccountingRowDecoder() {
         captured.observedAt = row.observedAt;
         captured.createdAt = row.createdAt;
         captured.reportUpdatedAt = row.reportUpdatedAt;
+        const historicalEventCount = values[entries.length];
+        if (typeof historicalEventCount === 'number' && historicalEventCount > 1) {
+            captured.historicalEventCount = historicalEventCount;
+        }
         return captured as unknown as CapturedUsageAccountingRow;
     };
 }

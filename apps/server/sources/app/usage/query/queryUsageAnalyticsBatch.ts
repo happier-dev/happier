@@ -41,7 +41,7 @@ export async function queryUsageAnalyticsBatch(accountId: string, body: UsageAna
         const result = (async () => {
             const readStarted = performance.now();
             let snapshot;
-            try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed, body); }
+            try { snapshot = await captureUsageAnalyticsBatch(accountId, admittedQueries, allReadersClosed); }
             finally { sharedTiming.durations.read += performance.now() - readStarted; }
             return projectUsageAnalyticsBatch(snapshot, admittedQueries,
                 body.includeContributions || body.contributionQueries !== undefined,

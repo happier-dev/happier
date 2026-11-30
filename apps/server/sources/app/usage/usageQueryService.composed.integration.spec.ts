@@ -1,4 +1,3 @@
-import { priceUsagePricingPopulation } from '@happier-dev/protocol/usage/usagePricingPopulation';
 import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceCatalog';
 import { DEFAULT_PUBLIC_PROFILE_POLICY_V1, buildConnectedServiceCredentialRecord,
     normalizeUsageQuery, resolveUsagePageAggregation,
@@ -604,12 +603,11 @@ describe('native usage producer → ingest → query', () => {
         const compactPrefix = async (end: number) => {
             const query = request(0, end, true);
             const demand = { contributionQueries: [], sessionQueries: [query] };
-            const captured = await captureUsageAnalyticsBatch(account.id, [query], undefined, demand);
+            const captured = await captureUsageAnalyticsBatch(account.id, [query]);
             const response = await projectUsageAnalyticsBatch(captured, [query], false, true, undefined, demand);
             const result = response.results[0]!;
             if ('error' in result) throw new Error('Compact Usage projection failed');
-            expect(captured.activitySummary).toBeDefined();
-            return { value: result.value, days: new Map(captured.activitySummary!.days) };
+            return result.value;
         };
         // The fixture vocabulary gives the source of each stream independently of the
         // fold's routing predicate. HEAD can revise earlier single-source diagnostics.
@@ -733,10 +731,6 @@ describe('native usage producer → ingest → query', () => {
                 expect(rangeRead.totals.cost.apiEquivalentUsd ?? 0).toBeCloseTo(priced.turnCost, 12);
                 expect(rangeRead.totals.cost.estimatedUsd ?? 0).toBeCloseTo(priced.turnCost, 12);
                 expect(rangeRead.breakdowns?.model?.find(row => row.key === priced.modelId)?.tokens.total).toBe(amount);
-                const part = compact[day]!.days.get(at(day));
-                const projection = part && priceUsagePricingPopulation(
-                    part.facts.pricing, bundledUsageModelPriceCatalog, {}, 'api_equivalent');
-                expect(projection?.cost.apiEquivalentUsd ?? 0).toBeCloseTo(priced.turnCost, 12);
             }
             for (let end = day; end < expected.length; end++) {
                 if (!singleSource) {
@@ -744,27 +738,18 @@ describe('native usage producer → ingest → query', () => {
                     const batchResult = batch.results[end]!;
                     if ('error' in batchResult) throw new Error('Batch Usage projection failed');
                     expect(series(batchResult.value, day)).toEqual([actual, reported]);
-                    const part = compact[end]!.days.get(at(day));
-                    expect(part?.facts.totals.tokens.total ?? 0).toBe(actual);
-                    if (expectedModels) expect(modelTotals(part?.facts.pricing.groups.map(group =>
-                        [group.modelId, group.tokens.total]) ?? [])).toEqual(attributed);
-                    const dated = part ? priceUsagePricingPopulation(part.facts.pricing, bundledUsageModelPriceCatalog, {}, 'reported') : undefined;
-                    expect(dated?.cost.reportedUsd ?? 0).toBe(reported);
                     if (estimate !== undefined) {
-                        expect(dated?.cost.estimatedUsd ?? 0).toBeCloseTo(estimate, 12);
                         expect(scalar[end]!.series?.find(row => row.bucketStartMs === at(day))?.cost.estimatedUsd ?? 0)
                             .toBeCloseTo(estimate, 12);
                         expect(batchResult.value.series?.find(row => row.bucketStartMs === at(day))?.cost.estimatedUsd ?? 0)
                             .toBeCloseTo(estimate, 12);
                     }
                     if (savings !== undefined) {
-                        expect(dated?.cost.breakdown?.cacheSavingsUsd ?? 0).toBeCloseTo(savings, 12);
                         expect(scalar[end]!.series?.find(row => row.bucketStartMs === at(day))?.cost.breakdown?.cacheSavingsUsd ?? 0)
                             .toBeCloseTo(savings, 12);
                         expect(batchResult.value.series?.find(row => row.bucketStartMs === at(day))?.cost.breakdown?.cacheSavingsUsd ?? 0)
                             .toBeCloseTo(savings, 12);
                     }
-                    expect(compact[end]!.days.get(at(day))?.coverage).toEqual(compact[day]!.days.get(at(day))?.coverage);
                 } else if (end > day) {
                     const bucketAmount = (prefix: (typeof scalar)[number]) => {
                         const bucket = prefix.series?.find(item => item.bucketStartMs === at(day));
@@ -779,12 +764,12 @@ describe('native usage producer → ingest → query', () => {
                             seed: oracle?.seed, day, prefix: end + 1, before, after });
                     }
                 }
-                expect(compact[end]!.value.totals).toMatchObject({
+                expect(compact[end]!.totals).toMatchObject({
                     eventCount: scalar[end]!.totals.eventCount, tokens: scalar[end]!.totals.tokens,
                     cost: { reportedUsd: scalar[end]!.totals.cost.reportedUsd },
                 });
                 const { ranked: _scalarRanked, ...scalarCoverage } = scalar[end]!.coverage ?? {};
-                const { ranked: _compactRanked, ...compactCoverage } = compact[end]!.value.coverage ?? {};
+                const { ranked: _compactRanked, ...compactCoverage } = compact[end]!.coverage ?? {};
                 expect(compactCoverage).toEqual(scalarCoverage);
             }
             if (!singleSource) {
@@ -793,7 +778,6 @@ describe('native usage producer → ingest → query', () => {
                     [...values ?? []].filter(reason =>
                         reason === 'ambiguous_overlap' || reason === 'counter_discontinuity' || reason === 'missing_baseline').sort();
                 expect(causalReasons(rangeRead.coverage?.reasons), `seed ${oracle?.seed}, diagnostic day ${day}`).toEqual([...new Set(reasons)].sort());
-                expect(causalReasons(compact[day]!.days.get(at(day))?.coverage.coverageReasons)).toEqual([...new Set(reasons)].sort());
             }
         }
         if (!singleSource) expect(truth - admitted, `seed ${oracle?.seed}, final shortfall`).toBe(oracle?.acceptedResumeShortfall ?? 0);
@@ -845,13 +829,11 @@ describe('native usage producer → ingest → query', () => {
         await db.usageEvent.create({ data: fact('native', dayOne + 100, 1) });
         const compactRead = async (query: ReturnType<typeof request>) => {
             const demand = { contributionQueries: [], sessionQueries: [query] };
-            const captured = await captureUsageAnalyticsBatch(account.id, [query], undefined, demand);
-            const projected = await projectUsageAnalyticsBatch(captured, [query], false, true, undefined, demand);
-            return { projected, days: captured.activitySummary?.days };
+            const captured = await captureUsageAnalyticsBatch(account.id, [query]);
+            return projectUsageAnalyticsBatch(captured, [query], false, true, undefined, demand);
         };
         if (reset) await db.usageEvent.create({ data: fact('runtime', dayOne + 200, 0.1) });
         const firstDay = await queryUsageAnalytics(account.id, historical[0]!);
-        const firstDayOperand = reset ? (await compactRead(compact[0]!)).days?.get(dayOne)?.coverage : undefined;
         await db.usageEvent.createMany({ data: reset ? [fact('native', dayTwo + 200, 0.4)] : mixed ? [{ ...fact('runtime', dayTwo + 100, 0.5),
             inputTokens: 6, outputTokens: 4, reasoningTokens: 1, cacheReadTokens: 1, cacheWriteTokens: 0,
             totalTokens: 10, reportedCostUsd: 0.2 }]
@@ -874,10 +856,10 @@ describe('native usage producer → ingest → query', () => {
         if (reset) {
             expect(firstDay.coverage.reasons).not.toContain('counter_discontinuity');
             expect(scalar.coverage.reasons).toContain('counter_discontinuity');
-            expect(firstDayOperand).toBeDefined();
             const longer = await compactRead(request(dayOne, end, true));
-            expect(longer.days?.get(dayOne)?.coverage).toEqual(firstDayOperand);
-            expect(longer.days?.get(dayTwo)?.coverage.coverageReasons).toContain('counter_discontinuity');
+            expect(longer.results[0]).toMatchObject({ value: { coverage: {
+                reasons: expect.arrayContaining(['counter_discontinuity']),
+            } } });
         }
         if (mixed) {
             expect(firstDay.coverage.status).toBe('partial');
@@ -899,7 +881,7 @@ describe('native usage producer → ingest → query', () => {
             value: { totals, coverage: historicalCoverage[index] },
         })));
         for (const [index, query] of compact.entries()) {
-            const { projected } = await compactRead(query);
+            const projected = await compactRead(query);
             expect(projected.results[0]).toMatchObject({ value: { totals: expected[index], coverage: historicalCoverage[index] } });
         }
     });
@@ -1554,11 +1536,9 @@ describe('native usage producer → ingest → query', () => {
         expect(rich && "value" in rich && rich.value.contributions?.map(row => row.tokens)).toEqual([withOverlap
             ? { ...test.tokens, measured: { total: test.measured, fromParts: true } } : test.tokens]);
         const demand = { contributionQueries: [], sessionQueries: [query] };
-        // Warm responses have crossed the JSON cache boundary.
         const expected = JSON.parse(JSON.stringify({ totals: scalar.totals, coverage: scalar.coverage }));
-        for (const phase of ['cold', 'warm']) {
-            const compact = await captureUsageAnalyticsBatch(account.id, [query], undefined, demand);
-            expect(compact.activitySummary, phase).toBeDefined();
+        for (const phase of ['initial', 'repeat']) {
+            const compact = await captureUsageAnalyticsBatch(account.id, [query]);
             const projected = await projectUsageAnalyticsBatch(compact, [query], false, true, undefined, demand);
             expect(JSON.parse(JSON.stringify(projected.results[0])), phase).toMatchObject({ value: expected });
         }

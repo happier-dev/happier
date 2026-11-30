@@ -7,7 +7,6 @@ import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, p
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './projectUsageAnalyticsDemands';
 import { projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
-import { createUsagePricingReuse, repriceUsageAnalyticsResponseSteps } from '@happier-dev/protocol/usage/usageCost';
 import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
@@ -17,14 +16,11 @@ import { getDbProviderFromEnv } from '@/storage/prisma';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
 import { decodePackedUsageAccountingRows, loadUsageAccountingRowsForQuery, readPackedUsageAccountingRows,
     type CapturedUsageAccountingRow } from './loadUsageAccountingRowsForQuery';
-import { canSummarizeUsageActivity, captureUsageActivitySummaryInTx, publishUsageActivitySummary,
-    projectUsageActivitySummarySteps, type CapturedUsageActivitySummary } from './usageActivitySummary';
 import type { CapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
 
 export interface UsageAnalyticsBatchSnapshot {
     snapshots: Map<string, UsageAnalyticsSnapshot>;
     priceCatalog: CapturedUsageModelPriceCatalog;
-    activitySummary?: CapturedUsageActivitySummary;
 }
 
 const usageQuerySliceMs = 20;
@@ -61,52 +57,6 @@ function* prepareUsageBatchPopulation(snapshot: UsageAnalyticsSnapshot, query: U
     return { ...population, coverageEvidence: population.coverageEvidence ?? projectUsageCoverageEvidence(population.evidenceRows), evidenceRows: [] };
 }
 
-/** Changed summaries project touched days; pricing still belongs to the canonical grouped owner. */
-function* prepareUsageBatchActivity(summary: CapturedUsageActivitySummary,
-    catalog: ReturnType<typeof resolveCapturedUsageModelPriceCatalog>, timing?: UsageQueryTiming) {
-    let sliceStartedAt = 0;
-    const shouldYield = () => performance.now() - sliceStartedAt >= usageQuerySliceMs;
-    const projection = projectUsageActivitySummarySteps(summary, shouldYield, timing);
-    const advanceProjection = () => {
-        sliceStartedAt = performance.now();
-        return projection.next();
-    };
-    let projected = advanceProjection();
-    while (!projected.done) {
-        yield;
-        projected = advanceProjection();
-    }
-    const reuse = createUsagePricingReuse(catalog, {}, summary.query.costMode ?? 'auto', summary.pricingReuse);
-    if (summary.compact && reuse.reusesPreviousPriceInputs) return projected.value;
-    const pricing = repriceUsageAnalyticsResponseSteps(projected.value, catalog, {},
-        summary.query.costMode ?? 'auto', summary.query, shouldYield, reuse);
-    const advancePricing = () => {
-        sliceStartedAt = performance.now();
-        return timing ? timing.measure('price', () => pricing.next()) : pricing.next();
-    };
-    let priced = advancePricing();
-    while (!priced.done) {
-        yield;
-        priced = advancePricing();
-    }
-    summary.updatedPricingReuse = reuse.snapshot();
-    summary.stats.tariffCalculations = reuse.stats.tariffCalculations;
-    summary.stats.tariffReuses = reuse.stats.tariffReuses;
-    summary.stats.calendarTargetCalculations = reuse.stats.calendarTargetCalculations;
-    summary.stats.calendarTargetReuses = reuse.stats.calendarTargetReuses;
-    return priced.value;
-}
-
-function selectUsageActivitySummaryQuery(queries: readonly UsageAnalyticsQueryRequest[],
-    deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>) {
-    const detailKeys = new Set(deliveryDemand?.contributionQueries?.map(getUsageAnalyticsQueryRequestKey));
-    const sessionKeys = new Set(deliveryDemand?.sessionQueries?.map(getUsageAnalyticsQueryRequestKey));
-    return deliveryDemand?.contributionQueries !== undefined ? queries.find(query => canSummarizeUsageActivity(query)
-        && sessionKeys.has(getUsageAnalyticsQueryRequestKey(query)) && !detailKeys.has(getUsageAnalyticsQueryRequestKey(query))
-        && queries.every(other => other === query
-            || getUsageAnalyticsPopulationKey(other) !== getUsageAnalyticsPopulationKey(query))) : undefined;
-}
-
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
     priceCapture: Promise<CapturedUsageModelPriceCatalog>) {
     const [priceCatalog, counts] = await Promise.all([
@@ -141,28 +91,9 @@ function assemblePostgresUsageBatch(captured: readonly CapturedUsageAccountingRo
 
 /** Accounting inputs are atomic in one PostgreSQL statement; CPU work holds no transaction. */
 export async function captureUsageAnalyticsBatch(accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    isReaderClosed?: () => boolean,
-    deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>): Promise<UsageAnalyticsBatchSnapshot> {
+    isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) !== 'postgres') {
-        return inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, queries, isReaderClosed, deliveryDemand));
-    }
-    const summaryQuery = selectUsageActivitySummaryQuery(queries, deliveryDemand);
-    if (summaryQuery) {
-        const summaryCapture = inReadSnapshot(tx => captureUsageActivitySummaryInTx(tx, accountId, summaryQuery,
-            captureUsageModelPriceCatalog(tx)));
-        const remaining = queries.filter(query => query !== summaryQuery);
-        if (!remaining.length) {
-            const activitySummary = await summaryCapture;
-            return { snapshots: new Map([[getUsageAnalyticsQueryRequestKey(summaryQuery), activitySummary.snapshot]]),
-                priceCatalog: activitySummary.snapshot.priceCatalog, activitySummary };
-        }
-        // The summary's witness snapshot never encloses another population's full accounting read.
-        const [activitySummary, captured] = await Promise.all([
-            summaryCapture,
-            capturePostgresUsageBatch(accountId, remaining, summaryCapture.then(summary => summary.snapshot.priceCatalog), isReaderClosed),
-        ]);
-        captured.snapshots.set(getUsageAnalyticsQueryRequestKey(summaryQuery), activitySummary.snapshot);
-        return { ...captured, activitySummary };
+        return inReadSnapshot(tx => captureUsageAnalyticsBatchInTx(tx, accountId, queries, isReaderClosed));
     }
     return capturePostgresUsageBatch(accountId, queries, captureUsageModelPriceCatalog(), isReaderClosed);
 }
@@ -186,22 +117,8 @@ async function capturePostgresUsageBatch(accountId: string, queries: readonly Us
 
 /** Composing snapshot readers use the same accounting statement, without another admission path. */
 export async function captureUsageAnalyticsBatchInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    isReaderClosed?: () => boolean,
-    deliveryDemand?: Pick<UsageAnalyticsQueryBatchRequest, 'contributionQueries' | 'sessionQueries'>): Promise<UsageAnalyticsBatchSnapshot> {
-    const summaryQuery = selectUsageActivitySummaryQuery(queries, deliveryDemand);
+    isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
     const priceCapture = captureUsageModelPriceCatalog(tx);
-    if (summaryQuery) {
-        const activitySummary = await captureUsageActivitySummaryInTx(tx, accountId, summaryQuery, priceCapture);
-        const captured = await captureUsageBatchRowsInTx(tx, accountId, queries.filter(query => query !== summaryQuery),
-            priceCapture, isReaderClosed);
-        captured.snapshots.set(getUsageAnalyticsQueryRequestKey(summaryQuery), activitySummary.snapshot);
-        return { ...captured, activitySummary };
-    }
-    return captureUsageBatchRowsInTx(tx, accountId, queries, priceCapture, isReaderClosed);
-}
-
-async function captureUsageBatchRowsInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
-    priceCapture: Promise<CapturedUsageModelPriceCatalog>, isReaderClosed?: () => boolean): Promise<UsageAnalyticsBatchSnapshot> {
     if (queries.length === 0) return { snapshots: new Map<string, UsageAnalyticsSnapshot>(), priceCatalog: await priceCapture };
     if (resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'postgres')) === 'postgres') {
         const [captured, support] = await Promise.all([
@@ -335,10 +252,6 @@ async function admitUsageBatchMetadata(snapshot: Awaited<ReturnType<typeof captu
         }
         Object.assign(captured, admitted, { rawEvidenceRows: undefined });
     }
-    if (snapshot.activitySummary) {
-        const key = getUsageAnalyticsQueryRequestKey(snapshot.activitySummary.query);
-        snapshot.activitySummary.snapshot = snapshot.snapshots.get(key)!;
-    }
     if (timing) timing.durations.fold += performance.now() - sliceStartedAt;
 }
 
@@ -384,15 +297,6 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
         try {
             assertUsageReaderOpen(isReaderClosed);
             const requestKey = getUsageAnalyticsQueryRequestKey(query);
-            const summary = snapshot.activitySummary;
-            if (summary && getUsageAnalyticsQueryRequestKey(summary.query) === requestKey) {
-                const value = await completeUsageAnalyticsProjection(prepareUsageBatchActivity(summary, priceCatalog, timing), isReaderClosed);
-                await publishUsageActivitySummary(summary, value, priceCatalog);
-                snapshot.snapshots.delete(requestKey);
-                const { priceCatalog: _catalog, ...facts } = value;
-                results.push({ query, value: facts });
-                continue;
-            }
             const captured = projectionContexts.get(requestKey)!;
             const key = getUsageAnalyticsPopulationKey(query);
             let population = populations.get(key);

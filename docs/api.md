@@ -3540,35 +3540,10 @@ suppression and global replay order. Only accounting subjects that can contribut
 to the requested windows and Session or dimension filters enter body projection,
 including unattributed snapshot residuals. Each selected subject keeps its pre-range
 counter baselines and replay witnesses, and historical source coverage remains
-unpruned. Usage writes do not maintain a reconciled projection. In the 0.3
-development implementation, compact private activity requests that ask for
-Session membership reuse a lazy read-owned summary in the existing
-`UsageAccountingProjection` table. Daily complete-content source witnesses
-cover retained event and legacy-report inputs in the admitted snapshot. A
-changed subject replays its retained history, replacing earlier derived outputs;
-unchanged subjects reuse reduced day facts without contribution projection.
-Selective source-day, Session and subject routing limits checkpoint reads to
-changed dependencies. Canonical unpriced operands are retained by local day;
-changed subjects replace their operands and only affected days are projected.
-The response merges retained calendar, membership and grouped pricing facts.
-Reduced identity/order, coverage and legacy-bridge facts are grouped by source
-day; raw event metadata remains in the event store. Changed-day metadata is admitted
-in the snapshot to identify subjects before primary-key hydration; reconciliation
-and response projection follow commit. Only changed day containers are published. Matching requests and safe end-only movement within the terminal local
-hour reuse the already-priced compact response when the money owner proves
-identical catalog content, overrides and pricing mode. Its private checkpoint
-retains exact tariff operands and money provenance so changed projections reuse
-unchanged estimates. Calendar targets with identical atomic pricing operands and
-ordered membership reuse selected money before merging and pricing. Changed
-price inputs refresh the priced checkpoint without
-replaying events.
-Public populations and mixed rich/detail demands for the same population use
-the ordinary path. Several compact output requests for one population also
-share the ordinary capture. A compact activity population and a distinct ordinary
-population keep their own coherent captures; the compact witness/hydration
-snapshot never encloses the ordinary accounting statement.
-Conditional publication follows the read snapshot; startup and event writes
-perform no summary maintenance. Existing migrations are unchanged.
+unpruned. On PostgreSQL, independent out-of-window coverage is grouped by
+the existing filter dimensions and query ends. Candidate bodies are read
+by ID. Compact Activity uses the same accounting capture for its calendar
+and any requested Session membership.
 
 Development pages and multi-slice CLI/agent Usage Actions acquire their distinct
 accounting slices through `POST /v2/usage/query-batch`. The server admits each
