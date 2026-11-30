@@ -314,6 +314,14 @@ export function ActivityView(props: Readonly<{
     onOpenChange: () => {},
   });
   const anatomy = React.useMemo<CollectionAnatomy<SessionView>>(() => {
+    // How long it has run: the table's Running for column, and the list row's one trailing fact (lab activityp).
+    const runningFor = (view: SessionView) => (
+      <Text
+        variant="body"
+        tone={view.blocking > 0 ? 'warning' : 'neutral'}
+        value={view.runningMs === null ? '—' : formatElapsed(view.runningMs)}
+      />
+    );
     const fields: CollectionField<SessionView>[] = [
       {
         key: 'running',
@@ -321,15 +329,7 @@ export function ActivityView(props: Readonly<{
         minWidth: 100,
         priority: 2,
         align: 'end',
-        render: (view) => (
-          <Text
-            variant="body"
-            tone={view.blocking > 0 ? 'warning' : 'neutral'}
-            value={
-              view.runningMs === null ? '—' : formatElapsed(view.runningMs)
-            }
-          />
-        ),
+        render: runningFor,
       },
       {
         key: 'waiting',
@@ -375,6 +375,7 @@ export function ActivityView(props: Readonly<{
       title: (view) => stateWord(view, translate),
       titleSuffix: line,
       byline,
+      listFact: runningFor,
       fields,
       accessibilityLabel: (view) => [stateWord(view, translate), byline(view)].filter(Boolean).join(', '),
       columnTitles: {

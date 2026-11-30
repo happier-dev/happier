@@ -438,8 +438,12 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             return statsOperationResultV1('postgresql', input.request, plan, resultSets, options.stats);
         }
         case 'schemas.list': {
-            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace WHERE ${visibleSchema('nspname')} AND ($1::text IS NULL OR strpos(nspname,$1)>0) AND ($2::text IS NULL OR nspname>$2) ORDER BY nspname LIMIT $3`),
-                values: [input.search ?? null, input.page.after ?? null, String(input.page.rows + 1)],
+            // The connection's own schema leads the first page (the Workbench opens the first schema); the rest stay
+            // alphabetical, and later pages skip it. A one-row page keeps plain order so its cursor never skips a name.
+            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace WHERE ${visibleSchema('nspname')} AND ($1::text IS NULL OR strpos(nspname,$1)>0)
+                AND ($2::text IS NULL OR (nspname>$2 AND NOT ($4::boolean AND nspname IS NOT DISTINCT FROM current_schema())))
+                ORDER BY ($4::boolean AND $2::text IS NULL AND nspname IS NOT DISTINCT FROM current_schema()) DESC, nspname LIMIT $3`),
+                values: [input.search ?? null, input.page.after ?? null, String(input.page.rows + 1), String(input.page.rows > 1)],
                 resultFields: schemaCatalogFields });
             const rows = native.rows.slice(0, input.page.rows);
             return { ok: true, operation: input.operation, schemas: rows.map(row => ({ name: scalar(row, 0) })), completeness: native.rows.length > rows.length

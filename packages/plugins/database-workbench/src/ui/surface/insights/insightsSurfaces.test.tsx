@@ -655,6 +655,8 @@ describe('Database Insights surfaces', () => {
       ]));
       if (coverage === 'complete') {
         expect(await page.queryByText('lock · public.invoices · UPDATE invoices SET paid_at = now() WHERE id = $1')).toBeTruthy();
+        // The phone row keeps how long each session has run as its trailing fact (lab dbInsights/activityp: 6:12, 4:40).
+        expect(await page.queryByText('4:40')).toBeTruthy();
       }
       // The Connections split classifies the waiter the way its row does, not as working.
       expect((await page.queryAllByRole('group')).map(group => group.name))
@@ -1472,6 +1474,37 @@ describe('Database Insights surfaces', () => {
       }));
     } finally {
       await details.dispose();
+    }
+  });
+  it('chooses the Tables schema in a field that shows only the chosen schema at rest', async () => {
+    const execute = daemon(statements);
+    const page = await createPluginUiTestkit({
+      identity: { instanceId: 'schema-field', mountNonce: 'schema-field' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: renderPage,
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }),
+      subPath: 'insights',
+      surfaceContext: pageContext(),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: {
+        ...resourceHandlers(),
+        executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)
+          ? projectNativeJsonValueForTransport({ ok: true, operation: 'schemas.list',
+            schemas: [{ name: 'public' }, { name: 'analytics' }, { name: 'auth' }], completeness: { complete: true } })
+          : execute(request),
+        replacePageLocation: async ({ subPath }) => subPath,
+      },
+    });
+    try {
+      await settle();
+      await page.press(await page.getByRole('tab', { name: 'Tables and indexes' }));
+      await settle();
+      // A field select: the chosen schema reads at rest, the others wait in its menu (not three stacked choices).
+      expect(await page.queryByText('public')).toBeTruthy();
+      expect(await page.queryByText('analytics')).toBeFalsy();
+      expect(await page.queryByText('auth')).toBeFalsy();
+    } finally {
+      await page.dispose();
     }
   });
 });

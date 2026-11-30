@@ -234,8 +234,10 @@ export function InsightsSchemaSelection(props: Readonly<{
   return (
     <Stack gap="large" grow>
       {relations.schemas.length > 1 ? (
+        // A schema count is open-ended, so the choice is one bordered field select (ui-craft control table).
         <Select
           label={translate('plugins.database.insights.schema', 'Schema')}
+          presentation="field"
           options={relations.schemas.map((item) => ({
             value: item.name,
             label: item.name,
