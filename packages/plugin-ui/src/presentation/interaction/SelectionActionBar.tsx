@@ -339,7 +339,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     const box = verbLayouts.current.get(id);
     if (!box || viewport.current <= 0) return;
     const x = resolveHappierCollectionSpaceStripRevealX(box, { x: offset.current, width: viewport.current });
-    if (x !== null) scroller.current?.scrollTo({ x, animated: false });
+    if (x !== null) {
+      offset.current = x;
+      scroller.current?.scrollTo({ x, animated: false });
+    }
   };
   const enabled = layout.inline.filter(action => !action.disabled && !action.busy);
   const tabStop = enabled.find(action => action.id === focusedVerb)?.id ?? enabled[0]?.id;
@@ -388,7 +391,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const countBoxStyle: HappierPortableStyle = chip
     ? { height: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: LABEL_PADDING, borderRadius: geometry.actionRadius }
     : { flexDirection: 'row', alignItems: 'center', paddingHorizontal: LABEL_PADDING };
-  const divider = <View style={{ width: 1, height: 18, backgroundColor: foreground, opacity: DIVIDER_OPACITY, marginHorizontal: 2 }} />;
+  const divider = <View style={{ width: 1, height: 18, backgroundColor: foreground, opacity: DIVIDER_OPACITY, marginHorizontal: LABEL_PADDING / 2 }} />;
   const glyphBox: HappierPortableStyle = { height: geometry.action, minWidth: geometry.action, alignItems: 'center', justifyContent: 'center', borderRadius: geometry.actionRadius };
   const dismissBoxStyle: HappierPortableStyle = { ...glyphBox, paddingHorizontal: dismiss?.presentation === 'label' ? 10 : 0 };
   const dismissFace = dismiss ? (dismiss.presentation === 'label'
@@ -482,8 +485,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           }} scrollEventThrottle={32}
           contentContainerStyle={{ flexDirection: 'row', alignItems: 'center', gap: ACTION_GAP, flexGrow: capsule && !layout.scrolling ? 1 : 0,
             justifyContent: capsule && !layout.scrolling ? 'space-around' : 'flex-start' }}>
-          {layout.inline.map((action) => hinted(action.label, action.shortcutCommandId, action.id, (
+          {layout.inline.map((action) => (
             <View key={action.id} onLayout={event => { verbLayouts.current.set(action.id, event.nativeEvent.layout); }} ref={(node) => { verbAnchor(action.id).current = node; }} collapsable={false}>
+            {hinted(action.label, action.shortcutCommandId, action.id, (
             <HappierPressable
               tabIndex={action.id === tabStop ? 0 : -1}
               controlRef={node => { if (node) controls.current.set(action.id, node as View); else controls.current.delete(action.id); }}
@@ -522,8 +526,9 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             >
               {actionFace(action, layout.labels)}
             </HappierPressable>
+            ), action.hintHidden)}
             </View>
-          ), action.hintHidden))}
+          ))}
         </VerbStrip>
           {layout.overflow.length > 0 ? (
             <props.host.OverflowMenu

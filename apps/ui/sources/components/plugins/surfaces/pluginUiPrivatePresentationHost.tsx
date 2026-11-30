@@ -104,6 +104,8 @@ import { Popover } from '@/components/ui/popover/Popover';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from '@/components/ui/selection/selectionBarPresentation';
 import { renderSelectionBarMaterialSurface } from '@/components/ui/selection/selectionBarMaterialSurface';
+import { PhoneSelectionActionBarFrame } from '@/components/ui/selection/SelectionActionBarPinnedFrame';
+import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS } from '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
 import { Text } from '@/components/ui/text/Text';
@@ -584,7 +586,8 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     get localDateTimePicker() { return resolveAppLocalDateTimePicker(); },
     renderMaterialSurface: renderThemeMaterialSurface,
     selectionBarHost: {
-        VerbStrip: SelectionBarVerbStrip, OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint },
+        VerbStrip: SelectionBarVerbStrip, OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint,
+        useClaimsPhoneBottom: useClaimPhoneBottomForPageBar, PhoneBottomFrame: PhoneSelectionActionBarFrame },
     // A plugin's selection bar floats on core's own bar material: one surface, not a second edgeless one.
     renderSelectionBarMaterialSurface,
     renderMarkdown(input: HappierMarkdownRenderInput) {

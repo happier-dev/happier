@@ -18,7 +18,7 @@ export type ResolveHorizontalScrollEdgeMaskStyleOptions = ResolveVerticalScrollE
     endClip?: Readonly<{ solidUntilPx: number; clearFromPx: number }>;
 }>;
 
-const DEFAULT_VERTICAL_SCROLL_EDGE_MASK_SIZE = 18;
+export const DEFAULT_SCROLL_EDGE_MASK_SIZE = 18;
 
 export function resolveVerticalScrollEdgeMaskStyle(
     visibility: ScrollEdgeVisibility,
@@ -44,7 +44,7 @@ export function resolveHorizontalScrollEdgeMaskRamps(
     options: ResolveHorizontalScrollEdgeMaskStyleOptions = {},
 ): HorizontalScrollEdgeMaskRamps | null {
     if (!visibility.left && !visibility.right) return null;
-    const fadeSize = Math.max(0, options.fadeSize ?? DEFAULT_VERTICAL_SCROLL_EDGE_MASK_SIZE);
+    const fadeSize = Math.max(0, options.fadeSize ?? DEFAULT_SCROLL_EDGE_MASK_SIZE);
     const startClip = visibility.left ? options.startClip : undefined;
     const endClip = visibility.right ? options.endClip : undefined;
     return {
@@ -99,7 +99,7 @@ function resolveScrollEdgeMask(
         return null;
     }
 
-    const fadeSize = Math.max(0, fadeSizeInput ?? DEFAULT_VERTICAL_SCROLL_EDGE_MASK_SIZE);
+    const fadeSize = Math.max(0, fadeSizeInput ?? DEFAULT_SCROLL_EDGE_MASK_SIZE);
     const startFrom = startVisible ? 'transparent 0px' : 'black 0px';
     const startTo = startVisible ? `black ${fadeSize}px` : 'black 0px';
     const endFrom = endVisible ? `black calc(100% - ${fadeSize}px)` : 'black 100%';

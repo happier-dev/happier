@@ -417,12 +417,15 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
   const host = usePluginSelectionBarHost();
   const store = useContext(ListMultiSelectionContext);
   const snapshot = useListMultiSelectionSnapshot();
+  const visible = store !== null && snapshot.isSelectionMode && snapshot.count > 0;
+  const selectionHost = useOptionalPluginUiPresentationHost()?.selectionBarHost;
+  const claimsPhoneBottom = selectionHost?.useClaimsPhoneBottom?.(visible) ?? false;
   if (store === null) return null;
-  const visible = snapshot.isSelectionMode && snapshot.count > 0;
   const selectedKeys = Array.from(snapshot.selectedKeys);
-  return (
+  const bar = (
     <HappierSelectionActionBar
       visible={visible}
+      shape={claimsPhoneBottom ? 'capsule' : 'pill'}
       label={translate(SELECTION_COUNT_TRANSLATION_KEY, '{count} selected', { count: String(snapshot.count) })}
       count={snapshot.count}
       status={props.status}
@@ -454,4 +457,6 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         }}
     />
   );
+  const PhoneBottomFrame = selectionHost?.PhoneBottomFrame;
+  return PhoneBottomFrame === undefined ? bar : <PhoneBottomFrame active={claimsPhoneBottom} testID={props.testID}>{bar}</PhoneBottomFrame>;
 }

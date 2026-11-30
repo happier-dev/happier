@@ -19,9 +19,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import { Typography } from '@/constants/Typography';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { ChromeGlyph, useChromeGlyphInk } from '@/components/ui/icons/chromeGlyphInk';
-import { HorizontalScrollEdgeMask } from '@/components/ui/scroll/HorizontalScrollEdgeMask';
-import { resolveHorizontalScrollEdgeMaskRamps, resolveHorizontalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
-import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
+import { useHorizontalScrollEdgeMask } from '@/components/ui/scroll/useHorizontalScrollEdgeMask';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import { usePublishCockpitBarScrolls } from './cockpitBarScrollState';
 import { resolveCockpitTrackFadePx, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
@@ -319,7 +317,6 @@ function CockpitTabBarTrackItem(props: Readonly<{ id: string; children: React.Re
 function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeId?: string; lastId?: string; tabMinWidth: number; iconSize: number }>) {
     // The track's edge fade: its own items fade out, so none reads as cut off at the bar's end; the peek keeps its glyph.
     const edgeFade = React.useMemo(() => ({ fadeSize: resolveCockpitTrackFadePx({ glyph: props.iconSize }) }), [props.iconSize]);
-    const fades = useScrollEdgeFades({ enabledEdges: { left: true, right: true }, overflowThreshold: 4, edgeThreshold: 2 });
     // The selected tab is scrolled into view (Plan 30 §457) when it, or the track's width, changes; a person's own
     // scroll is left alone until then.
     const scrollRef = React.useRef<React.ComponentRef<typeof ScrollView> | null>(null);
@@ -327,6 +324,11 @@ function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeI
     const viewport = React.useRef(0);
     const content = React.useRef(0);
     const layouts = React.useRef(new Map<string, Readonly<{ x: number; width: number }>>());
+    const getItems = React.useCallback(() => React.Children.toArray(props.children).flatMap(child => {
+        const box = React.isValidElement<{ id: string }>(child) ? layouts.current.get(child.props.id) : undefined;
+        return box ? [box] : [];
+    }).sort((a, b) => a.x - b.x), [props.children]);
+    const mask = useHorizontalScrollEdgeMask({ fadePx: edgeFade.fadeSize, getItems });
     const reveal = React.useCallback(() => {
         const active = props.activeId === undefined ? undefined : layouts.current.get(props.activeId);
         if (!active || viewport.current <= 0) return;
@@ -340,43 +342,38 @@ function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeI
     React.useEffect(reveal, [reveal]);
     const report = React.useCallback((id: string, x: number, width: number) => {
         layouts.current.set(id, { x, width });
+        mask.onItemsLayout();
         if (id === props.activeId) reveal();
-    }, [props.activeId, reveal]);
+    }, [mask.onItemsLayout, props.activeId, reveal]);
     const onScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
         offset.current = event.nativeEvent.contentOffset.x;
-        fades.onScroll(event);
+        mask.onScroll(event);
     };
-    const [nativeWidth, setNativeWidth] = React.useState(0);
     // The room the track has, measured while it is unconstrained, and the window it was measured on: a constrained
     // track measures only itself, so a new window width lets it take its room again before it is narrowed once more.
     const windowWidth = useWindowDimensions().width;
     const [room, setRoom] = React.useState<Readonly<{ width: number; window: number }> | null>(null);
     const trackWidth = room !== null && room.window === windowWidth
         ? resolveCockpitTrackViewportWidth({ room: room.width, minWidth: props.tabMinWidth }) : null;
-    const edges = React.useMemo(() => ({ top: false, bottom: false, left: fades.visibility.left, right: fades.visibility.right }),
-        [fades.visibility.left, fades.visibility.right]);
-    const webMask = React.useMemo(() => Platform.OS === 'web' ? resolveHorizontalScrollEdgeMaskStyle(edges, edgeFade) : undefined, [edges, edgeFade]);
-    const nativeRamps = React.useMemo(() => Platform.OS === 'web' ? null : resolveHorizontalScrollEdgeMaskRamps(edges, edgeFade), [edges, edgeFade]);
     const onViewportLayout = (event: LayoutChangeEvent) => {
-        fades.onViewportLayout(event);
+        mask.onViewportLayout(event);
         viewport.current = event.nativeEvent.layout.width;
         if (trackWidth === null) {
             const width = event.nativeEvent.layout.width;
             setRoom(current => current?.width === width && current.window === windowWidth ? current : { width, window: windowWidth });
         }
         reveal();
-        if (Platform.OS !== 'web') setNativeWidth(event.nativeEvent.layout.width);
     };
     const track = (
         <ScrollView
             ref={scrollRef}
             horizontal
             showsHorizontalScrollIndicator={false}
-            style={[webMask ?? null, trackWidth === null ? null : { width: trackWidth }]}
+            style={[mask.scrollerStyle, trackWidth === null ? null : { width: trackWidth }]}
             // At rest the track starts on a whole tab and the next one peeks; scrolled to its end the last tab sits flush
             // and the one before peeks under the start fade (ORCH-TOP D2 ruling 11-29: no empty room after the last tab).
             contentContainerStyle={styles.trackContent}
-            onContentSizeChange={(width, height) => { content.current = width; fades.onContentSizeChange(width, height); reveal(); }}
+            onContentSizeChange={(width, height) => { content.current = width; mask.onContentSizeChange(width, height); reveal(); }}
             onScroll={onScroll}
             scrollEventThrottle={32}
         >
@@ -387,9 +384,7 @@ function CockpitTabBarTrack(props: Readonly<{ children: React.ReactNode; activeI
     );
     return (
         <View style={styles.track} onLayout={onViewportLayout}>
-            {Platform.OS !== 'web' && fades.canScrollX
-                ? <HorizontalScrollEdgeMask ramps={nativeRamps} width={nativeWidth}>{track}</HorizontalScrollEdgeMask>
-                : track}
+            {mask.wrapScroller(track)}
         </View>
     );
 }

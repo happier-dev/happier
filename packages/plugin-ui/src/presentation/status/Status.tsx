@@ -147,7 +147,7 @@ export function HappierStatus(props: HappierStatusProps) {
         // Inline, it is a row's quiet end: it gives way in the row (its word truncates) before what follows it.
         ? { flexShrink: 1, minWidth: 0, maxWidth: '100%', flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.xsmall }
         : props.action === undefined || props.action === null
-        ? { flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.small }
+        ? { flexShrink: 1, minWidth: 0, flexDirection: 'row', alignItems: 'center', gap: props.theme.spacing.small }
         : actionBelow
         ? { alignSelf: 'stretch', flexDirection: 'row', alignItems: 'flex-start', gap: props.theme.spacing.small }
         : { flex: 1, minWidth: 0, flexDirection: 'row', alignItems: 'flex-start', gap: props.theme.spacing.small,

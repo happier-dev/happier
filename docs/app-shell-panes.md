@@ -446,6 +446,10 @@ supplies its default order and placement. The shared plugin-ui `resolveHappierBa
 fits rails, phone tabs and selection bars. Selection verbs show labels when they fit,
 then glyphs; pinned verbs that still exceed the width scroll horizontally on desktop and
 phone. Only explicitly overflow-placed verbs wait in ⋯; the count, ⋯ and close stay fixed.
+Selection verbs and phone tabs share the half-item edge-peek rule in `barFit.ts`: smaller fragments
+are masked completely, and the count divider and its gap stay outside the selection strip's mask.
+Core and plugin selection capsules claim the existing phone bottom slot and fold its tabs;
+the existing floating-chrome clearance reserves the full plugin page, including its footer.
 The overflow menu opens the existing placement customizer.
 
 The right-sidebar catalog supplies each tab's default placement. Session essentials lead the rail:

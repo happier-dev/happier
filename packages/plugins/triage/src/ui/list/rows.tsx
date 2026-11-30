@@ -3,6 +3,7 @@ import * as React from 'react';
 import {
   BrandMark,
   Button,
+  Checkbox,
   DragSource,
   DropTarget,
   HAPPIER_WORK_STATUS_SEMANTIC_TONE,
@@ -14,6 +15,7 @@ import {
   TaskStatusGlyph,
   Text,
   usePluginHostApi,
+  useListMultiSelectionRow,
   usePluginTranslation,
   useSurfaceContext,
   type CollectionAnatomy,
@@ -471,6 +473,14 @@ function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
   return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} />;
 }
 
+/** Selection replaces the task's status mark/control, using the List's per-row facts and shared checkbox. */
+function TriageTaskRowSelectionMark(props: Readonly<{ item: TriageListItemV1; children: React.ReactNode }>): React.ReactElement {
+  const selection = useListMultiSelectionRow(props.item.key);
+  return selection.isSelectionMode
+    ? <Checkbox checked={selection.isSelected} onChange={selection.toggle} size="compact" accessibilityLabel={props.item.row.title} />
+    : <>{props.children}</>;
+}
+
 function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
   return row.materialized ? null : row.detail;
 }
@@ -543,6 +553,16 @@ export function useTriageListAnatomyV1(input: Readonly<{
   return React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => {
     const readDescriptor = readSourceDescriptor ?? projectTriageSourceDescriptorsV1(targetedContributions);
     const descriptorOf = (item: TriageListItemV1) => readDescriptor(item.row.entryRef.source);
+    const glyph = (item: TriageListItemV1) => {
+      const category = item.task?.category ?? null;
+      if (category !== null) return <TaskStatusGlyph category={category} />;
+      const mark = readTriageRowMarkV1(
+        item.row,
+        projectTriageSourceWorkflowSubjectV1(descriptorOf(item), item.row.entryRef.kindId),
+        descriptorOf(item)?.kinds.find(kind => kind.id === item.row.entryRef.kindId)?.glyph ?? null,
+      );
+      return <Icon name={mark.name} size="small" tone={mark.tone} />;
+    };
     const agent = (item: TriageListItemV1) => {
       if (item.agent === null) return null;
       const mark = readTriageAgentCellMarkV1(item.agent);
@@ -592,16 +612,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
           </DragSource>
         );
       },
-      glyph: (item) => {
-        const category = item.task?.category ?? null;
-        if (category !== null) return <TaskStatusGlyph category={category} />;
-        const mark = readTriageRowMarkV1(
-          item.row,
-          projectTriageSourceWorkflowSubjectV1(descriptorOf(item), item.row.entryRef.kindId),
-          descriptorOf(item)?.kinds.find(kind => kind.id === item.row.entryRef.kindId)?.glyph ?? null,
-        );
-        return <Icon name={mark.name} size="small" tone={mark.tone} />;
-      },
+      glyph,
       // A task row says its agent at the end of its line (`listFact`, lab `tasks-list`); a badge there would sit on
       // the status control and collide with the source mark under it.
       glyphBadge: (item) => {
@@ -620,11 +631,15 @@ export function useTriageListAnatomyV1(input: Readonly<{
       ...(tasks ? { leadingControl: (item: TriageListItemV1) => {
         const task = item.task ?? null;
         const { row, locator } = item;
-        // A stale row is last-known content: its glyph stays a mark until the source answers again.
-        if (task === null || task.category === null || (task.transitions?.length ?? 0) === 0
-          || row.stale || row.sourceInstanceId === null || locator == null) return null;
-        return <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
-          address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
+        // A stale or read-only row keeps its status mark at rest. Selection still uses the control slot so its
+        // checkbox is reachable beside the row press target, rather than under the decorative glyph layer.
+        const status = task === null || task.category === null || (task.transitions?.length ?? 0) === 0
+          || row.stale || row.sourceInstanceId === null || locator == null ? glyph(item)
+          : <TriageTaskRowStatusControl task={task} onApplied={onTaskApplied} sourceName={descriptorOf(item)?.displayName}
+            address={{ entryRef: row.entryRef, sourceInstanceId: row.sourceInstanceId, lastKnownLocator: locator }} />;
+        return <TriageTaskRowSelectionMark item={item}>
+          {status}
+        </TriageTaskRowSelectionMark>;
       } } : {}),
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.

@@ -232,7 +232,7 @@ export function TriageBulkActionBar(props: TriageBulkActionBarPropsV1): React.Re
         actions={[
           { id: 'pin', label: text('plugins.triage.surface.bulk.pin', 'Pin selected'), glyph: 'pin',
             disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
-          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'), glyph: 'pin',
+          { id: 'unpin', label: text('plugins.triage.surface.bulk.unpin', 'Unpin selected'), glyph: 'close',
             disabled: busy || props.pins.busy || props.pins.unavailableReason !== null },
           ...destinations.filter((candidate) => candidate.reason === null).map((candidate) => ({
           id: candidate.destination,

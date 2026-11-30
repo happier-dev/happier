@@ -7,7 +7,7 @@ import type { IconButtonProps } from '../components/Button.js';
 import type { ToggleProps } from '../components/Form.js';
 import type { FormProps } from '../components/Form.js';
 import type { PropertyListProps } from '../components/PropertyList.js';
-import { createContext, createElement, useContext, type ReactElement, type ReactNode, type RefObject } from 'react';
+import { createContext, createElement, useContext, type ComponentType, type ReactElement, type ReactNode, type RefObject } from 'react';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { ReviewFinding } from '@happier-dev/plugin-sdk/reviews';
 import type { ScmFileViewedRequest, ScmFileViewedSource } from '@happier-dev/plugin-sdk/scm';
@@ -371,7 +371,11 @@ export type PluginUiPresentationHost = Readonly<{
   /** The incumbent host material owner; no settings or platform policy enters the author API. */
   renderMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
   /** Same-realm app menu and hints, shared with the app's own selection bars. */
-  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint' | 'VerbStrip'>;
+  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint' | 'VerbStrip'> & Readonly<{
+    /** The shell's existing page-bar claim; its result also selects the phone capsule. */
+    useClaimsPhoneBottom?(shown: boolean): boolean;
+    PhoneBottomFrame?: ComponentType<Readonly<{ active: boolean; testID?: string; children: ReactNode }>>;
+  }>;
   /**
    * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
    * its own bars, so a plugin's bar and core's are one surface. Absent, the bar paints `renderMaterialSurface`.

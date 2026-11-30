@@ -1,31 +1,29 @@
 import {
     HappierSelectionActionBar,
-    HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX,
     type HappierSelectionActionBarAction,
     type HappierSelectionActionBarHost,
     type HappierSelectionActionBarProps,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
-import { Platform, View } from 'react-native';
-import { StyleSheet, useUnistyles } from 'react-native-unistyles';
+import { View } from 'react-native';
+import { useUnistyles } from 'react-native-unistyles';
 
 import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
-import { useOptionalSafeAreaInsets } from '@/hooks/ui/useOptionalSafeAreaInsets';
-import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { t } from '@/text';
 import { useSelectionBarPlacement } from './useSelectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
-import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface';
 import { SelectionBarVerbStrip } from './SelectionBarVerbStrip';
 import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from './selectionBarPresentation';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
+import { SelectionActionBarPinnedFrame, useSelectionActionBarPinnedBottom } from './SelectionActionBarPinnedFrame';
+export { SELECTION_ACTION_BAR_RESERVE_PX } from './SelectionActionBarPinnedFrame';
 
 function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionActionBarHost['Text']>): React.ReactElement {
     return (
@@ -69,11 +67,6 @@ export type SelectionActionBarProps = Omit<HappierSelectionActionBarProps, 'colo
     listType: SelectionBarListType;
 }>;
 
-/** The gap the pinned bar keeps above whatever is under it, and above the page's last content. */
-const PINNED_GAP_PX = 12;
-/** What a page reserves under its last content while its pinned bar shows, so nothing ends behind the bar. */
-export const SELECTION_ACTION_BAR_RESERVE_PX = HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX + PINNED_GAP_PX * 2;
-
 /**
  * Happier core's binding of the ONE selection action bar (`HappierSelectionActionBar` in
  * `@happier-dev/plugin-ui/presentation`, the same owner behind a plugin's `List.SelectionActionBar`).
@@ -85,8 +78,7 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
     const { theme } = useUnistyles();
     // The shell decides once that a page bar holds the phone's bottom; the tab bar folds while it does.
     const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement === 'pinned' && props.visible);
-    const bottomChrome = useSessionCockpitPageBottomClearance();
-    const safeArea = useOptionalSafeAreaInsets();
+    const bottom = useSelectionActionBarPinnedBottom(claimsPhoneBottom);
     const reducedMotion = useReducedMotionPreference();
     // Floating glass in the page's ink, like the tab bar and menus; only the primary verb wears the inverted pair.
     const colors = React.useMemo(() => ({
@@ -123,14 +115,5 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
         <View pointerEvents="box-none" onLayout={selectionPlacement.onContainerLayout} style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
     </HelpTextSideContext.Provider>;
     if (placement !== 'pinned') return content;
-    // In the tab bar's own slot while it holds the phone's bottom; else above the floating bottom chrome when the shell
-    // draws one (it reports its height), else above the safe area.
-    const bottom = claimsPhoneBottom
-        ? resolveFloatingTabBarBottomPadding(safeArea.bottom, Platform.OS === 'ios')
-        : (bottomChrome > 0 ? bottomChrome : safeArea.bottom) + PINNED_GAP_PX;
-    return <View pointerEvents="box-none" style={[styles.pinned, { bottom }]}>{content}</View>;
+    return <SelectionActionBarPinnedFrame bottom={bottom}>{content}</SelectionActionBarPinnedFrame>;
 }
-
-const styles = StyleSheet.create((theme) => ({
-    pinned: { position: 'absolute', left: theme.space.s16, right: theme.space.s16, zIndex: 30, elevation: 30, alignItems: 'center' },
-}));

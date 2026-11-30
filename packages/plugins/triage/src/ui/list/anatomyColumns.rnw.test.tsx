@@ -3,7 +3,8 @@ import * as React from 'react';
 import { act } from 'react';
 import { afterEach, describe, expect, it } from 'vitest';
 import { createPluginUiTestkit, createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface, Text, type CollectionAnatomy } from '@happier-dev/plugin-ui';
+import { Collection, defineUiSurface, Text, type CollectionAnatomy, type ListMultiSelectionStore } from '@happier-dev/plugin-ui';
+import { useHappierCollection } from '@happier-dev/plugin-ui/presentation';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 
 import { planTriageListItemsV1, type TriageListItemV1 } from './sections.js';
@@ -14,6 +15,7 @@ import '../../manifest.js';
 import { TRIAGE_ROW_REASON_TEST_ID_V1, useTriageListAnatomyV1 } from './rows.js';
 import { readTriageTaskDueV1 } from './taskColumns.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
+import { INTERNAL_TASK_DESCRIPTOR_V1 } from '../../internalTasks/contribution.js';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 const mounted: PluginUiTestkit[] = [];
@@ -40,6 +42,44 @@ async function readAnatomy(input: Parameters<typeof useTriageListAnatomyV1>[0]) 
 }
 
 describe('PRs & Issues table columns', () => {
+  it('replaces task marks and status controls with the shared selection checkbox while selecting', async () => {
+    const base = testkitObservation();
+    const window = foldTriageListWindow({ observations: [{ ...base, entryRef: testkitEntryRef({ kindId: 'issue', entryId: 'task' }) }],
+      lanes: [], configuredSourcesStatus: 'complete', activeSourceInstanceIds: [base.sourceInstanceId],
+      lens: TRIAGE_LIST_DEFAULT_LENS_V1, assembledAtMs: base.observedAtMs });
+    const [planned] = planTriageListItemsV1({ rows: window.rows, pins: [], workflowSubjectOf: () => 'issue',
+      tasks: { audience: 'everyone', isTask: () => true, hasSessions: () => false } });
+    const items: TriageListItemV1[] = [
+      { ...planned!, key: 'status-control', row: { ...planned!.row, key: 'status-control', title: 'Editable task' },
+        task: { ...planned!.task!, category: 'unstarted', transitions: INTERNAL_TASK_DESCRIPTOR_V1.kinds[0]!.taskCapabilities!.transitions! } },
+      { ...planned!, key: 'status-mark', row: { ...planned!.row, key: 'status-mark', title: 'Read-only task' },
+        task: { ...planned!.task!, category: 'unstarted', transitions: [] } },
+    ];
+    let store!: ListMultiSelectionStore;
+    await act(async () => {
+      const fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-selection', mountNonce: 'task-selection' },
+        authorPlugin: { id: 'happier.triage', version: '0.0.0' },
+        surface: defineUiSurface(() => {
+          const model = useHappierCollection({ items, keyOf: item => item.key, selection: 'multiple',
+            openKey: null, onOpenChange: () => undefined });
+          store = model.selectionStore!;
+          const anatomy = useTriageListAnatomyV1({ tasks: true });
+          return <Collection model={model} anatomy={anatomy} accessibilityLabel="Tasks" presentation="list"
+            detail="none" selection={{ multiple: { store } }} />;
+        }),
+        surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
+      });
+      mounted.push(fixture);
+    });
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    await act(async () => { store.replaceWith('status-control'); });
+    const checkboxes = () => [...document.querySelectorAll<HTMLElement>('[role="checkbox"]')];
+    expect(checkboxes().map(box => box.getAttribute('aria-checked'))).toEqual(['true', 'false']);
+    await act(async () => { checkboxes()[1]!.click(); });
+    expect([...store.getSnapshot().selectedKeys]).toEqual(['status-control', 'status-mark']);
+    await act(async () => { store.exit(); });
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+  });
   it('renders the source’s Owner value and distinguishes unassigned from unknown', async () => {
     const base = testkitObservation();
     const present = testkitPresentOutcome();

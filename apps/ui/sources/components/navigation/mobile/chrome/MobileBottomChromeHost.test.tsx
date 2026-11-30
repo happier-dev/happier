@@ -70,6 +70,14 @@ const { PresentedSessionChromeFixture } = await import('@/dev/testkit/harness/pr
 const { MainAppTabBar } = await import('./bars/MainAppTabBar');
 const { PagePinnedBar } = await import('@/components/ui/layout/PagePinnedBar');
 const { SelectionActionBar } = await import('@/components/ui/selection/SelectionActionBar');
+const { List, ListMultiSelectionProvider, createListMultiSelectionStore } = await import('@happier-dev/plugin-ui');
+const { PluginUiProvider } = await import('@happier-dev/plugin-ui/advanced');
+const { PluginUiPresentationHostProviderInternal } = await import('../../../../../../../packages/plugin-ui/src/presentationHost/context');
+const { createHostApiStub, createSurfaceContext } = await import('../../../../../../../packages/plugin-ui/src/surfaceFixture.testSupport');
+const { createPluginUiPrivatePresentationHost } = await import('@/components/plugins/surfaces/pluginUiPrivatePresentationHost');
+const { OverlayPortalProvider, OverlayPortalHost } = await import('@/components/ui/popover/OverlayPortal');
+const { FloatingChromeClearedFrame } = await import('@/components/ui/layout/FloatingChromeClearedFrame');
+const { useSessionCockpitPageBottomClearance } = await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { SessionCockpitTabBar } = await import('./bars/SessionCockpitTabBar');
 const { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, useSessionCockpitBottomChromeHeight } = await import(
     '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry'
@@ -95,26 +103,40 @@ function MountedSession(props: Readonly<{ surface: SessionMobileSurface; termina
     return <Text testID="mounted-surface">{surface}</Text>;
 }
 function MeasurementReader() {
-    return <Text testID="chrome-height">{useSessionCockpitBottomChromeHeight()}</Text>;
+    return <><Text testID="chrome-height">{useSessionCockpitBottomChromeHeight()}</Text>
+        <Text testID="page-clearance">{useSessionCockpitPageBottomClearance()}</Text></>;
 }
 type HarnessProps = Readonly<{ mounted?: boolean; surface?: SessionMobileSurface; terminalAvailable?: boolean; detailsCount?: number; pageBar?: boolean; portal?: boolean; host?: boolean;
     /** A page's pinned selection bar, shown while something is selected. */
     selecting?: boolean;
+    pluginSelection?: ReturnType<typeof createListMultiSelectionStore>;
     /** The app's two mount sites for the portal (the workspace shell, the route layout), as `SidebarNavigator` and `(app)/_layout` render them. */
     sites?: readonly ('shell' | 'route')[]; workspaceActive?: boolean }>;
-function Harness({ mounted = false, surface = 'chat', terminalAvailable = true, detailsCount = 0, pageBar = false, portal = false, host = true, sites, workspaceActive, selecting }: HarnessProps) {
+function Harness({ mounted = false, surface = 'chat', terminalAvailable = true, detailsCount = 0, pageBar = false, portal = false, host = true, sites, workspaceActive, selecting, pluginSelection }: HarnessProps) {
     const body = <>
         {mounted ? <MountedSession surface={surface} terminalAvailable={terminalAvailable} detailsCount={detailsCount} /> : null}
         {pageBar ? <PagePinnedBar testID="page-bar"><Text>bar</Text></PagePinnedBar> : null}
         {selecting === undefined ? null : <SelectionActionBar placement="pinned" listType="inbox" visible={selecting} label="2 selected" count={2}
             actions={[]} dismiss={{ label: 'Clear selection', onPress: noop }} />}
+        {pluginSelection ? <PluginSelectionFixture store={pluginSelection} /> : null}
         <PresentedSessionChromeFixture /><MeasurementReader />
         {sites ? sites.map(site => <SiteMarker key={site} site={site}><MobileBottomChromePortal site={site} /></SiteMarker>)
             : host ? portal ? <MobileBottomChromePortal site="route" /> : <MobileBottomChromeHost /> : null}
     </>;
-    return <runtime.Wrapper><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider><InboxSummaryProvider>
+    return <OverlayPortalProvider><runtime.Wrapper><MainAppTabStateProvider><SessionCockpitChromeRegistryProvider><InboxSummaryProvider>
         {workspaceActive === undefined ? body : <WorkspaceNavigationProvider value={workspaceNavigation(workspaceActive)}>{body}</WorkspaceNavigationProvider>}
-    </InboxSummaryProvider></SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></runtime.Wrapper>;
+    </InboxSummaryProvider></SessionCockpitChromeRegistryProvider></MainAppTabStateProvider></runtime.Wrapper><OverlayPortalHost /></OverlayPortalProvider>;
+}
+function PluginSelectionFixture({ store }: Readonly<{ store: ReturnType<typeof createListMultiSelectionStore> }>) {
+    const context = React.useMemo(() => createSurfaceContext(), []);
+    const api = React.useMemo(() => createHostApiStub(context), [context]);
+    const host = React.useMemo(() => createPluginUiPrivatePresentationHost(undefined), []);
+    return <PluginUiProvider hostApi={api} context={context}><PluginUiPresentationHostProviderInternal host={host}>
+        <FloatingChromeClearedFrame testID="plugin-page"><ListMultiSelectionProvider store={store}>
+            <List.SelectionActionBar actions={[]} onAction={noop} testID="plugin-selection-bar" />
+            <Text testID="plugin-footer">Footer remains above the selection bar</Text>
+        </ListMultiSelectionProvider></FloatingChromeClearedFrame>
+    </PluginUiPresentationHostProviderInternal></PluginUiProvider>;
 }
 function SiteMarker(props: React.PropsWithChildren<{ site: string }>) { return <>{props.children}</>; }
 const noop = () => {};
@@ -155,10 +177,28 @@ beforeEach(() => {
 });
 
 describe('MobileBottomChromeHost mounted chrome', () => {
+    it('yields the phone tab bar to a plugin selection and restores it when selection clears', async () => {
+        const store = createListMultiSelectionStore({ scopeKey: 'plugin-phone', visibleOrderedKeys: ['one'] });
+        const screen = await renderScreen(<Harness pluginSelection={store} />);
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await act(async () => store.enter());
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await act(async () => store.toggle('one'));
+        await finishAnimations();
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(0);
+        // The bar leaves the authored footer for the screen overlay; its whole page clears that slot.
+        expect(screen.findByTestId('plugin-selection-bar:phone-slot')).not.toBeNull();
+        expect(screen.findByTestId('plugin-page')?.findAllByProps({ testID: 'plugin-selection-bar:phone-slot' })).toHaveLength(0);
+        expect(Number(screen.findByTestId('page-clearance')?.props.children)).toBeGreaterThan(0);
+        await act(async () => store.exit());
+        await finishAnimations();
+        expect(screen.findAllByType(MainAppTabBar)).toHaveLength(1);
+        await screen.unmount();
+    });
     it('reserves the Session inset while launch data is pending and keeps it when the portal bar arrives', async () => {
         route.pathname = '/session/session-1'; enableCockpit();
         // The HTML shell owns this initial class; no Home or Session publisher has mounted yet.
-        vi.stubGlobal('document', { body: null, documentElement: { classList: { contains: () => true, remove() {} } } });
+        vi.stubGlobal('document', { body: null, documentElement: { dataset: {}, classList: { contains: () => true, remove() {} } } });
         const { finishLaunchCurtain } = await import('@/boot/launchCurtain');
         try {
             // A launch on a chrome-less route never gains a band; Home reserves its eventual bar
