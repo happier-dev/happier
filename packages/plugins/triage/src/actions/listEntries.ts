@@ -238,7 +238,7 @@ export async function assembleTriageListPass(
     const lanes: TriageScanLaneV1[] = [];
     let taskList: TaskList | null = null;
     let taskReadFailure: Readonly<{ error: unknown }> | undefined;
-    let taskListPromise: Promise<void> | undefined;
+    let taskListPromise: Promise<TaskList | null> | undefined;
     const unknownCompletedCoverage = new Set<string>();
     const configurationBySourceInstanceId = new Map(configuredRecords.map((record) => [
         record.value.configured.instance.sourceInstanceId,
@@ -407,13 +407,15 @@ export async function assembleTriageListPass(
     const taskLane = deps.readInternalTasks === undefined ? undefined
         : lanes.find(lane => isInternalTaskConfiguredInstanceV1(lane.configured));
     if (taskLane !== undefined && lens.limit > 0) {
-        taskListPromise = (async () => {
+        taskListPromise = (async (): Promise<TaskList | null> => {
             try { taskList = await deps.readInternalTasks!(); }
             catch (error) {
                 if (deps.signal?.aborted) throw error;
                 // The scan pass projects the native refusal on its lane while peers remain readable.
                 taskReadFailure = { error };
+                return null;
             }
+            return taskList;
         })();
     }
     const [{ pass, loadedTaskList }, configuredSources] = await Promise.all([
@@ -426,8 +428,8 @@ export async function assembleTriageListPass(
                 logger: deps.logger,
                 ...(deps.signal ? { signal: deps.signal } : {}),
             });
-            if (taskListPromise !== undefined) await taskListPromise;
-            return { pass, loadedTaskList: taskList };
+            const loadedTaskList: TaskList | null = taskListPromise === undefined ? null : await taskListPromise;
+            return { pass, loadedTaskList };
         })(),
         configuredSourcesRead,
     ]);

@@ -842,11 +842,10 @@ export function createTriageBulkEntrySessionsController(
                         actionDefault: triageActionDefaultSeedV1(action),
                         checkoutIntent,
                         placement,
-                        ...(checkoutIntent === 'preparedReviewWorkspace'
-                            ? { matchedCandidates: placement.kind === 'none' ? [] : placement.candidates.map(projectTriageSessionPlacementCandidateV1),
-                                projectQuery: plan.entries[0]?.repository === undefined ? undefined
-                                    : { kind: 'repository', repository: plan.entries[0].repository } }
-                            : { projectQuery: { kind: 'saved' } }),
+                        // A prepared PR checkout needs a clone of this repository: only the matched projects can host it.
+                        candidates: checkoutIntent === 'preparedReviewWorkspace'
+                            ? (placement.kind === 'none' ? [] : placement.candidates).map(projectTriageSessionPlacementCandidateV1)
+                            : registry.status === 'read' ? registry.projects.map(projectTriageSessionPlacementCandidateV1) : [],
                         signal: controller.signal,
                         isCurrent: () => !stopped && !controller.signal.aborted,
                         ...(preparationAction === undefined ? {} : { requestId: mintTriageOpaqueIdV1(),
@@ -900,10 +899,7 @@ export function createTriageBulkEntrySessionsController(
                                 ...(action.profileId === null ? {} : { profileId: action.profileId }),
                                 checkoutIntent,
                             },
-                            projectQuery: placement.kind === 'candidates' || placementCandidates.length > 1
-                                ? unit.entries[0]?.repository === undefined ? undefined
-                                    : { kind: 'repository', repository: unit.entries[0].repository }
-                                : undefined,
+                            candidates: placementCandidates,
                         },
                         { signal: controller.signal },
                     ) : { status: 'settled' as const, settlement: explicitSettlement };
@@ -1246,8 +1242,7 @@ async function seedNewSession(input: Readonly<{
      * candidates instead of becoming the first path in the array.
      */
     placement: TriageBulkSeedPlacementV1;
-    matchedCandidates?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['matchedCandidates'];
-    projectQuery?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['projectQuery'];
+    candidates: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['candidates'];
     signal: AbortSignal;
     requestId?: string;
     onRequest?: Parameters<typeof requestTriageNewSessionAuthoringV1>[1]['onRequest'];
@@ -1256,7 +1251,7 @@ async function seedNewSession(input: Readonly<{
     return await requestTriageNewSessionAuthoringV1(input.host, {
         entries: input.entries, promptText: input.promptText, profileId: input.profileId,
         actionDefault: input.actionDefault,
-        checkoutIntent: input.checkoutIntent, matchedCandidates: input.matchedCandidates, projectQuery: input.projectQuery,
+        checkoutIntent: input.checkoutIntent, candidates: input.candidates,
         placement: input.placement.kind === 'exact' ? input.placement.placement : null,
         signal: input.signal,
         isCurrent: input.isCurrent,
