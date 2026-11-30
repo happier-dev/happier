@@ -9,6 +9,7 @@ import type { ActionDtoShape_0445f342e04fb502, ActionDtoShape_833c59528d03b0dd, 
 export type IdentityGithubAppsActionInputById = {
     readonly "identity.githubApps.list": {
         owner: ActionDtoShape_f4eaa4ef29dbd0bc;
+        registrationId?: string | undefined;
     };
     readonly "identity.githubApps.create": {
         owner: ActionDtoShape_f4eaa4ef29dbd0bc;
