@@ -1,5 +1,55 @@
 # Changelog
 
+## Release 2026-11-30.1 - 2026-11-30
+
+<!-- happier-release-note-projections:v1
+{
+  "expo": {
+    "message": "ACP replies to mid-turn messages start a new transcript row, and fresh reasoning after an answer no longer runs into earlier rows. Where Plans or Supporter is enabled, Contributor and Supporter passes have separate numbers and can appear together. Save passes as PNG or SVG on web and desktop, or share them from your phone. Wallet export needs Supporter enabled and server signing credentials. OTA for 0.2.25 apps on runtime 0.2.14-native; update the CLI and daemon for transcript fixes."
+  },
+  "appStore": {
+    "whatsNew": "Replies stay in the right place in ACP sessions. When you send a message during a running turn, the reply starts a new assistant row instead of extending the answer above your message. When an Agent starts reasoning again after answering, the next reasoning and reply form a fresh segment, including replies after subagent work. Update the CLI and daemon on your machines for these fixes.\n\nWhere the Plans or Supporter page is enabled, merged-PR contributors have a separate permanent Contributor pass. If you also support financially, both passes appear with their own numbers. Contributors keep access to pass styles, alternate app icons and the optional avatar ring; Discord linking appears where configured. The supporter wall continues to list financial supporters.\n\nKeep a copy of your pass: save PNG or SVG on web and desktop, or share a picture from iOS and Android. Contributor passes link to the Contributors page. With Supporter enabled and the server's signing credentials configured, Apple Wallet is offered on iOS and web, and Google Wallet on Android and web. Image exports do not need wallet credentials.\n\nWhere Supporter is enabled, web and desktop have a dedicated code-entry dialog for existing supporters on self-hosted servers. Eligible Happier Cloud supporters can copy their code to carry their Supporter number and perks to another server; Cloud plans stay with the Cloud account. Offer previews can show the next Supporter number when available; the number is assigned only when the grant is recorded.\n\nPlans and Supporter remain optional server features. This update does not turn them on.\n\nThis is an over-the-air update for 0.2.25 apps on runtime 0.2.14-native, with no new mobile store build. Desktop and web rebuild. Use the updated app and server together for the separate passes and wallet controls."
+  },
+  "playStore": {
+    "whatsNew": "ACP replies to mid-turn messages start a new row; fresh reasoning after an answer stays separate. Where enabled, Contributor and Supporter passes have their own numbers. Save PNG/SVG on web and desktop or share from your phone. Wallet export needs Supporter enabled and signing credentials. Plans and Supporter stay optional. OTA for 0.2.25 apps on runtime 0.2.14-native; no store build. Update CLI and daemon for transcript fixes."
+  },
+  "storyDeck": {
+    "summary": "ACP replies stay below the messages that prompted them, and fresh reasoning starts a new segment. Where enabled, Contributor and Supporter passes have separate numbers, image exports and optional wallet export."
+  }
+}
+-->
+
+ACP replies stay with the messages that prompted them, and fresh reasoning no longer merges into an earlier answer. Where Plans or Supporter is enabled, Contributor and Supporter passes now keep separate numbers, with image exports and optional wallet passes.
+
+### Sessions and transcripts
+
+- **Replies to mid-turn messages start a new row:** in ACP sessions, sending a message while the Agent is working closes the earlier assistant segment. The reply no longer extends the answer above the message that triggered it.
+- **Fresh reasoning starts a fresh segment:** when an Agent reasons again after visible reply text, Happier separates the new reasoning and following reply from the previous answer. This also covers replies after subagent work and output from execution runs. A complete reasoning snapshot for the current segment does not create an extra split.
+
+### Contributor and Supporter passes
+
+- **Contributing and supporting have separate passes:** where the Plans or Supporter page is available, a permanent merged-PR Contributor grant has its own numbered Contributor pass. If you also support financially, both passes appear together with their own numbers. Claiming a contribution no longer makes it a financial Supporter grant, and a GitHub claim can recognize both a contribution and sponsorship.
+- **Contributors keep their perks:** Contributor grants unlock pass styles, alternate app icons and the optional avatar ring. Discord linking recognizes the Contributor grant where Discord is configured. Losing a financial Supporter grant does not remove a ring still backed by a Contributor grant. The supporter wall and public credit controls remain for financial supporters; Contributor passes link to the Contributors page.
+- **Save or share your pass:** numbered Supporter and Contributor passes offer **Save PNG** and **Save SVG** on web and desktop. On iOS and Android, **Share** opens the share flow with a picture of the pass, falling back to an SVG if the picture cannot be captured. Exports follow your selected pass style and finish and do not need wallet signing credentials.
+- **Add a pass to your wallet where configured:** with Supporter enabled and the relevant server credentials configured, Apple Wallet export is offered on iOS and web, and Google Wallet on Android and web. Each export uses the signed-in account's existing Supporter or Contributor grant. An older server that does not advertise wallet support shows no wallet button.
+- **Preview a number before joining:** the Supporter offer can show the next number when it is available, with a caption identifying the card as a preview. It is not reserved: the number is assigned when the server records the grant. If the preview cannot be read, the pass keeps a blank number.
+- **Existing supporters can use a smaller code dialog:** where Supporter is enabled, web and desktop offer a dedicated code-entry dialog on self-hosted servers, so applying an existing code does not reopen the purchase sheet. Eligible Happier Cloud supporters can copy their code from the page on web and desktop to carry their Supporter number and perks to another server. Lite and Plus stay with the Cloud account. Code entry, code copying and GitHub claims are not offered by these controls on iOS or Android.
+- **GitHub sponsorship claims distinguish ended subscriptions:** an active sponsorship or a one-time sponsorship can earn the financial Supporter grant; an ended recurring sponsorship alone no longer qualifies. Merged-PR contributions are checked separately for the signed-in account.
+
+### Self-hosting
+
+- **Plans and Supporter remain optional:** `HAPPIER_FEATURE_PLANS__ENABLED` controls Plans, which also needs configured plans or limits to show. `HAPPIER_FEATURE_SUPPORTER__ENABLED` controls the Supporter offer, Credits and star/support prompts, as in the previous release. With both flags off, the in-app page and offers stay hidden. This release does not enable either feature on Happier Cloud. Existing passes and image exports can appear on the page when either feature makes it available; Supporter code and wallet routes require the Supporter flag.
+- **Wallet credentials are separate from feature flags:** Apple Wallet requires `APPLE_WALLET_PASS_TYPE_ID`, `APPLE_WALLET_TEAM_ID`, `APPLE_WALLET_SIGNER_CERT_PEM`, `APPLE_WALLET_SIGNER_KEY_PEM` and `APPLE_WALLET_WWDR_CERT_PEM`. Google Wallet requires `GOOGLE_WALLET_ISSUER_ID`, `GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL` and `GOOGLE_WALLET_PRIVATE_KEY_PEM`. Each provider is configured independently. With Supporter enabled, a wallet request without that provider's credentials returns HTTP 503 with `wallet_unavailable`; credentials alone do not enable the Supporter routes.
+
+### Updating and compatibility
+
+- **Versions:** app 0.2.26; server 0.2.26; CLI and Stack 0.2.25.
+- **Mobile runtime stays at `0.2.14-native`:** iOS and Android apps on app 0.2.25 receive this release over the air. There is no new mobile store build. Older native runtimes still need a store build compatible with `0.2.14-native` before receiving this update.
+- **Desktop and web rebuild:** update the desktop build or reload the updated web app for the new pass controls. Update the CLI and daemon on your machines for the ACP transcript fixes.
+- **Self-hosters must apply the additive migration before server 0.2.26:** `20261130100000_separate_contributor_record` adds a new `ContributorRecord` table and copies existing account-linked contributor grants into it, preserving their grant dates. Existing Supporter records and numbers are kept; Contributor passes receive numbers in their own sequence. PostgreSQL, MySQL and SQLite migrations are included. Keep the new table if rolling back the server.
+- **Use the updated app and server together** for separate Contributor and Supporter passes, supporter-code retrieval and wallet controls. Older servers do not advertise the new wallet availability fields. Image exports need no wallet setup.
+- **Server Docker images now include `openssl`:** both server image variants include the signing tool used for Apple Wallet passes. Installations outside those images need it available on the server to sign Apple passes.
+
 ## Release 2026-11-29.2 - 2026-11-29
 
 <!-- happier-release-note-projections:v1
