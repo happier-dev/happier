@@ -12,7 +12,23 @@ import { inspectDependencyRefresh, publishDependencyRefreshMarker } from '../../
 import { withWorkspaceBundleLock } from './workspaceBundleLock.mjs';
 import { runCommitGate } from './commitGate.mjs';
 import { BOARD_PATH } from '../board/postBoardEntry.mjs';
-import { attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+import { GIT_WORKER_TOOL_PATHS, attributeRollingRange, commitGateTypecheck, commitGateTypecheckPlan, reportCommitGateTypecheck, drainCommitGateReports, queueCommitGateReport, workerTreeRows, treeDependencyPreparer, treeTypechecker, commitPackageTypecheckRefuses, nextRollingScope, runRollingVerdictRound, commitTypecheckApps, commitTypecheckPackages, packageTypecheckRows, readRollingRuntimeEntryVerdict, rollingBroadReport, rollingHeadTypecheckPass, rollingRuntimeEntryLoads } from './commitPackageTypecheck.mjs';
+
+
+test('the exact-tree worker archive can load its verifier and preparation tooling', { skip: process.platform === 'win32' }, async t => {
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const runner = await mkdtemp(join(tmpdir(), 'happier-git-worker-tools-'));
+  t.after(() => rm(runner, { recursive: true, force: true }));
+  const bytes = execFileSync('git', ['archive', 'HEAD', '--', ...GIT_WORKER_TOOL_PATHS], { cwd: root, maxBuffer: 32 * 1024 * 1024 });
+  execFileSync('tar', ['-xf', '-'], { cwd: runner, input: bytes });
+
+  const result = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    await import('./scripts/workspaces/commitPackageTypecheck.mjs');
+    await import('./apps/stack/scripts/utils/dev_targets/remote_commands.mjs');
+    await import('./apps/stack/scripts/utils/proc/dependency_refresh.mjs');
+  `], { cwd: runner, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+});
 
 async function workspace(t) {
   const repo = await mkdtemp(join(tmpdir(), 'happier-commit-package-typecheck-'));

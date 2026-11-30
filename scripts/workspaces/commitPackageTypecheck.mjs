@@ -1493,9 +1493,11 @@ function filterExecutionWorkers(workers, env) {
 // The committed controller tools are separate from the two judged trees.
 // Copy only the gate and executor tools. The compiler and npm inputs are taken
 // from each judged tree in the existing warm worktree.
-const GIT_WORKER_TOOL_PATHS = [
-  'apps/stack/bin', 'apps/stack/scripts/utils', 'scripts/workspaces',
-  'scripts/testing/lib/compilerBaseline.mjs', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
+export const GIT_WORKER_TOOL_PATHS = [
+  'apps/stack/bin', 'apps/stack/scripts', 'scripts/workspaces',
+  'scripts/testing', 'scripts/board/postBoardEntry.mjs', 'packages/cli-common',
+  'apps/cli/scripts/buildPublication.mjs', 'apps/cli/scripts/vitestPreparation.mjs', 'apps/ui/scripts/sourceUiAssetPaths.mjs',
+  'packages/tests/src/testkit/process/providerSourcePreparation.mjs',
 ];
 
 async function runGitTypecheckWorker({ ssh, remoteRepo, controllerTree, entry, args, cwd, env }) {
