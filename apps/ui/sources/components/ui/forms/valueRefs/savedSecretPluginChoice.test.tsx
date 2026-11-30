@@ -256,7 +256,9 @@ describe('plugin saved-secret choice', () => {
         });
         await screen.pressByTestIdAsync('saved-secret-create-submit');
         await vi.waitFor(() => expect(home!.creations).toHaveLength(1));
-        const createdRef = home!.resources.at(-1)!.entry.ref;
+        const created = home!.resources.at(-1)?.entry;
+        if (!created || !('ref' in created)) throw new Error('Expected a saved Secret');
+        const createdRef = created.ref;
         await vi.waitFor(() => expect(screen.findAllByTestId(`inline:saved:${createdRef}`)
             .find(node => node.props.title === 'Database key')).toBeDefined());
         expect(screen.findByTestId(`inline:selected:${createdRef}`)).not.toBeNull();

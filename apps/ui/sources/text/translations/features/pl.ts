@@ -308,6 +308,10 @@ const pl: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Odsetek błędów',
     heap: 'Wykorzystanie pamięci sterty',
     heapNotReported: 'To środowisko wykonawcze nie raportuje wykorzystania sterty.',
+    allVersions: "Wszystkie wersje",
+    gc: "Odśmiecanie pamięci",
+    activeRequests: "Aktywne żądania",
+    notReported: "To środowisko wykonawcze nie raportuje tej metryki.",
     noService: 'Brak żądań w tym przedziale czasu',
     reading: 'Odczytywanie metryk',
     unavailable: 'Metryki są teraz niedostępne',
@@ -770,6 +774,7 @@ const deploymentSettingsTranslations = {
       agents: "Dostęp agentów",
       openSettings: "Otwórz ustawienia środowiska",
       askManager: "Tylko menedżer środowiska może zmienić dostęp.",
+      youManage: "Zarządzasz tym środowiskiem, więc możesz zmienić, kto ma prawo edycji.",
       backup: {
         action: "Ostatnia udana kopia",
         empty: "Nie ma jeszcze udanej kopii.",

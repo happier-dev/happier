@@ -125,7 +125,7 @@ it('loads the access sheet policy once and refreshes only on the selected Enviro
     const commits = vi.fn();
     const screen = await renderAccountScreen(<PluginUiHostPresentationScope
         environment={projectHappierUiEnvironment(createSurfaceContextFixture())}
-        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null }}>
+        presentationHost={{ renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null }}>
         <React.Profiler id="Environment access settings" onRender={commits}>
             <DeploymentWorkbenchAccessSettings
                 scope={{ accountLifetime: account.accountLifetime, isCurrent: () => true }}

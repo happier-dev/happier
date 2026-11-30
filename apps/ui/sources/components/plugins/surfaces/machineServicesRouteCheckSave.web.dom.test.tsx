@@ -8,6 +8,7 @@ import { expect, it, vi } from 'vitest';
 
 import { TelemetryKeyFlowConfigV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import type { PluginUiActionReference, PluginUiActionResultFor } from '@happier-dev/plugin-sdk/ui';
 import { renderSurface } from '../../../../../../packages/plugins/machine-services/src/ui/healthSetup';
 import {
     PluginUiPresentationHostProviderInternal,
@@ -73,10 +74,14 @@ it('keeps the trace check window entered while the statistic menu closes and sav
     const settled: unknown[] = [];
     const configSchema: JsonValue = JSON.parse(JSON.stringify(TelemetryKeyFlowConfigV1Schema.jsonSchema));
     const hostApi = createHostApiStub(context, {
-        executeAction: async action => typeof action === 'object' && action.localId === 'health/setup'
-            ? { mode: 'preview', destinationSelectionContext: { serverId: 'home', machineId: 'watcher' },
-                sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }
-            : [{ pluginId: kind.pluginId, id: kind.localId, title: 'Key flow', action: 'health/key-flow', configSchema }],
+        executeAction: async <TAction extends PluginUiActionReference>(action: TAction) => {
+            const reply = typeof action === 'object' && action.localId === 'health/setup'
+                ? { mode: 'preview', destinationSelectionContext: { serverId: 'home', machineId: 'watcher' },
+                    sourceConfig: { v: 1, subject, alerts: { channels: [], phases: ['open', 'recovered'] } } }
+                : [{ pluginId: kind.pluginId, id: kind.localId, title: 'Key flow', action: 'health/key-flow', configSchema }];
+            // The Host transport fixture returns the reply for the Action selected above.
+            return reply as PluginUiActionResultFor<TAction>;
+        },
         settleEphemeralInput: async settlement => { settled.push(settlement); },
     });
     const shell = document.body.appendChild(document.createElement('div'));

@@ -8,6 +8,7 @@ import { FeaturesResponseSchema} from '@happier-dev/protocol/features/payload/fe
 import { PluginProjectionV2Schema} from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { normalizePluginUiSettingsPageBindingV1 } from '@happier-dev/protocol/plugins/ui';
+import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
 
 import { flushHookEffects, renderScreen, renderHook as renderRealHook } from '@/dev/testkit';
 import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
@@ -775,7 +776,7 @@ describe('useResolvedSettingsPageCatalog', () => {
         const { projectPluginPortableUiDeclarationsV1 } = await import('@happier-dev/protocol/plugins/contributions/ui');
         const { normalizePluginInstalledUiDeclarations } = await import('@/sync/domains/plugins/ui/projection');
         appShellPluginProjectionState.projection = normalizePluginInstalledUiDeclarations(
-            projectPluginPortableUiDeclarationsV1(PLUGIN_MANIFEST),
+            projectPluginPortableUiDeclarationsV1(PluginManifestV2Schema.parse(PLUGIN_MANIFEST)),
         );
         const { useResolvedSettingsPageCatalog } = await import('./useResolvedSettingsPageCatalog');
         const hook = await renderHook(() => useResolvedSettingsPageCatalog());

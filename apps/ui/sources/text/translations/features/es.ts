@@ -308,6 +308,10 @@ const es: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Tasa de errores',
     heap: 'Memoria del montón en uso',
     heapNotReported: 'Este entorno de ejecución no informa del uso del montón.',
+    allVersions: "Todas las versiones",
+    gc: "Recolección de basura",
+    activeRequests: "Solicitudes activas",
+    notReported: "Este entorno de ejecución no informa de esta métrica.",
     noService: 'Aún no hay solicitudes en este periodo',
     reading: 'Leyendo métricas',
     unavailable: 'Las métricas no están disponibles en este momento',
@@ -775,6 +779,7 @@ const deploymentSettingsTranslations = {
       agents: "Acceso de agentes",
       openSettings: "Abrir ajustes del entorno",
       askManager: "Solo un gestor del entorno puede cambiar el acceso.",
+      youManage: "Como gestionas este entorno, puedes cambiar quién puede editar.",
       backup: {
         action: "Última copia correcta",
         empty: "Todavía no hay ninguna copia correcta.",

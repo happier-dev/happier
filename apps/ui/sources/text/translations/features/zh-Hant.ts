@@ -308,6 +308,10 @@ const zhHant: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: '錯誤率',
     heap: '堆積記憶體用量',
     heapNotReported: '此執行環境不回報堆積記憶體用量。',
+    allVersions: "所有版本",
+    gc: "垃圾回收",
+    activeRequests: "進行中的請求",
+    notReported: "此執行環境不回報這項指標。",
     noService: '這段期間尚無要求',
     reading: '正在讀取指標',
     unavailable: '暫時無法查看指標',
@@ -763,6 +767,7 @@ const deploymentSettingsTranslations = {
       agents: "代理存取",
       openSettings: "開啟環境設定",
       askManager: "只有環境管理員可以變更存取權限。",
+      youManage: "你管理此環境，因此可以變更誰有編輯權限。",
       backup: {
         action: "上次成功的備份",
         empty: "還沒有成功的備份。",

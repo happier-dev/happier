@@ -4523,9 +4523,12 @@ describe('PluginSurfacePlacementHost', () => {
         const mount = (directory: string) => renderScreen(<PluginSurfacePlacementHost placement={placement}
             machineId="machine-1" serverId="server-a" pluginUiProjection={projection} platform="web"
             launchInput={{ directory }} />);
-        const readContext = (directory: string) => resourceWatchOpenMock.mock.calls.find(([, request]) =>
-            request.context?.kind === 'surface' && JSON.stringify(request.context.launchInput) === JSON.stringify({ directory }),
-        )?.[1].context;
+        const readContext = (directory: string) => {
+            for (const [, request] of resourceWatchOpenMock.mock.calls) {
+                const context = 'context' in request ? request.context : undefined;
+                if (context?.kind === 'surface' && JSON.stringify(context.launchInput) === JSON.stringify({ directory })) return context;
+            }
+        };
 
         const first = await mount('/first');
         try {

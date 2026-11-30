@@ -421,7 +421,7 @@ export function createTelemetryCaptureFixtureTransport(
           throw new Error('Expected a capture Resource');
         }
         const selected = projectTelemetryCaptureResourceDemandV1(reference);
-        if (!selected || typeof selected.input !== 'object' || selected.input === null || Array.isArray(selected.input)) {
+        if (!selected || !('view' in selected) || typeof selected.input !== 'object' || selected.input === null || Array.isArray(selected.input)) {
           throw new Error('Expected a capture list');
         }
         const until = Date.now();

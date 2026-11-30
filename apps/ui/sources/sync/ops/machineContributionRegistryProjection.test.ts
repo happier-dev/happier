@@ -1419,6 +1419,7 @@ describe('machine contribution registry projection ops', () => {
             return path.startsWith('/v1/machines/') ? Response.json({ error: 'not_found' }, { status: 404 }) : null;
         });
         const { DatabaseTargetV1Schema } = await import('@happier-dev/protocol/databases/databaseTargetIdentityV1');
+        const { PluginJsonValueV2Schema } = await import('@happier-dev/protocol/plugins/contributions/publicTypes');
         const { PluginUiSelectedActionInputCarrierV1Schema } = await import('@happier-dev/protocol/plugins/ui/selectedActionInput');
         const { machinePluginStructuredMessageActionExecute } = await import('./machineContributionRegistryProjection');
         const workspace = { serverId: 'home', workspaceId: 'workspace', machineId: 'machine-1', rootPath: '/workspace' };
@@ -1442,7 +1443,8 @@ describe('machine contribution registry projection ops', () => {
         machineRpcWithServerScopeMock.mockResolvedValue({ ok: true, result: 'raw-rpc-bypass' });
         const result = await machinePluginStructuredMessageActionExecute('machine-1', {
             serverId: serverAId, expectedContributorOccurrenceId: 'database-1', executionSurface: 'ui',
-            qualifiedActionId: 'happier.database/insights/sources/read', input: { ...draft, role: 'detail', sourceSelection },
+            qualifiedActionId: 'happier.database/insights/sources/read',
+            input: PluginJsonValueV2Schema.parse({ ...draft, role: 'detail', sourceSelection }),
             invocation: { kind: 'mountedPluginSurface', mountedBinding: { pluginId: 'happier.database',
                 contributionLocalId: 'workbench', occurrenceId: 'database-1', sourceCustody } },
             selectedActionInputCarrier: carrier,

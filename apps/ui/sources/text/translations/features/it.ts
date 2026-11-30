@@ -308,6 +308,10 @@ const it: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Tasso di errore',
     heap: 'Memoria heap utilizzata',
     heapNotReported: 'Questo ambiente di esecuzione non comunica l’utilizzo dell’heap.',
+    allVersions: "Tutte le versioni",
+    gc: "Garbage collection",
+    activeRequests: "Richieste attive",
+    notReported: "Questo ambiente di esecuzione non comunica questa metrica.",
     noService: 'Ancora nessuna richiesta in questo intervallo',
     reading: 'Lettura delle metriche',
     unavailable: 'Le metriche non sono al momento disponibili',
@@ -775,6 +779,7 @@ const deploymentSettingsTranslations = {
       agents: "Accesso degli agenti",
       openSettings: "Apri le impostazioni dell’ambiente",
       askManager: "Solo un gestore dell’ambiente può cambiare l’accesso.",
+      youManage: "Gestisci questo ambiente, quindi puoi cambiare chi può apportare modifiche.",
       backup: {
         action: "Ultimo backup riuscito",
         empty: "Ancora nessun backup riuscito.",

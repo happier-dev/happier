@@ -24,6 +24,7 @@ import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/se
 import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
 import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
+import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 950, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () =>
@@ -149,7 +150,7 @@ async function settle() {
 function panel(
   invoke: ReturnType<typeof collector>['invoke'],
   detail: ReturnType<typeof setUpDetail>,
-  demand?: { telemetryApplied?: boolean; hostedServingDeploymentId?: string | null; active?: boolean; lifetime?: typeof lifetime },
+  demand?: { telemetryApplied?: boolean; hostedServingDeploymentId?: string | null; active?: boolean; lifetime?: ServerAccountScopeLifetime },
   transport?: ReturnType<typeof createTelemetryCaptureFixtureTransport>,
 ) {
   return (
@@ -748,7 +749,9 @@ describe('Environment Telemetry tabs', () => {
         pathname: '/workflows/[id]', params: { id: 'new', definitionDraftSeedId: expect.any(String), serverId: source.serverId },
       });
       const route = router.spies.push.mock.lastCall?.[0];
-      if (!route || typeof route === 'string' || typeof route.params?.definitionDraftSeedId !== 'string') throw new Error('Workflow draft route missing');
+      if (!route || typeof route !== 'object' || !('params' in route) || !route.params
+        || typeof route.params !== 'object' || !('definitionDraftSeedId' in route.params)
+        || typeof route.params.definitionDraftSeedId !== 'string') throw new Error('Workflow draft route missing');
       expect(readWorkflowDefinitionDraftSeed(route.params.definitionDraftSeedId, lifetime.scope)).toMatchObject({
         initialView: 'sentence',
         eventSeed: {
@@ -1319,7 +1322,7 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       const { StackedSeriesChart } = await import('@happier-dev/plugin-ui/presentation');
       const chart = screen.tree.root.findByType(StackedSeriesChart);
-      expect(chart.props.series.flatMap((series: { points: { y: number | null }[] }) => series.points.map(point => point.y))).toContain(0.06);
+      expect(chart.props.series.flatMap(series => series.points.map(point => point.y))).toContain(0.06);
       const text = screen.getTextContent();
       expect(text.match(/Partial history/g)).toHaveLength(1);
       const routeCard = screen.findByTestId('project-deployments.telemetry.llm.routes.frame')!;

@@ -302,6 +302,10 @@ const de: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Fehlerrate',
     heap: 'Belegter Heap',
     heapNotReported: 'Diese Laufzeit meldet keine Heap-Belegung.',
+    allVersions: "Alle Versionen",
+    gc: "Garbage Collection",
+    activeRequests: "Aktive Anfragen",
+    notReported: "Diese Laufzeit meldet diese Metrik nicht.",
     noService: 'In diesem Zeitraum gab es noch keine Anfragen',
     reading: 'Metriken werden gelesen',
     unavailable: 'Metriken sind gerade nicht verfügbar',
@@ -773,6 +777,7 @@ const deploymentSettingsTranslations = {
       agents: "Agentenzugriff",
       openSettings: "Umgebungseinstellungen öffnen",
       askManager: "Nur ein Umgebungsmanager kann den Zugriff ändern.",
+      youManage: "Du verwaltest diese Umgebung und kannst ändern, wer sie bearbeiten darf.",
       backup: {
         action: "Letzte erfolgreiche Sicherung",
         empty: "Noch keine erfolgreiche Sicherung.",

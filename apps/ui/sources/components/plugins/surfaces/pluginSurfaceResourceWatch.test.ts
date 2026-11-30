@@ -125,7 +125,7 @@ it('holds one admitted connection stream across an idle minute and cancels it on
             expect(pushed).toMatchObject({ resource: { hostRead: 'database.connection',
                 input: { input: launchInput }, binding: { callerPluginId: DATABASE_PLUGIN_ID_V1,
                     expectedCallerOccurrenceId: 'occurrence', context: { kind: 'surface', mountInstanceKey: 'selected-surface', launchInput } } } });
-            pushed!.onEvent({ version: 1, subscriptionId: subscription.subscriptionId, kind: 'invalidated', digest: DIGEST_B });
+            pushed!.onEvent({ version: 1, subscriptionId: pushed!.subscriptionId, kind: 'invalidated', digest: DIGEST_B });
             expect(onChange).toHaveBeenCalledOnce();
         } finally { subscription.dispose(); }
         expect(pushed?.signal.aborted).toBe(true);

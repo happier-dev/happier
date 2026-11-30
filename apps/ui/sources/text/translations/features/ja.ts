@@ -308,6 +308,10 @@ const ja: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'エラー率',
     heap: 'ヒープ使用量',
     heapNotReported: 'このランタイムはヒープ使用量を報告しません。',
+    allVersions: "すべてのバージョン",
+    gc: "ガベージコレクション",
+    activeRequests: "処理中のリクエスト",
+    notReported: "このランタイムはこのメトリクスを報告しません。",
     noService: 'この期間にはまだリクエストがありません',
     reading: 'メトリクスを読み込み中',
     unavailable: '現在、メトリクスを表示できません',
@@ -770,6 +774,7 @@ const deploymentSettingsTranslations = {
       agents: "エージェントのアクセス",
       openSettings: "環境の設定を開く",
       askManager: "アクセスを変更できるのは環境マネージャーだけです。",
+      youManage: "この環境を管理しているため、編集できるユーザーを変更できます。",
       backup: {
         action: "最後に成功したバックアップ",
         empty: "成功したバックアップはまだありません。",

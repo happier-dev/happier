@@ -308,6 +308,10 @@ const fr: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Taux d’erreur',
     heap: 'Mémoire du tas utilisée',
     heapNotReported: 'Cet environnement d’exécution ne fournit pas l’utilisation du tas.',
+    allVersions: "Toutes les versions",
+    gc: "Ramasse-miettes",
+    activeRequests: "Requêtes actives",
+    notReported: "Cet environnement d’exécution ne fournit pas cette métrique.",
     noService: 'Aucune requête pour cette période pour le moment',
     reading: 'Lecture des métriques',
     unavailable: 'Les métriques sont indisponibles pour le moment',
@@ -778,6 +782,7 @@ const deploymentSettingsTranslations = {
       agents: "Accès des agents",
       openSettings: "Ouvrir les réglages de l’environnement",
       askManager: "Seul un gestionnaire de l’environnement peut modifier l’accès.",
+      youManage: "Comme vous gérez cet environnement, vous pouvez modifier les droits de modification.",
       backup: {
         action: "Dernière sauvegarde réussie",
         empty: "Aucune sauvegarde réussie pour l’instant.",

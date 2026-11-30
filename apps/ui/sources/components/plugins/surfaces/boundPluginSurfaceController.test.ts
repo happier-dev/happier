@@ -226,9 +226,11 @@ it('runs and applies through a Can-use mount, including inline commits and typed
     const shared = createMachineFixture({ id: FACTS.machineId, isShared: true,
         access: { role: 'use', accessState: 'ready', resourceMode: 'plain', custodian: { accountId: 'owner', displayName: 'Owner' } } });
     const owned = storage.getState().machineListByServerId[FACTS.serverId]!;
-    const run = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
-    const apply = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1);
-    if (!run || !apply) throw new Error('Invalid database Action identity');
+    const runReference = parseQualifiedPluginActionId(DATABASE_STATEMENT_RUN_ACTION_ID_V1);
+    const applyReference = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1);
+    if (!runReference || !applyReference) throw new Error('Invalid database Action identity');
+    const run = runReference;
+    const apply = applyReference;
     const target = { kind: 'deployment_service', environment: { serverId: FACTS.serverId, projectSourceId: 'source',
         environmentId: 'environment' }, deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'database', database: 'app' };
     const statement = { target, mode: 'read', operation: 'statement.run',

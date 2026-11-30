@@ -308,6 +308,10 @@ const pt: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Taxa de erros',
     heap: 'Uso de memória heap',
     heapNotReported: 'Este ambiente de execução não informa o uso de memória heap.',
+    allVersions: "Todas as versões",
+    gc: "Coleta de lixo",
+    activeRequests: "Requisições ativas",
+    notReported: "Este ambiente de execução não informa esta métrica.",
     noService: 'Ainda não há requisições neste período',
     reading: 'Lendo métricas',
     unavailable: 'As métricas estão indisponíveis no momento',
@@ -778,6 +782,7 @@ const deploymentSettingsTranslations = {
       agents: "Acesso de agentes",
       openSettings: "Abrir definições do ambiente",
       askManager: "Só um gestor do ambiente pode alterar o acesso.",
+      youManage: "Como gerencia este ambiente, você pode alterar quem tem permissão para editar.",
       backup: {
         action: "Última cópia de segurança bem-sucedida",
         empty: "Ainda não há nenhuma cópia de segurança bem-sucedida.",

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { TELEMETRY_METRICS_READ_ACTION_ID_V1, type TelemetryKeyFlowConfigV1, type TelemetryMetricsReadResultV1 } from '@happier-dev/database-protocol';
+import type { HealthCheckResultV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -41,12 +42,15 @@ const keyFlow = {
   measure: { kind: 'route' as const, routes: [{ method: 'POST', route: '/checkout' }, { method: 'GET', route: '/api/cart' }], statistic: 'p95' as const },
   windowMs: 600_000, threshold: { operator: 'above' as const, value: 800 },
 };
+const evidence: TelemetryMetricsReadResultV1['result']['evidence'] = { v: 1, items: [
+  { source: { kind: 'entry', label: 'Collector metrics' }, author: { kind: 'process' }, text: 'Request history' },
+] };
 const result = (minutesAgo: number, status: 'up' | 'down', latencyMs: number) =>
-  ({ status, observedAt: NOW - minutesAgo * 60_000, latencyMs, evidence: { kind: 'none' } });
+  ({ status, observedAt: NOW - minutesAgo * 60_000, latencyMs, evidence });
 
 function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlow,
-  latest: Readonly<{ status: 'down' | 'degraded' | 'unknown'; observedAt: number; latencyMs?: number; evidence: { kind: string } }> = {
-    status: 'down', observedAt: NOW, latencyMs: 1420, evidence: { kind: 'none' },
+  latest: HealthCheckResultV1 = {
+    status: 'down', observedAt: NOW, latencyMs: 1420, evidence,
   }) {
   return {
     kind: 'configuredCheck', key: `check-${kind}`, scope: { serverId: 'server-1', accountId: 'account-1' },
@@ -60,9 +64,6 @@ function row(kind: 'keyFlow' | 'http', config: TelemetryKeyFlowConfigV1 = keyFlo
   } as never;
 }
 
-const evidence: TelemetryMetricsReadResultV1['result']['evidence'] = { v: 1, items: [
-  { source: { kind: 'entry', label: 'Collector metrics' }, author: { kind: 'process' }, text: 'Request history' },
-] };
 const read: TelemetryMetricsReadResultV1 = {
   result: { status: 'down', observedAt: NOW, evidence },
   routes: [
@@ -142,7 +143,7 @@ it('shows Unknown and no response line when the collector recorded no requests',
 it('Monitoring plots collector p95 intervals when the saved check reports only error rate', async () => {
   const config: TelemetryKeyFlowConfigV1 = { ...keyFlow,
     measure: { ...keyFlow.measure, statistic: 'errorRate' }, threshold: { operator: 'above', value: 0.01 } };
-  const check = row('keyFlow', config, { status: 'degraded', observedAt: NOW, evidence: { kind: 'none' } });
+  const check = row('keyFlow', config, { status: 'degraded', observedAt: NOW, evidence });
   const scope = { serverId: 'server-1', accountId: 'account-1' };
   const calls: unknown[] = [];
   // Retained R4 intervals include fractional ends and different intervals sharing an end.
@@ -214,7 +215,7 @@ it('draws a Key flow row’s 24-hour response from the collector, not from its r
 // collector history beside it as separately windowed, so the failing value is said once.
 it('leads a Key flow row’s Response with the saved result and names the collector history’s scope', async () => {
   const { reader } = recordingReader();
-  const latest = { status: 'down' as const, observedAt: NOW, latencyMs: 1420, evidence: { kind: 'none' },
+  const latest: HealthCheckResultV1 = { status: 'down', observedAt: NOW, latencyMs: 1420, evidence,
     measurements: { measure: 'p95', value: 1420, unit: 'ms', basis: 'metric_points', producers: [],
       window: { since: NOW - 600_000, until: NOW }, completeness: 'complete', reasons: [] } };
   const check = row('keyFlow', keyFlow, latest);

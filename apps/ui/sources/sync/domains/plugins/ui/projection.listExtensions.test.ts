@@ -79,7 +79,7 @@ it('restores a retired public service column in the Collection that saved its pl
     const manifest = PluginManifestV2Schema.parse(parsed.manifest);
     const declarations = normalizePluginInstalledUiDeclarations(projectPluginPortableUiDeclarationsV1(manifest));
     const installed = createInstalledPluginUiProjectionPublication();
-    const publication = () => installed.publish([declarations], undefined);
+    const publication = () => installed.publish([declarations], null);
     const held = publication();
     const id = 'listExtension:com.acme.requests:traffic';
     const extension = held?.listExtensionsById[id];
@@ -97,7 +97,7 @@ it('restores a retired public service column in the Collection that saved its pl
     const saved = { orderedIds: [field.id], placements: { [field.id]: 'pinned' as const } };
     const columns = (current: typeof held) => current?.listExtensionsById[id] ? [identity, field] : [identity];
     expect(resolveCollectionColumns(columns(held), saved).visibleIds).toEqual(['name', field.id]);
-    const retired = installed.publish([normalizePluginInstalledUiDeclarations({})], undefined);
+    const retired = installed.publish([normalizePluginInstalledUiDeclarations({})], null);
     expect(resolveCollectionColumns(columns(retired), saved).visibleIds).toEqual(['name']);
     const restored = publication();
     expect(resolveCollectionColumns(columns(restored), saved).visibleIds).toEqual(['name', field.id]);

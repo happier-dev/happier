@@ -122,7 +122,7 @@ export function usePluginSurfaceExecutionOrigin(params: Readonly<{
     const checkout = params.surfaceTarget?.kind === 'project' ? params.surfaceTarget.checkout : undefined;
     const projectMachineId = checkout?.machineId;
     const projectServerIdentityId = checkout ? resolvePortableServerIdentityForRoutingId(checkout.serverId) : null;
-    const projectTarget = React.useMemo(() => {
+    const projectTarget = React.useMemo<PluginExecutionOriginContextualTarget | null | undefined>(() => {
         if (!projectMachineId) return undefined;
         return projectServerIdentityId ? { serverIdentityId: projectServerIdentityId, machineId: projectMachineId } : null;
     }, [projectServerIdentityId, projectMachineId]);

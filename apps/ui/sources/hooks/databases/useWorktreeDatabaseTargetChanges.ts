@@ -17,7 +17,7 @@ export const useWorktreeDatabaseTargetChanges: NonNullable<HostDatabaseWorkbench
     // Remember the last observed membership across presentation changes.
     const observation = React.useMemo(() => ({ signature: '' }), [accountId, binding, machineId, rootPath, workspaceId]);
     React.useEffect(() => {
-        if (!presented || !machineId || !rootPath || !workspaceId || !binding?.credentialKey
+        if (!presented || typeof machineId !== 'string' || !machineId || !rootPath || !workspaceId || !binding?.credentialKey
             || binding.accountId !== accountId || !binding.isCurrent()) return;
         const key: LocalServiceLauncherStoreKeyInput = {
             serverId: binding.serverId, machineId, accountId, credentialKey: binding.credentialKey,

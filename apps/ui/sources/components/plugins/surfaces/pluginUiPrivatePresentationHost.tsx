@@ -485,14 +485,14 @@ function useWorkbenchActivityRefreshInterval(
     return typeof value === 'number' ? value : 0;
 }
 
-const DATABASE_WORKBENCH_HOST = Object.freeze({
+const DATABASE_WORKBENCH_HOST = Object.freeze<HostDatabaseWorkbench>({
     useWorktreeTargetChanges: useWorktreeDatabaseTargetChanges,
     useActivityMachineOffline: function useActivityMachineOffline(serverId, machineId) {
         return useMachinePresenceSummary(serverId, machineId, undefined, sameActivityMachineReachability).reachability === 'unreachable';
     },
     activityResource: createDatabaseActivityController,
     lastLook: createDatabaseStatsLastLook,
-} satisfies HostDatabaseWorkbench);
+});
 
 function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDirection) {
     return Object.freeze({

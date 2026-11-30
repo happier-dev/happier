@@ -60,7 +60,7 @@ export function TelemetryExceptionSummary(props: Readonly<{
       launchInput: { entity: 'service', serverId, environmentIds: [props.environmentId], includeTrend: false },
     })
     : null;
-  const render = (snapshot: PluginUiResourceSnapshot | null, refresh?: () => unknown) => {
+  const render = (snapshot: PluginUiResourceSnapshot | null, refresh?: () => Promise<void>) => {
     const facts = readExceptionFacts(snapshot);
     const count = facts?.[TELEMETRY_OPEN_ISSUES_FIELD.id]?.value;
     const savedLastSeen = facts?.[TELEMETRY_LAST_ISSUE_SEEN_FACT_ID]?.value;

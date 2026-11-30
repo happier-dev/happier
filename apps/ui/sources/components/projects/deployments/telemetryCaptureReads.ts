@@ -291,7 +291,8 @@ export function createTelemetryCaptureReads(
         hostRead: 'telemetry.capture',
         input: {
           action: parseQualifiedPluginActionId(TELEMETRY_METRICS_READ_ACTION_ID_V1)!,
-          input: { view: 'overview', serverId: source(environment).serverId, environmentId: environment.environmentId, ...selection },
+          input: { view: 'overview', serverId: source(environment).serverId,
+            ...(environment.environmentId === undefined ? {} : { environmentId: environment.environmentId }), ...selection },
         },
         windowMs,
       };

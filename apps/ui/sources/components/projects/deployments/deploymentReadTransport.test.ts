@@ -928,6 +928,7 @@ describe('deployment scoped read transport', () => {
             const transport = createDeploymentReadTransport(account.accountLifetime);
             const options = { signal: new AbortController().signal };
             const start = homes.requests.length;
+            if (!transport.listDataServicePage) throw new Error('Data Service page transport unavailable');
             const opened = await transport.listDataServicePage(account.accountLifetime.scope,
                 { environmentId: environment.id, database: detached.id }, options);
             expect(opened).toMatchObject({ ok: true, value: { items: [{ selected: {

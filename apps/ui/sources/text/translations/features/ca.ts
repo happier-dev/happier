@@ -308,6 +308,10 @@ const ca: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: 'Taxa d’errors',
     heap: 'Memòria dinàmica utilitzada',
     heapNotReported: 'Aquest entorn d’execució no informa de l’ús de memòria dinàmica.',
+    allVersions: "Totes les versions",
+    gc: "Recol·lecció de brossa",
+    activeRequests: "Sol·licituds actives",
+    notReported: "Aquest entorn d’execució no informa d’aquesta mètrica.",
     noService: 'Encara no hi ha sol·licituds en aquest període',
     reading: 'Llegint les mètriques',
     unavailable: 'Les mètriques no estan disponibles ara mateix',
@@ -777,6 +781,7 @@ const deploymentSettingsTranslations = {
       agents: "Accés dels agents",
       openSettings: "Obre la configuració de l’entorn",
       askManager: "Només un gestor de l’entorn pot canviar l’accés.",
+      youManage: "Com que gestiones aquest entorn, pots canviar qui hi pot editar.",
       backup: {
         action: "Darrera còpia correcta",
         empty: "Encara no hi ha cap còpia correcta.",

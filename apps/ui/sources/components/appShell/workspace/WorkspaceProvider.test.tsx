@@ -2909,7 +2909,7 @@ describe('consumed workspace navigation owner', () => {
         expect(location.search).toContain('deploymentSection=general');
         await act(async () => { settingsNavigation.returnToRetained?.(); });
         expect(activeTab().id).toBe(editor.id);
-        await act(async () => navigation().openHref(settingsHref));
+        await act(async () => { await navigation().openHref(settingsHref); });
         expect(navigation().navigationForTab(activeTab().id).returnToRetained?.()).toBe(false);
     });
 

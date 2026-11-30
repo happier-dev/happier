@@ -308,6 +308,10 @@ const zhHans: Shared_deploymentTelemetryTranslations.Copy = {
     errorRate: '错误率',
     heap: '堆内存用量',
     heapNotReported: '此运行环境不报告堆内存用量。',
+    allVersions: "所有版本",
+    gc: "垃圾回收",
+    activeRequests: "活跃请求",
+    notReported: "此运行环境不报告这项指标。",
     noService: '此时间范围内还没有请求',
     reading: '正在读取指标',
     unavailable: '暂时无法查看指标',
@@ -762,6 +766,7 @@ const deploymentSettingsTranslations = {
       agents: "智能体访问",
       openSettings: "打开环境设置",
       askManager: "只有环境管理员可以更改访问权限。",
+      youManage: "你管理此环境，可以更改谁拥有编辑权限。",
       backup: {
         action: "上次成功的备份",
         empty: "还没有成功的备份。",
