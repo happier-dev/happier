@@ -10,6 +10,7 @@ import {
 
 import { db } from "@/storage/db";
 import { auth } from "@/app/auth/auth";
+import { databaseQueryDurationHistogram } from "@/app/monitoring/metrics/databaseDriverMetrics";
 import { authRoutes } from "./authRoutes";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
@@ -126,6 +127,7 @@ describe("authRoutes (account auth request) (integration)", () => {
             env: {
                 ACCOUNT_AUTH_REQUEST_TTL_SECONDS: "900",
                 HAPPIER_SERVER_IDENTITY_ID: HOME_SERVER_IDENTITY_ID,
+                METRICS_ENABLED: "true",
             },
         });
     }, 120_000);
@@ -161,6 +163,20 @@ describe("authRoutes (account auth request) (integration)", () => {
         const publicKeyHex = privacyKit.encodeHex(publicKeyRaw);
         const row = await db.accountAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
         expect(row).toBeTruthy();
+
+        const statements = vi.spyOn(databaseQueryDurationHistogram, "observe");
+        try {
+            const poll = await app.inject({
+                method: "POST",
+                url: "/v1/auth/account/request",
+                payload: { publicKey: publicKeyBase64 },
+            });
+            expect(poll.statusCode).toBe(200);
+            expect(poll.json()).toEqual({ state: "requested" });
+            expect(statements).toHaveBeenCalledTimes(1);
+        } finally {
+            statements.mockRestore();
+        }
 
         await db.accountAuthRequest.update({
             where: { id: row!.id },

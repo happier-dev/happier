@@ -127,22 +127,26 @@ export function registerAccountAuthRoutes(app: Fastify): void {
             return ageMs > policy.ttlMs;
         };
 
-        await cleanupExpiredAccountAuthRequests({ now: new Date(), ttlMs: policy.ttlMs }).catch(() => {});
-
         const publicKeyHex = privacyKit.encodeHex(publicKey);
         const existing = await db.accountAuthRequest.findUnique({
             where: { publicKey: publicKeyHex },
         });
-        if (existing && isExpired(existing.createdAt)) {
-            // Best-effort cleanup: expired requests should not linger indefinitely.
-            await db.accountAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
-        }
 
-        const answer = await db.accountAuthRequest.upsert({
-            where: { publicKey: publicKeyHex },
-            update: {},
-            create: { publicKey: publicKeyHex },
-        });
+        let answer;
+        if (existing && !isExpired(existing.createdAt)) {
+            answer = existing;
+        } else {
+            await cleanupExpiredAccountAuthRequests({ now: new Date(), ttlMs: policy.ttlMs }).catch(() => {});
+            if (existing) {
+                // The bounded sweep may not have reached this expired request.
+                await db.accountAuthRequest.delete({ where: { id: existing.id } }).catch(() => {});
+            }
+            answer = await db.accountAuthRequest.upsert({
+                where: { publicKey: publicKeyHex },
+                update: {},
+                create: { publicKey: publicKeyHex },
+            });
+        }
 
         // Expiry also applies after response to avoid indefinite "wait arbitrarily long then fetch token" behavior.
         if (isExpired(answer.createdAt)) {
