@@ -1325,6 +1325,7 @@ describe('DesktopActivityOverlayRuntime', () => {
 
     it('answers an MCP Always allow through the request owner and reports a failed answer without a catalog write', async () => {
         rejectSessionActionRpc = true;
+        localSettingsState.value.activitySurfacePrivacyMode = 'include_preview';
         const mcpTool = ResolvedMcpToolIdentityV1Schema.parse({ server: 'github', tool: 'edit_file',
             item: { serverId: 'github' }, serverTitle: 'GitHub',
             decision: { exposed: true, approval: 'ask', effectClass: 'unknown', source: 'server_default' } });
