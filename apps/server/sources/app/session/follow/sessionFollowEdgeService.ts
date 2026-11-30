@@ -94,7 +94,8 @@ import { resolveSessionFollowFactsInTx } from '@/app/session/personal/followFact
 import { readOtherPersonalFollowerCensusInTx, readSessionPersonalFollowerCensusInTx, readAccountRunFollowDeliveryInTx } from './accountFollowService';
 import type { SessionFollowActionOutputV1 } from '@happier-dev/protocol/sessions/follow/actions';
 import { resolveWorkflowRunFollowEventV1 } from '@happier-dev/protocol/workflows/composeWorkflowRunWorkerUpdateV1';
-import { workflowRunAttentionWhere } from '@/app/workflows/workflowRunAttention';
+import { WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { workflowRunFailureUnseen } from '@/app/workflows/workflowRunAttention';
 import type { Fastify } from '@/app/api/types';
 import { projectOtherFollowSourceInTx, readAdmittedExecutionRunFollowProjectionInTx, hasPendingRunFollowOccurrenceInTx,
     readExecutionRunFollowProjectionFrontiers, type SessionFollowProjectionEdge } from './sessionFollowSourceProjection';
@@ -1594,16 +1595,32 @@ export async function readRunFollowOccurrenceInTx(tx: Tx, input: Readonly<{
         }
         return !requested || isDeepStrictEqual(requested, occurrence.original) ? occurrence : unavailable('original_mismatch');
     }
-    const run = await tx.automationRun.findUnique({ where: { id: source.runId },
-        select: { accountId: true, revision: true, state: true, workflowCustodyState: true } });
+    const run = await tx.automationRun.findUnique({
+        where: { id: source.runId },
+        select: {
+            accountId: true,
+            revision: true,
+            state: true,
+            workflowCustodyState: true,
+            finishedAt: true,
+            attentionSeenFailureAt: true,
+            workflowInvocations: {
+                where: { lifecycle: { in: [...WORKFLOW_ATTENTION_INVOCATION_LIFECYCLES_V1] } },
+                select: { id: true },
+                take: 1,
+            },
+        },
+    });
     if (!run || run.revision < 1 || run.workflowCustodyState === null) return unavailable('workflow_state_unavailable');
     if (requested && (!('revision' in requested) || run.revision !== requested.revision)) return unavailable('original_mismatch');
     const original = { source, revision: run.revision };
     const terminal = run.state === 'running' ? null
         : resolveWorkflowRunFollowEventV1({ state: run.state, attentionRequired: false });
     if (terminal) return { original, event: terminal };
-    const attentionRequired = await tx.automationRun.findFirst({ where: { id: source.runId,
-        AND: [workflowRunAttentionWhere(run.accountId)] }, select: { id: true } }) !== null;
+    const attentionRequired = run.state !== 'cancelled' && (
+        workflowRunFailureUnseen(run, run.accountId)
+        || run.workflowInvocations.length > 0
+    );
     const event = resolveWorkflowRunFollowEventV1({ state: run.state, attentionRequired });
     return event ? { original, event } : unavailable('occurrence_absent');
 }
