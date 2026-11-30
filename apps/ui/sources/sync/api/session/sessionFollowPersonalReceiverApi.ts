@@ -84,17 +84,18 @@ export async function visitSessionFollowPersonalReceiverOriginals(input: Receive
     onOccurrence(occurrence: SessionFollowPersonalReceiverOccurrence): Promise<boolean>;
 }>): Promise<void> {
     if (!input.sourceSessionIds.length || !input.snapshot.rules.some(rule => rule.receiver.kind === 'account' && rule.definition.enabled)) return;
+    const { serverId, accountId } = input.lifetime.scope;
+    const current = getStorage().getState();
+    const rows = current.profileScope?.accountId === accountId
+        && areServerProfileIdentifiersEquivalent(current.profileScope.serverId, serverId)
+        ? readSessionListRowsForServerId(current.sessionListRowsByServerId, serverId)
+        : null;
+    // The source daemon evaluates this Account's own Sessions. A missing
+    // ownership fact still needs the authoritative snapshot below.
+    const sessionIds = [...new Set(input.sourceSessionIds)].filter(id => rows?.[id]?.ownerAccountId !== accountId);
+    if (sessionIds.length === 0) return;
+
     await withReceiverAuthority(input, async (authority, check, signal) => {
-        const { serverId, accountId } = input.lifetime.scope;
-        const current = getStorage().getState();
-        const rows = current.profileScope?.accountId === accountId
-            && areServerProfileIdentifiersEquivalent(current.profileScope.serverId, serverId)
-            ? readSessionListRowsForServerId(current.sessionListRowsByServerId, serverId)
-            : null;
-        // The source daemon evaluates this Account's own Sessions. Missing
-        // ownership facts still need the authoritative snapshot below.
-        const sessionIds = [...new Set(input.sourceSessionIds)].filter(id => rows?.[id]?.ownerAccountId !== accountId);
-        if (sessionIds.length === 0) return;
         const rules = input.snapshot.rules.filter(rule => rule.receiver.kind === 'account' && rule.definition.enabled);
         const earliestInception = rules.reduce((earliest, rule) => Math.min(earliest, rule.inception?.createdAt ?? Infinity), Infinity);
         const snapshots = await readSessionSnapshotsForAuthority({ authority, sessionIds, includeTurns: false,

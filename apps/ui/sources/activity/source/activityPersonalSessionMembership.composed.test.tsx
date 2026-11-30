@@ -620,11 +620,14 @@ it('batches the cold Follow candidate census on a 665-Machine Home and stays qui
     if (!lifetime || snapshot.status !== 'ready') throw new Error('Missing fixture Follow authority');
     const publishedRows = readSessionListRowsForServerId(getStorage().getState().sessionListRowsByServerId, serverId);
     expect(sessions.filter(session => publishedRows?.[session.id]?.ownerAccountId === 'alice')).toHaveLength(sessions.length);
+    const currentnessReads = () => homes.requests.filter(request => request.path === '/v1/account/encryption/currentness').length;
+    const currentnessBeforeOwned = currentnessReads();
     batchSizes.length = 0;
     await visitSessionFollowPersonalReceiverOriginals({ lifetime, snapshot, sourceSessionIds: sessions.map(session => session.id),
         onOccurrence: async () => { throw new Error('The receiver cannot evaluate local originals'); } });
     console.info('Fleet Follow owned snapshot batch sizes', batchSizes);
     expect.soft(batchSizes.filter(size => size > 0)).toEqual([]);
+    expect.soft(currentnessReads() - currentnessBeforeOwned).toBe(0);
 
     const { sync } = await import('@/sync/syncEngine');
     const runtime = sync as unknown as {
