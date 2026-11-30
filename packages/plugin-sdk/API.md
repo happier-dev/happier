@@ -2070,6 +2070,7 @@
 | `./errors` | `isActionApprovalDeclinedErrorCode` | value | any |
 | `./errors` | `isActionOutcomeUnknownErrorCodeV1` | value | any |
 | `./errors` | `isPluginError` | value | any |
+| `./errors` | `isPluginErrorData` | value | any |
 | `./errors` | `projectActionFailureCauseV1` | value | any |
 | `./errors` | `readActionOutputDiagnostic` | value | any |
 | `./errors` | `readUnexpectedActionErrorDiagnosticV1` | value | any |

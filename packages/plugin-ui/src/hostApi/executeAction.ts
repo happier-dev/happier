@@ -1,7 +1,6 @@
 import { defineProtocolJsonValue } from '@happier-dev/plugin-sdk/protocol';
 import { readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
-import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/plugin-sdk/errors';
-import { isPluginErrorData } from '@happier-dev/protocol/plugins/errors';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, isPluginErrorData } from '@happier-dev/plugin-sdk/errors';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { isPluginError, readPluginErrorRequestIdV1, type JsonValue, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
 import type {
