@@ -8,7 +8,7 @@ import { environmentSecretBindingIdentityV1 } from '@happier-dev/deployments/con
 import { DeploymentActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/jsonSchemaValidation';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { act, renderScreen, standardCleanup } from '@/dev/testkit';
+import { act, createDeferred, renderScreen, standardCleanup } from '@/dev/testkit';
 import { measureMountedCollections } from '@/dev/testkit/render/renderInCollectionLayout';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
@@ -120,13 +120,15 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
     body: { ok: true, environment: detail.environment, targetLinks: [targetLink] } });
   const metadata = { v: 1 as const, variables: [{ key: 'MODE', providerId: 'env-mode', present: true,
     secret: true, owned: true, drift: 'changed' as const, providerRevision: 'provider-revision' }] };
+  const providerResponse = createDeferred<void>();
   const reads: unknown[] = [];
   const writes: unknown[] = [];
   await answerExternalActionAccountForHome(homes, serverId, { actionId: 'deployments.observation.get',
-    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: raw => {
+    machineId: detail.environment.controllerMachineId, tokenEpoch: 0, execute: async raw => {
       const input = DeploymentActionInputSchemasV1['deployments.observation.get'].parse(raw);
       reads.push(input);
       expect(input).toMatchObject({ environmentId: detail.environment.id, targetLinkId: targetLink.id, variables: true });
+      await providerResponse.promise;
       return { ok: true, environment: detail.environment, targetLink, providerVariables: metadata,
         credentialPrincipal: { kind: 'account', accountId: 'owner',
           purpose: { consumer: { pluginId: 'happier.deploy-vercel', localId: 'vercel' }, purpose: 'manage' },
@@ -159,8 +161,16 @@ it.each([{ settlement: 'saved', choice: 'useOurs' }, { settlement: 'saved', choi
     createNodeMock: () => ({ offsetTop: 0, offsetHeight: 44, scrollTo() {}, getBoundingClientRect: () => new DOMRect(0, 0, 320, 44) }),
   });
   expect(reads).toHaveLength(0);
-  await act(async () => { screen.update(render(true)); });
-  await measureMountedCollections(screen, { width: desktop ? 704 : 320 });
+  try {
+    await act(async () => { screen.update(render(true)); });
+    await measureMountedCollections(screen, { width: desktop ? 704 : 320 });
+    if (desktop) {
+      expect(screen.getTextContent()).toContain('Value from');
+      expect(screen.getTextContent()).not.toContain('At provider');
+    }
+  } finally {
+    providerResponse.resolve();
+  }
   const key = 'project-deployments.environment.variables.provider.MODE';
   await vi.waitFor(() => {
     if (desktop) {

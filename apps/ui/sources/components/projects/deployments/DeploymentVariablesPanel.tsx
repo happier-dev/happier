@@ -82,6 +82,7 @@ type VariableRow = Readonly<{
   name: string;
   phase: Phase;
   binding: VariableBinding;
+  provider: DeploymentTargetVariableMetadataV1 | undefined;
   /** The binding identities this row stands for: one, or the build+runtime pair a "Both" row reads as. */
   identities: readonly string[];
 }>;
@@ -170,9 +171,9 @@ export const DeploymentVariablesPanel = React.memo(
     const editor = draft.editor;
     const provider = useDeploymentProviderVariables({ lifetime: props.lifetime, active: props.providerVariablesActive, projectSourceId: props.projectSourceId,
       environmentId: props.environmentId, targetLinkId: props.providerTargetLinkId });
-    const providerByKey = React.useMemo(() => new Map(provider.value?.variables.map(row => [row.key, row]) ?? []), [provider.value]);
-    // The provider column holds its place while the read is pending; a read that failed says so once, in its notice,
-    // instead of a column of dashes.
+    const providerVariables = provider.value?.variables;
+    const providerByKey = React.useMemo(() => new Map(providerVariables?.map(fact => [fact.key, fact]) ?? []), [providerVariables]);
+    // A failed read without retained data has its own notice.
     const providerColumn = Boolean(props.providerTargetLinkId) && !(provider.failure && !provider.value);
     const [providerSaveState, setProviderSave] = React.useState<Readonly<{ lifetime: typeof props.lifetime; environmentId: string; result: ProviderSaveResult }> | null>(null);
     const providerSave = providerSaveState?.lifetime === props.lifetime && providerSaveState.environmentId === props.environmentId
@@ -183,11 +184,11 @@ export const DeploymentVariablesPanel = React.memo(
       (ref: string) => catalog.find((entry) => entry.ref === ref)?.name ?? null,
       [catalog],
     );
-    const rows = React.useMemo(() => variableRows(editor.rows), [editor.rows]);
+    const rows = React.useMemo(() => variableRows(editor.rows, providerByKey), [editor.rows, providerByKey]);
     const providerOnly = React.useMemo(() => {
       const authored = new Set(rows.map(row => row.name));
-      return provider.value?.variables.filter(fact => !authored.has(fact.key)) ?? [];
-    }, [provider.value, rows]);
+      return providerVariables?.filter(fact => !authored.has(fact.key)) ?? [];
+    }, [providerVariables, rows]);
     const providerOnlyModel = useHappierCollection<DeploymentTargetVariableMetadataV1>({
       items: providerOnly, keyOf: providerKeyOf, openKey: null, onOpenChange: noop,
     });
@@ -324,6 +325,10 @@ export const DeploymentVariablesPanel = React.memo(
           rotatedTestID={rowRotation(row, rotated) !== null ? `project-deployments.environment.variable.${row.name}.rotated` : undefined}
         />
       );
+      const providerStatus = (row: VariableRow) => row.provider === undefined ? null : (
+        <ProviderVariableStatus fact={row.provider} choice={draft.providerChoices.get(row.name)} editable={editable}
+          onChoose={choice => draft.chooseProviderVariable(row.name, choice)} />
+      );
       return {
         glyph: (row) => (
           <Icon
@@ -345,9 +350,7 @@ export const DeploymentVariablesPanel = React.memo(
                   {rowRotation(row, rotated) !== null ? <>{' · '}<RotatedWord
                     testID={`project-deployments.environment.variable.${row.name}.rotated`} /></> : null}
                 </Text>
-                {providerByKey.has(row.name) ? <ProviderVariableStatus fact={providerByKey.get(row.name)!}
-                  choice={draft.providerChoices.get(row.name)} editable={editable}
-                  onChoose={choice => draft.chooseProviderVariable(row.name, choice)} /> : null}
+                {providerStatus(row)}
               </View>
               ),
         action: rowMenu(true),
@@ -372,9 +375,7 @@ export const DeploymentVariablesPanel = React.memo(
                 },
                 ...(providerColumn ? [{
                   key: 'provider', title: t('projects.deployments.providerVariablesColumn'),
-                  render: (row: VariableRow) => providerByKey.has(row.name) ? <ProviderVariableStatus fact={providerByKey.get(row.name)!}
-                    choice={draft.providerChoices.get(row.name)} editable={editable}
-                    onChoose={choice => draft.chooseProviderVariable(row.name, choice)} /> : null,
+                  render: providerStatus,
                   // What the provider holds compares against Value from, so Value from keeps its column first.
                   minWidth: 180, priority: 3, control: true,
                 }] : []),
@@ -399,7 +400,6 @@ export const DeploymentVariablesPanel = React.memo(
       };
     }, [
       editable,
-      providerByKey,
       draft.providerChoices,
       draft.chooseProviderVariable,
       providerColumn,
@@ -1641,6 +1641,7 @@ function ValueSource(
 /** A name bound identically for build and runtime reads as one row used at both. */
 function variableRows(
   projection: readonly EnvironmentSecretBindingProjectionV1[],
+  providerByKey: ReadonlyMap<string, DeploymentTargetVariableMetadataV1>,
 ): readonly VariableRow[] {
   const byName = new Map<string, number>();
   const out: VariableRow[] = [];
@@ -1668,6 +1669,7 @@ function variableRows(
       name: binding.name,
       phase: binding.phase,
       binding,
+      provider: providerByKey.get(binding.name),
       identities: [identity],
     });
   }
