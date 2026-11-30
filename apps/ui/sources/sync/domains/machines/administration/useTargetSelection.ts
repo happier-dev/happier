@@ -12,7 +12,7 @@ import type { MachineDisplayRenderable } from '@/sync/domains/machines/machineDi
 import { readMachineInventoryStatus } from '@/sync/domains/machines/machineInventorySnapshots';
 import { useAllProfileMachineInventorySnapshots } from '@/sync/domains/machines/useMachineInventorySnapshots';
 import { useMachinePresenceSnapshot } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
-import type { MachineInventoryStatus, ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
+import type { MachineInventoryReadStatus, ServerMachineInventorySnapshotV1 } from '@/sync/domains/machines/machineInventorySnapshots';
 import { createServerAccountScope, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { captureServerProfileScopeResolver } from '@/sync/domains/server/serverProfiles';
 import { resolveFleetMachineAvailability } from './fleetUnion';
@@ -109,7 +109,7 @@ export type MachineAdministrationTargetSelectionV1 = Readonly<{
     changeIntent?: 'scope' | 'draft';
     candidates: readonly MachineAdministrationCandidateV1[];
     pickerRows: readonly MachineAdministrationTargetPickerRowV1[];
-    activeAccountInventoryStatus?: MachineInventoryStatus;
+    activeAccountInventoryStatus?: MachineInventoryReadStatus;
     state: MachineAdministrationTargetStateV1;
     selectedTarget: MachineAdministrationTargetV1 | null;
     /**
@@ -317,9 +317,10 @@ export function useMachineAdministrationTargetSelection(
         rowsMode === 'selected' && !storedTarget ? MACHINE_ADMINISTRATION_AUTOMATIC_CHOICE_DEMAND
             : selectionKey === MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.providers || rowsMode === 'selected'
                 ? readMachineAdministrationTargetFacts : undefined);
-    const activeAccountInventoryStatus = React.useMemo(() => activeAccountScope
+    // The inventory hook subscribes to saved profiles as well as Machine rows.
+    const activeAccountInventoryStatus = activeAccountScope
         ? readMachineInventoryStatus(inventorySnapshots, activeAccountScope.serverId)
-        : undefined, [inventorySnapshots, activeAccountScope?.serverId]);
+        : undefined;
     const snapshots = React.useMemo(() => accountScope ? inventorySnapshots.filter(snapshot => snapshot.kind === 'resolved'
         && snapshot.accountId === accountScope.accountId
         && areServerProfileIdentifiersEquivalent(snapshot.profileId, accountScope.serverId)) : inventorySnapshots,
@@ -341,12 +342,13 @@ export function useMachineAdministrationTargetSelection(
     );
     const allowSoleCandidate = enabled && areMachineAdministrationInventoriesKnown(snapshots)
         && options.allowSoleCandidate !== false && !initialTargetPending;
+    const targetInventoryStatus = storedTarget ? readMachineInventoryStatus(snapshots, storedTarget.serverIdentityId) : undefined;
     const targetState = React.useMemo(() => resolveMachineAdministrationTargetState({
         storedTarget,
         candidates,
         allowSoleCandidate,
-        readInventoryStatus: (serverIdentityId) => readMachineInventoryStatus(snapshots, serverIdentityId),
-    }), [allowSoleCandidate, candidates, snapshots, storedTarget]);
+        readInventoryStatus: () => targetInventoryStatus,
+    }), [allowSoleCandidate, candidates, storedTarget, targetInventoryStatus]);
     React.useEffect(() => {
         if (storedTarget || !allowSoleCandidate || targetState.kind !== 'online') return;
         const current = storage.getState();

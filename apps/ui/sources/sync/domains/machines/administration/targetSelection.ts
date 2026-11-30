@@ -4,7 +4,7 @@ import {
     MachineAdministrationTargetV1Schema,
     type MachineAdministrationTargetV1,
 } from '@happier-dev/protocol/account/settings/machineAdministrationSelectionsV1';
-import type { MachineInventoryStatus, ServerMachineInventorySnapshotV1 } from '../machineInventorySnapshots';
+import type { MachineInventoryReadStatus, ServerMachineInventorySnapshotV1 } from '../machineInventorySnapshots';
 import { isFleetMemberCurrent } from './fleetUnion';
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 
@@ -77,12 +77,12 @@ export type MachineAdministrationTargetStateV1 =
         target: MachineAdministrationTargetV1;
         snapshot: MachineAdministrationCandidateV1 | null;
         /**
-         * `false` when the target's Home has not answered with its machine list yet:
+         * `false` when there is no settled list from the target's Home:
          * the machine is absent from what is known, not known to be gone. Absent when
          * the Home's list was read. Either way the target stays unusable (fail closed).
          */
         inventoryKnown?: false;
-        inventoryStatus?: Exclude<MachineInventoryStatus, 'idle'>;
+        inventoryStatus?: Exclude<MachineInventoryReadStatus, 'idle'>;
     }>
     | Readonly<{
         kind: 'replaced';
@@ -194,7 +194,7 @@ export function resolveMachineAdministrationTargetState(params: Readonly<{
     automaticSelection?: MachineAdministrationAutomaticSelectionPolicy;
     /** Whether a Home's machine list has been read and is current; without it no Home counts as read. */
     isInventoryKnown?: (serverIdentityId: string) => boolean;
-    readInventoryStatus?: (serverIdentityId: string) => MachineInventoryStatus;
+    readInventoryStatus?: (serverIdentityId: string) => MachineInventoryReadStatus | undefined;
 }>): MachineAdministrationTargetStateV1 {
     const candidates = [...params.candidates].sort(compareCandidates);
     if (params.storedTarget === null) {

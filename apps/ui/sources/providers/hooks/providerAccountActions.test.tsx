@@ -20,7 +20,7 @@ import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarne
 import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createMachineFixture, createMachineMetadataFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { installSettingsViewCommonModuleMocks } from '@/components/settings/settingsViewTestHelpers';
 import { buildCustomProviderTemplate, createCustomProviderDraft } from '@/providers/authoring/state';
@@ -687,14 +687,17 @@ describe('Account Provider UI actions without a machine', () => {
         expect(providerHarness.state.requests).toEqual([]);
     });
 
-    it.each(['revoked', 'missing'] as const)('does not disclose active Account sources or Agent titles through an inaccessible foreign Agent Home (%s)', async state => {
+    it.each(['revoked', 'missing', 'removed'] as const)('does not disclose active Account sources or Agent titles through an inaccessible foreign Agent Home (%s)', async state => {
         const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1,
             connections: [{ v: 1, id: 'pc_private_active', source: { kind: 'custom', template: customTemplate() },
                 role: 'named', displayName: 'Private active Account source', displayNameMode: 'custom',
                 revision: 1, createdAt: 1, updatedAt: 1 }],
             manualModelsByConnectionId: { pc_private_active: [{ id: 'private-active-model', addedAt: 1 }] },
         });
-        const { serverId } = await account.restore({ catalog, serverIdentityId: 'srv_agent_active', machines: [] });
+        const activeMachine = createMachineFixture({ id: 'peer-machine', active: true, activeAt: Date.now(),
+            metadata: createMachineMetadataFixture({ displayName: 'Private active Home Machine' }) });
+        const { serverId } = await account.restore({ catalog, serverIdentityId: 'srv_agent_active',
+            machines: state === 'removed' ? [activeMachine] : [] });
         const { useProviderCatalogForServer } = await import('@/sync/store/useProviderCatalog');
         const admitted = await renderHook(() => useProviderCatalogForServer(serverId));
         await waitForHomeGovernance(() => expect(admitted.getCurrent()).toMatchObject({ status: 'ready', revision: 1 }));
@@ -709,8 +712,10 @@ describe('Account Provider UI actions without a machine', () => {
         await waitForHomeGovernance(() => expect(acp.getCurrent().snapshot?.catalog).toMatchObject({
             status: 'ready', record: acpRecord,
         }));
-        const peerId = await account.addHome({ name: 'Foreign Agent Home', serverUrl: 'https://foreign-agent-home.test',
-            accountId: 'peer-account', serverIdentityId: 'srv_agent_foreign', active: false });
+        const peer = { name: 'Foreign Agent Home',
+            serverUrl: state === 'removed' ? 'https://removed-agent-home.test' : 'https://foreign-agent-home.test',
+            accountId: 'peer-account', serverIdentityId: state === 'removed' ? 'srv_agent_removed' : 'srv_agent_foreign', active: false };
+        const peerId = state === 'removed' ? await account.home.addHome(peer) : await account.addHome(peer);
         const peerMachine = createMachineFixture({ id: 'peer-machine', active: true, activeAt: Date.now() });
         if (state === 'revoked') await account.publishMachines(peerId, [peerMachine]);
         await account.selectMachine(peerId, peerMachine.id, 'agents');
@@ -722,8 +727,8 @@ describe('Account Provider UI actions without a machine', () => {
             import('@/sync/domains/machines/administration/selectionPreferences'),
         ]);
         const selection = await renderHook(() => useMachineAdministrationTargetSelection(MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.agents));
-        expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: 'srv_agent_foreign', machineId: peerMachine.id });
-        await waitForHomeGovernance(() => expect(selection.getCurrent().state.kind).toBe(state));
+        expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: peer.serverIdentityId, machineId: peerMachine.id });
+        await waitForHomeGovernance(() => expect(selection.getCurrent().state.kind).toBe(state === 'revoked' ? 'revoked' : 'missing'));
         expect(selection.getCurrent().selectedTargetServerMatchesActiveAccount).toBe(false);
         expect(selection.getCurrent().resolveExecutionTarget()).toBeNull();
         let settingsWrites = 0;
@@ -741,6 +746,18 @@ describe('Account Provider UI actions without a machine', () => {
         const { AgentModelsScreen } = await import('@/components/settings/agents/AgentModelsScreen');
         const agentTargetKey = resolveBackendTargetKeyV2({ kind: 'backend', backendId: privateAgent.id, configuredBackendId: privateAgent.id });
         const screen = await renderScreen(<AgentModelsScreen agentTargetKey={agentTargetKey} runtimeAgentId={null} />);
+        if (state === 'removed') {
+            expect(selection.getCurrent().state).toMatchObject({ kind: 'missing', inventoryStatus: 'loading' });
+            expect(screen.getTextContent()).toContain('common.loading');
+            const { removeServerProfile } = await import('@/sync/domains/server/serverProfiles');
+            await act(async () => { await removeServerProfile(peerId); });
+            expect(selection.getCurrent().state).toMatchObject({ kind: 'missing', inventoryStatus: 'missingHome', snapshot: null });
+            expect(selection.getCurrent().selectedTarget).toEqual({ serverIdentityId: peer.serverIdentityId, machineId: peerMachine.id });
+            expect(selection.getCurrent().resolveExecutionTarget()).toBeNull();
+            expect(screen.getTextContent()).toContain('common.unavailable');
+            expect(screen.getTextContent()).not.toContain('common.loading');
+            expect(screen.getTextContent()).not.toContain('Private active Home Machine');
+        }
         expect(screen.findByTestId('settings.agents.models.header')).not.toBeNull();
         expect(screen.findByTestId('agent-models')).toBeNull();
         expect(screen.findByTestId('agent-models-source-visibility:pc_private_active')).toBeNull();

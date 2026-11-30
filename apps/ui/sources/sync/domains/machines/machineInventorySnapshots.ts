@@ -5,7 +5,7 @@ import {
 import type { MachineDisplayCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 import { isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
-import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, type ProfileScopeResolver, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { areServerProfileIdentifiersEquivalent, captureServerProfileScopeResolver, getServerProfileById, type ProfileScopeResolver, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { readLiveMachineInventoryRows, readMachineInventoryRowReadiness, resolveServerScopedMachineInventory, type MachineInventoryState } from './resolveServerScopedMachines';
 import { isMachineSelectableForFleet } from './administration/fleetUnion';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
@@ -17,6 +17,7 @@ import {
 } from './machineDisplayRenderable';
 
 export type MachineInventoryStatus = 'idle' | 'loading' | 'signedOut' | 'error';
+export type MachineInventoryReadStatus = MachineInventoryStatus | 'missingHome';
 
 export type ServerMachineInventorySnapshotV1 =
     | Readonly<{
@@ -264,11 +265,11 @@ export function isMachineInventorySettled(
         && areServerProfileIdentifiersEquivalent(snapshot.serverIdentityId, serverIdentityId));
 }
 
-/** Inventory failures describe the list read, never independently diagnose Home reachability. */
+/** An absent snapshot can mean a pending list read or a Home this device no longer has saved. */
 export function readMachineInventoryStatus(
     snapshots: readonly ServerMachineInventorySnapshotV1[],
     serverIdentityId: string,
-): MachineInventoryStatus {
+): MachineInventoryReadStatus {
     const snapshot = snapshots.find((entry) => entry.kind !== 'missingIdentity'
         && areServerProfileIdentifiersEquivalent(entry.serverIdentityId, serverIdentityId));
     if (snapshot?.kind === 'ambiguousIdentity') return 'error';
@@ -278,5 +279,6 @@ export function readMachineInventoryStatus(
             ? snapshot.inventoryStatus
             : 'loading';
     }
-    return 'loading';
+    // Saved profiles are read synchronously, including before Account and Machine inventory hydrate.
+    return getServerProfileById(serverIdentityId) ? 'loading' : 'missingHome';
 }
