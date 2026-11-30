@@ -8094,7 +8094,8 @@ export function useSessionComposerController({
                             admissionHandoff: ComposerSubmissionAdmissionHandoff,
                         ): Promise<ComposerSubmissionAdmissionOutcome> => {
                             if (!outboundAccountLifetime.isCurrent()) return { status: 'rejected' };
-                            setIsComposerSending(true);
+                            // The admission reservation is already held. Painting the sending state can yield to dispatch.
+                            React.startTransition(() => setIsComposerSending(true));
                             const admissionStructuredInputMetaOverrides = shouldUseComposerSubmissionCoordinator
                                 ? buildDetachedComposerSubmissionMetaOverrides(submittedSnapshot)
                                 : structuredInputMetaOverrides;
