@@ -1,5 +1,4 @@
 import * as React from 'react';
-import type { DeploymentEnvironmentReadCollectionV1 } from '@happier-dev/deployments';
 import {
   applyDeploymentPreviewHeadV1,
   buildDeploymentPreviewEnvironmentQueryV1,
@@ -7,7 +6,7 @@ import {
   projectDeploymentPreviewStateV1,
   selectCurrentPreviewEnvironmentsV1,
 } from '@happier-dev/plugin-sdk/protocol';
-import { PullRequestPreviewSection, type PluginTranslate } from '@happier-dev/plugin-ui';
+import { PullRequestPreviewSection, type PluginTranslate, type PullRequestPreviewChild } from '@happier-dev/plugin-ui';
 import { useLivePluginResourceProjection, type PluginUiResourceProjection } from '@happier-dev/plugin-ui/hostApi';
 
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
@@ -26,11 +25,29 @@ export function sameTriagePreviewAddressV1(left?: PreviewKey, right?: PreviewKey
 type Query = Readonly<{ hostRead: 'deployments.environments.list'; input: ReturnType<typeof buildDeploymentPreviewEnvironmentQueryV1> }>;
 const QueryContext = React.createContext<ReadonlyMap<string, Query> | null>(null);
 
-type Collection = Pick<DeploymentEnvironmentReadCollectionV1, 'items'>;
-type Item = Collection['items'][number];
+type PreviewOperation = Extract<PullRequestPreviewChild, { kind: 'preview' }>['operation'];
+type PreviewEnvironment = Parameters<typeof selectCurrentPreviewEnvironmentsV1>[0][number] & Readonly<{
+  id: string;
+  previewPullRequestId?: string;
+}>;
+type PreviewDeploymentReceipt = Parameters<typeof projectDeploymentPreviewStateV1>[0] & Readonly<{
+  id: string;
+  operation?: PreviewOperation;
+  source?: Readonly<{ kind: 'repository'; sha: string }> | Readonly<{ kind: string; sha?: never }>;
+}>;
+type PreviewRuntimeTargetLink = Parameters<typeof isOwnServerPreviewTargetV1>[0] & Readonly<{
+  activeDeploymentId?: string | null;
+}>;
+type Item = Readonly<{
+  environment: PreviewEnvironment;
+  currentDeployment?: PreviewDeploymentReceipt | null;
+  runtimeTargetLink?: PreviewRuntimeTargetLink | null;
+  liveAddress?: string | null;
+}>;
+type Collection = Readonly<{ items: readonly Item[] }>;
 type Preview = Readonly<{
   kind: 'preview'; environmentId: string; deploymentId: string;
-  operation: NonNullable<Item['currentDeployment']>['operation']; servingSha: string;
+  operation: PreviewOperation; servingSha: string;
   state: ReturnType<typeof projectDeploymentPreviewStateV1>; targetUrl: string | null;
 }>;
 const previews: PluginUiResourceProjection<ReadonlyMap<string, readonly Preview[]>> = {
@@ -50,7 +67,7 @@ const previews: PluginUiResourceProjection<ReadonlyMap<string, readonly Preview[
       result.set(id, selectCurrentPreviewEnvironmentsV1(children.map(item => item.environment)).flatMap(environment => {
         const item = byEnvironment.get(environment.id)!;
         const { currentDeployment: receipt, runtimeTargetLink: link } = item;
-        if (!link || !isOwnServerPreviewTargetV1(link) || receipt?.source?.kind !== 'repository') return [];
+        if (!link || !isOwnServerPreviewTargetV1(link) || receipt?.source?.kind !== 'repository' || typeof receipt.source.sha !== 'string') return [];
         const targetUrl = receipt.id === link.activeDeploymentId ? item.liveAddress ?? null : null;
         return [{
           kind: 'preview', environmentId: environment.id, deploymentId: receipt.id,
