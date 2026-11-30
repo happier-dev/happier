@@ -16,7 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
  */
 const modalHarness = vi.hoisted(() => {
     let config: {
-        props: { description?: string; confirmLabel?: string; onConfirm(): void; onCancel(): void };
+        props: { description?: string; confirmLabel?: string; destructive?: boolean; onConfirm(): void; onCancel(): void };
         onRequestClose(): void;
         onHostUnmount(): void;
         chrome?: { title?: string; testID?: string };
@@ -482,7 +482,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
         const { TRIAGE_DEFAULT_ACTIONS_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
         const { testkitEntryRef } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
         const { createTriageEntrySessionStartController } = await import('../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController');
-        const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1);
+        const declaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1);
         if (!declaration?.confirmation) throw new Error('Expected the Triage Send confirmation');
         const action = PluginProjectedActionV2Schema.parse({
             id: declaration.id, title: declaration.title, dangerLevel: declaration.dangerLevel, surfaces: declaration.surfaces,
@@ -494,7 +494,7 @@ describe('mounted plugin surface feedback and confirmation (§3.4, UI-T21)', () 
             ...session, title: 'Release checks', hasExplicitStopHold: true,
             lifecycle: 'inactive', runtime: 'unknown', operational: 'idle',
             workStatus: { state: 'idle', bucket: 'idle', tone: 'muted' },
-        }) } as Parameters<typeof createTriageEntrySessionStartController>[0]);
+        }) } as unknown as Parameters<typeof createTriageEntrySessionStartController>[0]);
         try {
             const entryRef = testkitEntryRef();
             const prepared = await owner.getSnapshot().prepareAction({

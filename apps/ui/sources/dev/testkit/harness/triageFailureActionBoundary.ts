@@ -7,6 +7,7 @@ import { PLUGIN_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { activate } from '@happier-dev/plugins-triage/happier-plugin-ui/triage-mounted-ui-action-native';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/plugins/data/accountKvV1';
+import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../../../../packages/plugins/triage/src/settings/actions';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
 import { getPluginUiEphemeralSharedScope } from '@/components/plugins/surfaces/pluginUiEphemeralSharedScope';
@@ -37,7 +38,8 @@ export function answerTriageFailureCatalogForHome(
 export function createTriageFailureActionBoundaryFixture(overrides: Partial<ActionExecutorDeps> = {}): ActionExecutorDeps {
     const boundary = createActionExecutorBoundaryFixture(overrides);
     if (!overrides.invokeContributedAction) return boundary;
-    const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_FAILURE_TEST_BINDING.action);
+    const rawDeclaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === TRIAGE_FAILURE_TEST_BINDING.action);
+    const declaration = rawDeclaration ? PluginActionContributionV2Schema.parse(rawDeclaration) : undefined;
     if (declaration?.execution.target !== 'client') throw new Error('Missing native failure client Action');
     const client = createPluginClientTestkit({ manifest: PLUGIN_MANIFEST,
         target: { ...declaration.execution.client, platform: 'web' }, activate });
@@ -76,7 +78,7 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
                 },
             },
         } as unknown as PluginClientActionContext;
-        return { ok: true, result: await handler(request.input, context) };
+        return { ok: true, result: await handler(request.input as Parameters<typeof handler>[0], context) };
     } };
 }
 

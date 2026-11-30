@@ -219,7 +219,11 @@ export function createPluginActionInputSelector(input: PluginActionInputSelectio
                             signal?.removeEventListener('abort', cancel);
                         }
                     }
-                    if (parsed.data.hostAction.action === 'session.transcript.get') {
+                    const isSessionAddressRequest = (
+                        data: typeof parsed.data,
+                    ): data is Extract<typeof parsed.data, { hostAction: { action: 'session.transcript.get' } }> =>
+                        'hostAction' in data && data.hostAction.action === 'session.transcript.get';
+                    if (isSessionAddressRequest(parsed.data)) {
                         const lifetime = input.host.accountLifetime;
                         const serverId = resolveServerProfileScopeIdForIdentifier(lifetime?.scope.serverId);
                         if (!lifetime || !serverId

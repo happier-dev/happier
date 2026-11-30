@@ -25,7 +25,7 @@ describe('invokeUiScmAction with a Protocol (Zod Mini) response schema', () => {
         expect(result).toMatchObject({ success: false, actionErrorCode: refusal.errorCode,
             requestId: refusal.requestId, effectAttempted: false, failureCause: refusal.failureCause });
         if (result.success || !result.errorCode) throw new Error('Expected an SCM refusal');
-        const presented = presentActionExecutionFailure({ ...result, errorCode: result.errorCode });
+        const presented = presentActionExecutionFailure({ ...result, ok: false, errorCode: result.errorCode });
         expect(presented.technicalDetails).toEqual(expect.arrayContaining([
             expect.objectContaining({ key: 'requestId', value: refusal.requestId }),
             expect.objectContaining({ key: 'effectAttempted', value: 'false' }),

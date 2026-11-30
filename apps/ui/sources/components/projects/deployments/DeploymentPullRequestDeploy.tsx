@@ -53,7 +53,7 @@ export function DeploymentPullRequestDeploy(props: Readonly<{
   const exactSource = candidate?.source ?? null;
   const pullRequest = candidate?.pullRequest ?? null;
   const load = async () => {
-    if (!workspace || !parsedReference.success) return;
+    if (!workspace?.machineId || !parsedReference.success) return;
     const requestedNumber = Number(reference);
     const abort = new AbortController();
     read.current = abort;

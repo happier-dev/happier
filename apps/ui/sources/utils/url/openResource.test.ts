@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { router } from 'expo-router';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import { parsePluginManifest, type ParsedPluginManifest } from '@happier-dev/plugin-sdk/manifest';
-import { createSurfaceContextFixture } from '@happier-dev/plugin-sdk/testing';
+import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
 import { createPluginSurfaceLocalHostHandlers } from '@/components/plugins/surfaces/pluginSurfaceLocalHostHandlers';
 import { PLUGIN_MANIFEST as AUTHORED_TRIAGE_MANIFEST } from '@happier-dev/plugins-triage/manifest';
 import { PluginManifestV2Schema } from '@happier-dev/protocol/plugins/manifest';
@@ -97,19 +97,23 @@ describe('open resource intent', () => {
     expect(launches).toHaveLength(1);
     expect(external).toEqual([resource.url]);
   });
+  const openResourceSurface: PluginUiSurfaceContextV1 = {
+    pluginId: PLUGIN_MANIFEST.id, contributionId: 'triage', surfaceId: 'triage-surface',
+    placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [],
+  };
   it('opens an Artifact in the bound Home through the canonical Artifact viewer', async () => {
-    const surface = createSurfaceContextFixture();
+    const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
       deviceScope: { serverId: 'home', accountId: 'person' } });
-    expect(await host.openResource({ version: 1, requestId: 'open-review', surface, method: 'openResource',
+    expect(await host.openResource!({ version: 1, requestId: 'open-review', surface, method: 'openResource',
       payload: { kind: 'artifact', artifactId: 'review/one' } })).toBeNull();
     expect(router.push).toHaveBeenCalledWith('/artifacts/review%2Fone?serverId=home');
   });
   it('opens an Automation in the bound Home through its trigger editor route', async () => {
-    const surface = createSurfaceContextFixture();
+    const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
       deviceScope: { serverId: 'home', accountId: 'person' } });
-    expect(await host.openResource({ version: 1, requestId: 'open-automation', surface, method: 'openResource',
+    expect(await host.openResource!({ version: 1, requestId: 'open-automation', surface, method: 'openResource',
       payload: { kind: 'automation', automationId: 'review prs' } })).toBeNull();
     expect(router.push).toHaveBeenCalledWith('/automations/review%20prs?serverId=home');
   });

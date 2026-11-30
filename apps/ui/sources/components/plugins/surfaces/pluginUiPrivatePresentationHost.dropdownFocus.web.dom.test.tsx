@@ -304,7 +304,7 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         const { createTriageEntrySessionStartController } = await import('../../../../../../packages/plugins/triage/src/sessions/entrySessionStartController');
         const { TRIAGE_DEFAULT_ACTIONS_V1 } = await import('../../../../../../packages/plugins/triage/src/settings/actions');
         const { testkitEntryRef } = await import('../../../../../../packages/plugins/triage/src/corpus/testkit/observations.test-support');
-        const declaration = PLUGIN_MANIFEST.contributes.actions.find(action => action.id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1);
+        const declaration = PLUGIN_MANIFEST.contributes.actions?.find(action => action.id === TRIAGE_RUN_CONFIGURED_ACTION_LOCAL_ID_V1);
         if (!declaration?.confirmation) throw new Error('Expected the Triage Send confirmation');
         const pluginId = PLUGIN_MANIFEST.id;
         const action = PluginProjectedActionV2Schema.parse({
@@ -316,16 +316,16 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
         const serverId = 'send-home';
         const sessionId = 'selected-session';
         const session = { serverId, sessionId };
-        const accountLifetime = { scope: { serverId, accountId: 'send-account' }, signal: signal.signal, isCurrent: () => true };
-        const select = createPluginActionInputSelector({ host: { serverId, accountLifetime, targetPluginId: pluginId }, isCurrent: accountLifetime.isCurrent });
+        const accountLifetime = { scope: { serverId, accountId: 'send-account' }, signal: signal.signal, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const select = createPluginActionInputSelector({ host: { machineId: null, serverId, accountLifetime, targetPluginId: pluginId }, isCurrent: accountLifetime.isCurrent });
         const readRecipient = async () => ({ ...session, title: 'Release checks' });
         const context = createSurfaceContext();
         const entryRef = testkitEntryRef();
         const owner = createTriageEntrySessionStartController({
             executeAction: async () => ({ sessions: [{ id: sessionId, serverId, updatedAt: 1 }], hasNext: false }),
-            selectActionInput: (request, options) => select(request, options),
+            selectActionInput: (request: unknown, options?: { signal?: AbortSignal }) => select(request, options?.signal ? { signal: options.signal } : undefined),
             readSession: readRecipient,
-        } as Parameters<typeof createTriageEntrySessionStartController>[0]);
+        } as unknown as Parameters<typeof createTriageEntrySessionStartController>[0]);
         const requestCurrentIntent = createPluginActionCurrentIntentHandler({
             requester: { pluginId, contributionId: action.id, occurrenceId: action.occurrenceId, invocationId: 'send-surface' },
             isCurrent: accountLifetime.isCurrent,
