@@ -66,12 +66,11 @@ export type DaemonSessionHost = Readonly<{
   >;
   /**
    * A Session is about to be created on this Machine (New Session intent): ensure the host (the same
-   * single launch as an add; nothing starts when one runs) and hold it, so it loads the runner code
-   * now and the next add finds it ready. Resolves when the hold ends: `signal` aborted (the intent
-   * ended) or the host is gone. Once no Session and no hold remains, the host ends as it does after
-   * its last Session.
+   * single launch as an add; nothing starts when one runs) and hold it. An intent may preload the
+   * runner. An admitted Spawn holds only the host so runner preload cannot get ahead of its Add.
+   * Resolves when `signal` aborts or the host is gone.
    */
-  prestart(signal: AbortSignal): Promise<void>;
+  prestart(signal: AbortSignal, options?: Readonly<{ preloadRunner: false }>): Promise<void>;
   /** Read the current host through its own admission owner for automatic memory reclaim. */
   readIdleHost(signal: AbortSignal): Promise<Readonly<{ pid: number; stop(signal: AbortSignal): Promise<boolean> }> | undefined>;
   /** Daemon shutdown retires an idle host. Live Sessions keep their host for reattachment. */
@@ -241,11 +240,11 @@ export function createDaemonSessionHost(params: Readonly<{
   };
 
   return {
-    prestart: async (signal) => {
+    prestart: async (signal, options) => {
       if (signal.aborted) return;
       const host = await ensureHost();
       if ('type' in host || signal.aborted) return;
-      const hold = holdLocalSessionHost({ hostPid: host.pid });
+      const hold = holdLocalSessionHost({ hostPid: host.pid, preloadRunner: options?.preloadRunner });
       const release = () => hold.release();
       signal.addEventListener('abort', release, { once: true });
       await hold.closed;

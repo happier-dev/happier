@@ -338,6 +338,19 @@ export async function executeSpawnSessionRequest(
     let takeoverAdmission: ReturnType<PersistedTakeoverAdmissionWaiter['getRegistration']> = null;
     let releaseHostHold: (() => void) | undefined;
     let stopObservingHostDemand: (() => void) | undefined;
+    const prestartHost = () => {
+        const { sessionHost, freshCallerDemand } = params;
+        if (!sessionHost || !freshCallerDemand || freshCallerDemand.aborted || releaseHostHold) return;
+        const hold = new AbortController();
+        const release = () => hold.abort();
+        releaseHostHold = release;
+        freshCallerDemand.addEventListener('abort', release, { once: true });
+        stopObservingHostDemand = () => freshCallerDemand.removeEventListener('abort', release);
+        const signal = params.signal ? AbortSignal.any([hold.signal, params.signal]) : hold.signal;
+        void sessionHost.prestart(signal, { preloadRunner: false }).catch(() => {
+            logger.warn('[DAEMON RUN] Fresh Session host prestart failed');
+        });
+    };
     try {
         takeoverAdmission = options.persistedTakeoverAdmission
             ? params.persistedTakeoverAdmissionWaiter?.getRegistration(options.persistedTakeoverAdmission) ?? null
@@ -405,6 +418,23 @@ export async function executeSpawnSessionRequest(
         recordPreparationPhase('request_admission');
         if ('type' in prepared) {
             return prepared;
+        }
+
+        // Start the headless host alongside provider and workspace preparation. Final terminal
+        // presentation and launch admission still decide whether this Spawn can Add a Session.
+        if (params.sessionHost && params.freshCallerDemand && !prepared.normalizedExistingSessionId
+            && (options.terminal?.mode === 'plain' || (!options.terminal?.mode && !prepared.profileId))) {
+            const terminal = resolveTerminalRequestFromSpawnOptions({
+                happyHomeDir: configuration.happyHomeDir,
+                terminal: options.terminal,
+                environmentVariables: prepared.environmentVariablesValidation.env,
+            });
+            if (resolveSpawnTerminalPresentationHost({
+                requested: terminal.requested,
+                platform: process.platform,
+                windowsLaunchMode: options.windowsRemoteSessionLaunchMode ?? options.windowsRemoteSessionConsole,
+                env: params.processEnv ?? process.env,
+            }) === 'plain') prestartHost();
         }
 
         options = { ...options, profileId: prepared.profileId,
@@ -1034,18 +1064,8 @@ export async function executeSpawnSessionRequest(
                     requiresSessionConsumer: Boolean(daemonProviderLaunch.attempt || daemonProviderLaunch.managedPurpose),
                 })
             ) {
-                const { sessionHost, freshCallerDemand } = params;
-                if (sessionHost && freshCallerDemand && !freshCallerDemand.aborted
-                    && resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
-                    const hold = new AbortController();
-                    const release = () => hold.abort();
-                    releaseHostHold = release;
-                    freshCallerDemand.addEventListener('abort', release, { once: true });
-                    stopObservingHostDemand = () => freshCallerDemand.removeEventListener('abort', release);
-                    const signal = params.signal ? AbortSignal.any([hold.signal, params.signal]) : hold.signal;
-                    void sessionHost.prestart(signal).catch(() => {
-                        logger.warn('[DAEMON RUN] Fresh Session host prestart failed');
-                    });
+                if (resolveEffectiveSpawnTerminalRequest(selectedTerminalRequest, terminalPresentation).requested === 'plain') {
+                    prestartHost();
                 }
                 // A definite missing executable must not consume the creation
                 // key with a durable row that a later retry can only rejoin.

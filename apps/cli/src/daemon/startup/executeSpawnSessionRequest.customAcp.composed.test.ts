@@ -3585,6 +3585,50 @@ describe('Custom ACP fresh daemon launch composition', () => {
     }))).toMatchObject({ code: 'spawn_failed', launchError: { code, message: result.errorDetail?.kind === 'launch_error' ? result.errorDetail.message : '' } });
   });
 
+  it('starts the speculative host hold after request admission and before provider authorization finishes', async () => {
+    const phases: string[] = [];
+    const log = logger.infoFile.bind(logger);
+    const diagnostic = vi.spyOn(logger, 'infoFile').mockImplementation((message, ...args) => {
+      if (message === '[DAEMON RUN] Spawn preparation phase' && args[0] && typeof args[0] === 'object'
+        && 'phase' in args[0] && typeof args[0].phase === 'string') {
+        phases.push(args[0].phase);
+      }
+      log(message, ...args);
+    });
+    const demand = new AbortController();
+    const input = params('alpha', async () => false);
+    let hostSignal: AbortSignal | undefined;
+    const unavailable = () => { throw new Error('The refused request must not admit a Session to the host'); };
+    try {
+      const result = await executeSpawnSessionRequest({
+        ...input,
+        options: { ...input.options, terminal: { mode: 'plain' } },
+        freshCallerDemand: demand.signal,
+        // The external host takes the hold without finishing startup. The real Spawn must
+        // reach provider authorization without waiting for this process to settle.
+        sessionHost: {
+          prestart: async signal => {
+            hostSignal = signal;
+            phases.push('host_prestart');
+            if (!signal.aborted) await new Promise<void>(resolve =>
+              signal.addEventListener('abort', () => resolve(), { once: true }));
+          },
+          addSession: unavailable,
+          readIdleHost: unavailable,
+          stopIdleHost: unavailable,
+          adoptReattachedSessions: unavailable,
+        },
+      });
+      expect(result).toMatchObject({ type: 'error' });
+      expect(phases.filter(phase => ['request_admission', 'host_prestart', 'provider_authorization'].includes(phase)))
+        .toEqual(['request_admission', 'host_prestart', 'provider_authorization']);
+      expect(hostSignal?.aborted).toBe(true);
+    } finally {
+      demand.abort();
+      diagnostic.mockRestore();
+    }
+  });
+
   it('refuses a missing selected executable with the Agent-not-installed code before runner launch', async () => {
     const result = await executeSpawnSessionRequest(params('missing', async () => {
       throw new Error('A missing executable must never reach runner admission');

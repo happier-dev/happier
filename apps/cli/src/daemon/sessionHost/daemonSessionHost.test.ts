@@ -106,7 +106,7 @@ import type { ChildExit } from '../sessions/onChildExited';
 import { bindHostedSessionLiveWork, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import type { SessionHost } from '@/agent/runtime/lifecycle/sessionHost';
 import { SESSION_HOLDER_ADOPT_ENV_KEY } from '@/subprocess/supervision/sessionHolder';
-import { SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
+import { holdLocalSessionHost, SESSION_HOST_HANDOVER_EXIT_CODE, type SessionHostLaunchRecordV1 } from '@/session/transport/rpc/localSessionRpcChannel';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { createRunnerAgentSessionBootstrapAuthorization } from '@/daemon/agentRuntime/sessionBridgeAuthorization';
 import { SessionHostLaunchAccountChangedError } from '@/agent/runtime/lifecycle/sessionHostCredentialHold';
@@ -317,6 +317,61 @@ afterAll(async () => {
 });
 
 describe('session host launch', () => {
+  it('admits a cold Spawn without preloading the runner from its prestart hold', async () => {
+    const harness = await createHarness();
+    const preloadsBefore = census.runnerPreloads;
+    const demand = new AbortController();
+    const held = harness.sessionHost.prestart(demand.signal, { preloadRunner: false });
+    try {
+      await vi.waitFor(async () => {
+        expect(hostSockets.size).toBeGreaterThan(0);
+        expect(await harness.sessionHost.readIdleHost(demand.signal)).toBeUndefined();
+      });
+      const added = await harness.sessionHost.addSession({
+        trackingKey: 'cold-spawn', argv: ['codex'], env: {}, cwd: testHome,
+      });
+      expect(added.status).toBe('added');
+      demand.abort();
+      await held;
+      expect(census.runnerPreloads - preloadsBefore).toBe(0);
+    } finally {
+      demand.abort();
+      await held;
+      harness.releaseAll();
+    }
+  }, 60_000);
+
+  it('does not start an intent preload while Add admission is pending', async () => {
+    const preloadsBefore = census.runnerPreloads;
+    const addReachedHost = Promise.withResolvers<void>();
+    const finishAdd = Promise.withResolvers<void>();
+    let checkingAdd = false;
+    const harness = await createHarness(undefined, async () => {
+      if (!checkingAdd) {
+        checkingAdd = true;
+        addReachedHost.resolve();
+        await finishAdd.promise;
+      }
+      return captureProcessBirthWitness(process.pid);
+    });
+    const added = harness.sessionHost.addSession({
+      trackingKey: 'add-before-intent', argv: ['codex'], env: {}, cwd: testHome,
+    });
+    await addReachedHost.promise;
+    const intent = holdLocalSessionHost({ hostPid: process.pid });
+    try {
+      expect(await intent.held).toBe(true);
+      expect(census.runnerPreloads - preloadsBefore).toBe(0);
+      finishAdd.resolve();
+      expect((await added).status).toBe('added');
+    } finally {
+      intent.release();
+      finishAdd.resolve();
+      await added;
+      harness.releaseAll();
+    }
+  }, 60_000);
+
   it.each([
     { scenario: 'admits Add when its prestart hold closes during admission', resetTransport: false },
     { scenario: 'preserves a transport reset during Add as a typed failure', resetTransport: true },

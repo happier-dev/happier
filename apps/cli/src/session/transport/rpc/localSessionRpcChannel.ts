@@ -766,7 +766,7 @@ export type LocalSessionHostAdmission = Readonly<{
    * Keep the host alive until the returned release is called. A New Session intent also preloads
    * the runner by default. Throws `SessionHostClosingError` when the host no longer admits.
    */
-  hold(preloadRunner?: boolean): () => void;
+  hold(kind: 'add' | 'intent' | 'spawn'): () => void;
   /** The daemon that launched this host (or adopted it after a restart): the only caller admitted. */
   readTrustedCaller(): Promise<ProcessBirthWitness | null>;
 }>;
@@ -823,7 +823,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     // Count the Add before reading its body or checking the daemon's birth: the last intent
     // hold can close while either is pending. A disconnect before admission releases this hold.
     try {
-      releasePendingAdd = host.hold(false);
+      releasePendingAdd = host.hold('add');
       response.once('close', releasePendingAdd);
     } catch (error) {
       if (!(error instanceof SessionHostClosingError)) throw error;
@@ -870,7 +870,7 @@ async function handleSessionHostRequest(current: Ingress, request: IncomingMessa
     const preloadRunner = (body as { preloadRunner?: unknown } | null)?.preloadRunner !== false;
     let release: () => void;
     try {
-      release = host.hold(preloadRunner);
+      release = host.hold(preloadRunner ? 'intent' : 'spawn');
     } catch (error) {
       if (!(error instanceof SessionHostClosingError)) throw error;
       reply(response, 503, { error: error.message, errorCode: SESSION_HOST_CLOSING });

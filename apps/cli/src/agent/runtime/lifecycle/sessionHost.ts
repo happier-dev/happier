@@ -6,6 +6,7 @@ import {
   serveLocalSessionHost,
   SESSION_HOST_HANDOVER_EXIT_CODE,
   SessionHostClosingError,
+  type LocalSessionHostAdmission,
   type SessionHostAddRequest,
   type SessionHostCommandEnd,
   type SessionHostLaunchRecordV1,
@@ -60,6 +61,7 @@ export async function startSessionHost(params: Readonly<{
   shareAccountUpdatesInThisProcess();
   let closing = false;
   let holds = 0;
+  let pendingAdmissions = 0;
   let runnerPreload: 'pending' | 'settled' | undefined;
   let idleReclaim: import('node:inspector').Session | null = null;
   let reclaimUnavailable = false;
@@ -163,11 +165,13 @@ export async function startSessionHost(params: Readonly<{
   };
   const watchSession = (trackingKey: string) => sessions.get(trackingKey)?.ended ?? null;
   const readSessionLiveWork = (trackingKey: string) => sessions.get(trackingKey)?.scope?.readLiveWork?.() ?? null;
-  const hold = (preloadRunner = true): (() => void) => {
+  const hold: LocalSessionHostAdmission['hold'] = (kind) => {
     if (closing) throw new SessionHostClosingError('The session host is ending');
     holds += 1;
+    if (kind !== 'intent') pendingAdmissions += 1;
     disconnectIdleReclaim();
-    if (preloadRunner && !runnerPreload && params.preloadSessionRunner) {
+    // A Spawn or an Add already admitted to this endpoint takes priority over speculative work.
+    if (kind === 'intent' && pendingAdmissions === 0 && !runnerPreload && params.preloadSessionRunner) {
       runnerPreload = 'pending';
       void params.preloadSessionRunner().catch((error: unknown) => {
         // The Session command loads the same code itself; a failed preload only loses the head start.
@@ -181,6 +185,7 @@ export async function startSessionHost(params: Readonly<{
       if (released) return;
       released = true;
       holds -= 1;
+      if (kind !== 'intent') pendingAdmissions -= 1;
     };
   };
   // Update: the same path as a crash, without the loss. No Session is ended (ending one would end its
@@ -220,7 +225,7 @@ export async function startSessionHost(params: Readonly<{
     endSession,
     watchSession,
     handOver,
-    hold,
+    hold: () => hold('intent'),
     whenEnded: termination.whenTerminated.then(() => undefined),
   };
 }
