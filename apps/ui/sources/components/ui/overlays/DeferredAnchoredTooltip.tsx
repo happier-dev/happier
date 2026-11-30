@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useKeyboardShortcutHintsShown } from '@/keyboard/shortcutLabels';
 
 type TooltipComponent = typeof import('./AnchoredTooltip').default;
 
@@ -9,6 +10,8 @@ type DeferredAnchoredTooltipProps = React.ComponentProps<TooltipComponent> & Rea
 
 /** Optional tooltip loading stays local; the module loader owns successful import caching. */
 export function DeferredAnchoredTooltip({ activationKey, ...tooltipProps }: DeferredAnchoredTooltipProps) {
+    // The held keys are the help while they show; only a mounted tooltip subscribes to that fact.
+    const heldHintsShown = useKeyboardShortcutHintsShown();
     const [Component, setComponent] = React.useState<TooltipComponent | null>(null);
     React.useEffect(() => {
         if (Component) return;
@@ -19,5 +22,5 @@ export function DeferredAnchoredTooltip({ activationKey, ...tooltipProps }: Defe
         );
         return () => { active = false; };
     }, [activationKey, Component]);
-    return Component ? <Component {...tooltipProps} /> : null;
+    return Component && !heldHintsShown ? <Component {...tooltipProps} /> : null;
 }

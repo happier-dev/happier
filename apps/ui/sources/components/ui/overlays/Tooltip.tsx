@@ -66,14 +66,14 @@ export function Tooltip(props: Readonly<{
             style={props.style}
         >
             {props.children}
-            {Platform.OS === 'web' && props.shortcutCommandId ? (
+            {Platform.OS === 'web' && props.shortcutCommandId && !props.hidden ? (
                 <HeldKeyboardCommandHint commandId={props.shortcutCommandId} testID={props.testID ? `${props.testID}-key-hint` : undefined} />
             ) : null}
             {Platform.OS === 'web' && props.label !== '' && isVisible({ hovered, focused }) ? (
                 <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={anchorRef} label={label}
                     placement={side === 'above' ? 'top' : 'bottom'} testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
-            {touchReadout && held ? (
+            {touchReadout && held && !props.hidden ? (
                 <DeferredAnchoredTooltip activationKey="held" anchorRef={anchorRef} label={label} placement="top" testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
         </Host>

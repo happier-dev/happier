@@ -34,6 +34,8 @@ export type HappierSelectionActionBarAction = Readonly<{
   renderIcon: (color: string, size: number) => ReactNode;
   /** The keyboard command this action also runs: the host's hint shows its keys (help text, held-modifier badge). */
   shortcutCommandId?: string;
+  /** The action's owning menu is open, so its help yields to that menu. */
+  hintHidden?: boolean;
   /** `menu`: a rare action that always waits under ⋯, so the frequent ones keep their room. */
   placement?: 'inline' | 'menu';
   /**
@@ -84,13 +86,13 @@ export type HappierSelectionActionBarHost = Readonly<{
     items: readonly HappierSelectionActionBarOverflowItem[];
     onSelect: (id: string) => void;
     accessibilityLabel: string;
-    renderTrigger: (open: () => void) => ReactNode;
+    renderTrigger: (open: () => void, isOpen?: boolean) => ReactNode;
   }>>;
   /**
    * The runtime's help text around one control: its name (labels can give way to glyphs) and the keys of its
    * command, as a tooltip and a held-modifier badge. A runtime without either omits it.
    */
-  ActionHint?: ComponentType<Readonly<{ label: string; shortcutCommandId?: string; children: ReactNode }>>;
+  ActionHint?: ComponentType<Readonly<{ label: string; shortcutCommandId?: string; hidden?: boolean; children: ReactNode }>>;
 }>;
 
 export type HappierSelectionActionBarProps = Readonly<{
@@ -168,9 +170,9 @@ const FILL_EPSILON_PX = 0.5;
 
 /** The pill's and the phone capsule's measures (selection-bar lab D3): inset, action square, radii, glyph. */
 const GEOMETRY = {
-  pill: { inset: 4, action: 32, radius: 12, actionRadius: 8, glyph: 14 },
-  touchPill: { inset: 4, action: 44, radius: 12, actionRadius: 8, glyph: 14 },
-  capsule: { inset: 6, action: 44, radius: 28, actionRadius: 22, glyph: 20 },
+  pill: { inset: 4, action: 36, radius: 12, actionRadius: 8, glyph: 16 },
+  touchPill: { inset: 6, action: 44, radius: 28, actionRadius: 22, glyph: 22 },
+  capsule: { inset: 6, action: 44, radius: 28, actionRadius: 22, glyph: 22 },
 } as const;
 const ACTION_GAP = 2;
 
@@ -363,8 +365,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   const labelInkOf = (action: HappierSelectionActionBarAction) => filled(action)
     ? primary.foreground
     : action.emphasis === 'destructive' ? props.colors.destructiveText ?? inkOf(action) : foreground;
-  const hinted = (label: string, shortcutCommandId: string | undefined, key: string, node: ReactNode) => (Hint
-    ? <Hint key={key} label={label} shortcutCommandId={shortcutCommandId}>{node}</Hint>
+  const hinted = (label: string, shortcutCommandId: string | undefined, key: string, node: ReactNode, hidden?: boolean) => (Hint
+    ? <Hint key={key} label={label} shortcutCommandId={shortcutCommandId} hidden={hidden}>{node}</Hint>
     : node);
   const countText = (labels: 'shown' | 'hidden') => (labels === 'hidden' && presented.count !== undefined ? formatCount(presented.count) : presented.label ?? '');
   const countTextStyle = capsule ? capsuleLabelTextStyle : labelTextStyle;
@@ -417,7 +419,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
       accessibilityLabel={presented.labelAccessibilityLabel ?? presented.label}
       items={[{ id: 'select-all', label: presented.selectAll!.label, testID: presented.selectAll!.testID }]}
       onSelect={() => { presented.selectAll?.onPress(); }}
-      renderTrigger={(open) => hinted(presented.selectAll!.label, presented.selectAll!.shortcutCommandId, 'count', (
+      renderTrigger={(open, isOpen) => hinted(presented.selectAll!.label, presented.selectAll!.shortcutCommandId, 'count', (
         <HappierPressable
           testID={presented.labelTestID}
           accessibilityLabel={presented.labelAccessibilityLabel ?? presented.label}
@@ -429,7 +431,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
         >
           {countFace(layout.labels)}
         </HappierPressable>
-      ))}
+      ), isOpen)}
     />
   ) : (
     <View style={{ ...countBoxStyle, gap: 8, flexShrink: 1, minWidth: 0 }}>
@@ -505,7 +507,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
               {actionFace(action, layout.labels)}
             </HappierPressable>
             </View>
-          )))}
+          ), action.hintHidden))}
           {layout.overflow.length > 0 ? (
             <props.host.OverflowMenu
               accessibilityLabel={props.moreLabel ?? ''}
@@ -520,7 +522,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 ...(action.separated ? { separated: true } : {}),
               }))}
               onSelect={(id) => { layout.overflow.find((action) => action.id === id)?.onPress(); }}
-              renderTrigger={(open) => hinted(props.moreLabel ?? '', undefined, 'more', (
+              renderTrigger={(open, isOpen) => hinted(props.moreLabel ?? '', undefined, 'more', (
                 <HappierPressable
                   accessibilityLabel={props.moreLabel}
                   hasPopup="menu"
@@ -531,7 +533,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 >
                   {props.host.renderGlyph('more', foreground, geometry.glyph)}
                 </HappierPressable>
-              ))}
+              ), isOpen)}
             />
           ) : null}
           {dismiss ? hinted(dismiss.presentation === 'label' ? '' : dismiss.label, dismiss.shortcutCommandId, 'dismiss', (

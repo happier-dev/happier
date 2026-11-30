@@ -741,6 +741,38 @@ describe('SessionItem context menu press suppression', () => {
         expect(Array.from(store.getSnapshot().selectedKeys)).toEqual([keys[0]]);
     });
 
+    it('toggles another Sessions row on a hybrid hover-and-touch tap without opening its menu', async () => {
+        platformState.os = 'web';
+        const previousMatchMedia = globalThis.matchMedia;
+        globalThis.matchMedia = ((query: string) => ({
+            matches: query === '(pointer: fine)' || query === '(hover: hover)' || query === '(any-pointer: coarse)',
+            addEventListener() {}, removeEventListener() {},
+        })) as typeof globalThis.matchMedia;
+        try {
+            const SessionItem = await importSessionItem();
+            const keys = ['server_a:first', 'server_a:second'] as const;
+            const store = createSessionListSelectionStore({ scopeKey: 'hybrid', visibleOrderedKeys: keys });
+            store.replaceWith(keys[0]);
+            const screen = await renderScreen(
+                <SessionListSelectionProvider scopeKey="hybrid" visibleOrderedKeys={keys} store={store}>
+                    <SessionItem session={createSessionFixture({ id: 'second' })}
+                        serverId={account.serverId} selectionKey={keys[1]} />
+                </SessionListSelectionProvider>,
+            );
+            const row = screen.findHostByTestId('session-list-item-second')!;
+            await act(async () => {
+                row.props.onPressIn?.({ nativeEvent: { pointerType: 'touch' } });
+                row.props.onPressOut?.({ nativeEvent: { pointerType: 'touch' } });
+                row.props.onPress({ nativeEvent: { pointerType: 'touch' } });
+            });
+            expect(Array.from(store.getSnapshot().selectedKeys)).toEqual([...keys]);
+            expect(navigateToSessionSpy).not.toHaveBeenCalled();
+            expect(screen.findHostByTestId(menuOptionTestId(SESSION_ROW_ACTION_SELECT_ID))).toBeNull();
+        } finally {
+            globalThis.matchMedia = previousMatchMedia;
+        }
+    });
+
     it('keeps touch long-press as a menu, whose Select item enters selection', async () => {
         const SessionItem = await importSessionItem();
         const selectionKey = 'server_a:sess_touch_select';

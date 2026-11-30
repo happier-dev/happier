@@ -257,8 +257,10 @@ describe('List multi-selection capability', () => {
     await pressRow(mounted.container, 'Delta');
     expect(selectedLabels(mounted.container)).toEqual(['Bravo', 'Delta']);
     expect(mounted.container.querySelector('[data-testid="bulk-bar"]')).not.toBeNull();
-    const done = mounted.container.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]');
-    await act(async () => { done?.click(); });
+    expect(mounted.container.querySelector('[data-testid="happier-list-selection-mode"]')).toBeNull();
+    const dismiss = mounted.container.querySelector<HTMLElement>('[aria-label="Clear selection"]');
+    expect(dismiss).not.toBeNull();
+    await act(async () => { dismiss?.click(); });
     expect(selectedLabels(mounted.container)).toEqual([]);
     await act(async () => {
       optionNamed(mounted.container, 'Bravo')?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -328,6 +330,22 @@ describe('List multi-selection capability', () => {
     expect(itemActions).toEqual(['a']);
     expect(selectedLabels(mounted.container)).toEqual(['Bravo', 'Delta']);
     mounted.unmount();
+  });
+
+  it('keeps Done for an empty touch selection, then gives the authored bar the only exit', async () => {
+    let store: ListMultiSelectionStore | undefined;
+    const mounted = mount(<Harness withActionBar onStore={value => { store = value; }} />);
+    const mode = () => mounted.container.querySelector<HTMLElement>('[data-testid="happier-list-selection-mode"]');
+    try {
+      await act(async () => { mode()?.click(); });
+      expect(mode()?.getAttribute('aria-label')).toBe('Done');
+      await pressRow(mounted.container, 'Bravo');
+      expect(mode()).toBeNull();
+      expect(mounted.container.querySelectorAll('[aria-label="Clear selection"]')).toHaveLength(1);
+      await act(async () => { store?.clear(); });
+      expect(mode()?.getAttribute('aria-label')).toBe('Select');
+      expect(store?.getSnapshot().isSelectionMode).toBe(false);
+    } finally { mounted.unmount(); }
   });
 
   it('always offers a way out of a live selection: its own bar when the author mounted none, one bar when they did', async () => {

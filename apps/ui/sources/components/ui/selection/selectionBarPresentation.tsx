@@ -1,5 +1,5 @@
 import * as React from 'react';
-import type { HappierSelectionActionBarHost, HappierSelectionActionBarOverflowItem } from '@happier-dev/plugin-ui/presentation';
+import type { HappierSelectionActionBarHost } from '@happier-dev/plugin-ui/presentation';
 import { useUnistyles } from 'react-native-unistyles';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
@@ -7,12 +7,7 @@ import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
 
-export function CoreSelectionBarOverflowMenu(props: Readonly<{
-    items: readonly HappierSelectionActionBarOverflowItem[];
-    onSelect: (id: string) => void;
-    accessibilityLabel: string;
-    renderTrigger: (open: () => void) => React.ReactNode;
-}>): React.ReactElement {
+export function CoreSelectionBarOverflowMenu(props: React.ComponentProps<HappierSelectionActionBarHost['OverflowMenu']>): React.ReactElement {
     const [open, setOpen] = React.useState(false);
     const { theme } = useUnistyles();
     const shortcuts = React.use(KeyboardShortcutLabelsContext);
@@ -43,7 +38,7 @@ export function CoreSelectionBarOverflowMenu(props: Readonly<{
             placement="top"
             popoverAnchorAlign="end"
             // The trigger itself (no Fragment around it), so the menu can mark it expanded.
-            trigger={({ toggle }) => props.renderTrigger(toggle)}
+            trigger={({ toggle }) => props.renderTrigger(toggle, open)}
         />
     );
 }
@@ -52,5 +47,5 @@ export function CoreSelectionBarOverflowMenu(props: Readonly<{
 export function CoreSelectionBarActionHint(props: React.ComponentProps<NonNullable<HappierSelectionActionBarHost['ActionHint']>>): React.ReactElement {
     // The wrapper's own action type admits only keyboard command ids (`SelectionActionBarAction`).
     const commandId = props.shortcutCommandId as KeyboardCommandId | undefined;
-    return <Tooltip label={props.label} shortcutCommandId={commandId} focusable={false}>{props.children}</Tooltip>;
+    return <Tooltip label={props.label} shortcutCommandId={commandId} hidden={props.hidden} focusable={false}>{props.children}</Tooltip>;
 }

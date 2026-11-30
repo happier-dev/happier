@@ -29,7 +29,7 @@ const host: HappierSelectionActionBarHost = {
 };
 
 const COLORS = { background: 'black', foreground: 'white', primary: { background: 'white', foreground: 'black' } } as const;
-const glyph = (name: string) => () => <i data-glyph={name} />;
+const glyph = (name: string) => (_color?: string, size?: number) => <i data-glyph={name} data-size={size} />;
 
 function actions(onPress: (id: string) => void): readonly HappierSelectionActionBarAction[] {
   return [
@@ -50,6 +50,18 @@ async function click(element: HTMLElement | undefined): Promise<void> {
 }
 
 describe('HappierSelectionActionBar', () => {
+  it('uses the desktop glyph slot for both rendered verbs and width folding', () => {
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="2 selected" count={2}
+      actions={actions(() => {})} colors={COLORS} host={host} reducedMotion />);
+    try {
+      expect(buttonNamed(mounted.container, 'Copy')!.querySelector('[data-glyph]')?.getAttribute('data-size')).toBe('16');
+      const nine = Array.from({length: 9}, (_, index) => ({id: String(index), label: String(index), renderIcon: glyph(String(index)), onPress: () => {}}));
+      const folded = resolveHappierSelectionActionBarLayout({actions: nine, containerWidth: 300, labeledWidth: 900,
+        glyphWidth: 110 + 9 * 38, canHideLabels: true});
+      expect(folded.inline).toHaveLength(3);
+    } finally { mounted.unmount(); }
+  });
+
   it('gives a touch pill 44px targets and reports the same touch-sized fold without republishing unchanged placement', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
@@ -70,6 +82,7 @@ describe('HappierSelectionActionBar', () => {
     const mounted = mountThroughReactNativeWeb(scene());
     try {
       expect(Number.parseFloat(getComputedStyle(buttonNamed(mounted.container, 'Verb 0')!).height)).toBeGreaterThanOrEqual(44);
+      expect(buttonNamed(mounted.container, 'Verb 0')!.querySelector('[data-glyph]')?.getAttribute('data-size')).toBe('22');
       expect(HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX).toBeGreaterThanOrEqual(44 + 8);
       for (const node of observed) {
         const width = node.querySelector('[role="toolbar"]') ? 326 : node.textContent?.includes('Verb') ? 980 : 120 + 9 * 46;
@@ -181,6 +194,8 @@ describe('HappierSelectionActionBar', () => {
       const reach = readHitAreaReach(action);
       expect(Number.parseFloat(getComputedStyle(action).height) + (reach?.top ?? 0) + (reach?.bottom ?? 0)).toBeGreaterThanOrEqual(44);
       expect(hitAreaClippingAncestors(action, mounted.container)).toEqual([]);
+      expect(action.querySelector('[data-glyph]')?.getAttribute('data-size')).toBe('22');
+      expect(Number.parseFloat(getComputedStyle(action).borderTopLeftRadius)).toBe(22);
     } finally {
       mounted.unmount();
       vi.unstubAllGlobals();
@@ -318,7 +333,7 @@ describe('HappierSelectionActionBar', () => {
 
 describe('resolveHappierSelectionActionBarLayout', () => {
   const list = actions(() => undefined);
-  // One glyph action takes 32 + its 2 px gap; the count, divider and ✕ around them take the rest of the glyph width.
+  // One glyph action takes 36 + its 2 px gap; the count, divider and ✕ around them take the rest of the glyph width.
   const nine = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`verb-${index}`),
     ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => undefined }));
 
@@ -340,8 +355,8 @@ describe('resolveHappierSelectionActionBarLayout', () => {
   });
 
   it('keeps a glyph prefix and the primary when even the glyphs do not fit, and folds the rest under ⋯', () => {
-    // 9 glyphs need 9 × 34 = 306 beyond a 120 px frame; a 326 phone bar holds the frame, the ⋯ and five glyphs.
-    const layout = resolveHappierSelectionActionBarLayout({ actions: nine, containerWidth: 326, labeledWidth: 980, glyphWidth: 120 + 9 * 34, canHideLabels: true });
+    // 9 glyphs need 9 × 38 = 342 beyond a 120 px frame; a 350 phone bar holds the frame, the ⋯ and five glyphs.
+    const layout = resolveHappierSelectionActionBarLayout({ actions: nine, containerWidth: 350, labeledWidth: 980, glyphWidth: 120 + 9 * 38, canHideLabels: true });
     expect(layout).toMatchObject({ labels: 'hidden', folded: true });
     expect(layout.inline.map((action) => action.id)).toEqual(['verb-0', 'verb-1', 'verb-2', 'verb-3', 'verb-7']);
     expect(layout.overflow.map((action) => action.id)).toEqual(['verb-4', 'verb-5', 'verb-6', 'verb-8']);

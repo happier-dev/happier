@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import * as React from 'react';
+import { HappierSelectionActionBar } from '@happier-dev/plugin-ui/presentation';
 import { act } from 'react-test-renderer';
 import { ScrollView, Text } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -68,7 +69,7 @@ it('opens selection customization from overflow and persists one list edit witho
         const props = config.props as React.ComponentProps<typeof NavigationPlacementCustomizer>;
         expect(config.component).toBe(NavigationPlacementCustomizer);
         // The sheet is titled as a place, not as the menu command that opened it.
-        expect(props.title).toBe('navigationPlacement.customizeBarTitle');
+        expect(props.title).toBe('navigationPlacement.customizeSelectionBarTitle(surface=navigationPlacement.selectionBarSurfaces.transcript)');
         expect(props.surfaceId).toBe('selectionBar:transcript');
         expect(props.renderPreview).toBeTypeOf('function');
         const editor = await renderScreen(<NavigationPlacementCustomizer {...props} onClose={() => {}} />);
@@ -88,6 +89,31 @@ it('opens selection customization from overflow and persists one list edit witho
         } finally { unsubscribe(); }
     } finally { standardCleanup(); await account.dispose(); locks.restore(); }
 });
+it('previews a width-folded selection verb at the live width while keeping its chosen segment', async () => {
+    const locks = installWebLockManagerMock();
+    const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
+    try {
+        const screen = await renderScreen(<SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.sessions} visible count={2} label="2 selected"
+            actions={['copy', 'archive', 'delete'].map(id => ({ id, label: id, renderIcon: () => null, onPress() {} }))} />);
+        const bar = screen.root.findByType(HappierSelectionActionBar);
+        const liveContainer = bar.parent!;
+        await act(async () => { liveContainer.props.onLayout({ nativeEvent: { layout: { width: 180, height: 48, x: 0, y: 0 } } }); });
+        const measuringViews = bar.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function');
+        await act(async () => {
+            for (const [index, view] of measuringViews.entries()) view.props.onLayout({ nativeEvent: { layout: { width: index === 0 ? 180 : 400, height: 48, x: 0, y: 0 } } });
+        });
+        const menu = screen.root.findAllByType(DropdownMenu).find(node => node.props.items.some((item: { id: string }) => item.id === 'customize-bar'))!;
+        await act(async () => { menu.props.onSelect('customize-bar'); });
+        const props = vi.mocked(Modal.show).mock.calls.at(-1)![0].props as React.ComponentProps<typeof NavigationPlacementCustomizer>;
+        const folded = props.items.find(item => item.placementNote === 'navigationPlacement.selectionBarNarrow');
+        expect(folded).toBeDefined();
+        const editor = await renderScreen(<NavigationPlacementCustomizer {...props} onClose={() => {}} />);
+        const segment = editor.findHostByTestId(`navigation-placement-customizer.placement:${folded!.id}:pinned`)!;
+        expect(segment.props.accessibilityState?.checked).toBe(true);
+        const preview = editor.root.findByType(HappierSelectionActionBar);
+        expect(preview.parent!.props.style).toMatchObject({ width: 180, maxWidth: '100%' });
+    } finally { standardCleanup(); await account.dispose(); locks.restore(); }
+});
 it('holds a selection-bar verb into the same places and words as the bar customizer', async () => {
     const locks = installWebLockManagerMock();
     const account = await createSecretSettingsTestHarness({ settings: settingsParse({}) });
@@ -97,6 +123,7 @@ it('holds a selection-bar verb into the same places and words as the bar customi
         const held = screen.root.findAll(node => Array.isArray(node.props.actions)
             && node.props.actions.some((action: { id: string; onLongPress?: unknown }) => action.id === 'copy' && action.onLongPress))[0]!;
         await act(async () => { held.props.actions.find((action: { id: string }) => action.id === 'copy').onLongPress(); });
+        expect(screen.root.findByType(HappierSelectionActionBar).props.actions.find(action => action.id === 'copy')?.hintHidden).toBe(true);
         const menu = screen.root.findAll(node => node.props.testID === 'selection-bar-placement-menu' && Array.isArray(node.props.items))[0]!;
         expect(menu.props.items.map((item: { id: string; title: string }) => [item.id, item.title])).toEqual([
             ['pinned', 'navigationPlacement.keepInBar'],

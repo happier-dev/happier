@@ -116,7 +116,7 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
     );
     // The bar sits at the bottom of what it acts on, so its controls' help opens above it, never over that content.
     const content = <HelpTextSideContext.Provider value="above">
-        <View pointerEvents="box-none" style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
+        <View pointerEvents="box-none" onLayout={selectionPlacement.onContainerLayout} style={{ width: '100%' }}>{bar}{selectionPlacement.menu}</View>
     </HelpTextSideContext.Provider>;
     if (placement !== 'pinned') return content;
     // In the tab bar's own slot while it holds the phone's bottom; else above the floating bottom chrome when the shell

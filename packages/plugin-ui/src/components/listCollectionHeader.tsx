@@ -15,7 +15,7 @@ import { Icon } from './Icon.js';
 import { Row, Stack } from './Layout.js';
 import { usePluginUiFocusTarget, usePluginUiFocusTargetBindingInternal } from './Focus.js';
 import { usePluginTheme, usePluginTranslation } from './PluginUiProvider.js';
-import { useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from './ListMultiSelection.js';
+import { useListHasAuthoredSelectionBar, useListMultiSelectionStoreSnapshot, type ListMultiSelectionStore } from './ListMultiSelection.js';
 
 /**
  * One narrowing that is in force, said on the quiet line under the search field ("is open", "view My work"):
@@ -237,7 +237,8 @@ const keyCapStyle = { borderWidth: 1, alignItems: 'center' } as const;
 
 /**
  * The control that enters and leaves multi-selection: a touch-sized plain button ("Select" / "Done"). It ends a
- * phone's search row, so its words stay short, and "Done" takes "Select"'s own slot, so nothing moves.
+ * phone's search row, so its words stay short. An authored bar with a nonempty selection owns the exit;
+ * otherwise "Done" takes "Select"'s slot, including selection mode before any row is chosen.
  * Every row's own menu and Space also enter selection; this is the visible way in on touch. On a hover-capable
  * pointer, modifier-click, Space and the row menu already select, and the selection bar's dismiss and Escape
  * leave: the list draws no control there at all, since one appearing as a selection starts would move the rows
@@ -247,8 +248,10 @@ export function useListSelectionModeControl(store: ListMultiSelectionStore | nul
   const snapshot = useListMultiSelectionStoreSnapshot(store);
   const translate = usePluginTranslation();
   const precisePointer = useHappierPrecisePointer();
+  const hasAuthoredBar = useListHasAuthoredSelectionBar(store);
   if (store === null || !selectable) return null;
   if (precisePointer) return null;
+  if (hasAuthoredBar && snapshot.isSelectionMode && snapshot.count > 0) return null;
   return (
     <Button title={snapshot.isSelectionMode
       ? translate('happier.plugin-ui.list.finishSelection', 'Done')

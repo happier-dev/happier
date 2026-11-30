@@ -1,14 +1,14 @@
 import { expect, it } from 'vitest';
 import { resolveSelectionBarActions, selectionBarPlacementItems } from './selectionBarPlacement';
 
-it('describes the rendered menu placement and carries the verb glyph and shortcut', () => {
+it('explains width folding without changing the chosen placement and carries the verb glyph and shortcut', () => {
     const glyph = 'copy-glyph';
     const items = selectionBarPlacementItems([
         { id: 'copy', label: 'Copy', renderIcon: () => glyph, shortcutCommandId: 'copy', onPress() {} },
         { id: 'save', label: 'Save', renderIcon: () => null, onPress() {} },
-    ], { overflowIds: ['copy'], inMenuLabel: 'In ⋯', shortcutLabels: { copy: 'Ctrl+C' }, iconColor: 'ink', iconSize: 20 });
+    ], { widthFoldedIds: ['copy'], narrowLabel: 'In ⋯ while the bar is narrow', shortcutLabels: { copy: 'Ctrl+C' }, iconColor: 'ink', iconSize: 20 });
     expect(items[0].glyph).toBe(glyph);
-    expect(items[0].placementNote).toBe('In ⋯ · Ctrl+C');
+    expect(items[0].placementNote).toBe('In ⋯ while the bar is narrow · Ctrl+C');
     expect(items[1].placementNote).toBeUndefined();
     expect(items[0].defaultPlacement).toBe('pinned');
 });

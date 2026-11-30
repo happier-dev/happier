@@ -81,7 +81,9 @@ export function RowsExport(
           : translate('plugins.database.export.partialOfTable', '{count} loaded rows · not the whole table of ~{total}', { count, total: countLabel(total) })
         : translate('plugins.database.export.partial', '{count} loaded rows · not the whole table', { count });
   const trigger = (
-    <Popover open={open} onOpenChange={setOpen} trigger={label} triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small">
+    <Popover open={open} onOpenChange={setOpen} trigger={label}
+      triggerHidden={chosen.isSelectionMode && chosen.count > 0}
+      triggerAccessibilityLabel={label} triggerAppearance="control" triggerSize="small">
       <Stack gap="small">
         <Select
           label={translate('plugins.database.export.format', 'Format')}

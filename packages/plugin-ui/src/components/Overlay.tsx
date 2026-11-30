@@ -66,6 +66,8 @@ export type PopoverProps = Readonly<{
    * expanded state for its trigger.
    */
   trigger: string;
+  /** A composed control (for example a selection bar) owns activation while this chooser stays mounted. */
+  triggerHidden?: boolean;
   /** Bounded semantic typography for the text inside Popover's owned trigger. */
   triggerTextVariant?: HappierTextVariant;
   /** Bounded semantic colour for the text inside Popover's owned trigger, or the glyph of an icon-only one. */
@@ -208,6 +210,7 @@ function PopoverPresentation({
   open,
   onOpenChange,
   trigger,
+  triggerHidden = false,
   triggerTextVariant = 'meta',
   triggerTextTone = 'neutral',
   triggerAppearance = 'text',
@@ -325,7 +328,7 @@ function PopoverPresentation({
   const textDisclosure = triggerDisclosure && !iconOnly && !buttonFace && !fieldTrigger && !statusTrigger;
   return (
     <View ref={anchorRef} collapsable={false}>
-      <HappierPressable
+      {triggerHidden ? null : <HappierPressable
         themeSurface={buttonFace ? { surface: 'button', part: 'root' } : undefined}
         controlRef={(node) => {
           if (requestedFocusReturnRef === undefined) ownedFocusReturnRef.current = node as View | null;
@@ -446,7 +449,7 @@ function PopoverPresentation({
             {trigger}
           </HappierText>
         )}
-      </HappierPressable>
+      </HappierPressable>}
       {host && open
         ? host.renderPopover({
             open,

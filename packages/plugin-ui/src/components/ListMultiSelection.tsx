@@ -375,6 +375,13 @@ function subscribeSelectionBars(listener: () => void): () => void {
   return () => { selectionBarListeners.delete(listener); };
 }
 
+/** @internal Shared chrome defers its exit control to a mounted bar for the same selection store. */
+export function useListHasAuthoredSelectionBar(store: ListMultiSelectionStore | null): boolean {
+  return useSyncExternalStore(subscribeSelectionBars,
+    () => store !== null && (mountedSelectionBars.get(store) ?? 0) > 0,
+    () => false);
+}
+
 /** A host's own selection bar for `store` (one drawn outside `List.SelectionActionBar`) declares itself here. */
 export function useListSelectionBarPresence(store: ListMultiSelectionStore | null): void {
   useLayoutEffect(() => {
@@ -397,9 +404,7 @@ export function ListDefaultSelectionBar(props: Readonly<{ store: ListMultiSelect
   // Touch keeps its Select/Done control as the way out; a precise pointer has none (it would move the rows).
   const precisePointer = useHappierPrecisePointer();
   const store = !precisePointer || (props.drawnByCollection !== true && collectionStore === props.store) ? null : props.store;
-  const authored = useSyncExternalStore(subscribeSelectionBars,
-    () => store !== null && (mountedSelectionBars.get(store) ?? 0) > 0,
-    () => false);
+  const authored = useListHasAuthoredSelectionBar(store);
   return store === null || authored ? null : <ListSelectionActionBarView actions={NO_BAR_ACTIONS} onAction={ignoreBarAction} testID="happier-list-selection-bar" />;
 }
 const NO_BAR_ACTIONS: readonly ListBulkAction[] = Object.freeze([]);

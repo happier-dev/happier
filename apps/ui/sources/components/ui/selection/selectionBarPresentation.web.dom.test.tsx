@@ -5,13 +5,14 @@ import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 
 import { installPopoverCommonModuleMocks } from '@/components/ui/popover/popoverTestHelpers';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
 
 installPopoverCommonModuleMocks({ reactNative: async () => vi.importActual('react-native-web') });
 
 const { Text } = await import('react-native');
 const { HappierSelectionActionBar } = await import('../../../../../../packages/plugin-ui/src/presentation/interaction/SelectionActionBar');
 const { CoreSelectionBarActionHint, CoreSelectionBarOverflowMenu } = await import('./selectionBarPresentation');
+const { Tooltip } = await import('@/components/ui/overlays/Tooltip');
 await import('@/components/ui/overlays/AnchoredTooltip');
 
 it('shows the labeled selection verb and current shortcut on keyboard focus without another tab stop', async () => {
@@ -53,6 +54,103 @@ it('shows the labeled selection verb and current shortcut on keyboard focus with
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
         await act(async () => { button?.focus(); });
         await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')?.textContent).toContain('Copy (Ctrl+K)'));
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
+it.each(['2 selected', 'More actions'])('hides the %s tooltip throughout its opened menu', async (name) => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 150, height: 44, top: 100, left: 100, right: 250, bottom: 144, toJSON: () => ({}),
+    });
+    try {
+        await act(async () => {
+            root.render(<HappierSelectionActionBar visible reducedMotion count={2} label="2 selected" moreLabel="More actions"
+                selectAll={{ label: 'Select all', testID: 'select-all-menu-item', onPress() {} }}
+                colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
+                host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
+                actions={[{ id: 'rare', label: 'Rare action', testID: 'rare-menu-item', placement: 'menu', renderIcon: () => null, onPress() {} }]} />);
+        });
+        const button = container.querySelector<HTMLElement>(`[role="button"][aria-label="${name}"]`)!;
+        expect(button).toBeTruthy();
+        // Remain hovered while keyboard activation opens the menu: blur alone cannot dismiss this tooltip.
+        await act(async () => { button.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
+        await act(async () => { button.click(); });
+        expect(document.body.querySelector(`[data-testid="${name === '2 selected' ? 'select-all-menu-item' : 'rare-menu-item'}"]`)).not.toBeNull();
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).toBeNull());
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
+it('replaces a focused tooltip with held-key badges and restores help after releasing the modifier', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    let shown = false;
+    const listeners = new Set<() => void>();
+    const source = { subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; }, getState: () => shown };
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 150, height: 44, top: 100, left: 100, right: 250, bottom: 144, toJSON: () => ({}),
+    });
+    try {
+        await act(async () => {
+            root.render(<KeyboardShortcutHintsShownContext.Provider value={source}>
+                <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': 'Ctrl+K' }}>
+                    <Tooltip label="Open commands" shortcutCommandId="commandPalette.open" testID="command-hint"><Text>Commands</Text></Tooltip>
+                </KeyboardShortcutLabelsContext.Provider>
+            </KeyboardShortcutHintsShownContext.Provider>);
+        });
+        const trigger = container.querySelector<HTMLElement>('[data-testid="command-hint"]')!;
+        await act(async () => { trigger.focus(); });
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
+        await act(async () => { shown = true; listeners.forEach(listener => listener()); });
+        expect(container.querySelector('[data-testid="command-hint-key-hint"]')).not.toBeNull();
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+        await act(async () => { shown = false; listeners.forEach(listener => listener()); });
+        expect(container.querySelector('[data-testid="command-hint-key-hint"]')).toBeNull();
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
+    } finally {
+        await act(async () => { root.unmount(); });
+        container.remove();
+        vi.restoreAllMocks();
+    }
+});
+
+it('hides a held verb tooltip until its placement menu closes', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue({
+        x: 100, y: 100, width: 150, height: 44, top: 100, left: 100, right: 250, bottom: 144, toJSON: () => ({}),
+    });
+    function Scene() {
+        const [held, setHeld] = React.useState(false);
+        return <><HappierSelectionActionBar visible reducedMotion label="2 selected"
+            colors={{ foreground: '#111', primary: { background: '#111', foreground: '#fff' } }}
+            host={{ Text: (props) => <Text style={props.style as never}>{props.children}</Text>, ActionHint: CoreSelectionBarActionHint, OverflowMenu: CoreSelectionBarOverflowMenu, renderGlyph: () => null }}
+            actions={[{ id: 'copy', label: 'Copy', testID: 'held-copy', hintHidden: held,
+                renderIcon: () => null, onPress() {}, onLongPress: () => setHeld(true) }]} />
+            {held ? <button data-testid="close-held-menu" onClick={() => setHeld(false)}>Close placement menu</button> : null}</>;
+    }
+    try {
+        await act(async () => { root.render(<Scene />); });
+        const button = container.querySelector<HTMLElement>('[data-testid="held-copy"]')!;
+        await act(async () => { button.dispatchEvent(new Event('pointerover', { bubbles: true })); });
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
+        await act(async () => { button.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })); });
+        expect(container.querySelector('[data-testid="close-held-menu"]')).not.toBeNull();
+        expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+        await act(async () => { container.querySelector<HTMLButtonElement>('[data-testid="close-held-menu"]')!.click(); });
+        await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
     } finally {
         await act(async () => { root.unmount(); });
         container.remove();

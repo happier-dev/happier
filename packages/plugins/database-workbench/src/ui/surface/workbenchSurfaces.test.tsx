@@ -441,6 +441,9 @@ describe('Database workbench surfaces', () => {
       expect(row?.getAttribute('aria-selected')).toBe('true');
       const toolbar = document.querySelector('[role="toolbar"][aria-label="Selection actions"]');
       expect(toolbar).toBeTruthy();
+      expect(await fixture.queryByRole('button', { name: 'Export 1 selected…' })).toBeUndefined();
+      expect(await fixture.queryByRole('button', { name: 'Done' })).toBeUndefined();
+      expect(toolbar?.querySelector('[aria-label="Clear selection"]')).toBeTruthy();
       const exportSelected = toolbar?.querySelector<HTMLElement>('[aria-label="Export selected…"]');
       expect(exportSelected).toBeTruthy();
       await act(async () => { exportSelected?.click(); });
