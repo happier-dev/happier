@@ -91,12 +91,9 @@ function mapReleasedExternalSessionResponseToCanonical(response: unknown, method
     return { ...record, errorCode: 'agent_unavailable' };
 }
 
-async function callExternalSessionMachineRpc<Request, Response>(params: Readonly<{
+type ExternalSessionMachineRpcParams<Request> = Readonly<{
     machineId: string;
     method: string;
-    input: Request;
-    requestSchema: ZodMiniType<Request>;
-    responseSchema: ZodMiniType<Response>;
     legacy?: Readonly<{
         method: string;
         input: unknown;
@@ -109,8 +106,12 @@ async function callExternalSessionMachineRpc<Request, Response>(params: Readonly
     onIssued?: () => void;
     preparePayload?: (payload: Request, remainingTimeoutMs: number) => Request;
     operationTimeoutMs?: null;
-}>): Promise<Response> {
-    const payload = params.requestSchema.parse(params.input);
+}>;
+
+async function requestExternalSessionMachineRpc<Request>(
+    params: ExternalSessionMachineRpcParams<Request>,
+    payload: Request,
+): Promise<unknown> {
     const routeTarget = params.routeTarget === undefined
         ? params.opts?.accountId && params.opts.serverId
             ? resolveReplacementAwareMachineRpcTarget({ machineId: params.machineId,
@@ -158,6 +159,15 @@ async function callExternalSessionMachineRpc<Request, Response>(params: Readonly
         });
         response = mapReleasedExternalSessionResponseToCanonical(response, params.legacy.method);
     }
+    return response;
+}
+
+async function callExternalSessionMachineRpc<Request, Response>(params: ExternalSessionMachineRpcParams<Request> & Readonly<{
+    input: Request;
+    requestSchema: ZodMiniType<Request>;
+    responseSchema: ZodMiniType<Response>;
+}>): Promise<Response> {
+    const response = await requestExternalSessionMachineRpc(params, params.requestSchema.parse(params.input));
     const parsed = params.responseSchema.safeParse(response);
     if (!parsed.success) {
         throwUnsupportedResponse(params.method);
@@ -289,13 +299,22 @@ export async function machineExternalSessionsCandidatesList(
     input: ExternalSessionsCandidatesListRequest,
     opts?: MachineExternalSessionsOpts,
 ): Promise<ExternalSessionsCandidatesListResponse> {
+    const request = ExternalSessionsCandidatesListRequestSchema.parse(input);
+    const response = await requestExternalSessionsCandidatesPage(request, opts);
+    const parsed = ExternalSessionsCandidatesListResponseSchema.safeParse(response);
+    if (!parsed.success) throwUnsupportedResponse(RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST);
+    return parsed.data;
+}
+
+/** Transport for an admitted request. The caller's boundary decodes the machine's reply. */
+export function requestExternalSessionsCandidatesPage(
+    input: ExternalSessionsCandidatesListRequest,
+    opts?: MachineExternalSessionsOpts,
+): Promise<unknown> {
     const { budgetMs: _budgetMs, ...releasedInput } = input;
-    return callExternalSessionMachineRpc({
+    return requestExternalSessionMachineRpc({
         machineId: input.machineId,
         method: RPC_METHODS.DAEMON_EXTERNAL_SESSIONS_CANDIDATES_LIST,
-        input,
-        requestSchema: ExternalSessionsCandidatesListRequestSchema,
-        responseSchema: ExternalSessionsCandidatesListResponseSchema,
         ...(input.searchTarget === 'content' ? {
             // The remaining budget bounds scanning. Cancellation owns the
             // terminal wait so useful pages survive transit and finalization.
@@ -312,7 +331,7 @@ export async function machineExternalSessionsCandidatesList(
             fallbackOnRelayMethodUnavailable: true,
         },
         opts,
-    });
+    }, input);
 }
 
 /**

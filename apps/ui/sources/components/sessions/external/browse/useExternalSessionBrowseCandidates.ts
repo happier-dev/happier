@@ -1,6 +1,5 @@
 import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
-import { ExternalSessionsCandidatesListResponseSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import type {
     ExternalSessionActivityV1,
     ExternalSessionCandidateThreadV1,
@@ -15,6 +14,7 @@ import type {
 
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { retainKeyedRows } from '@/sync/domains/state/structuralSharing';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { createFrontDoorActionExecute, requireActionSuccess } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { t } from '@/text';
@@ -171,34 +171,6 @@ function republishExternalSessionBrowseCandidates(
             readExternalSessionBrowseCandidateKey(candidate),
         )),
     ];
-}
-
-/**
- * A candidate index that is still building re-serves the same sorted prefix on
- * every progress round-trip, so equal rows keep their object identity and an
- * unchanged listing keeps its array identity instead of rebuilding the list on
- * each of the thousands of round-trips a cold index needs.
- */
-function preserveExternalSessionBrowseCandidateIdentity(
-    current: readonly ExternalSessionBrowseCandidate[],
-    next: readonly ExternalSessionBrowseCandidate[],
-): readonly ExternalSessionBrowseCandidate[] {
-    if (current === next) return current;
-    const currentByKey = new Map(current.map((candidate) => [
-        readExternalSessionBrowseCandidateKey(candidate),
-        candidate,
-    ] as const));
-    let changed = current.length !== next.length;
-    const preserved = next.map((candidate, index) => {
-        const existing = currentByKey.get(readExternalSessionBrowseCandidateKey(candidate));
-        if (existing && (existing === candidate || JSON.stringify(existing) === JSON.stringify(candidate))) {
-            if (current[index] !== existing) changed = true;
-            return existing;
-        }
-        changed = true;
-        return candidate;
-    });
-    return changed ? preserved : current;
 }
 
 export function useExternalSessionBrowseCandidates(params: Readonly<{
@@ -475,7 +447,8 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
                 signal: abortController.signal,
             });
             requireActionSuccess(result);
-            return ExternalSessionsCandidatesListResponseSchema.parse(result.ok ? result.result : undefined);
+            // The Action front door has already decoded this Action's terminal output.
+            return result.result as ExternalSessionsCandidatesListResponse;
         };
         const applyResult = (
             result: ExternalSessionsCandidatesListResponse,
@@ -542,13 +515,14 @@ export function useExternalSessionBrowseCandidates(params: Readonly<{
             if (mode !== 'append') {
                 setAutoLinkPolicyScope(result.autoLinkPolicyScopeV1 ?? null);
             }
-            setCandidates((current) => preserveExternalSessionBrowseCandidateIdentity(
+            setCandidates((current) => retainKeyedRows(
                 current,
                 mode === 'replace'
                     ? mergeExternalSessionBrowseCandidates([], nextItems)
                     : mode === 'republish'
                         ? republishExternalSessionBrowseCandidates(current, nextItems)
                         : mergeExternalSessionBrowseCandidates(current, nextItems),
+                readExternalSessionBrowseCandidateKey,
             ));
             setSearchIncomplete(result.searchIncomplete === true);
             setAnnotationsIncomplete((current) => mode === 'replace' || mode === 'republish'

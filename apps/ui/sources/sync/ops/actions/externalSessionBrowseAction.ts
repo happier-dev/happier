@@ -1,10 +1,10 @@
-import { ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionsCandidatesListRequestSchema, ExternalSessionStatusActionInputV1Schema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
+import { ExternalSessionBackgroundFollowActionInputV1Schema, ExternalSessionCandidateDeleteRequestSchema, ExternalSessionLinkEnsureRequestSchema, ExternalSessionStatusActionInputV1Schema, ExternalSessionTranscriptPageRequestSchema, ExternalSessionTranscriptReadAfterRequestSchema, type ExternalSessionsCandidatesListRequest } from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { EXTERNAL_SESSION_BACKGROUND_FOLLOW_SET_ACTION_ID, EXTERNAL_SESSION_STATUS_GET_ACTION_ID, EXTERNAL_SESSION_TAKEOVER_START_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_PAGE_ACTION_ID, EXTERNAL_SESSION_TRANSCRIPT_READ_AFTER_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
-import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { invalidActionOutputFailure, isDeferredApprovalResult, normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import {
     ExternalSessionMaterializeActionInputV1Schema,
     ExternalSessionOperationReferenceV1Schema,
@@ -18,7 +18,7 @@ import {
 import {
     machineExternalSessionCandidateDelete,
     machineExternalSessionLinkEnsure,
-    machineExternalSessionsCandidatesList,
+    requestExternalSessionsCandidatesPage,
     machineExternalSessionMaterializeStart,
     machineExternalSessionOperationStatus,
     machineExternalSessionOperationCancel,
@@ -106,7 +106,15 @@ export const executeExternalSessionBrowseAction = async (
         }
         case 'sessions.external.candidates.list': {
             try {
-                return { ok: true, result: await machineExternalSessionsCandidatesList(ExternalSessionsCandidatesListRequestSchema.parse(input), options) };
+                // This host port receives Action-admitted input. Terminal Action settlement
+                // validates the raw Machine response against the list Action's output schema.
+                const result = {
+                    ok: true as const,
+                    result: await requestExternalSessionsCandidatesPage(input as ExternalSessionsCandidatesListRequest, options),
+                };
+                // Only Action admission can produce a deferred approval; a Machine reply
+                // with that marker would otherwise bypass the terminal output schema.
+                return isDeferredApprovalResult(result) ? invalidActionOutputFailure() : result;
             } catch (error) {
                 // The shared failure owner preserves typed evidence and redacts exception text.
                 const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' && 'code' in error

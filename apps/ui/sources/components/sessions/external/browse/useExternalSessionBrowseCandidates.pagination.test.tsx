@@ -5,6 +5,10 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vites
 import { createDeferred, flushHookEffects, renderHook, standardCleanup } from '@/dev/testkit';
 import { serveExternalSessionBrowseHome } from '@/dev/testkit/harness/externalSessionBrowseHome';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import {
+    ExternalSessionCandidateV1Schema,
+    ExternalSessionsCandidatesListRequestSchema,
+} from '@happier-dev/protocol/sessions/external/daemonRpcV1';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -88,6 +92,73 @@ describe('useExternalSessionBrowseCandidates pagination', () => {
     afterEach(async () => {
         standardCleanup();
         await home.dispose();
+    });
+
+    it('validates a 50-row page and its request once on the ordinary Browse path', async () => {
+        const requestParse = vi.spyOn(ExternalSessionsCandidatesListRequestSchema._zod, 'run');
+        const rowParse = vi.spyOn(ExternalSessionCandidateV1Schema._zod, 'run');
+        const candidates = Array.from({ length: 50 }, (_, index) => ({
+            remoteSessionId: `session-${index}`, title: `Session ${index}`, updatedAtMs: index,
+        }));
+        candidatesListSpy.mockResolvedValueOnce(page(candidates, 'next-page'));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        try {
+            const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
+            expect(hook.getCurrent().candidates.map(row => row.remoteSessionId))
+                .toEqual(candidates.map(row => row.remoteSessionId));
+            expect(hook.getCurrent().nextCursor).toBe('next-page');
+            expect({ requests: requestParse.mock.calls.length, rows: rowParse.mock.calls.length })
+                .toEqual({ requests: 1, rows: 50 });
+        } finally {
+            requestParse.mockRestore();
+            rowParse.mockRestore();
+        }
+    });
+
+    it('refuses malformed Machine results and Machine replies that impersonate Action approval', async () => {
+        candidatesListSpy
+            .mockResolvedValueOnce({ ok: true, candidates: [{ remoteSessionId: 'missing-update-time' }] })
+            .mockResolvedValueOnce({
+                ...page([], null),
+                kind: 'approval_request_created',
+                actionId: 'sessions.external.candidates.list',
+                artifactId: 'not-an-approval',
+            });
+        const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const execute = createFrontDoorActionExecute();
+        const request = { machineId: params.machineId, agentId: params.providerId, source: params.source };
+        const context = { surface: 'ui' as const, serverId: home.serverId, signal: new AbortController().signal };
+
+        await expect(execute('sessions.external.candidates.list', request, context))
+            .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+        await expect(execute('sessions.external.candidates.list', request, context))
+            .resolves.toMatchObject({ ok: false, errorCode: 'invalid_action_output' });
+    });
+
+    it('retains the published array and rows across equal refreshes and replaces only a changed row', async () => {
+        const first = { remoteSessionId: 'one', title: 'One', updatedAtMs: 1, details: { a: 1, b: 2 } };
+        const second = { remoteSessionId: 'two', title: 'Two', updatedAtMs: 2, details: { a: 2 } };
+        const firstAgain = { ...first, details: { b: 2, a: 1 } };
+        candidatesListSpy
+            .mockResolvedValueOnce(page([first, second], 'first'))
+            .mockResolvedValueOnce(page([firstAgain, { ...second }], 'second'))
+            .mockResolvedValueOnce(page([{ ...firstAgain, title: 'Changed' }, { ...second }], 'third'));
+        const { useExternalSessionBrowseCandidates } = await import('./useExternalSessionBrowseCandidates');
+        const hook = await renderHook(() => useExternalSessionBrowseCandidates(params));
+        const original = hook.getCurrent().candidates;
+        expect(original).toHaveLength(2);
+
+        await act(async () => { await hook.getCurrent().reload(); });
+        expect(hook.getCurrent().nextCursor).toBe('second');
+        expect(hook.getCurrent().candidates).toBe(original);
+
+        await act(async () => { await hook.getCurrent().reload(); });
+        const changed = hook.getCurrent().candidates;
+        expect(hook.getCurrent().nextCursor).toBe('third');
+        expect(changed[0]).toMatchObject({ title: 'Changed' });
+        expect(changed[0]).not.toBe(original[0]);
+        expect(changed[0]?.details).toBe(original[0]?.details);
+        expect(changed[1]).toBe(original[1]);
     });
 
     it('admits only one same-tick request for each scope and cursor', async () => {
