@@ -25,6 +25,8 @@ import { projectHomeWidgetCumulativeCost, projectHomeWidgetFleetData, projectHom
 import { homeWidgetListRowLimit, type HomeWidgetSubject } from './homeWidgetData';
 import { useHomeWidgetWorkflowSubjects } from './useHomeWidgetWorkflowSubjects';
 import { useHomeWidgetStatusSubjects } from './useHomeWidgetStatusSubjects';
+import { useHomeWidgetGithubSubjects } from './useHomeWidgetGithubSubjects';
+import { useHomeWidgetMetricSubjects } from './useHomeWidgetMetricSubjects';
 
 const periods = ['today', '30days'] as const;
 type Period = typeof periods[number];
@@ -95,7 +97,8 @@ function projectUsageSubject(scope: ServerAccountScope, period: Period,
 }
 
 /** Equivalent scoped readers to the Machines account census and admitted Usage bodies. */
-export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localSettings: Readonly<Record<string, unknown>>) {
+export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localSettings: Readonly<Record<string, unknown>>,
+    readRevision: number, active: boolean) {
     const credentials = useOptionalAuth()?.credentials ?? null;
     const { serverId } = useActiveServerSnapshot();
     const { binding } = useServerCredentialAccountScopeBinding(serverId);
@@ -116,6 +119,10 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
     const machines = useMachinePresenceMembership(scope?.serverId ?? null, scope ? binding : null);
     const statusSubjects = useHomeWidgetStatusSubjects(scope ? binding : null,
         delivery?.previewBehavior ?? 'status_only', pinned);
+    const githubSubjects = useHomeWidgetGithubSubjects(scope ? binding : null,
+        delivery?.previewBehavior ?? 'status_only', pinned, readRevision, active);
+    const metricSubjects = useHomeWidgetMetricSubjects(scope ? binding : null,
+        delivery?.previewBehavior ?? 'status_only', pinned, readRevision, active);
     const plan = React.useMemo(() => {
         if (!scope) return buildUsageWidgetQueryPlan(null, new Map());
         const registrations = new Map<string, Readonly<{ query: ReturnType<typeof normalizeUsageQuery>; key: string }>>();
@@ -153,6 +160,8 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
         return [
             ...workflows,
             ...statusSubjects,
+            ...githubSubjects,
+            ...metricSubjects,
             projectUsageSubject(scope, 'today', today),
             projectUsageSubject(scope, '30days', month),
             projectLimitsSubject(scope, limits, Date.now()),
@@ -176,5 +185,5 @@ export function useHomeWidgetAccountSubjects(pinned: ReadonlySet<string>, localS
         ];
     }, [scope, today.slice, today.shownQuery, today.pending, today.freshness,
         month.slice, month.shownQuery, month.pending, month.freshness, limits.slice, limits.pending, limits.freshness, machines.counts,
-        reviewId, reviews.items, reviews.cursor, reviews.stale, reviews.status, workflows, statusSubjects]);
+        reviewId, reviews.items, reviews.cursor, reviews.stale, reviews.status, workflows, statusSubjects, githubSubjects, metricSubjects]);
 }

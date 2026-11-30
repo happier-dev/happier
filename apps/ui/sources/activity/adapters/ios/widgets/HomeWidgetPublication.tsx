@@ -50,7 +50,8 @@ export function HomeWidgetPublication(props: PublicationProps) {
 
 function ActiveHomeWidgetPublication({ publisher, fingerprint, appState, read, localSettings }: PublicationProps & { publisher: Publisher }) {
     const [pinned, setPinned] = React.useState<ReadonlySet<string>>(() => new Set());
-    const accountSubjects = useHomeWidgetAccountSubjects(pinned, localSettings);
+    const [readRevision, refreshReads] = React.useReducer((value: number) => value + 1, 0);
+    const accountSubjects = useHomeWidgetAccountSubjects(pinned, localSettings, readRevision, appState === 'active');
     const latest = React.useRef({ read, accountSubjects });
     React.useEffect(() => { latest.current = { read, accountSubjects }; }, [read, accountSubjects]);
     const refresh = React.useCallback((periodic: boolean, isMounted: () => boolean) => {
@@ -70,7 +71,10 @@ function ActiveHomeWidgetPublication({ publisher, fingerprint, appState, read, l
     React.useEffect(() => {
         if (appState !== 'active') return;
         let mounted = true;
-        const interval = setInterval(() => refresh(true, () => mounted), homeWidgetRefreshIntervalMs);
+        const interval = setInterval(() => {
+            refreshReads();
+            refresh(true, () => mounted);
+        }, homeWidgetRefreshIntervalMs);
         return () => { mounted = false; clearInterval(interval); };
     }, [refresh, appState]);
     return null;

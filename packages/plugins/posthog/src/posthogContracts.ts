@@ -13,15 +13,11 @@
  */
 
 import { TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1 } from '@happier-dev/triage-sources/runtime';
-
-/** The plugin id of this source. */
-export const POSTHOG_PLUGIN_ID = 'happier.posthog';
+import { POSTHOG_METRIC_ACTION_IDS } from '@happier-dev/triage-protocol/v1';
+export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE } from '@happier-dev/triage-protocol/v1';
 
 /** The Triage source contribution id inside the target's `sources` point. */
 export const POSTHOG_SOURCE_CONTRIBUTION_ID = 'posthog-error-tracking';
-
-/** The declared Connected Account purpose, contribution id, and host-access grant id. */
-export const POSTHOG_CONNECTED_ACCOUNT_PURPOSE = 'posthog-api';
 
 /** The network host-access grant covering this source's provider requests. */
 export const POSTHOG_NETWORK_HOST_ACCESS_ID = 'posthog-network';
@@ -71,9 +67,7 @@ export const POSTHOG_TRIAGE_SETTINGS_ARTIFACT_ID = 'posthog-triage-sources-nativ
 export const POSTHOG_ACTION_IDS = {
     setupIssueEvent: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
     resetIssueEvent: 'automation/reset-issue-transition-v1',
-    configuration: 'posthog/configuration',
-    listSavedInsights: 'posthog/saved-insights/list',
-    readSavedInsight: 'posthog/saved-insights/read',
+    ...POSTHOG_METRIC_ACTION_IDS,
     listInstances: 'posthog/list-instances',
     listScopeUnits: 'posthog/list-scope-units',
     scan: 'posthog/scan',

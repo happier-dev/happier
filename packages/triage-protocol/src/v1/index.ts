@@ -9,6 +9,7 @@
 // projection a source mount asserts against. Everything else reads
 // `Schema.jsonSchema`.
 export * from './bounds.js';
+export { POSTHOG_PLUGIN_ID, POSTHOG_CONNECTED_ACCOUNT_PURPOSE, POSTHOG_METRIC_ACTION_IDS } from './posthogMetricActionIds.js';
 export {
     TRIAGE_LIST_SORT_FIELDS_V1,
     TRIAGE_LIST_SORT_DIRECTIONS_V1,
