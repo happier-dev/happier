@@ -3,7 +3,7 @@ import { TEAM_CREATE_ACTION_ID_V1, TEAM_POLICY_SET_ACTION_ID_V1 } from '@happier
 import { HOME_HUB_LAYOUT_UPDATE_ACTION_ID } from '@happier-dev/protocol/actions/specs/homeHub';
 import { readContributedActionReviewV1 } from '@happier-dev/protocol/actions/contributedActionReviewV1';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
-import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, ACCOUNT_SIGN_OUT_ACTION_ID_V1, ActionIdSchema, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, REGISTRY_SOURCE_DELETE_ACTION_ID_V1, SESSION_ACCESS_CONTEXT_SET_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PROVIDER_CONNECTION_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
 import { AccountErasureReviewV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { buildApprovalPreviewSummary, readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/actionExecutor';
@@ -342,6 +342,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const visibleSummary = spec.id === MACHINE_REMOVE_ACTION_ID_V1 ? t('machine.actions.removeMachineConfirmBody')
         : spec.id === ACCOUNT_SIGN_OUT_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.logoutConsequence')
         : spec.id === ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.consequence')
+        : spec.id === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 ? t('settingsAccount.deviceSignIns.legacyConsequence')
         : teamMember && !distinctAuthoredSummary ? null
         : !distinctAuthoredSummary && summarySource === `${spec.title}.`
         && (summary === titleSource || summary === `${titleSource}.`) ? null : summary;

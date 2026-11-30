@@ -27,7 +27,7 @@ import { createAccountServerMachineFinitePolicyClient } from '@/api/machine/acco
 import { getActiveAccountSettingsSnapshotLifetimeToken } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { ACCOUNT_EMAIL_CHANGE_REQUEST_PATH_V1, ACCOUNT_PASSWORD_CHANGE_PATH_V1, ACCOUNT_PASSWORD_ENROLL_PATH_V1, ACCOUNT_PASSWORD_REMOVE_PATH_V1, ACCOUNT_SECURITY_PATH_V1, AccountEmailChangeRequestResponseV1Schema, AccountEmailChangeRequestV1Schema, AccountPasswordChangeRequestV1Schema, AccountPasswordEnrollRequestV1Schema, AccountPasswordMutationResponseV1Schema, AccountPasswordRemoveRequestV1Schema, AccountSecurityGetResponseV1Schema, AccountSecurityRouteErrorV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1, AccountSessionsSignOutEverywhereActionInputV1Schema, AccountSessionsSignOutEverywhereServerOutputV1Schema } from '@happier-dev/protocol/auth/accountSessions';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, isReviewHumanActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { AccountSignInNotFoundSchema, AccountSignInsListOutputSchema, AccountSignInsRevokeOutputSchema } from '@happier-dev/protocol/auth/accountSignIns';
 import { ReviewHumanStateV1Schema } from '@happier-dev/protocol/reviews/reviewHumanV1';
 import { executeCliReviewHumanAction } from '@/api/reviewHumanAction';
@@ -108,6 +108,7 @@ export type AccountServerActionDeps = Pick<
   | 'accountSessionsSignOutEverywhereAction'
   | 'accountSignInsListAction'
   | 'accountSignInsRevokeAction'
+  | 'accountSignInsRevokeLegacyAction'
   | 'accountApiTokensCreateAction'
   | 'accountApiTokensUpdateAction'
   | 'accountApiTokensListAction'
@@ -421,7 +422,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     }
   };
   const executeAccountSignInsAction = async <TOutputSchema extends z.ZodMiniType>(params: Readonly<{
-    actionId: typeof ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 | typeof ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1;
+    actionId: typeof ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 | typeof ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 | typeof ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1;
     actionInput: unknown;
     outputSchema: TOutputSchema;
     context: ActionExecutorContext;
@@ -1838,6 +1839,9 @@ export function createAccountServerActionDeps(input: Readonly<{
     }),
     accountSignInsRevokeAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
       actionId: ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsRevokeOutputSchema,
+    }),
+    accountSignInsRevokeLegacyAction: ({ input: actionInput, context, signal }) => executeAccountSignInsAction({
+      actionId: ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, actionInput, context, signal, outputSchema: AccountSignInsRevokeOutputSchema,
     }),
     accountSessionsSignOutEverywhereAction: async ({ input: actionInput, context: actionContext, signal }) => {
       const targetMismatch = await accountServerTargetMismatch(actionContext);

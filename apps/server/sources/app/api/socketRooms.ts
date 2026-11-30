@@ -16,6 +16,11 @@ export function getSignInRevocationSocketRoom(userId: string, signInId: string):
     return `sign-in-revocation:${userId}:${signInId}`;
 }
 
+/** All pre-record device sign-ins for one Account share withdrawal. */
+export function getLegacySignInRevocationSocketRoom(accountId: string): string {
+    return `legacy-sign-in-revocation:${accountId}`;
+}
+
 export function getMachineSocketRoom(userId: string, machineId: string): string {
     if (!userId || !machineId) throw new Error("getMachineSocketRoom: userId and machineId are required");
     return `machine:${machineId}:${userId}`;

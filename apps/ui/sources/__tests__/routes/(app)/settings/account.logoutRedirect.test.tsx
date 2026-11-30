@@ -11,7 +11,7 @@ import { installRealActionExecutorModuleLoader, serveAccountHomes } from '@/dev/
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
-import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
 const confirm = vi.hoisted(() => vi.fn<IModal['confirm']>(async () => true));
@@ -56,7 +56,8 @@ const credentials = { token: createAccountTokenForTests('account-a', { currentAc
 
 async function mount(waiveDeletion = false, refuseDeletion = false,
     erase?: () => Promise<Response>, retireRoute = false,
-    signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = []) {
+    signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
+    legacySignIns: LegacySignInsStatus = 'none') {
     let remainingSignIns = signIns;
     homes = await serveAccountHomes({ homes: [
         { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true },
@@ -65,7 +66,11 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
                 ...(waiveDeletion ? { approvalWaivedSurfaces: { 'account.delete': ['ui'] } } : {}) }) } },
     ], route: request => {
         if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
-        if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns });
+        if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns, legacySignIns });
+        if (request.path === ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1) {
+            legacySignIns = 'none';
+            return Response.json({ status: 'signed_out' });
+        }
         if (request.path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1) {
             const { signInId } = AccountSignInsRevokeInputSchema.parse(request.body);
             remainingSignIns = remainingSignIns.filter(row => row.current || row.id !== signInId);
@@ -148,6 +153,27 @@ describe('Settings → Account logout redirect', () => {
         expect(revocations()).toEqual([expect.objectContaining({
             home: 'focused', accountId: 'account-a', method: 'POST', body: { signInId: 'phone' },
         })]);
+        expect(await storedCredential('focused')).toEqual(credentials);
+    });
+
+    it('signs out older devices only after confirmation and keeps the current device active', async () => {
+        const current = { id: 'here', kind: 'account', method: 'email_password', label: 'My browser',
+            createdAt: 1_700_000_000_000, lastSeenAt: null, machineId: null, current: true } satisfies AccountSignIn;
+        const { screen, homes } = await mount(false, false, undefined, false, undefined, [current], 'possible');
+        const button = 'settings-account-legacy-sign-out';
+        const group = 'settings-account-legacy-sign-ins';
+        const revocations = () => homes.requests.filter(request => request.path === ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1);
+        await waitForHomeGovernance(() => expect(screen.findAllByTestId(group).length).toBeGreaterThan(0));
+        confirm.mockResolvedValueOnce(false);
+        await screen.pressByTestIdAsync(button);
+        expect(revocations()).toHaveLength(0);
+
+        await screen.pressByTestIdAsync(button);
+        await waitForHomeGovernance(() => expect(screen.findAllByTestId(group)).toHaveLength(0));
+        expect(revocations()).toEqual([expect.objectContaining({
+            home: 'focused', accountId: 'account-a', method: 'POST', body: {},
+        })]);
+        expect(screen.findAllByTestId('settings-account-device:here').length).toBeGreaterThan(0);
         expect(await storedCredential('focused')).toEqual(credentials);
     });
 

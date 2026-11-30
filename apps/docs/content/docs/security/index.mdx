@@ -97,6 +97,12 @@ Your current device appears first. **Last seen** shows when a device last
 connected. From the CLI, run `happier auth devices list` to identify a sign-in,
 then run `happier auth devices sign-out <sign-in-id>` to revoke it.
 
+In 0.3, **Signed in before this update** lets you sign out older devices
+together while keeping this device signed in. The group can appear even if
+all older devices have already signed out. If this device also signed in before
+the update, sign in again first. The group disappears after you confirm the
+group sign-out or choose **Sign out everywhere**.
+
 Use **Log out** in the app or `happier auth logout` to sign out your current
 device. If your Home is unreachable, local logout still completes and you are
 told that Home sign-out could not be confirmed. Another signed-in device can

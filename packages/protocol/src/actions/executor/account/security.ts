@@ -1,5 +1,5 @@
 import { AccountSignInsListInputSchema, AccountSignInsRevokeInputSchema } from '../../../auth/accountSignIns.js';
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import type { PluginAccountDataEraseActionInputV1Schema } from '../../../plugins/data/accountEraseV1.js';
 import { completeActionResult } from '../resultProjection.js';
 import { ACCOUNT_DEVICES_APPROVE_ACTION_ID_V1 } from '../../actionIds.js';
@@ -33,6 +33,17 @@ export async function dispatchAccountSecurity(inv: Pick<CoreInvocation, 'actionI
         }
         return completeActionResult(await deps.accountSignInsRevokeAction({
           input: parsed.data as z.infer<typeof AccountSignInsRevokeInputSchema>,
+          context: ctx,
+          ...(ctx.signal ? { signal: ctx.signal } : {}),
+        }));
+      }
+
+      if (actionId === ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1) {
+        if (!deps.accountSignInsRevokeLegacyAction) {
+          return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+        }
+        return completeActionResult(await deps.accountSignInsRevokeLegacyAction({
+          input: {},
           context: ctx,
           ...(ctx.signal ? { signal: ctx.signal } : {}),
         }));

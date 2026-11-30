@@ -1,7 +1,7 @@
 import React from 'react';
 import { Platform } from 'react-native';
 import { useUnistyles } from 'react-native-unistyles';
-import type { AccountSignIn } from '@happier-dev/protocol/auth/accountSignIns';
+import type { AccountSignIn, LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
@@ -83,6 +83,8 @@ const AccountDeviceRow = React.memo(function AccountDeviceRow(props: Readonly<{
 
 export type AccountDevicesSectionViewProps = Readonly<{
     signIns: SignInList | null;
+    legacySignIns: LegacySignInsStatus;
+    onSignOutLegacy: () => Promise<void>;
     machineNames?: Readonly<Record<string, string>>;
     failed?: boolean;
     homeServerIds?: readonly string[];
@@ -96,7 +98,11 @@ export type AccountDevicesSectionViewProps = Readonly<{
 
 /** The same Account section renders in Settings and the development specimen. */
 export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps) {
-    const { signIns, failed, homeServerIds, onRetry } = props;
+    const { signIns, legacySignIns, failed, homeServerIds, onRetry } = props;
+    const { theme } = useUnistyles();
+    const [signingOutLegacy, signOutLegacy] = useHappyAction(props.onSignOutLegacy);
+    const legacyTitle = t('settingsAccount.deviceSignIns.legacyTitle');
+    const signOutLabel = t('settingsAccount.deviceSignIns.signOut');
     const rowContent = React.useMemo(() => signIns?.map(signIn => (
         <AccountDeviceRow
             key={signIn.id}
@@ -118,6 +124,30 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
                 // The section's own rows on its sheet, like every sibling section (a pane list here drew no sheet edges).
                 rowContent
             ) : null}
+            {legacySignIns !== 'none' && (
+                <Item
+                    testID="settings-account-legacy-sign-ins"
+                    title={legacyTitle}
+                    subtitle={t(legacySignIns === 'sign_in_required'
+                        ? 'settingsAccount.deviceSignIns.legacySignInRequired'
+                        : 'settingsAccount.deviceSignIns.legacyDescription')}
+                    subtitleLines={0}
+                    icon={<Icon name="device-mobile" size={20} color={theme.colors.text.secondary} />}
+                    showChevron={false}
+                    rightElement={legacySignIns === 'possible' && (
+                        <RoundButton
+                            testID="settings-account-legacy-sign-out"
+                            size="small"
+                            display="inverted"
+                            title={signOutLabel}
+                            accessibilityLabel={t('settingsAccount.deviceSignIns.actionLabel', { action: signOutLabel, name: legacyTitle })}
+                            disabled={props.disabled}
+                            loading={signingOutLegacy}
+                            onPress={signOutLegacy}
+                        />
+                    )}
+                />
+            )}
             {failed ? (
                 <ItemLoadStateRows testID="settings-account-devices-unavailable" state={{
                     kind: 'failed', reason: t('settingsAccount.deviceSignIns.loadFailed'), onRetry, homeServerIds,
@@ -130,7 +160,7 @@ export function AccountDevicesSectionView(props: AccountDevicesSectionViewProps)
                     lines={2}
                     accessibilityLabel={t('settingsAccount.devices')}
                 />
-            ) : signIns.length === 0 ? (
+            ) : signIns.length === 0 && legacySignIns === 'none' ? (
                 <Item title={t('settingsAccount.deviceSignIns.noRecordedDevices')} mode="info" showChevron={false} />
             ) : null}
         </ItemGroup>
@@ -142,7 +172,7 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
     addDevice: React.ReactNode;
     onLogout: () => Promise<void>;
 }>) {
-    const { signIns, failed, ready, refresh, signOut } = useAccountSignIns(scope);
+    const { signIns, legacySignIns, failed, ready, refresh, signOut } = useAccountSignIns(scope);
     const router = useRouter();
     const serverId = scope?.serverId;
     const homeServerIds = React.useMemo(() => serverId ? [serverId] : undefined, [serverId]);
@@ -156,6 +186,8 @@ export function AccountDevicesSection({ scope, addDevice, onLogout }: Readonly<{
         <SettingAnchor setting={ACCOUNT_SETTINGS.settings.devices}>
             <AccountDevicesSectionView
                 signIns={signIns}
+                legacySignIns={legacySignIns}
+                onSignOutLegacy={() => signOut(null, t('settingsAccount.deviceSignIns.legacyTitle'))}
                 machineNames={machineNames}
                 failed={failed}
                 onRetry={refresh}

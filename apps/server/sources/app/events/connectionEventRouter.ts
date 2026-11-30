@@ -2,7 +2,7 @@ import { decodeSessionStoredContent, withSessionContentSelect } from '@/storage/
 import { log } from "@/utils/logging/log";
 import { recordEventFanoutDrop, recordEventFanoutEmit } from "@/app/monitoring/metrics/index";
 import { readAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
-import { getAccountStoredContentV3SocketRoom, getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
+import { getAccountStoredContentV3SocketRoom, getLegacySignInRevocationSocketRoom, getSignInRevocationSocketRoom } from "@/app/api/socketRooms";
 import {
     type ClientConnection,
     type RecipientFilter,
@@ -264,6 +264,16 @@ class EventRouter {
         }
         for (const connection of this.userConnections.get(accountId) ?? []) {
             if (connection.socket.data.signInId === signInId) connection.socket.disconnect(true);
+        }
+    }
+
+    disconnectLegacySignInSockets(accountId: string): void {
+        if (this.io) {
+            this.io.to(getLegacySignInRevocationSocketRoom(accountId)).disconnectSockets(true);
+            return;
+        }
+        for (const connection of this.userConnections.get(accountId) ?? []) {
+            if (connection.socket.data.signedCredential?.legacySignIn) connection.socket.disconnect(true);
         }
     }
 

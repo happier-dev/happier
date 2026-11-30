@@ -3,6 +3,7 @@ import { z } from '../zodRuntimePolicy.js';
 
 export const ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1 = '/v1/account/sign-ins/list';
 export const ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke';
+export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 = '/v1/account/sign-ins/revoke-legacy';
 export const ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1 = '/v1/account/sign-ins/logout';
 
 export const AccountSignInsListInputSchema = lazyZodSchema(() => z.strictObject({}));
@@ -22,10 +23,17 @@ export type AccountSignIn = z.infer<typeof AccountSignInSchema>;
 
 export const AccountSignInsListOutputSchema = lazyZodSchema(() => z.strictObject({
   signIns: z.array(AccountSignInSchema),
+  legacySignIns: z.enum(['none', 'possible', 'sign_in_required']),
 }));
+
+export type LegacySignInsStatus = z.infer<typeof AccountSignInsListOutputSchema>['legacySignIns'];
 
 export const AccountSignInsRevokeOutputSchema = lazyZodSchema(() => z.strictObject({
   status: z.literal('signed_out'),
+}));
+
+export const RecordedAccountSignInRequiredSchema = lazyZodSchema(() => z.strictObject({
+  error: z.literal('recorded_sign_in_required'),
 }));
 
 export const AccountSignInNotFoundSchema = lazyZodSchema(() => z.strictObject({

@@ -59,7 +59,7 @@ describe("auth (token epoch)", () => {
         });
         await inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: "disabled", authority: "account_erasure" }));
         const retired = await db.account.findUniqueOrThrow({ where: { id: account.id } });
-        expect(retired).toEqual({ ...account, status: "disabled", tokenEpoch: 1, seq: account.seq + 1, updatedAt: expect.any(Date) });
+        expect(retired).toEqual({ ...account, status: "disabled", tokenEpoch: 1, legacySignInsRevoked: true, seq: account.seq + 1, updatedAt: expect.any(Date) });
         expect(await db.machine.findUnique({ where: { id: machine.id } })).toEqual(machine);
         await expect(auth.verifyPat(pat.token)).resolves.toEqual({ ok: false, reason: "invalid_token" });
         await inTx((tx) => setAccountStatusInTx(tx, { actorAccountId: account.id, targetAccountId: account.id, status: "disabled", authority: "account_erasure" }));

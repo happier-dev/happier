@@ -1,4 +1,4 @@
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1, SESSION_CONFIG_OPTION_SET_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { STORAGE_INVENTORY_READ_ACTION_ID_V1 } from '@happier-dev/protocol/artifacts/artifactActionIdsV1';
 import { getTranslationValue, t, type TranslationKeyNoParams } from '@/text';
@@ -508,6 +508,7 @@ const ACTION_TITLE_KEYS = {
     'account.username.set': 'actionPresentation.titles.account_username_set',
     [ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_list',
     [ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1]: 'actionPresentation.titles.account_signIns_revoke',
+    [ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1]: 'settingsAccount.deviceSignIns.legacyConfirmTitle',
     'account.signOut': 'actionPresentation.titles.account_signOut',
     'account.credentials.forgetAll': 'actionPresentation.titles.account_credentials_forgetAll',
     'account.delete': 'actionPresentation.titles.account_delete',

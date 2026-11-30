@@ -1,6 +1,6 @@
-import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 } from '../../actionIds.js';
+import { ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 } from '../../actionIds.js';
 import {
-  ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+  ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
   AccountSignInsListInputSchema, AccountSignInsListOutputSchema,
   AccountSignInsRevokeInputSchema, AccountSignInsRevokeOutputSchema,
 } from '../../../auth/accountSignIns.js';
@@ -19,6 +19,7 @@ import type { PreNormalizedActionSpec } from '../definition.js';
 
 function createAccountSecurityActionSpecs() {
   const deviceSignOutSummary = 'This device loses access to the Account. It keeps data already downloaded. Your recovery key stays the same. Sessions, Workflows and wakes the device started on other people’s Machines stop at their next request.';
+  const legacySignOutSummary = 'Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.';
   return Object.freeze([
   {
     id: ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
@@ -58,6 +59,25 @@ function createAccountSecurityActionSpecs() {
       description: deviceSignOutSummary,
       fields: [{ path: 'signInId', title: 'Device sign-in id', widget: 'text', required: true }],
     },
+  } satisfies PreNormalizedActionSpec,
+  {
+    id: ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
+    title: 'Sign out devices from before this update',
+    description: legacySignOutSummary,
+    executionPlacement: 'account',
+    sideEffectClass: 'danger',
+    safety: 'danger',
+    irreversible: true,
+    confirmVerb: { key: 'settingsAccount.deviceSignIns.signOut', fallback: 'Sign out' },
+    approval: { result: 'required' },
+    approvalPresentation: { summary: () => legacySignOutSummary },
+    bindings: { mcpToolName: 'account_sign_ins_revoke_legacy' },
+    placements: [],
+    surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: false, api: false },
+    serverTransport: { method: 'POST', path: ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1 },
+    inputSchema: AccountSignInsListInputSchema,
+    outputSchema: AccountSignInsRevokeOutputSchema,
+    inputHints: { title: 'Sign out devices from before this update', fields: [] },
   } satisfies PreNormalizedActionSpec,
   {
     id: ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,

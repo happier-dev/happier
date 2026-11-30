@@ -16358,5 +16358,13 @@ The 0.2 issuer at `4df6e9e1a1c` has no device claim in its Account or terminal
 tokens. A 0.3 Home accepts those credentials under the existing Account and
 Machine rules. The 0.3 app can exchange its valid old bearer for a recorded
 sign-in through key-challenge redemption. A CLI that still has an older
-credential can sign in again to appear in Devices. Sign out everywhere also
-revokes legacy bearer access.
+credential can sign in again to appear in Devices.
+
+An Account with no recorded group revocation may still have active unrecorded
+bearers. The Devices list reports that possibility even when it cannot enumerate
+a bearer. Signing out the group requires a recorded current sign-in, revokes
+the unrecorded Account, terminal and Account Directory bearers, and closes
+their live connections. Individual recorded sign-ins stay active. Sign out
+everywhere also retires unrecorded access. The list's `legacySignIns` field
+reports `possible` for a recorded caller before retirement, `sign_in_required`
+for an unrecorded caller, and `none` once the Account has retired the group.

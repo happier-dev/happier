@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { isDeepStrictEqual } from 'node:util';
 import { AccountEncryptionMigrateExternalAuthBindingDigestV1Schema } from '@happier-dev/protocol/account/encryptionMigrate';
 import { AUTH_TOKEN_AUTHENTICATION_EVIDENCE_MAX_ITEMS, AuthTokenProvenanceSchema, AuthTokenProvenanceV2Schema, readAuthTokenProvenance, AuthTokenAuthenticationEvidenceSnapshotV1Schema, type AuthTokenAuthority, type AuthTokenKind, type AuthTokenProvenanceAny, type AuthTokenAuthenticationEvidenceV1 } from '@happier-dev/protocol/auth/authToken';
+import type { LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
 import { PasswordCredentialMutationDigestV1Schema } from '@happier-dev/protocol/auth/passwordMutationChallenge';
 import { parseAccountApiTokenBearerV1, AccountApiTokenCreateEncryptionV1Schema, AccountApiTokenEncryptionAccessV1Schema, type AccountApiTokenCreateEncryptionV1, type AccountApiTokenEncryptionAccessV1, type AccountApiTokenEncryptionAccessResponseV1, type ParsedAccountApiTokenBearerV1 } from '@happier-dev/protocol/auth/accountApiTokens';
 import { projectPrivateLabelForRecipientV1, serializePrivateLabelStoredV1, type PrivateLabelReadV1, type PrivateLabelStoredV1 } from '@happier-dev/protocol';
@@ -120,6 +121,7 @@ type DecodedAuthToken = Readonly<{
     tokenEpoch: number;
     provenance: AuthTokenProvenanceAny;
     signInId?: string;
+    legacySignIn: boolean;
     legacy: boolean;
 }>;
 
@@ -166,6 +168,7 @@ export type ExternalActionExecutionAuthorizationMintInput =
 type SignedCredentialCurrentness = Readonly<{
     signIn?: { id: string; label: string | null; lastSeenAt: Date | null };
     terminalCredential?: CurrentTerminalCredential;
+    legacySignIn?: true;
 }>;
 
 type SignedCredentialIdentity = Readonly<{
@@ -173,6 +176,7 @@ type SignedCredentialIdentity = Readonly<{
     tokenEpoch: number | undefined;
     signInId?: string;
     terminal?: { extras: unknown };
+    legacySignIn?: boolean;
     expectedAccountMode?: 'plain' | 'e2ee';
 }>;
 
@@ -180,6 +184,7 @@ export class AccountSignInMissingError extends Error {}
 
 export type VerifiedAuthToken = Readonly<{
     signIn?: SignedCredentialCurrentness["signIn"];
+    legacySignIn?: true;
     userId: string;
     /** Current signed terminal selector; live sockets subscribe to its Machine owner's withdrawal. */
     terminalCredential?: CurrentTerminalCredential;
@@ -1279,13 +1284,17 @@ class AuthModule {
     ): Promise<string> {
         const account = await tx.account.findUnique({
             where: { id: userId },
-            select: { tokenEpoch: true, status: true },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
         });
         if (!account) {
             throw new Error("Cannot create auth token for an unknown account");
         }
 
         assertAccountActive(account.status);
+        if (account.legacySignInsRevoked && typeof options.signIn === "object"
+            && "replaces" in options.signIn && !options.signIn.replaces.signInId) {
+            throw new AccountSignInMissingError();
+        }
         return this.createTokenWithEpoch(tx, userId, account.tokenEpoch, extras, options);
     }
 
@@ -1352,6 +1361,9 @@ class AuthModule {
                 provenance,
                 tokenEpoch,
                 sid,
+                // Readiness proves signing locally, without issuing a device sign-in.
+                readinessProbe: typeof signIn === "object" && "none" in signIn && signIn.none === "readiness"
+                    ? true : undefined,
             },
         });
     }
@@ -1845,6 +1857,7 @@ class AuthModule {
         const currentCredential = await inTx(
             tx => this.isSignedCredentialCurrent(tx, {
                 accountId: decoded.userId, tokenEpoch: decoded.tokenEpoch, signInId: decoded.signInId, terminal,
+                legacySignIn: decoded.legacySignIn,
             }),
             { readOnly: true, singleStatementRead: !requiresTerminalLookup },
         );
@@ -1881,22 +1894,24 @@ class AuthModule {
     /** One currentness owner for signed bearers and admitted epoch-only work. */
     async isSignedCredentialCurrent(
         reader: Pick<Tx, "account" | "$queryRaw" | "machine" | "deployment">,
-        { accountId, tokenEpoch, signInId, terminal, expectedAccountMode }: SignedCredentialIdentity,
+        { accountId, tokenEpoch, signInId, terminal, expectedAccountMode, legacySignIn }: SignedCredentialIdentity,
     ): Promise<SignedCredentialCurrentness | null> {
         if (tokenEpoch === undefined || (signInId !== undefined && expectedAccountMode !== undefined)) return null;
         const joined = signInId === undefined ? null : await readSignedAccountSignIn(reader, accountId, signInId);
         if (signInId !== undefined && !joined) return null;
         const account = joined ? joined.account : await reader.account.findUnique({
             where: { id: accountId, ...(expectedAccountMode ? { encryptionMode: expectedAccountMode } : {}) },
-            select: { tokenEpoch: true, status: true },
+            select: { tokenEpoch: true, status: true, legacySignInsRevoked: true },
         });
-        if (!this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
+        if (!account || !this.isSignedCredentialAccountCurrent(account, tokenEpoch)) return null;
+        if (legacySignIn && "legacySignInsRevoked" in account && account.legacySignInsRevoked) return null;
+        const legacyScope = legacySignIn ? { legacySignIn: true as const } : {};
         const signIn = joined?.signIn;
         if (terminal && (!signIn || Object.hasOwn(this.asTokenExtras(terminal.extras) ?? {}, "deploymentAppEnrollment"))) {
             const terminalCredential = await readCurrentDeploymentAppTerminalCredentialInTx(reader, terminal.extras, accountId);
-            return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}) };
+            return terminalCredential && { terminalCredential, ...(signIn ? { signIn } : {}), ...legacyScope };
         }
-        return signIn ? { signIn } : {};
+        return signIn ? { signIn } : legacyScope;
     }
 
     /** Consumes the same Account projection when a caller joins its job read. */
@@ -1972,6 +1987,27 @@ class AuthModule {
             : null;
     }
 
+    /** With no index of issued bearers, we can only say that old sign-ins may still work. */
+    async readLegacySignInsStatus(accountId: string, currentSignInId: string | undefined): Promise<LegacySignInsStatus> {
+        const account = await db.account.findUniqueOrThrow({
+            where: { id: accountId }, select: { legacySignInsRevoked: true },
+        });
+        return account.legacySignInsRevoked ? "none" : currentSignInId ? "possible" : "sign_in_required";
+    }
+
+    /** Withdraws the unrecorded device class without advancing any tracked device's epoch. */
+    async signOutLegacySignIns(accountId: string, currentSignInId: string | undefined): Promise<boolean> {
+        if (!currentSignInId) return false;
+        await inTx(async tx => {
+            await acquireAccountSessionOwnerMetadataFenceInTx(tx, accountId, "exclusive");
+            await tx.account.updateMany({
+                where: { id: accountId, legacySignInsRevoked: false },
+                data: { legacySignInsRevoked: true },
+            });
+        });
+        return true;
+    }
+
     async signOutEverywhere(userId: string): Promise<number> {
         return inTx((tx) => this.signOutEverywhereInTx(tx, userId));
     }
@@ -1983,7 +2019,7 @@ class AuthModule {
         // revoke-one/revoke-all lifecycle.
         const account = await tx.account.update({
             where: { id: userId },
-            data: { tokenEpoch: { increment: 1 } },
+            data: { tokenEpoch: { increment: 1 }, legacySignInsRevoked: true },
             select: { tokenEpoch: true },
         });
         await tx.accountSignIn.deleteMany({ where: { accountId: userId } });
@@ -2118,11 +2154,14 @@ class AuthModule {
             return null;
         }
 
-        const { sid, ...publicExtras } = tokenExtras;
+        const { sid, readinessProbe, ...publicExtras } = tokenExtras;
         if (sid !== undefined && (typeof sid !== "string" || sid.length === 0 || legacy)) return null;
+        const legacySignIn = sid === undefined && (legacy || readinessProbe !== true)
+            && (provenance.kind === "account" || provenance.kind === "terminal" || provenance.kind === "account_directory");
         return {
             userId,
             ...(sid !== undefined ? { signInId: sid } : {}),
+            legacySignIn,
             extras: this.withoutProvenance(
                 this.withoutTokenEpoch(publicExtras),
                 legacy,

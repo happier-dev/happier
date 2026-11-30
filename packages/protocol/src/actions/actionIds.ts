@@ -406,6 +406,7 @@ export function isAccountApiTokenLabelActionIdV1(actionId: string): boolean {
 }
 export const ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1 = 'account.signIns.list' as const;
 export const ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1 = 'account.signIns.revoke' as const;
+export const ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1 = 'account.signIns.revokeLegacy' as const;
 export const ACCOUNT_API_TOKENS_LIST_ACTION_ID_V1 = 'account.apiTokens.list' as const;
 
 /** Explicit Session controls use the Account App, without a mounted Session view. */
@@ -1065,6 +1066,7 @@ export const ACTION_ID_FAMILIES_V1 = Object.freeze({
     'account.sessions.signOutEverywhere',
     ACCOUNT_SIGN_INS_LIST_ACTION_ID_V1,
     ACCOUNT_SIGN_INS_REVOKE_ACTION_ID_V1,
+    ACCOUNT_SIGN_INS_REVOKE_LEGACY_ACTION_ID_V1,
   ],
   account_security: [
     ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1,

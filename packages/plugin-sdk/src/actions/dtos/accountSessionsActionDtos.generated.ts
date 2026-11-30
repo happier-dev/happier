@@ -13,6 +13,9 @@ export type AccountSessionsActionInputById = {
     readonly "account.signIns.revoke": {
         signInId: string;
     };
+    readonly "account.signIns.revokeLegacy": {
+        [x: string]: never;
+    };
 };
 export type AccountSessionsActionResultById = {
     readonly "account.sessions.signOutEverywhere": {
@@ -29,8 +32,12 @@ export type AccountSessionsActionResultById = {
             machineId: null | string;
             current: boolean;
         }[];
+        legacySignIns: 'none' | 'possible' | 'sign_in_required';
     };
     readonly "account.signIns.revoke": {
+        status: 'signed_out';
+    };
+    readonly "account.signIns.revokeLegacy": {
         status: 'signed_out';
     };
 };

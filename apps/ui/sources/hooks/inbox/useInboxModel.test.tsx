@@ -1105,7 +1105,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) {
                 accountSignInLists++;
-                return Response.json({ signIns: accountSignInRows });
+                return Response.json({ signIns: accountSignInRows, legacySignIns: 'none' });
             }
             if (path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1) {
                 const input = AccountSignInsRevokeInputSchema.parse(JSON.parse(String(init?.body)));

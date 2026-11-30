@@ -80,6 +80,7 @@ model Account {
     settingsVersion Int         @default(0)
     remoteAlertPolicy Json?
     tokenEpoch      Int         @default(0)
+    legacySignInsRevoked Boolean @default(false)
     terminalPresentUserPolicy String @default("allowed")
     encryptionMode  String      @default("e2ee")
     encryptionModeUpdatedAt DateTime @default(now())

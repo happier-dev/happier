@@ -1,6 +1,7 @@
 import {
     ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1,
     ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1,
+    ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1,
     AccountSignInNotFoundSchema,
     AccountSignInsListOutputSchema,
     AccountSignInsRevokeOutputSchema,
@@ -26,7 +27,7 @@ async function requestAccountSignIns<T>(
     if (!accountContext) return refusal('action_account_scope_changed');
     accountContext.assertCurrent();
     signal?.throwIfAborted();
-    const revoke = path === ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1;
+    const revoke = path !== ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1;
     let issued = false;
     let response: Response;
     try {
@@ -53,7 +54,7 @@ async function requestAccountSignIns<T>(
     if (response.status === 401) return refusal('action_home_signed_out');
     if (response.status === 403) {
         const denied = ExternalActionHttpErrorSchema.safeParse(payload);
-        if (denied.success && 'error' in denied.data && denied.data.error === 'present_user_required') {
+        if (denied.success && 'error' in denied.data && ['present_user_required', 'recorded_sign_in_required'].includes(denied.data.error)) {
             return refusal(denied.data.error);
         }
     }
@@ -65,6 +66,10 @@ async function requestAccountSignIns<T>(
 
 export function listAccountSignIns(options: RequestOptions) {
     return requestAccountSignIns(ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {}, AccountSignInsListOutputSchema, options);
+}
+
+export function revokeLegacyAccountSignIns(options: RequestOptions) {
+    return requestAccountSignIns(ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, {}, AccountSignInsRevokeOutputSchema, options);
 }
 
 export function revokeAccountSignIn(input: { signInId: string }, options: RequestOptions) {

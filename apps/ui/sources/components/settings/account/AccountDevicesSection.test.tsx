@@ -55,6 +55,8 @@ describe('Account → Devices', () => {
     const screen = await renderScreen(
       <AccountDevicesSectionView
         signIns={signIns}
+        legacySignIns="none"
+        onSignOutLegacy={vi.fn(async () => {})}
         onLogout={vi.fn()}
         onSignOut={vi.fn(async () => {})}
       />,

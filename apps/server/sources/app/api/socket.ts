@@ -85,6 +85,7 @@ import {
     getAccountChangeRowsSocketRoom,
     getApiTokenRevocationSocketRoom,
     getSignInRevocationSocketRoom,
+    getLegacySignInRevocationSocketRoom,
     getMachineInstallationSocketRoom,
     getProtectedSocketRooms,
     type SocketClientType,
@@ -747,6 +748,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
                 accountId: verified.userId,
                 tokenEpoch: verified.tokenEpoch,
                 signInId: verified.signIn?.id,
+                legacySignIn: verified.legacySignIn,
                 ...(verified.terminalCredential ? { terminal: { extras: verified.extras } } : {}),
             };
             socket.data.signIn = verified.signIn;
@@ -978,6 +980,9 @@ export function startSocket(app: Fastify): () => Promise<void> {
             await socket.join(getAccountRevocationSocketRoom(userId));
             if (socket.data.signInId) {
                 await socket.join(getSignInRevocationSocketRoom(userId, socket.data.signInId));
+            }
+            if (socket.data.signedCredential?.legacySignIn) {
+                await socket.join(getLegacySignInRevocationSocketRoom(userId));
             }
             if (handshakeEphemeralRunnerAdmission?.kind === "api-token-session-viewer") {
                 const principal = handshakeEphemeralRunnerAdmission.principal;

@@ -98,8 +98,10 @@ export async function handleAuthDevices(args: string[], signal?: AbortSignal): P
     if (json) await printJsonEnvelope({ ok: true, kind, data: result.result });
     else if (signOut) console.log('Signed out the device.');
     else {
-      const { signIns } = AccountSignInsListOutputSchema.parse(result.result);
-      if (signIns.length === 0) console.log('No devices to show.');
+      const { signIns, legacySignIns } = AccountSignInsListOutputSchema.parse(result.result);
+      if (signIns.length === 0 && legacySignIns === 'none') console.log('No devices to show.');
+      if (legacySignIns === 'possible') console.log('Signed in before this update. Use Settings → Account → Devices to sign out older devices together.');
+      if (legacySignIns === 'sign_in_required') console.log('Signed in before this update. Sign in again to manage older devices.');
       for (const signIn of signIns) {
         const description = [signIn.kind, signIn.method].filter(Boolean).join(' · ');
         const label = stripVTControlCharacters(signIn.label ?? description).replace(/\s+/gu, ' ').trim() || signIn.kind;

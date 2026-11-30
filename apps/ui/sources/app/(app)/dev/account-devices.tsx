@@ -25,11 +25,21 @@ const machineNames = { studio: 'Studio Mac' };
 
 export default function AccountDevicesDevScreen() {
     const [rows, setRows] = React.useState(signIns);
+    const [showLegacy, setShowLegacy] = React.useState(true);
     return (
         <ItemList>
             <SettingsPageHeader title={t('settings.account')} alwaysShowTitle />
             <AccountDevicesSectionView
                 signIns={rows}
+                legacySignIns={showLegacy ? 'possible' : 'none'}
+                onSignOutLegacy={async () => {
+                    const confirmed = await Modal.confirm(
+                        t('settingsAccount.deviceSignIns.legacyConfirmTitle'),
+                        t('settingsAccount.deviceSignIns.legacyConsequence'),
+                        { confirmText: t('settingsAccount.deviceSignIns.signOut'), destructive: true },
+                    );
+                    if (confirmed) setShowLegacy(false);
+                }}
                 machineNames={machineNames}
                 addDevice={<AccountAddDeviceMenu showAddHome showAddPhone showLinkDevice onAddPhone={() => {}} onAddHome={() => {}} onLinkDevice={() => {}} />}
                 onLogout={async () => {

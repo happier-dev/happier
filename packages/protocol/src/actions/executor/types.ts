@@ -3409,6 +3409,12 @@ export type ActionExecutorDeps = Readonly<{
     signal?: AbortSignal;
   }>) => Promise<z.infer<typeof AccountSignInsRevokeOutputSchema> | ActionExecuteFailure>;
 
+  accountSignInsRevokeLegacyAction?: (args: Readonly<{
+    input: z.infer<typeof AccountSignInsListInputSchema>;
+    context: ActionExecutorContext;
+    signal?: AbortSignal;
+  }>) => Promise<z.infer<typeof AccountSignInsRevokeOutputSchema> | ActionExecuteFailure>;
+
   /** Local effect captured by the device approval screen after the person's press. */
   accountDevicesApproveAction?: () => Promise<boolean>;
 

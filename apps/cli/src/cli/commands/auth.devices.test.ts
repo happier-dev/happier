@@ -47,7 +47,7 @@ async function withDevicesHome(
     if (request.headers.authorization !== `Bearer ${token}` || !devices.has('current')) {
       return reply.code(401).send({ error: 'invalid_token' });
     }
-    return { signIns: [...devices.values()] };
+    return { signIns: [...devices.values()], legacySignIns: 'none' };
   });
   app.post(ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, async (request, reply) => {
     if (request.headers.authorization !== `Bearer ${token}` || !devices.has('current')) {

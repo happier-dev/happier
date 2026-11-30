@@ -566,6 +566,20 @@ No field hints are published. Use the typed input accepted by `execute`.
 
 - `signInId` (text, required): Device sign-in id
 
+## `account.signIns.revokeLegacy`
+
+**Sign out devices from before this update** — Devices signed in before the update lose access. This device and other recorded sign-ins stay signed in.
+
+- Safety: `danger`; side effect: `danger`.
+- Approval: `required` result; `blocking` flow.
+- Request admission: `account_automation` — subject to surface, access, grant and approval policy.
+- Decision/effect authority: `account_automation` — subject to applicable approval and target decision authority.
+- Also surfaced on: `ui`, `agent`, `mcp`, `cli`.
+
+### Input guidance
+
+No field hints are published. Use the typed input accepted by `execute`.
+
 ## `account.signOut`
 
 **Sign out of this Home** — Forget this Account’s sign-in on this device. Other Homes and the sign-in service remain signed in.
