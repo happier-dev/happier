@@ -25,6 +25,8 @@ import { usePublishCockpitBarScrolls } from './cockpitBarScrollState';
 import { resolveCockpitTrackFadePx, resolveCockpitTrackRevealTarget, resolveCockpitTrackRevealX, resolveCockpitTrackViewportWidth } from './cockpitTrackReveal';
 import { CockpitBarFoldedContext } from '../pageBarChromeFold';
 import { t } from '@/text';
+import { HeldKeyboardCommandHint } from '@/components/ui/keyboard/KeyHint';
+import type { KeyboardCommandId } from '@/keyboard/types';
 
 
 const styles = StyleSheet.create((theme) => ({
@@ -110,6 +112,7 @@ export type CockpitTabBarTabDefinition<TSurface extends string> = Readonly<{
     accessibilityLabel?: string;
     disabled?: boolean;
     unavailableReason?: string;
+    commandId?: KeyboardCommandId;
 }>;
 
 type CockpitTabBarProps<TSurface extends string> = Readonly<{
@@ -240,6 +243,7 @@ export function CockpitTabBarView<TSurface extends string>(controlled: CockpitTa
                         )}
                     </View>
                     {renderTabBadge(tab.badge, `${props.tabTestIdPrefix}${tab.id}-badge`)}
+                    {tab.commandId && !tab.disabled ? <HeldKeyboardCommandHint commandId={tab.commandId} /> : null}
                 </View>
                 {/* Every bar reads the one tab-labels setting (owner 11-15, superseding 11-06's named selected detail tab). */}
                 {metrics.showLabels ? (

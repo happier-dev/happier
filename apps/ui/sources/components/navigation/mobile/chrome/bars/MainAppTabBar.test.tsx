@@ -159,6 +159,19 @@ describe('MainAppTabBar', () => {
         await connection.dispose();
     });
 
+    it('shows the destination keys on phone tabs while the modifier is held', async () => {
+        const { MainAppTabBar } = await import('./MainAppTabBar');
+        const { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+        const shown = { subscribe: () => () => {}, getState: () => true };
+        const screen = await renderTabBar(<KeyboardShortcutHintsShownContext.Provider value={shown}>
+            <KeyboardShortcutLabelsContext.Provider value={{ 'app.destination:sessions': 'Ctrl+Alt+Shift+1', 'app.destination:projects': 'Ctrl+Alt+Shift+4' }}>
+                <MainAppTabBar activeTab="sessions" onTabPress={() => {}} />
+            </KeyboardShortcutLabelsContext.Provider>
+        </KeyboardShortcutHintsShownContext.Provider>);
+        expect(screen.findHostByTestId('tabbar-tab-sessions')?.findAll(node => node.props.dataSet?.heldKeyHint === 'true').length).toBeGreaterThan(0);
+        expect(screen.findHostByTestId('tabbar-tab-projects')?.findAll(node => node.props.dataSet?.heldKeyHint === 'true').length).toBeGreaterThan(0);
+    });
+
     it('renders a trailing accessory beside the tabs without turning it into one', async () => {
         const { MainAppTabBar } = await import('./MainAppTabBar');
 

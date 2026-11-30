@@ -16,6 +16,7 @@ export function usePaneRegionFocusBoundary(
     visible: boolean,
     additionalRootRef?: React.RefObject<unknown>,
     entry: 'control' | 'region' = 'control',
+    fallback = false,
 ) {
     const destinationFocusedSignal = useDestinationFocusSignal();
     const node = React.useRef<FocusReturnTarget>(null);
@@ -58,7 +59,7 @@ export function usePaneRegionFocusBoundary(
                         return restored;
                     },
                 };
-            });
+            }, fallback);
         };
         let current = destinationFocusedSignal.get();
         let stop = start(current);
@@ -69,6 +70,6 @@ export function usePaneRegionFocusBoundary(
             stop = start(current);
         });
         return () => { unsubscribe(); stop?.(); };
-    }, [additionalRootRef, entry, region, visible, destinationFocusedSignal]);
+    }, [additionalRootRef, entry, region, visible, destinationFocusedSignal, fallback]);
     return { ref, onFocusCapture, onFocus: onFocusCapture };
 }

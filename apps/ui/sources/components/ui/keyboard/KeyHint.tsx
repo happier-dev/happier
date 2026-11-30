@@ -227,6 +227,12 @@ function clearEarlierHeldHints(node: HTMLElement | null): void {
     const placed = Array.from(document.querySelectorAll<HTMLElement>('[data-held-key-hint="placed"]')).map(other => other.getBoundingClientRect());
     const hits = (rect: DOMRect) => placed.find(other => other.left < rect.right
         && rect.left < other.right && other.top < rect.bottom && rect.top < other.bottom);
+    // Keep the entire label inside the viewport before resolving neighbouring hints.
+    const initial = node.getBoundingClientRect();
+    const viewportWidth = document.documentElement.clientWidth || window.innerWidth;
+    const horizontalShift = Math.max(-initial.left, Math.min(0, viewportWidth - initial.right));
+    const place = (x: number, y = 0) => { node.style.transform = `translateX(${x}px) translateY(${y}px)`; };
+    place(horizontalShift);
     let hit = hits(node.getBoundingClientRect());
     const control = node.parentElement?.parentElement?.getBoundingClientRect();
     if (hit && control) {
@@ -234,15 +240,18 @@ function clearEarlierHeldHints(node: HTMLElement | null): void {
         const rect = node.getBoundingClientRect();
         const lift = Math.min(control.height, rect.top - HELD_HINT_STACK_GAP_PX);
         if (lift >= control.height / 2) {
-            node.style.transform = `translateY(${-lift}px)`;
-            if (hits(node.getBoundingClientRect())) node.style.transform = '';
+            place(horizontalShift, -lift);
+            if (hits(node.getBoundingClientRect())) place(horizontalShift);
             else hit = undefined;
         }
     }
-    let shift = 0;
+    let shift = horizontalShift;
     for (let rect = node.getBoundingClientRect(); hit;) {
-        shift += hit.right - rect.left + HELD_HINT_STACK_GAP_PX;
-        node.style.transform = `translateX(${shift}px)`;
+        const next = Math.min(shift + hit.right - rect.left + HELD_HINT_STACK_GAP_PX,
+            viewportWidth - initial.right);
+        if (next <= shift) break;
+        shift = next;
+        place(shift);
         rect = node.getBoundingClientRect();
         hit = hits(rect);
     }

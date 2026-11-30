@@ -8,6 +8,7 @@ import { useSetting } from '@/sync/domains/state/storage';
 import type { TabType } from '@/components/ui/navigation/tabTypes';
 import { CockpitTabBar, type CockpitTabBarTabDefinition } from './CockpitTabBar';
 import { useMainAppTabDefinitions } from './useMainAppTabDefinitions';
+import { appDestinationKeyboardCommandId } from '@/keyboard/appDestinationCommands';
 
 export type { TabType };
 
@@ -82,7 +83,7 @@ export const MainAppTabBar = React.memo((props: MainAppTabBarProps) => {
         <CockpitTabBar
             activeSurface={props.selectedDestinationId ?? props.activeTab}
             barTestId="main-app-tabbar"
-            tabs={tabs}
+            tabs={tabs.map(tab => ({ ...tab, commandId: tab.commandId ?? appDestinationKeyboardCommandId(tab) }))}
             tabTestIdPrefix="tabbar-tab-"
             layout={scrolls ? 'scroll' : 'fit'}
             metrics={metrics}

@@ -229,6 +229,21 @@ export function useKeyboardShortcutHandlers(
 }
 
 /** Explicit UI actions share command handlers without depending on keyboard binding preferences. */
+export function useCollectionFindFocus(open: (() => boolean) | null, active: LayoutPresentationSignal): void {
+    const registration = React.useContext(KeyboardShortcutRegistrationContext);
+    const latest = React.useRef(open);
+    latest.current = open;
+    const enabled = open !== null;
+    React.useEffect(() => {
+        if (!registration || !enabled) return;
+        return followSignal(active, on => {
+            const stop = on ? registration.find.registerOpenFallback(() => latest.current?.() ?? false) : undefined;
+            registration.refreshFindAvailability();
+            return () => { stop?.(); registration.refreshFindAvailability(); };
+        });
+    }, [active, enabled, registration]);
+}
+
 export function useKeyboardCommand(): (commandId: KeyboardCommandId) => boolean {
     const registration = React.useContext(KeyboardShortcutRegistrationContext);
     return React.useCallback((commandId: KeyboardCommandId) => registration?.executeCommand(commandId) ?? false, [registration]);
@@ -358,7 +373,7 @@ export function KeyboardShortcutProvider(props: React.PropsWithChildren<Readonly
     const [findAvailability, setFindAvailability] = React.useState({ available: false, open: false, inputFocused: false });
     const refreshFindAvailability = React.useCallback(() => {
         const resolved = find.resolve();
-        const available = resolved !== undefined;
+        const available = resolved !== undefined || find.hasOpenFallback();
         const open = resolved?.isOpen() === true;
         const inputFocused = resolved?.isInputFocused() === true;
         setFindAvailability(current => current.available === available && current.open === open && current.inputFocused === inputFocused

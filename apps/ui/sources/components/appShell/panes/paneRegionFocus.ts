@@ -4,19 +4,25 @@ type PaneRegionFocusOwner = Readonly<{ visible: boolean; containsFocus: boolean;
 
 /** Geometry owners publish visibility; cycling never guesses presentation from retained content. */
 export function createPaneRegionFocusModel() {
-    const owners = new Map<PaneKeyboardRegion, () => PaneRegionFocusOwner>();
+    const owners = new Map<PaneKeyboardRegion, Map<() => PaneRegionFocusOwner, boolean>>();
+    const readOwner = (region: PaneKeyboardRegion) => {
+        const entries = [...(owners.get(region)?.entries() ?? [])].reverse();
+        return entries.find(([, fallback]) => !fallback)?.[0]() ?? entries[0]?.[0]();
+    };
     return {
-        register(region: PaneKeyboardRegion, read: () => PaneRegionFocusOwner): () => void {
-            owners.set(region, read);
-            return () => { if (owners.get(region) === read) owners.delete(region); };
+        register(region: PaneKeyboardRegion, read: () => PaneRegionFocusOwner, fallback = false): () => void {
+            let entries = owners.get(region);
+            if (!entries) owners.set(region, entries = new Map());
+            entries.set(read, fallback);
+            return () => { entries.delete(read); if (entries.size === 0) owners.delete(region); };
         },
         focusRegion(region: PaneKeyboardRegion): boolean {
-            const owner = owners.get(region)?.();
+            const owner = readOwner(region);
             return owner?.visible === true && owner.focus();
         },
         focus(direction: 'next' | 'previous'): boolean {
             const visible = PANE_KEYBOARD_REGION_ORDER.flatMap(region => {
-                const owner = owners.get(region)?.();
+                const owner = readOwner(region);
                 return owner?.visible ? [owner] : [];
             });
             if (visible.length === 0) return false;

@@ -7,6 +7,7 @@ export type { FindSurfaceRegistration } from '@happier-dev/plugin-ui/presentatio
 /** One mounted provider owns resolution; models retain all query and result state. */
 export function createFindSurfaceRegistry() {
     const entries = new Map<string, FindSurfaceRegistration>();
+    const openFallbacks = new Set<() => boolean>();
     let lastInteractedId: string | undefined;
     /** One intent waiting for its surface: an action that just brought that surface forward. */
     let pendingOpenId: string | undefined;
@@ -26,6 +27,12 @@ export function createFindSurfaceRegistry() {
     };
     return {
         resolve,
+        hasOpenFallback: () => openFallbacks.size > 0,
+        /** Collection fields only focus; they do not impersonate a result-navigation surface. */
+        registerOpenFallback(open: () => boolean): () => void {
+            openFallbacks.add(open);
+            return () => { openFallbacks.delete(open); };
+        },
         recordInteraction(target: unknown) {
             lastInteractedId = [...entries.values()].reverse()
                 .find(entry => entry.isAvailable?.() !== false && entry.containsTarget?.(target))?.surfaceId;
@@ -64,7 +71,9 @@ export function createFindSurfaceRegistry() {
         },
         command(command: 'find.open' | 'find.next' | 'find.previous', event?: NormalizedKeyboardEvent): KeyboardShortcutDisposition {
             const surface = resolve();
-            if (!surface || surface.engineOwnsFind || event?.isComposing || event?.repeat) return 'pass';
+            if (event?.isComposing || event?.repeat) return 'pass';
+            if (!surface) return command === 'find.open' && [...openFallbacks].reverse().some(open => open()) ? 'handled' : 'pass';
+            if (surface.engineOwnsFind) return 'pass';
             if (command === 'find.open') {
                 if (surface.isOpen() && surface.isInputFocused()) return 'pass';
                 surface.open();

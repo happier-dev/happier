@@ -95,6 +95,7 @@ function phoneBarTab(entry: LauncherEntry, botsNeedsYou: number): CockpitTabBarT
     const { destination } = entry;
     return {
         id: destination.id, label: destination.title,
+        commandId: destination.shortcut,
         sfSymbol: sfSymbolForCockpitTabIcon(destination.icon),
         icon: destination.icon,
         badge: destination.activation === 'botsRoster'

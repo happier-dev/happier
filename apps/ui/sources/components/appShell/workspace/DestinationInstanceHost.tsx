@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { DestinationContentRegion } from '@/components/appShell/panes/DestinationContentRegion';
 import { useGlobalSearchParams, useLocalSearchParams, usePathname, useRouter } from 'expo-router';
 import { resolveHref } from 'expo-router/build/link/href';
 
@@ -148,7 +149,7 @@ export function DestinationInstanceHost(props: Readonly<{
         qualify, sessionId, sessionServerId]);
     return <DestinationInstanceContext.Provider value={value}>
         <PluginSurfaceFocusEligibilityProvider active={value.focused} presentationActive={value.visible} currentUiContextActive={value.focused}>
-            {body}
+            <DestinationContentRegion>{body}</DestinationContentRegion>
         </PluginSurfaceFocusEligibilityProvider>
     </DestinationInstanceContext.Provider>;
 }

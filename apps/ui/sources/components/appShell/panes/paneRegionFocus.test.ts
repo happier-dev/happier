@@ -36,3 +36,17 @@ describe('pane region keyboard focus', () => {
     expect(model.focus('next')).toBe(true);
   });
 });
+
+
+it('uses the shared page boundary when no specialized pane is registered and restores it after a pane leaves', () => {
+    const model = createPaneRegionFocusModel();
+    let target = '';
+    const stopPage = model.register('main', () => ({ visible: true, containsFocus: false, focus: () => { target = 'page'; return true; } }), true);
+    expect(model.focusRegion('main')).toBe(true);
+    expect(target).toBe('page');
+    const stopPane = model.register('main', () => ({ visible: true, containsFocus: false, focus: () => { target = 'pane'; return true; } }));
+    model.focusRegion('main'); expect(target).toBe('pane');
+    stopPane();
+    expect(model.focusRegion('main')).toBe(true); expect(target).toBe('page');
+    stopPage(); expect(model.focusRegion('main')).toBe(false);
+});

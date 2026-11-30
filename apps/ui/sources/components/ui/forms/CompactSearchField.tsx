@@ -9,6 +9,9 @@ import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { resolveItemGroupContentHorizontalInsetPx } from '@/components/ui/lists/itemGroupSpacing';
 import { TextInput } from '@/components/ui/text/Text';
 import { t } from '@/text';
+import { useCollectionFindFocus } from '@/keyboard/KeyboardShortcutProvider';
+import { useDestinationFocusSignal } from '@/components/appShell/workspace/destinationInstanceContext';
+import { Tooltip } from '@/components/ui/overlays/Tooltip';
 
 /**
  * The compact search field's measures, for every search field that is not a page-wide `SearchHeader`
@@ -127,6 +130,16 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
     // The whole drawn field is the press target: a tap on the glass, the padding or the border
     // focuses the input, and under a finger the shared hit area reaches past the 32px well.
     const focusInput = React.useCallback(() => inputRef.current?.focus?.(), []);
+    const destinationFocus = useDestinationFocusSignal();
+    const openFind = React.useCallback(() => {
+        const input = inputRef.current;
+        if (!input) return false;
+        if (Platform.OS === 'web' && typeof HTMLElement !== 'undefined' && input instanceof HTMLElement
+            && (input.getClientRects().length === 0 || input.closest('[inert], [aria-hidden="true"]'))) return false;
+        input.focus();
+        return true;
+    }, []);
+    useCollectionFindFocus(props.editable === false ? null : openFind, destinationFocus);
     const ownerRef = props.inputRef;
     const setInput = React.useCallback((node: React.ElementRef<typeof TextInput> | null) => {
         inputRef.current = node;
@@ -135,6 +148,7 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
     }, [ownerRef]);
     return (
         <View ref={props.anchorRef} collapsable={false} testID={props.testID ? `${props.testID}.layout` : undefined} style={props.style}>
+            <Tooltip label={props.accessibilityLabel ?? props.placeholder} shortcutCommandId={props.editable === false ? undefined : 'find.open'} focusable={false}>
             <HappierSearchFieldBox
                 testID={props.testID}
                 onFocusInput={focusInput}
@@ -181,6 +195,7 @@ const CompactSearchFieldFrame = React.memo(function CompactSearchFieldFrame(prop
                     style={styles.input}
                 />
             </HappierSearchFieldBox>
+            </Tooltip>
         </View>
     );
 });

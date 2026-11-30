@@ -1,3 +1,4 @@
+/** @vitest-environment jsdom */
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { describe, expect, it, vi } from 'vitest';
@@ -38,6 +39,21 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 await import('./CompactSearchField');
 
 describe('CompactSearchField', () => {
+    it('focuses the shared collection field through find.open', async () => {
+        const { CompactSearchField } = await import('./CompactSearchField');
+        const { KeyboardShortcutProvider, useKeyboardCommand } = await import('@/keyboard/KeyboardShortcutProvider');
+        let execute: ReturnType<typeof useKeyboardCommand> | undefined;
+        function Commands() { execute = useKeyboardCommand(); return null; }
+        const screen = await renderScreen(<KeyboardShortcutProvider handlers={{}}>
+            <CompactSearchField value="" onChangeText={() => {}} placeholder="Search projects" />
+            <Commands />
+        </KeyboardShortcutProvider>);
+        const before = inputFocus.calls;
+        await act(async () => { expect(execute?.('find.open')).toBe(true); });
+        expect(inputFocus.calls).toBe(before + 1);
+        await act(async () => screen.tree.unmount());
+    });
+
     it('applies caller geometry through a native layout wrapper without restyling the shared field', async () => {
         const { CompactSearchField } = await import('./CompactSearchField');
         const { flattenTestStyle } = await import('@/dev/testkit');

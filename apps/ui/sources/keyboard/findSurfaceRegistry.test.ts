@@ -163,3 +163,21 @@ describe('mounted Find keyboard resolution', () => {
         expect(fixture.state.current).toBe(1);
     });
 });
+
+
+it('opens collection search only when no specific find surface owns the intent', () => {
+    const find = createFindSurfaceRegistry();
+    let focused = 0;
+    const release = find.registerOpenFallback(() => { focused += 1; return true; });
+    expect(find.command('find.open')).toBe('handled'); expect(focused).toBe(1);
+    const editor = surfaceFixture('editor');
+    const engineOwned = { ...editor.surface, engineOwnsFind: true };
+    const stopEditor = find.register(engineOwned);
+    expect(find.command('find.open')).toBe('pass'); expect(focused).toBe(1);
+    stopEditor();
+    const transcript = surfaceFixture('transcript'); find.register(transcript.surface);
+    expect(find.command('find.open')).toBe('handled'); expect(transcript.state.open).toBe(true); expect(focused).toBe(1);
+    transcript.state.focused = false;
+    release();
+    expect(find.command('find.open')).toBe('pass');
+});
