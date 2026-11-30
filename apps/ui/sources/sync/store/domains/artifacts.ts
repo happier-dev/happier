@@ -495,7 +495,7 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
           }
           artifacts[id] = { ...artifact, body: undefined, provenance: undefined, evictedOpenApprovalAdmission };
         }
-        return { artifacts, ...projectArtifactInventory(state, artifacts, evicted) };
+        return { ...state, artifacts, ...projectArtifactInventory(state, artifacts, evicted) };
       }),
 
     deleteArtifact: (artifactId, reason = 'deleted') => {
