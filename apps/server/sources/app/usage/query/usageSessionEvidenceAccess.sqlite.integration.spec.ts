@@ -21,6 +21,57 @@ describe('Usage evidence component admission', () => {
         initAuth: true, initEncrypt: true, env: { HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional' } }); }, 120_000);
     afterAll(async () => { await harness?.close(); });
 
+    it('selects one historical Session window for evidence demands that differ only in their output', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const prefix = owner.id + '-history-';
+        const sessionCount = 3_044;
+        const historyCount = 106_868;
+        await db.session.createMany({ data: Array.from({ length: sessionCount }, (_, index) => ({
+            id: prefix + index, tag: prefix + index, accountId: owner.id, encryptionMode: 'plain', originKind: 'session',
+            metadata: JSON.stringify({ machineId: 'machine-' + index % 74 }),
+            createdAt: new Date(index === 0 ? 250 : 10), updatedAt: new Date(10), lastActiveAt: new Date(10),
+            usageTimingV1: { v: 1, metadata: { v: 1, minMs: null, maxMs: null }, agentState: { v: 1, minMs: null, maxMs: null } },
+        })) });
+        await db.$executeRaw`
+            WITH RECURSIVE history(n) AS (SELECT 0 UNION ALL SELECT n + 1 FROM history WHERE n + 1 < ${historyCount})
+            INSERT INTO "SessionMessage" ("id", "sessionId", "seq", "content", "createdAt", "updatedAt", "usageTimingV1")
+            SELECT ${prefix} || 'message-' || n, ${prefix} || (1 + n % ${sessionCount - 1}), n + 1,
+                '{"t":"plain","v":{}}', 10, 10, '{"v":1,"minMs":null,"maxMs":null}' FROM history
+        `;
+        const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+            includeWorkEvidence: false, includeTranscriptEvidence: false });
+        const requests = [
+            { query },
+            { query: { ...query, includeTranscriptEvidence: true } },
+            { query: { ...query, period: { startMs: 251, endMs: 400 } } },
+            { query, candidateSessionIds: [prefix + '1'] },
+        ];
+        let windowStatements = 0;
+        const stop = observeSqliteRequests({ before(request) {
+            if (request.action === 'queryRaw' && JSON.stringify(request.args).includes('managerSourceSessionId')) windowStatements++;
+        } });
+        try {
+            await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+                const read = (demands: typeof requests) => app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                    headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { nowMs: 400, requests: demands } });
+                const control = await read(requests.slice(1));
+                expect(control.statusCode, control.body).toBe(200);
+                const controlStatements = windowStatements;
+                windowStatements = 0;
+                const batch = await read(requests);
+                expect(batch.statusCode, batch.body).toBe(200);
+                expect(batch.json().requests.map((row: { sessionIds: string[] }) => row.sessionIds))
+                    .toEqual([[prefix + '0'], [prefix + '0'], [], []]);
+                expect(batch.json().results).toEqual(control.json().results);
+                console.info(JSON.stringify({ boundary: 'evidence-window', historyCount, sessionCount,
+                    controlStatements, batchStatements: windowStatements }));
+                expect(controlStatements).toBe(3);
+                expect(windowStatements, 'output-only differences must share the same historical window read').toBe(controlStatements);
+            });
+        } finally { stop(); }
+    }, 120_000);
+
     it('selects only admitted changed Sessions when the candidate list exceeds SQLite bindings', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const foreign = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

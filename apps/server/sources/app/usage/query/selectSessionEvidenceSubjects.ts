@@ -34,11 +34,18 @@ export function createSessionEvidenceWindowSelectorInTx(tx: Tx, input: Readonly<
         return { owned: access.ownedScope, recipientIds: recipients.map(row => row.id) };
     };
     let scope: ReturnType<typeof readScope> | undefined;
+    const windows = new Map<string, string[]>();
     return async query => {
+        const window = resolveEvidenceWindow(query, input.nowMs);
+        const key = JSON.stringify(window);
+        const selected = windows.get(key);
+        if (selected) return selected;
         const accessScope = await (scope ??= readScope());
-        return accessScope ? selectSessionEvidenceSubjectsInTx(tx, {
-            accountId: input.accountId, nowMs: input.nowMs, query, accessScope,
+        const ids = accessScope ? await readSessionEvidenceSubjectsInWindowInTx(tx, {
+            accountId: input.accountId, accessScope, ...window,
         }) : [];
+        windows.set(key, ids);
+        return ids;
     };
 }
 
@@ -61,10 +68,20 @@ function recipientIdSubquery(dialect: ReturnType<typeof sessionEvidenceSql>['dia
 export async function selectSessionEvidenceSubjectsInTx(tx: Tx, input: Readonly<{
     accountId: string; query: UsageQuery; nowMs: number;
 }> & EvidenceSubjectScope): Promise<string[]> {
+    return readSessionEvidenceSubjectsInWindowInTx(tx, { ...input, ...resolveEvidenceWindow(input.query, input.nowMs) });
+}
+
+function resolveEvidenceWindow(query: UsageQuery, nowMs: number) {
+    const period = resolveUsageQueryPeriod(query, nowMs);
+    return { start: period.startMs ?? 0, end: period.endMs ?? nowMs,
+        query: { agents: query.agents, machines: query.machines } };
+}
+
+async function readSessionEvidenceSubjectsInWindowInTx(tx: Tx, input: Readonly<{ accountId: string }>
+    & ReturnType<typeof resolveEvidenceWindow> & EvidenceSubjectScope): Promise<string[]> {
     const j = sessionEvidenceSql();
     const c = (alias: string, key: string) => alias + '.' + j.column(key);
-    const period = resolveUsageQueryPeriod(input.query, input.nowMs);
-    const start = period.startMs ?? 0, end = period.endMs ?? input.nowMs;
+    const { start, end } = input;
     const inWindow = (expression: string) => prismaRuntime.sql`(${prismaRuntime.raw(expression)} >= ${start} AND ${prismaRuntime.raw(expression)} < ${end})`;
     const numeric = (value: string) => `CASE WHEN ${j.type(value)} IN ('number','integer','real','double','decimal')
         THEN CAST(${j.text(value)} AS ${j.dialect === 'postgres' ? 'double precision' : j.dialect === 'mysql' ? 'DECIMAL(65,10)' : 'REAL'}) ELSE NULL END`;

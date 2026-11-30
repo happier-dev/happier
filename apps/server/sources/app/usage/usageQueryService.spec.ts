@@ -15,6 +15,7 @@ import { bundledUsageModelPriceCatalog } from '@happier-dev/protocol/usage/usage
 import { UsageQueryTiming } from './query/usageQueryTiming';
 import { createHash } from 'node:crypto';
 import { Session } from 'node:inspector';
+import { Session as InspectorSession } from 'node:inspector/promises';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 
 it('delivers the catalog only on declared scalar or batch demand, independent of contribution rows', async () => {
@@ -910,7 +911,7 @@ describe('captured usage query projection', () => {
             expect(createHash('sha256').update(JSON.stringify(body)).digest('hex')).toBe(baseline);
         });
 
-    it('groups historical coverage without encoding a JSON coordinate for each evidence row', async () => {
+    it('groups historical coverage without encoding each row or compacting money twice', async () => {
         const day = 86_400_000;
         const endMs = 120 * day;
         const historyCount = 106_868;
@@ -930,25 +931,48 @@ describe('captured usage query projection', () => {
             { ...base, breakdowns: ['machine', 'project', 'agent', 'source'] }];
         const costs = [base, { ...base, includeSeries: true }, { ...base, includeModelTimeline: true },
             { ...base, includeLeaders: true }, { ...base, breakdowns: ['model', 'agent', 'machine'] }];
-        const run = async (demands: unknown[], timing?: UsageQueryTiming) => {
+        const run = async (demands: unknown[], retainForDelivery: boolean, timing?: UsageQueryTiming) => {
             const input = UsageAnalyticsQueryBatchRequestSchema.parse({ queries: demands, contributionQueries: [], sessionQueries: [] });
             const response = await projectUsageAnalyticsBatch({ priceCatalog: snapshot.priceCatalog,
                 snapshots: new Map(input.queries.map(query => [getUsageAnalyticsQueryRequestKey(query), { ...snapshot }])) },
-                input.queries, false, true, timing, input);
+                input.queries, retainForDelivery, true, timing, input);
             expect(response.results.every(result => 'value' in result)).toBe(true);
             expect(response.results[0]).toMatchObject({ value: { totals: { tokens: { total: windowCount } } } });
             return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(response, input, false));
         };
         const fixtures = [
-            ['overview', overview, '185270297bf55889edda5ac6ab151e5ccf84363ed58eddd292f91e21f631a95f'],
-            ['costs', costs, 'cd1badf41f266e8d13f5567acb2d4b7835e45e39928fc3781d8e9ccdfa34c713'],
+            ['overview', overview, '185270297bf55889edda5ac6ab151e5ccf84363ed58eddd292f91e21f631a95f',
+                '622dc27a55204cd762a031e6b579d173599907a18f53995006c223b01cd67ec9'],
+            ['costs', costs, 'cd1badf41f266e8d13f5567acb2d4b7835e45e39928fc3781d8e9ccdfa34c713',
+                '8f393a4e8c40a4b37f1a12adb08de77ceedbd51d071e98e1aebfe3a49c4a02ef'],
         ] as const;
-        for (const [name, demands, expected] of fixtures) {
-            const timing = new UsageQueryTiming();
-            const response = await run(demands, timing);
-            const digest = createHash('sha256').update(JSON.stringify(response)).digest('hex');
-            expect(digest).toBe(expected);
-            console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest, ...timing.durations }));
+        const inspector = new InspectorSession();
+        inspector.connect();
+        const compactPasses: Array<{ name: string; actual: number; expected: number }> = [];
+        try {
+            await inspector.post('Profiler.enable');
+            await inspector.post('Profiler.startPreciseCoverage', { callCount: true, detailed: true });
+            for (const [name, demands, , expectedDelivery] of fixtures) {
+                const timing = new UsageQueryTiming();
+                const response = await run(demands, true, timing);
+                const digest = createHash('sha256').update(JSON.stringify(response)).digest('hex');
+                const coverage = await inspector.post('Profiler.takePreciseCoverage');
+                const calls = (file: string, operation: string) => coverage.result.filter(script => script.url.includes(file))
+                    .flatMap(script => script.functions).filter(fn => fn.functionName === operation)
+                    .reduce((count, fn) => count + fn.ranges[0]!.count, 0);
+                const passes = calls('usageSummary.', 'projectSummaryFacts');
+                const eventPrices = calls('usageCostProjection.', 'priceUsageObservation');
+                compactPasses.push({ name, actual: passes, expected: demands.length });
+                console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest,
+                    passes, eventPrices, ...timing.durations }));
+                expect(digest).toBe(expectedDelivery);
+            }
+            await inspector.post('Profiler.stopPreciseCoverage');
+            await inspector.post('Profiler.disable');
+        } finally { inspector.disconnect(); }
+        for (const [, demands, expected] of fixtures) {
+            const response = await run(demands, false);
+            expect(createHash('sha256').update(JSON.stringify(response)).digest('hex')).toBe(expected);
         }
 
         const stringify = vi.spyOn(JSON, 'stringify');
@@ -961,6 +985,9 @@ describe('captured usage query projection', () => {
                 && typeof value[3] === 'string' && value[3].startsWith('coverage-machine-')).length;
         } finally { stringify.mockRestore(); }
         expect(coordinates, 'coverage must group admitted rows without JSON-encoding each source coordinate').toBe(0);
+        for (const { name, actual, expected } of compactPasses) {
+            expect(actual, name + ' must compact money fields once per delivered slice').toBe(expected);
+        }
     });
 
     it('projects admitted rows once for the union of eight output demands before selecting each result', async () => {

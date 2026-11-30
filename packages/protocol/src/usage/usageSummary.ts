@@ -174,11 +174,16 @@ export function* projectUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
     admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions):
     Generator<void, UsageAnalyticsQueryResponse, void> {
     if (!value.contributions) return value;
+    const summary = yield* prepareUsageAnalyticsSummarySteps(value, query, admitted);
+    return summary ? projectSummaryFacts(value, summary, query.costMode ?? 'auto') : value;
+}
+
+/** Prepare summary operands for hosts that retain the admitted response until wire delivery. */
+export function* prepareUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryResponse, query: UsageAnalyticsQueryRequest,
+    admitted: UsageAnalyticsPricingPartitions | undefined = readUsagePageCostProjectionBasis(value)?.partitions):
+    Generator<void, UsageAnalyticsSummary | undefined, void> {
+    if (value.summary || !value.contributions) return value.summary;
     const mode = query.costMode ?? 'auto';
-    // Host projections may keep the admitted rows for private evidence after
-    // preparing their grouped summary. Contract those facts without rebuilding
-    // the population, while still serializing each selected money basis.
-    if (value.summary) return projectSummaryFacts(value, value.summary, mode);
     const rows = value.contributions;
     const endMs = query.dateRange?.endMs ?? value.coverage?.range.endMs;
     const accountRows = groupUsageSummaryAccounts(rows);
@@ -228,7 +233,7 @@ export function* projectUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
             pricingSources: [...new Set(priced.map(basis => basis.source))].sort() });
         yield;
     }
-    const summary: UsageAnalyticsSummary = { v: 1, costMode: mode,
+    return { v: 1, costMode: mode,
         ...groupedPricing,
         ...(observationRange ? { observationRange } : {}),
         catalogRevision: value.priceCatalog?.provenance.revision ?? BUNDLED_USAGE_MODEL_PRICE_REVISION,
@@ -237,7 +242,6 @@ export function* projectUsageAnalyticsSummarySteps(value: UsageAnalyticsQueryRes
         accounts,
         execution: { ...execution,
             groups: execution.groups.map(({ contributions: _rows, ...group }) => group) } };
-    return projectSummaryFacts(value, summary, mode);
 }
 
 function projectSummaryFacts(value: UsageAnalyticsQueryResponse, summary: UsageAnalyticsSummary,

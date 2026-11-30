@@ -81,15 +81,18 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             if (reply.raw.destroyed) { reply.hijack(); return; }
             const evidenceIds = new Set(selected.flatMap(row => row.query.includeSessionEvidence ? row.sessionIds : []));
             const workEvidenceIds = new Set(selected.flatMap(row => row.query.includeWorkEvidence ? row.sessionIds : []));
+            const transcriptAccess = new Map<string, SessionTranscriptAccessWitness>();
+            for (const id of ids) {
+                const record = records.get(id);
+                // Saved Work intervals omit native turn provenance. The Run length
+                // owner needs it to exclude failed carriers that never started.
+                if (record?.ok && evidenceIds.has(id) && record.records.some(row => row.address.localId === workAddress.localId
+                    && (!row.record || workEvidenceIds.has(id)))) {
+                    transcriptAccess.set(id, { row: record.session, decision: record.transcriptDecision });
+                }
+            }
             const turns = await readSessionTurnsBatch({ userId: request.userId, authentication,
-                sessionIds: ids.filter(id => {
-                    const record = records.get(id);
-                    // Saved Work intervals omit native turn provenance. The Run length
-                    // owner needs it to exclude failed carriers that never started.
-                    return record?.ok && record.records.some(row => row.address.localId === workAddress.localId
-                        && (!row.record || workEvidenceIds.has(id)))
-                        && evidenceIds.has(id);
-                }) });
+                sessionIds: [...transcriptAccess.keys()], transcriptAccess });
             const results: UsageSessionEvidenceResponse['results'] = ids.map(sessionId => {
                 const record = records.get(sessionId);
                 if (!record) return { sessionId, detail: unavailable(undefined) };
@@ -112,8 +115,8 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
                     metadataLayoutVersion: session.metadataLayoutVersion,
                     encryptionMode: session.encryptionMode,
                     dataEncryptionKey: projectViewerSessionDataKey(session),
-                    viewerRole: record.access.level === 'owner' ? 'owner' : 'recipient',
-                    access: projectSessionEffectiveAccessV1(record.access),
+                    viewerRole: record.transcriptDecision.access.level === 'owner' ? 'owner' : 'recipient',
+                    access: projectSessionEffectiveAccessV1(record.transcriptDecision.access),
                 }, records: record.records.map(({ address, record }) => ({
                     kind: kindsByLocalId.get(address.localId)!, content: record?.content ?? null,
                 })) },

@@ -1,6 +1,7 @@
 import type { UsageAnalyticsQueryRequest, UsageAnalyticsQueryResponse, UsageAnalyticsSummary } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageModelPriceCatalog } from '@happier-dev/protocol/usage/usageModelPriceSchemas';
-import { hasCompleteUsageCostEvidence, projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageCost';
+import { hasCompleteUsageCostEvidence } from '@happier-dev/protocol/usage/usageCost';
+import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { compareUsageMeasurementsDescending, resolveUsageMeasuredTokens } from '@happier-dev/protocol/usage/usageAggregation';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext } from '../usageQueryService';
 import type { UsageAnalyticsPopulation } from './projectUsageAnalyticsPopulation';
@@ -55,9 +56,8 @@ export async function projectUsageAnalyticsDemands(snapshot: UsageAnalyticsProje
         const complete = hasCompleteUsageCostEvidence(value);
         let summary = summaries.get(complete);
         if (!summary) {
-            const projected = await completeUsageAnalyticsProjection(projectUsageAnalyticsSummarySteps({ ...prepared.value,
-                coverage: value.coverage, costFacts: value.costFacts }, union, prepared.pricingPartitions), isReaderClosed);
-            summary = projected.summary!;
+            summary = (await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps({ ...prepared.value,
+                coverage: value.coverage, costFacts: value.costFacts }, union, prepared.pricingPartitions), isReaderClosed))!;
             summaries.set(complete, summary);
         }
         const pricing = summary.pricing && Object.fromEntries(Object.entries(summary.pricing).filter(([key]) =>

@@ -6,7 +6,7 @@ import { getUsageMessageCountRangeKey, hasUsageMessageCountDemand, loadUsageBatc
 import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulationSteps,
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './projectUsageAnalyticsDemands';
-import { projectUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
+import { prepareUsageAnalyticsSummarySteps } from '@happier-dev/protocol/usage/usageSummary';
 import { setImmediate } from 'node:timers/promises';
 import type { UsageQueryTiming } from './usageQueryTiming';
 import { projectUsageCoverageEvidence } from './projectUsageCoverageEvidence';
@@ -318,8 +318,8 @@ export async function projectUsageAnalyticsBatch(snapshot: Awaited<ReturnType<ty
             const scalar = async (demand: UsageAnalyticsQueryRequest, owned: UsageAnalyticsProjectionContext) => {
                 const { value, pricingPartitions } = await completeUsageAnalyticsProjection(prepareUsageAnalyticsProjectionSteps(owned, demand, priceCatalog, admitted, timing, canGroupPrices([demand]), includeContributions || prepareSummary), isReaderClosed);
                 if (!prepareSummary) return value;
-                const projected = await completeUsageAnalyticsProjection(projectUsageAnalyticsSummarySteps(value, demand, pricingPartitions), isReaderClosed);
-                return { ...value, summary: projected.summary };
+                const summary = await completeUsageAnalyticsProjection(prepareUsageAnalyticsSummarySteps(value, demand, pricingPartitions), isReaderClosed);
+                return { ...value, summary };
             };
             let project = projections.get(coordinate);
             if (!project) {

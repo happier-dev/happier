@@ -32,6 +32,7 @@ import {
     SESSION_ACCESS_SESSION_BATCH_SIZE,
     type EffectiveSessionAccess,
     type SessionAccessProjectionContext,
+    type SessionAccessOperationDecision,
 } from "@/app/session/access/sessionAccess";
 import { createSessionDataKeyEnvelopeViewerSelect } from '@/app/session/encryption/sessionDataKeyEnvelopePersistence';
 import { buildSessionAccessWhere } from "@/app/session/access/sessionAccessWhere";
@@ -1173,6 +1174,7 @@ function actorRecordSessionSelect(actorUserId: string, context: SessionAccessPro
         ...createSessionDataKeyEnvelopeViewerSelect({ viewerAccountId: actorUserId }),
         createdAt: true,
         updatedAt: true,
+        latestTurnId: true,
         active: true,
         metadataVersion: true,
         agentStateVersion: true,
@@ -1184,7 +1186,7 @@ type ActorRecordSession = Omit<Prisma.SessionGetPayload<{ select: ReturnType<typ
     & Readonly<{ encryptionMode: 'plain' | 'e2ee' }>;
 type ActorSessionSystemRecordRead = SessionSystemRecordV1Result<{
     session: ActorRecordSession;
-    access: EffectiveSessionAccess;
+    transcriptDecision: Extract<SessionAccessOperationDecision, { status: 'allowed' }>;
     records: readonly Readonly<{ address: SessionSystemRecordAddress; record: SessionSystemRecordStored | null }>[];
 }> & Readonly<{ cause?: unknown }>;
 
@@ -1239,7 +1241,7 @@ export async function readActorSessionSystemRecordsV1(
                             results.set(session.id, { ok: false, code: 'plugin_session_record_forbidden' });
                             return [];
                         }
-                        return [{ session, access: decision.access }];
+                        return [{ session, transcriptDecision: decision }];
                     });
                     const records = admitted.length && targets.length ? await tx.sessionSystemRecord.findMany({ where: {
                         accountId: params.actorUserId, sessionId: { in: admitted.map(row => row.session.id) },
@@ -1253,7 +1255,7 @@ export async function readActorSessionSystemRecordsV1(
                     rows.set(Buffer.from(row.recordAddressKey).toString('hex'), row);
                     bySession.set(row.sessionId, rows);
                 }
-                for (const { session, access } of admitted) {
+                for (const { session, transcriptDecision } of admitted) {
                     if (session.encryptionMode !== 'plain' && session.encryptionMode !== 'e2ee') {
                         results.set(session.id, { ok: false, code: 'plugin_session_record_storage_mode_mismatch' });
                         continue;
@@ -1271,7 +1273,7 @@ export async function readActorSessionSystemRecordsV1(
                         projectedRecords.push({ address: target.address, record: projected.record });
                     }
                     results.set(session.id, failure ?? { ok: true,
-                        session: { ...session, encryptionMode: session.encryptionMode }, access, records: projectedRecords });
+                        session: { ...session, encryptionMode: session.encryptionMode }, transcriptDecision, records: projectedRecords });
                 }
             } catch (error) {
                 reportSystemRecordFailure('v1-batch-read', error);

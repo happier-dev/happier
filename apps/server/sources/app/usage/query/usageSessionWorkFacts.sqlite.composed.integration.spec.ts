@@ -218,9 +218,12 @@ describe('Usage compact work-facts evidence', () => {
             { sessionId: subject.id, turnId: 'session-turn:startup', agentId: 'codex', status: 'failed', startedAt: 100, terminalAt: 100, updatedAt: 100 },
             { sessionId: subject.id, turnId: 'native', agentId: 'codex', agentTurnId: 'native', status: 'failed', startedAt: 100, terminalAt: 300, updatedAt: 300 },
         ] });
+        await db.session.update({ where: { id: subject.id }, data: { latestTurnId: 'native' } });
         let turnReads = 0;
+        let sessionReads = 0;
         const stop = observeSqliteRequests({ before(request) {
             if (request.model === 'SessionTurn' && request.action.startsWith('find')) turnReads++;
+            if (request.model === 'Session' && request.action === 'findMany') sessionReads++;
         } });
         try { await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
@@ -229,11 +232,13 @@ describe('Usage compact work-facts evidence', () => {
                     query: normalizeUsageQuery({ period: { startMs: 0, endMs: 400 }, includeSessionEvidence: true }) }] } });
             expect(response.statusCode).toBe(200);
             const row = response.json().results[0];
-            expect(row.turns).toMatchObject({ status: 200, body: { turns: [
+            expect(row.turns).toMatchObject({ status: 200, body: { latestTurnId: 'native', turns: [
                 { turnId: 'session-turn:startup', status: 'failed', startedAt: 100, terminalAt: 100 },
                 { turnId: 'native', status: 'failed', agentTurnId: 'native', startedAt: 100, terminalAt: 300 },
             ] } });
             expect(turnReads, 'Reuse the existing batched turn reader once').toBe(1);
+            console.info(JSON.stringify({ boundary: 'work-fact-turns', sessionReads, turnReads }));
+            expect(sessionReads, 'turns must reuse the Work-record transcript admission').toBe(1);
             expect(await db.sessionTurn.count({ where: { sessionId: subject.id, status: 'failed' } })).toBe(2);
         }); } finally { stop(); }
     });

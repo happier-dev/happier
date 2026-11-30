@@ -1692,7 +1692,7 @@ export async function readQualifiedConnectedAccountUsageRecordWithSource(
         if ("status" in source) return source;
         const admitted = await admitQualifiedProviderAccountUsageRecordInTx(tx, {
             accountId: params.accountId,
-            recordId: source.recordId,
+            ...source,
         });
         if (admitted.status !== "resolved") return admitted;
         return {
@@ -1730,7 +1730,7 @@ export async function readLegacyConnectedServiceQuotaCompatibilityRecordWithSour
             tx,
             {
                 accountId: params.accountId,
-                recordId: source.recordId,
+                ...source,
             },
         );
         if (admitted.status !== "resolved") return admitted;
@@ -1958,7 +1958,7 @@ type QualifiedProviderAccountUsageAdmission =
 
 async function admitQualifiedProviderAccountUsageRecordInTx(
     tx: QualifiedUsageStorage,
-    params: Readonly<{ accountId: string; recordId: string }>,
+    params: Readonly<{ accountId: string; recordId: string; source?: QualifiedConnectedServiceUsageSourceV4 }>,
     options?: Readonly<{ includePageProjection: boolean }>,
 ): Promise<QualifiedProviderAccountUsageAdmission> {
     const account = await tx.account.findUnique({
@@ -1976,10 +1976,8 @@ async function admitQualifiedProviderAccountUsageRecordInTx(
     if (currentness?.status !== "ready") {
         return { status: "storage_mode_mismatch" };
     }
-    const sources = await listQualifiedUsageSourcesForRecordInStorage(
-        tx,
-        params,
-    );
+    // Addressed snapshot reads already admitted this source in the same snapshot.
+    const sources = params.source ? [params.source] : await listQualifiedUsageSourcesForRecordInStorage(tx, params);
     if (sources.length === 0) return { status: "not_found" };
     const record = await readProviderAccountUsageRecord(params, tx, options);
     if (!record) return { status: "not_found" };
