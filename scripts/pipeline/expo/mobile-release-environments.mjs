@@ -13,13 +13,13 @@ const releaseRings = require(path.resolve(here, '..', '..', '..', 'packages', 'r
 const getReleaseRingCatalogEntry = releaseRings.getReleaseRingCatalogEntry;
 /** @type {(raw: any) => any} */
 const normalizeReleaseRingId = releaseRings.normalizeReleaseRingId;
-const { getAppEnvironmentConfig, normalizeAppEnvironmentId } = require('../../../apps/ui/appVariantConfig.cjs');
+const { getAppEnvironmentConfig, normalizeAppEnvironmentId, resolveAlphaExpoRuntimeVersion } = require('../../../apps/ui/appVariantConfig.cjs');
 
-/** @typedef {'internaldev' | 'internalpreview' | 'publicdev' | 'preview' | 'production'} MobileReleaseEnvironment */
-/** @typedef {'internaldev' | 'internaldev-store' | 'internalpreview' | 'internalpreview-apk' | 'publicdev' | 'publicdev-apk' | 'preview' | 'preview-apk' | 'production' | 'production-apk'} MobileReleaseProfile */
+/** @typedef {'internaldev' | 'internalpreview' | 'publicdev' | 'preview' | 'alpha' | 'production'} MobileReleaseEnvironment */
+/** @typedef {'internaldev' | 'internaldev-store' | 'internalpreview' | 'internalpreview-apk' | 'publicdev' | 'publicdev-apk' | 'preview' | 'preview-apk' | 'alpha' | 'alpha-apk' | 'production' | 'production-apk'} MobileReleaseProfile */
 
 /** @type {readonly Exclude<MobileReleaseEnvironment, 'production'>[]} */
-const MOBILE_RELEASE_RING_ENVIRONMENTS = ['internaldev', 'internalpreview', 'publicdev', 'preview'];
+const MOBILE_RELEASE_RING_ENVIRONMENTS = ['internaldev', 'internalpreview', 'publicdev', 'preview', 'alpha'];
 
 /** @type {Readonly<Record<MobileReleaseEnvironment, readonly string[]>>} */
 const MOBILE_RELEASE_PROFILE_SUFFIXES = {
@@ -27,8 +27,11 @@ const MOBILE_RELEASE_PROFILE_SUFFIXES = {
   internalpreview: ['', '-apk'],
   publicdev: ['', '-apk'],
   preview: ['', '-apk'],
+  alpha: ['', '-apk'],
   production: ['', '-apk'],
 };
+
+export { resolveAlphaExpoRuntimeVersion };
 
 function titleCase(value) {
   return value.slice(0, 1).toUpperCase() + value.slice(1);
@@ -40,7 +43,8 @@ function titleCase(value) {
 function createReleaseRingBackedMobileReleaseConfig(environment) {
   const ring = getReleaseRingCatalogEntry(environment);
   const rollingSuffix = ring.rollingReleaseSuffix;
-  const supportsRollingRelease = Boolean(ring.supportsMobileStoreSubmit && rollingSuffix);
+  const supportsApkReleasePublishing = ring.supportsMobileStoreSubmit || environment === 'alpha';
+  const supportsRollingRelease = Boolean(supportsApkReleasePublishing && rollingSuffix);
   const publicLabel = ring.publicLabel;
 
   return {
@@ -48,7 +52,7 @@ function createReleaseRingBackedMobileReleaseConfig(environment) {
     pipelineDeployEnvironment: ring.embeddedPolicyEnv === 'production' ? 'production' : 'preview',
     profilePrefix: environment,
     supportsNativeSubmit: ring.supportsMobileStoreSubmit,
-    supportsApkReleasePublishing: ring.supportsMobileStoreSubmit,
+    supportsApkReleasePublishing,
     releaseTag: supportsRollingRelease ? `ui-mobile-${rollingSuffix}` : '',
     releaseTitle: supportsRollingRelease ? `Happier UI Mobile ${titleCase(publicLabel)}` : '',
     releaseNotes: supportsRollingRelease ? `Rolling ${publicLabel} build.` : '',

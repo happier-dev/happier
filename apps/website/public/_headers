@@ -24,7 +24,7 @@
 # X-Robots-Tag is the authoritative, removal-guaranteeing directive; robots.txt
 # Disallow is not.
 #
-# Covers: /install, /install.sh, /install.ps1, /install-dev*, /install-preview*,
+# Covers: /install, /install.sh, /install.ps1, /install-dev*, /install-preview*, /install-alpha*,
 # /install-server*  — ~80 KB shell/PowerShell each, served as octet-stream, and
 # entirely useless as a search result.
 # ---------------------------------------------------------------------------

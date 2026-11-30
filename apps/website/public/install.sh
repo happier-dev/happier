@@ -723,6 +723,7 @@ resolve_shim_name() {
   case "${CHANNEL}" in
     stable) echo "${exe}" ;;
     preview) echo "${exe}-preview" ;;
+    alpha) echo "${exe}-alpha" ;;
     publicdev) echo "${exe}-dev" ;;
     *) return 1 ;;
   esac
@@ -928,7 +929,7 @@ action_uninstall() {
     local fallback_channel=""
     local fallback_root=""
     local candidate_channel=""
-    for candidate_channel in stable preview publicdev; do
+    for candidate_channel in stable preview publicdev alpha; do
       local candidate_root=""
       candidate_root="$(cli_managed_install_root "${candidate_channel}")"
       if [[ -x "${INSTALL_DIR}/${candidate_root}/current/happier" ]]; then
@@ -1274,6 +1275,7 @@ normalize_channel() {
   case "${raw}" in
     ""|stable) echo "stable" ;;
     preview) echo "preview" ;;
+    alpha) echo "alpha" ;;
     publicdev|dev) echo "publicdev" ;;
     *) echo "${raw}" ;;
   esac
@@ -1283,6 +1285,7 @@ rolling_suffix_for_channel() {
   case "$1" in
     stable) echo "stable" ;;
     preview) echo "preview" ;;
+    alpha) echo "alpha" ;;
     publicdev) echo "dev" ;;
     *) return 1 ;;
   esac
@@ -1291,6 +1294,7 @@ rolling_suffix_for_channel() {
 default_release_asset_version_regex() {
   case "$1" in
     preview) printf '%s' '[^-]+-preview([.][0-9A-Za-z.+-]+)?' ;;
+    alpha) printf '%s' '[^-]+-alpha([.][0-9A-Za-z.+-]+)?' ;;
     publicdev) printf '%s' '[^-]+-dev([.][0-9A-Za-z.+-]+)?' ;;
     *) printf '%s' '[^-]+' ;;
   esac
@@ -1426,11 +1430,13 @@ invoke_installer_command_with_daemon_service_context() {
   local installer_strategy="${HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY:-}"
 
   local -a env_cmd=(env
-    "HAPPIER_HOME_DIR=${STATE_HOME_DIR}"
     "HAPPIER_PUBLIC_RELEASE_CHANNEL=${channel_label}"
     "HAPPIER_DAEMON_SERVICE_CHANNEL=${channel_label}"
     ${installer_strategy:+"HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY=${installer_strategy}"}
   )
+  if [[ "${CHANNEL}" != "alpha" || -n "${HAPPIER_HOME_DIR:-}" ]]; then
+    env_cmd+=("HAPPIER_HOME_DIR=${STATE_HOME_DIR}")
+  fi
   if [[ -n "${HAPPIER_NONINTERACTIVE:-}" ]]; then
     env_cmd+=("HAPPIER_NONINTERACTIVE=${HAPPIER_NONINTERACTIVE}")
   fi
@@ -1885,6 +1891,7 @@ cli_managed_install_root() {
   case "$1" in
     stable) echo "cli" ;;
     preview) echo "cli-preview" ;;
+    alpha) echo "cli-alpha" ;;
     publicdev) echo "cli-dev" ;;
     *) return 1 ;;
   esac
@@ -1894,6 +1901,7 @@ cli_shim_name() {
   case "$1" in
     stable) echo "happier" ;;
     preview) echo "hprev" ;;
+    alpha) echo "halpha" ;;
     publicdev) echo "hdev" ;;
     *) return 1 ;;
   esac
@@ -1903,6 +1911,7 @@ server_managed_install_root() {
   case "$1" in
     stable) echo "server" ;;
     preview) echo "server-preview" ;;
+    alpha) echo "server-alpha" ;;
     publicdev) echo "server-dev" ;;
     *) return 1 ;;
   esac
@@ -1912,6 +1921,7 @@ stack_managed_install_root() {
   case "$1" in
     stable) echo "stack" ;;
     preview) echo "stack-preview" ;;
+    alpha) echo "stack-alpha" ;;
     publicdev) echo "stack-dev" ;;
     *) return 1 ;;
   esac
@@ -1921,8 +1931,8 @@ action_version() {
   local name
   name="$(resolve_install_name)"
 
-  if [[ "${CHANNEL}" != "stable" && "${CHANNEL}" != "preview" && "${CHANNEL}" != "publicdev" ]]; then
-    echo "Invalid HAPPIER_CHANNEL='${CHANNEL}'. Expected stable, preview, or dev." >&2
+  if [[ "${CHANNEL}" != "stable" && "${CHANNEL}" != "preview" && "${CHANNEL}" != "publicdev" && "${CHANNEL}" != "alpha" ]]; then
+    echo "Invalid HAPPIER_CHANNEL='${CHANNEL}'. Expected stable, preview, dev, or alpha." >&2
     return 1
   fi
 
@@ -1987,7 +1997,7 @@ action_version() {
   version_regex="$(escape_regex_literal "${version}")"
   local versioned_asset_regex="^${version_prefix}${version_regex}-${os}-${arch}[.]tar[.]gz$"
   local asset_source=""
-  if [[ -z "${INSTALL_VERSION}" && ( "${CHANNEL}" == "stable" || "${CHANNEL}" == "preview" ) ]]; then
+  if [[ -z "${INSTALL_VERSION}" && ( "${CHANNEL}" == "stable" || "${CHANNEL}" == "preview" || "${CHANNEL}" == "alpha" ) ]]; then
     local rolling_prefix="${version_prefix%v}"
     local rolling_asset_regex="^${rolling_prefix}${os}-${arch}[.]tar[.]gz$"
     asset_source="$(resolve_release_asset_source "${release_json}" "${rolling_asset_regex}" || true)"
@@ -2023,6 +2033,9 @@ Dev channel:
   curl -fsSL https://happier.dev/install | HAPPIER_CHANNEL=dev bash
   curl -fsSL https://happier.dev/install-dev | bash
 
+Install alpha:
+  curl -fsSL https://next.happier.dev/install-alpha | bash
+
 Personal Home (0.3 preview; install the CLI, then create your Home interactively):
   curl -fsSL https://happier.dev/install | bash -s -- --channel preview
   hprev home create
@@ -2036,7 +2049,7 @@ Unattended install (CI or scripted; never prompts, declines optional automatic s
   curl -fsSL https://happier.dev/install | HAPPIER_NONINTERACTIVE=1 bash
 
 Options:
-  --channel <stable|preview|dev>
+  --channel <stable|preview|dev|alpha>
   --stable
   --preview
   --dev
@@ -2538,8 +2551,8 @@ if [[ -n "${RUN_ACTION}" ]]; then
   fi
 fi
 
-if [[ "${CHANNEL}" != "stable" && "${CHANNEL}" != "preview" && "${CHANNEL}" != "publicdev" ]]; then
-  echo "Invalid HAPPIER_CHANNEL='${CHANNEL}'. Expected stable, preview, or dev." >&2
+if [[ "${CHANNEL}" != "stable" && "${CHANNEL}" != "preview" && "${CHANNEL}" != "publicdev" && "${CHANNEL}" != "alpha" ]]; then
+  echo "Invalid HAPPIER_CHANNEL='${CHANNEL}'. Expected stable, preview, dev, or alpha." >&2
   exit 1
 fi
 
@@ -2793,6 +2806,9 @@ append_path_hint() {
       printf '\n%s\n' "${export_line}" >> "${rc_file}"
       updated=1
     fi
+    if [[ "${CHANNEL}" == "alpha" ]]; then
+      continue
+    fi
     if [[ -n "${home_export_line}" ]]; then
       if [[ ! -f "${rc_file}" ]] || ! grep -Eq "^[[:space:]]*export[[:space:]]+HAPPIER_HOME_DIR=" "${rc_file}"; then
         printf '\n%s\n' "${home_export_line}" >> "${rc_file}"
@@ -2884,8 +2900,8 @@ if [[ -z "${RELEASE_ASSETS_DIR}" ]]; then
   if ! capture_installer_step_output "Fetching ${TAG} release metadata" RELEASE_JSON fetch_release_metadata_with_retry "${API_URL}"; then
     if [[ "${CHANNEL}" == "stable" ]]; then
       echo "No stable releases found for ${INSTALL_NAME}." >&2
-    elif [[ "${CHANNEL}" == "publicdev" ]]; then
-      echo "No dev releases found for ${INSTALL_NAME}." >&2
+    elif [[ "${CHANNEL}" == "publicdev" || "${CHANNEL}" == "alpha" ]]; then
+      echo "No $(display_channel_label "${CHANNEL}") releases found for ${INSTALL_NAME}." >&2
     else
       echo "No preview releases found for ${INSTALL_NAME}." >&2
     fi
@@ -2910,7 +2926,7 @@ VERSION_REGEX="$(escape_regex_literal "${VERSION}")"
 CHECKSUM_ASSET_NAME="${VERSION_PREFIX}${VERSION}-${OS}-${ARCH}.tar.gz"
 VERSIONED_ASSET_REGEX="^${VERSION_PREFIX}${VERSION_REGEX}-${OS}-${ARCH}[.]tar[.]gz$"
 ASSET_SOURCE=""
-if [[ -z "${INSTALL_VERSION}" && ( "${CHANNEL}" == "stable" || "${CHANNEL}" == "preview" ) ]]; then
+if [[ -z "${INSTALL_VERSION}" && ( "${CHANNEL}" == "stable" || "${CHANNEL}" == "preview" || "${CHANNEL}" == "alpha" ) ]]; then
   ROLLING_PREFIX="${VERSION_PREFIX%v}"
   ROLLING_ASSET_REGEX="^${ROLLING_PREFIX}${OS}-${ARCH}[.]tar[.]gz$"
   ASSET_SOURCE="$(resolve_release_asset_source "${RELEASE_JSON}" "${ROLLING_ASSET_REGEX}" || true)"

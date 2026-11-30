@@ -115,6 +115,9 @@ function ensureIosSubmitAscApiKeyFile(opts) {
   /** @type {any} */
   const easJson = JSON.parse(fs.readFileSync(easPath, 'utf8'));
   const iosSubmit = easJson?.submit?.[opts.submitProfile]?.ios ?? null;
+  if (opts.submitProfile === 'alpha' && !opts.dryRun && !/^\d+$/.test(String(iosSubmit?.ascAppId ?? ''))) {
+    fail('Provision the App Store Connect app dev.happier.app.alpha and set submit.alpha.ios.ascAppId in apps/ui/eas.json.');
+  }
   const ascApiKeyPath = String(iosSubmit?.ascApiKeyPath ?? '').trim();
   const ascApiKeyId = String(iosSubmit?.ascApiKeyId ?? '').trim();
 

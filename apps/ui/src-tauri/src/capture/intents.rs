@@ -5,7 +5,7 @@ use url::Url;
 pub enum NativeUrlIntent { Capture, MainWindow, Ignore }
 
 pub fn classify(url: &Url) -> NativeUrlIntent {
-    if !matches!(url.scheme(), "happier" | "happier-dev" | "happier-preview") {
+    if !matches!(url.scheme(), "happier" | "happier-dev" | "happier-preview" | "happier-alpha") {
         return NativeUrlIntent::Ignore;
     }
     let capture = url.host_str() == Some("capture")
@@ -25,11 +25,11 @@ mod tests {
     use super::*;
     #[test]
     fn capture_is_interactive_only_and_mixed_batches_keep_other_owners() {
-        let urls = ["happier://capture", "happier-preview:///capture", "happier-dev://capture/",
+        let urls = ["happier://capture", "happier-preview:///capture", "happier-dev://capture/", "happier-alpha://capture",
             "happier://capture?target=private", "happier://capture/window", "https://capture",
             "happier://notification-action?payload=x", "happier://terminal?key=x", "happier:///session/kept"];
         assert_eq!(urls.map(|url| classify(&Url::parse(url).unwrap())), [
-            NativeUrlIntent::Capture, NativeUrlIntent::Capture, NativeUrlIntent::Capture,
+            NativeUrlIntent::Capture, NativeUrlIntent::Capture, NativeUrlIntent::Capture, NativeUrlIntent::Capture,
             NativeUrlIntent::Ignore, NativeUrlIntent::Ignore, NativeUrlIntent::Ignore,
             NativeUrlIntent::Ignore, NativeUrlIntent::MainWindow, NativeUrlIntent::MainWindow]);
     }

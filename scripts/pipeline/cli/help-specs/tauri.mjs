@@ -15,7 +15,7 @@ import { formatPublicReleaseChannelChoices } from '../../release/lib/public-rele
 /** @type {Record<string, CommandHelpSpec>} */
 const TAURI_RELEASE_ENVIRONMENTS = formatPublicReleaseChannelChoices({
   stableAlias: 'production',
-  preferredOrder: ['dev', 'preview', 'stable'],
+  preferredOrder: ['dev', 'preview', 'alpha', 'stable'],
 });
 
 export const COMMAND_HELP_TAURI = {

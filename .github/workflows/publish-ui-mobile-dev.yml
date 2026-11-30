@@ -1,20 +1,27 @@
-name: PUBLISH — UI Mobile (Dev lane)
+name: PUBLISH — UI Mobile (Dev or Alpha)
 
 on:
   workflow_dispatch:
     inputs:
-      source_ref:
-        description: "Source ref — Branch, tag, or SHA to build/publish (default: dev)"
-        required: true
+      environment:
+        description: "Release environment"
+        type: choice
         default: dev
+        options:
+          - dev
+          - alpha
+      source_ref:
+        description: "Source ref — Branch, tag, or SHA to build/publish (defaults to v0.3 for alpha, dev otherwise)"
+        required: false
+        default: ""
         type: string
       publish_ota:
-        description: "Publish — Expo OTA update to the public dev channel"
+        description: "Publish — Expo OTA update to the selected channel"
         required: true
         default: true
         type: boolean
       publish_android_apk:
-        description: "Publish — Build Android APK and publish rolling GitHub release ui-mobile-dev"
+        description: "Publish — Build Android APK and publish rolling GitHub release for the selected channel"
         required: true
         default: true
         type: boolean
@@ -38,9 +45,12 @@ on:
         type: string
   workflow_call:
     inputs:
+      environment:
+        type: string
+        default: dev
       source_ref:
         required: false
-        default: dev
+        default: ""
         type: string
       publish_ota:
         required: false
@@ -67,10 +77,11 @@ permissions:
   contents: write
 
 concurrency:
-  group: publish-ui-mobile-dev-${{ github.ref }}-${{ inputs.source_ref }}
+  group: publish-ui-mobile-dev-${{ github.ref }}-${{ inputs.environment }}-${{ inputs.source_ref }}
   cancel-in-progress: false
 
 env:
+  MOBILE_RELEASE_ENVIRONMENT: ${{ inputs.environment }}
   EAS_CLI_VERSION: "18.0.1"
   EXPO_UNSTABLE_WEB_MODAL: "1"
   RELEASE_MESSAGE: ${{ inputs.release_message }}
@@ -89,9 +100,14 @@ jobs:
           WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
           WORKFLOW_REF: ${{ job.workflow_ref }}
           WORKFLOW_FILE: publish-ui-mobile-dev.yml
+          RELEASE_ENVIRONMENT: ${{ inputs.environment }}
         run: |
           set -euo pipefail
           test "$CALLER_REPOSITORY" = "$WORKFLOW_REPOSITORY"
+          case "$RELEASE_ENVIRONMENT" in
+            dev|alpha) ;;
+            *) echo "Unsupported mobile release environment: $RELEASE_ENVIRONMENT" >&2; exit 1 ;;
+          esac
           case "$WORKFLOW_REF" in
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/v0.3"|\
             "$WORKFLOW_REPOSITORY/.github/workflows/$WORKFLOW_FILE@refs/heads/dev"|\
@@ -123,7 +139,7 @@ jobs:
 
   prepare_ota:
     timeout-minutes: 240
-    name: Prepare exact dev OTA bytes without credentials
+    name: Prepare exact OTA bytes without credentials
     needs: [release_actor_guard]
     if: inputs.publish_ota
     runs-on: ubuntu-24.04
@@ -135,7 +151,7 @@ jobs:
       - name: Checkout candidate source as untrusted preparation input
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.2
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 1
           persist-credentials: false
       - name: Bind exact candidate source
@@ -163,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
-            --phase prepare --environment dev --platform android \
+            --phase prepare --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform android \
             --input-dir "$RUNNER_TEMP/prepared-ota/android" --source-sha "$SOURCE_SHA" \
             --eas-cli-version "$EAS_CLI_VERSION"
       - name: Prepare iOS OTA artifact without credentials
@@ -172,13 +188,13 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
-            --phase prepare --environment dev --platform ios \
+            --phase prepare --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform ios \
             --input-dir "$RUNNER_TEMP/prepared-ota/ios" --source-sha "$SOURCE_SHA" \
             --eas-cli-version "$EAS_CLI_VERSION"
       - name: Upload exact prepared OTA bytes
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ui-mobile-dev-ota-${{ steps.source.outputs.source_sha }}
+          name: ui-mobile-${{ inputs.environment }}-ota-${{ steps.source.outputs.source_sha }}
           path: ${{ runner.temp }}/prepared-ota
           include-hidden-files: true
           if-no-files-found: error
@@ -186,7 +202,7 @@ jobs:
 
   publish_ota:
     timeout-minutes: 240
-    name: Publish prepared dev OTA bytes from trusted control
+    name: Publish prepared OTA bytes from trusted control
     needs: [release_actor_guard, prepare_ota]
     if: inputs.publish_ota
     runs-on: ubuntu-24.04
@@ -216,7 +232,7 @@ jobs:
       - name: Download exact prepared OTA bytes
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
-          name: ui-mobile-dev-ota-${{ needs.prepare_ota.outputs.source_sha }}
+          name: ui-mobile-${{ inputs.environment }}-ota-${{ needs.prepare_ota.outputs.source_sha }}
           path: ${{ runner.temp }}/prepared-ota
       - name: Publish Android OTA from validated bytes
         env:
@@ -226,7 +242,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
-            --phase publish --environment dev --platform android \
+            --phase publish --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform android \
             --input-dir "$RUNNER_TEMP/prepared-ota/android" --expected-source-sha "$SOURCE_SHA" \
             --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
       - name: Publish iOS OTA from validated bytes
@@ -237,7 +253,7 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/expo/ota-update.mjs \
-            --phase publish --environment dev --platform ios \
+            --phase publish --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" --platform ios \
             --input-dir "$RUNNER_TEMP/prepared-ota/ios" --expected-source-sha "$SOURCE_SHA" \
             --message "$RELEASE_MESSAGE" --eas-cli-version "$EAS_CLI_VERSION"
 
@@ -260,7 +276,7 @@ jobs:
       - name: Checkout source ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
@@ -287,7 +303,7 @@ jobs:
           set -euo pipefail
           pnpm --dir apps/ui exec tsx sources/scripts/parseReleaseNotes.ts
 
-      - name: Android APK (dev lane) + rolling GitHub release
+      - name: Android APK + rolling GitHub release
         if: inputs.publish_android_apk && inputs.eas_builder == 'eas_cloud'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -298,10 +314,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native \
             --platform android \
-            --profile dev-apk \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}-apk" \
             --native-build-mode cloud \
             --fingerprint-mode if-changed \
             --build-json "/tmp/eas_build.json" \
@@ -316,7 +332,7 @@ jobs:
         with:
           version: "0.19.11"
 
-      - name: Android APK (dev lane) (local via Dagger) + rolling GitHub release
+      - name: Android APK (local via Dagger) + rolling GitHub release
         if: inputs.publish_android_apk && inputs.eas_builder == 'eas_local'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
@@ -328,10 +344,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native \
             --platform android \
-            --profile dev-apk \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}-apk" \
             --native-build-mode local \
             --native-local-runtime dagger \
             --fingerprint-mode if-changed \
@@ -344,11 +360,11 @@ jobs:
       - name: Note
         run: |
           set -euo pipefail
-          echo "Triggered UI mobile dev lane: OTA + Android APK rolling release + optional TestFlight submit." >> "$GITHUB_STEP_SUMMARY"
+          echo "Triggered UI mobile ${MOBILE_RELEASE_ENVIRONMENT:-dev} lane: OTA + Android APK rolling release + optional TestFlight submit." >> "$GITHUB_STEP_SUMMARY"
 
   ios_cloud:
     timeout-minutes: 240
-    name: iOS TestFlight submit (dev lane) (cloud, best-effort)
+    name: iOS TestFlight submit (cloud, best-effort)
     needs: [release_actor_guard]
     if: inputs.submit_ios_testflight && inputs.eas_builder == 'eas_cloud'
     runs-on: ubuntu-24.04
@@ -376,7 +392,7 @@ jobs:
       - name: Checkout source ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
@@ -402,10 +418,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native_submit \
             --platform ios \
-            --profile dev \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --preflight-only \
             --secrets-source env
 
@@ -419,7 +435,7 @@ jobs:
         with:
           args: --frozen-lockfile
 
-      - name: iOS TestFlight submit (dev lane) (best-effort)
+      - name: iOS TestFlight submit (best-effort)
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -430,10 +446,10 @@ jobs:
         run: |
           set -euo pipefail
           node .testflight-preflight-control/scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native_submit \
             --platform ios \
-            --profile dev \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --native-build-mode cloud \
             --fingerprint-mode if-changed \
             --build-json "/tmp/eas_build.ios.json" \
@@ -444,6 +460,7 @@ jobs:
             --secrets-source env
 
       - name: Dispatch exact TestFlight reconciliation
+        if: inputs.environment == 'dev' && success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -452,13 +469,13 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --workflow-ref "$GITHUB_REF_NAME" \
             --source-sha "$(git rev-parse HEAD)" \
-            --environment dev \
-            --profile dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --build-json "/tmp/eas_build.ios.json"
 
   ios_local:
     timeout-minutes: 240
-    name: iOS TestFlight submit (dev lane) (local, best-effort)
+    name: iOS TestFlight submit (local, best-effort)
     needs: [release_actor_guard]
     if: inputs.submit_ios_testflight && inputs.eas_builder == 'eas_local'
     runs-on: xcode-27
@@ -486,7 +503,7 @@ jobs:
       - name: Checkout source ref
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.source_ref }}
+          ref: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 0
           token: ${{ steps.app_token.outputs.token }}
           persist-credentials: false
@@ -512,10 +529,10 @@ jobs:
         run: |
           set -euo pipefail
           node scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native_submit \
             --platform ios \
-            --profile dev \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --preflight-only \
             --secrets-source env
 
@@ -537,7 +554,7 @@ jobs:
       - name: Reclaim iOS runner disk
         uses: ./.github/actions/reclaim-ios-runner-disk
 
-      - name: iOS TestFlight submit (dev lane) (best-effort)
+      - name: iOS TestFlight submit (best-effort)
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
@@ -548,10 +565,10 @@ jobs:
         run: |
           set -euo pipefail
           node .testflight-preflight-control/scripts/pipeline/run.mjs ui-mobile-release \
-            --environment dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --action native_submit \
             --platform ios \
-            --profile dev \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --native-build-mode local \
             --native-local-runtime host \
             --fingerprint-mode if-changed \
@@ -563,6 +580,7 @@ jobs:
             --secrets-source env
 
       - name: Dispatch exact TestFlight reconciliation
+        if: inputs.environment == 'dev' && success()
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -571,6 +589,6 @@ jobs:
             --repository "$GITHUB_REPOSITORY" \
             --workflow-ref "$GITHUB_REF_NAME" \
             --source-sha "$(git rev-parse HEAD)" \
-            --environment dev \
-            --profile dev \
+            --environment "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
+            --profile "${MOBILE_RELEASE_ENVIRONMENT:-dev}" \
             --build-json "/tmp/eas_build.ios.json"

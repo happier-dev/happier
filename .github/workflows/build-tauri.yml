@@ -8,18 +8,19 @@ on:
   workflow_dispatch:
     inputs:
       environment:
-        description: "Environment — Controls config (preview|dev|production)"
+        description: "Environment — Controls config (preview|dev|alpha|production)"
         required: true
         type: choice
         default: preview
         options:
           - preview
           - dev
+          - alpha
           - production
       source_ref:
-        description: "Source ref — Branch, tag, or SHA to build"
-        required: true
-        default: dev
+        description: "Source ref — Branch, tag, or SHA to build (defaults to v0.3 for alpha, dev otherwise)"
+        required: false
+        default: ""
         type: string
       publish_release:
         description: "Release — Upload bundles + updater feed to GitHub Releases"
@@ -199,7 +200,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
-          ref: ${{ inputs.retry_version != '' && format('ui-desktop-v{0}', inputs.retry_version) || needs.resolve_resume.outputs.source_sha || inputs.source_ref }}
+          ref: ${{ inputs.retry_version != '' && format('ui-desktop-v{0}', inputs.retry_version) || needs.resolve_resume.outputs.source_sha || inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           fetch-depth: 1
           persist-credentials: false
 
@@ -220,7 +221,7 @@ jobs:
       - name: Resolve source SHA
         id: resolve
         env:
-          SOURCE_REF: ${{ inputs.source_ref }}
+          SOURCE_REF: ${{ inputs.source_ref || (inputs.environment == 'alpha' && 'v0.3' || 'dev') }}
           RELEASE_ENVIRONMENT: ${{ inputs.environment }}
           PUBLISH_RELEASE: ${{ inputs.publish_release }}
           RETRY_VERSION: ${{ inputs.retry_version }}
@@ -320,7 +321,7 @@ jobs:
               '
           fi
           case "${RELEASE_ENVIRONMENT}" in
-            preview|dev)
+            preview|dev|alpha)
               if [[ ! "${RELEASE_RUN_NUMBER}" =~ ^[0-9]+$ ]]; then
                 echo "RELEASE_RUN_NUMBER must contain only decimal digits" >&2
                 exit 1
@@ -758,6 +759,7 @@ jobs:
           case "${RELEASE_ENVIRONMENT}" in
             dev) base="happier-ui-desktop-dev-linux-x86_64" ;;
             preview) base="happier-ui-desktop-preview-linux-x86_64" ;;
+            alpha) base="happier-ui-desktop-alpha-linux-x86_64" ;;
             production) base="happier-ui-desktop-linux-x86_64-v${UI_VERSION}" ;;
             *) echo "Unsupported environment: ${RELEASE_ENVIRONMENT}" >&2; exit 1 ;;
           esac
@@ -943,6 +945,24 @@ jobs:
       assets_artifact: ui-desktop-assets-${{ inputs.environment }}
       assets_artifact_path: dist/ui-desktop-assets
       assets_dir: dist/ui-desktop-assets/ui-desktop-dev
+      clobber: true
+
+  publish_alpha:
+    if: ${{ !cancelled() && needs.resolve_source.result == 'success' && needs.prepare_assets.result == 'success' && inputs.publish_release == true && inputs.environment == 'alpha' }}
+    needs: [prepare_assets, resolve_source]
+    uses: ./.github/workflows/publish-ui-release.yml
+    secrets: inherit
+    with:
+      tag: ui-desktop-alpha
+      title: Happier UI Desktop Alpha
+      target_sha: ${{ needs.prepare_assets.outputs.target_sha }}
+      prerelease: true
+      rolling_tag: true
+      generate_notes: false
+      notes: ${{ needs.resolve_source.outputs.release_notes_github_markdown }}
+      assets_artifact: ui-desktop-assets-${{ inputs.environment }}
+      assets_artifact_path: dist/ui-desktop-assets
+      assets_dir: dist/ui-desktop-assets/ui-desktop-alpha
       clobber: true
 
   publish_stable_release:

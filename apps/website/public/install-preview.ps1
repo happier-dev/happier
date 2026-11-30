@@ -71,9 +71,10 @@ function Normalize-Channel {
   switch ($value) {
     "stable" { return "stable" }
     "preview" { return "preview" }
+    "alpha" { return "alpha" }
     "dev" { return "publicdev" }
     "publicdev" { return "publicdev" }
-    default { throw "Invalid HAPPIER_CHANNEL '$Raw'. Expected stable, preview, or dev." }
+    default { throw "Invalid HAPPIER_CHANNEL '$Raw'. Expected stable, preview, dev, or alpha." }
   }
 }
 
@@ -129,6 +130,7 @@ $MinisignPubKeyUrl = if ($env:HAPPIER_MINISIGN_PUBKEY_URL) { $env:HAPPIER_MINISI
 
 function Resolve-CliShimName {
   if ($Channel -eq "preview") { return "hprev" }
+  if ($Channel -eq "alpha") { return "halpha" }
   if ($Channel -eq "publicdev") { return "hdev" }
   return "happier"
 }
@@ -136,6 +138,7 @@ function Resolve-CliShimName {
 function Resolve-CliInstallRootName {
   param ([string] $ReleaseChannel = $Channel)
   if ($ReleaseChannel -eq "preview") { return "cli-preview" }
+  if ($ReleaseChannel -eq "alpha") { return "cli-alpha" }
   if ($ReleaseChannel -eq "publicdev") { return "cli-dev" }
   return "cli"
 }
@@ -895,7 +898,9 @@ function Invoke-InstallerCommandWithDaemonServiceContext {
   $previousInstallerDaemonServiceStrategy = $env:HAPPIER_INSTALLER_DAEMON_SERVICE_STRATEGY
   try {
     $channelLabel = if ($Channel -eq "publicdev") { "dev" } else { $Channel }
-    $env:HAPPIER_HOME_DIR = $HomeDir
+    if ($Channel -ne "alpha" -or $previousHomeDir) {
+      $env:HAPPIER_HOME_DIR = $HomeDir
+    }
     if ($null -eq $previousNoninteractive) {
       Remove-Item Env:HAPPIER_NONINTERACTIVE -ErrorAction SilentlyContinue
     }
@@ -1044,7 +1049,9 @@ function Invoke-InstallerCommandWithDaemonServiceContextCapturingOutputWithTimeo
 
   try {
     $channelLabel = if ($Channel -eq "publicdev") { "dev" } else { $Channel }
-    $env:HAPPIER_HOME_DIR = $HomeDir
+    if ($Channel -ne "alpha" -or $previousHomeDir) {
+      $env:HAPPIER_HOME_DIR = $HomeDir
+    }
     if ($null -eq $previousNoninteractive) {
       Remove-Item Env:HAPPIER_NONINTERACTIVE -ErrorAction SilentlyContinue
     }
@@ -1788,7 +1795,7 @@ function Invoke-InstallerCliUninstall {
     if ($removesDefault) {
       $markerPath = Join-Path $InstallDir "default-cli-release-channel.json"
       $fallbackChannel = $null
-      foreach ($candidate in @("stable", "preview", "publicdev")) {
+      foreach ($candidate in @("stable", "preview", "publicdev", "alpha")) {
         $candidateRoot = Join-Path $InstallDir (Resolve-CliInstallRootName -ReleaseChannel $candidate)
         $candidateBinary = Join-Path $candidateRoot "current\happier.exe"
         if (Test-Path -LiteralPath $candidateBinary -PathType Leaf) {
@@ -1956,8 +1963,8 @@ function Resolve-InstallerRequestedVersionPattern {
 }
 
 function Resolve-InstallerDefaultVersionPattern {
-  if ($Channel -eq 'preview') {
-    return '[^-]+-preview(?:\.[0-9A-Za-z.+-]+)?'
+  if ($Channel -eq 'preview' -or $Channel -eq 'alpha') {
+    return "[^-]+-${Channel}(?:\.[0-9A-Za-z.+-]+)?"
   }
   if ($Channel -eq 'publicdev') {
     return '[^-]+-dev(?:\.[0-9A-Za-z.+-]+)?'
@@ -2377,6 +2384,9 @@ function Test-InstallerLockHygieneDaemonServiceLabelInScope {
     $leafLabel = $leafLabel.Substring($lastSeparatorIndex + 1)
   }
 
+  if ($Channel -eq "alpha") {
+    return $leafLabel -eq "happier-daemon-alpha" -or $leafLabel.StartsWith("happier-daemon-alpha.")
+  }
   return $leafLabel -eq "happier-daemon" -or $leafLabel.StartsWith("happier-daemon.")
 }
 
@@ -2409,7 +2419,11 @@ function Get-InstallerLockHygieneMatchNeedles {
   $managedBinDir = Join-Path $InstallHomeDir "bin"
   $shimName = Resolve-CliShimName
 
-  $candidates = @(
+  $candidates = if ($Channel -eq "alpha") { @(
+    $cliInstallRoot
+    (Join-Path $managedBinDir "$shimName.exe")
+    (Join-Path $managedBinDir "$shimName")
+  ) } else { @(
     $InstallHomeDir
     $cliInstallRoot
     $versionsRoot
@@ -2419,7 +2433,7 @@ function Get-InstallerLockHygieneMatchNeedles {
     (Join-Path $managedBinDir "happier.exe")
     (Join-Path $managedBinDir "hprev.exe")
     (Join-Path $managedBinDir "hdev.exe")
-  )
+  ) }
 
   $needles = New-Object System.Collections.Generic.List[string]
   foreach ($candidate in $candidates) {
@@ -2453,8 +2467,8 @@ function Get-InstallerScopedHappierProcesses {
     [Parameter(Mandatory = $true)] [string[]] $MatchNeedles
   )
 
-  $happierProcessNames = @("happier", "hprev", "hdev")
-  $processes = Get-CimInstance Win32_Process -Filter "Name='happier.exe' OR Name='hprev.exe' OR Name='hdev.exe'" -ErrorAction SilentlyContinue
+  $happierProcessNames = @("happier", "hprev", "hdev", "halpha")
+  $processes = Get-CimInstance Win32_Process -Filter "Name='happier.exe' OR Name='hprev.exe' OR Name='hdev.exe' OR Name='halpha.exe'" -ErrorAction SilentlyContinue
   if (-not $processes) {
     return @()
   }
@@ -2928,7 +2942,7 @@ function Resolve-MinisignPublicKey {
 
 Write-InstallerHeader
 
-$tag = if ($Version) { "cli-v$Version" } elseif ($Channel -eq "preview") { "cli-preview" } elseif ($Channel -eq "publicdev") { "cli-dev" } else { "cli-stable" }
+$tag = if ($Version) { "cli-v$Version" } else { "cli-$(Get-InstallerDisplayChannelLabel -Value $Channel)" }
 Write-InstallerHeader
 Write-InstallerStage -Name "Download"
 if (-not $ReleaseAssetsDir) {
@@ -2943,7 +2957,7 @@ if (-not $ReleaseAssetsDir) {
     if ($Channel -eq "publicdev") {
       throw "No dev releases found for Happier CLI."
     }
-    throw "No preview releases found for Happier CLI."
+    throw "No $Channel releases found for Happier CLI."
   }
 }
 else {
@@ -2967,14 +2981,14 @@ if (-not $signatureAsset) {
   throw "Unable to locate minisign signature asset on release tag $tag."
 }
 
-$assetPattern = if (-not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview")) {
+$assetPattern = if (-not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview" -or $Channel -eq "alpha")) {
   '^happier-windows-x64\.tar\.gz$'
 }
 else {
   "^happier-v${resolvedVersionPattern}-windows-x64\.tar\.gz$"
 }
 $asset = Resolve-InstallerAsset -Release $release -Pattern $assetPattern
-if (-not $asset -and -not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview")) {
+if (-not $asset -and -not $Version -and ($Channel -eq "stable" -or $Channel -eq "preview" -or $Channel -eq "alpha")) {
   $asset = Resolve-InstallerAsset -Release $release -Pattern "^happier-v${resolvedVersionPattern}-windows-x64\.tar\.gz$"
 }
 if (-not $asset) {
@@ -3089,8 +3103,10 @@ try {
 
   # New terminals and the background service must read the same credentials.
   # Persist the resolved state home, which may differ from the binary install dir.
-  [Environment]::SetEnvironmentVariable("HAPPIER_HOME_DIR", $DaemonServiceStateHomeDir, [EnvironmentVariableTarget]::User)
-  $env:HAPPIER_HOME_DIR = $DaemonServiceStateHomeDir
+  if ($Channel -ne "alpha") {
+    [Environment]::SetEnvironmentVariable("HAPPIER_HOME_DIR", $DaemonServiceStateHomeDir, [EnvironmentVariableTarget]::User)
+    $env:HAPPIER_HOME_DIR = $DaemonServiceStateHomeDir
+  }
 
   Sync-InstallerPath
 

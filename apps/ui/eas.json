@@ -201,6 +201,24 @@
         "APP_ENV": "preview"
       }
     },
+    "alpha": {
+      "extends": "base",
+      "environment": "preview",
+      "autoIncrement": true,
+      "distribution": "store",
+      "channel": "alpha",
+      "env": {
+        "APP_ENV": "alpha"
+      }
+    },
+    "alpha-apk": {
+      "extends": "alpha",
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk",
+        "gradleCommand": ":app:assembleRelease -x lintVitalRelease -x lintVitalAnalyzeRelease"
+      }
+    },
     "production": {
       "extends": "base",
       "environment": "production",
@@ -293,6 +311,16 @@
       },
       "android": {
         "track": "internal"
+      }
+    },
+    "alpha": {
+      "ios": {
+        "ascAppId": "PROVISION_ALPHA_ASC_APP_ID",
+        "bundleIdentifier": "dev.happier.app.alpha",
+        "appleTeamId": "L86V3EF623",
+        "ascApiKeyId": "58Q493BG53",
+        "ascApiKeyIssuerId": "69a6de85-8d20-47e3-e053-5b8c7c11a4d1",
+        "ascApiKeyPath": "./.eas/keys/AuthKey_58Q493BG53.p8"
       }
     },
     "production": {

@@ -49,7 +49,7 @@ function parseBool(value, name) {
  */
 export function resolveTauriBuildVersionConfig(buildVersion, platform) {
   const version = String(buildVersion ?? '').trim();
-  const match = platform === 'win32' ? version.match(/^(\d+\.\d+\.\d+)-(?:dev|preview)\.(\d+)$/) : null;
+  const match = platform === 'win32' ? version.match(/^(\d+\.\d+\.\d+)-(?:dev|preview|alpha)\.(\d+)$/) : null;
   if (!match) return { version };
 
   const n = Number.parseInt(match[2], 10);
@@ -87,6 +87,7 @@ export function resolveLinuxProductNameOverride(opts) {
   if (!env || env === 'production') return null;
   if (env === 'dev' || env === 'publicdev') return 'HappierDev';
   if (env === 'preview') return 'HappierPreview';
+  if (env === 'alpha') return 'HappierAlpha';
   return null;
 }
 
@@ -404,14 +405,14 @@ function main() {
   if (!environment) {
     fail(
       `--environment must be ${JSON.stringify(
-        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] })
+        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'alpha', 'stable'] })
       )} (got: ${requestedEnvironment || '<empty>'})`
     );
   }
 
   const buildVersion = String(values['build-version'] ?? '').trim();
   if (environment !== 'production' && !buildVersion) {
-    fail('--build-version is required when --environment preview or dev');
+    fail('--build-version is required for a rolling desktop release');
   }
 
   const tauriTarget = String(values['tauri-target'] ?? '').trim();

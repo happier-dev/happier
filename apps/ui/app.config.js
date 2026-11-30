@@ -11,7 +11,7 @@ function requireFromAppConfig(modulePath) {
     return appConfigRequire(resolvedPath);
 }
 
-const { getAppEnvironmentConfig } = requireFromAppConfig('./appVariantConfig.cjs');
+const { getAppEnvironmentConfig, resolveAlphaExpoRuntimeVersion } = requireFromAppConfig('./appVariantConfig.cjs');
 const { EXPO_PROJECT_CONFIG } = requireFromAppConfig('./appProjectConfig.cjs');
 
 function normalizeVariantOverride(raw) {
@@ -298,7 +298,10 @@ const updatesNativeDebugEnabled =
     null;
 
 const updatesUrl = (process.env.EXPO_UPDATES_URL || '').trim() || `https://u.expo.dev/${easProjectId}`;
-const updatesChannel = (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
+const alphaRuntimeVersion = appIdentityVariant === 'alpha' ? resolveAlphaExpoRuntimeVersion() : '';
+const updatesChannel = alphaRuntimeVersion
+    ? appEnvironmentConfig.updatesChannel
+    : (process.env.EXPO_UPDATES_CHANNEL || '').trim() || appEnvironmentConfig.updatesChannel;
 const updatesConfig = {
     url: updatesUrl,
     requestHeaders: {
@@ -439,7 +442,7 @@ const baseExpoConfig = {
         name,
         slug,
         version: versionOverride || packageJsonVersion || "0.1.0",
-        runtimeVersion: explicitRuntimeVersion || resolveDefaultExpoRuntimeVersion(),
+        runtimeVersion: alphaRuntimeVersion || explicitRuntimeVersion || resolveDefaultExpoRuntimeVersion(),
         orientation: "default",
         icon: "./sources/assets/images/icon.png",
         scheme: resolvedScheme,
@@ -695,6 +698,21 @@ if (localExpoOverrides && typeof localExpoOverrides === 'object' && 'expo' in lo
 const mergedExpoConfig = localExpoOverrides && typeof localExpoOverrides === 'object'
     ? mergeDeep(baseExpoConfig, localExpoOverrides)
     : baseExpoConfig;
+
+// Local Expo config can customize the app, while the alpha OTA compatibility
+// identity always follows the release config.
+if (alphaRuntimeVersion && localExpoOverrides) {
+    mergedExpoConfig.runtimeVersion = alphaRuntimeVersion;
+    mergedExpoConfig.updates = mergeDeep(mergedExpoConfig.updates || {}, {
+        requestHeaders: { "expo-channel-name": updatesChannel },
+    });
+    if (mergedExpoConfig.ios?.runtimeVersion !== undefined) {
+        mergedExpoConfig.ios.runtimeVersion = alphaRuntimeVersion;
+    }
+    if (mergedExpoConfig.android?.runtimeVersion !== undefined) {
+        mergedExpoConfig.android.runtimeVersion = alphaRuntimeVersion;
+    }
+}
 
 export default {
     // Voice's platform-required iOS audio and Android foreground-service

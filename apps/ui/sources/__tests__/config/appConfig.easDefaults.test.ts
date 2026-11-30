@@ -218,6 +218,31 @@ function withCleanEnv<T>(fn: () => T): T {
 }
 
 describe('app.config.js', () => {
+    it('isolates alpha builds and updates from the 0.2 Expo runtimes', () => {
+        const configs = ['alpha', 'dev', 'preview', 'production'].map((environment) => withCleanEnv(() => {
+            process.env.APP_ENV = environment;
+            return getPublicConfig();
+        }));
+        const [alpha, ...predecessorLanes] = configs;
+        expect(alpha.ios?.bundleIdentifier).toBe('dev.happier.app.alpha');
+        expect(alpha.android?.package).toBe('dev.happier.app.alpha');
+        expect(alpha.scheme).toBe('happier-alpha');
+        expect(alpha.updates?.requestHeaders?.['expo-channel-name']).toBe('alpha');
+        expect(alpha.runtimeVersion).toMatch(/-alpha$/);
+        expect(alpha.runtimeVersion).not.toBe('0.2.14-native');
+        for (const lane of predecessorLanes) expect(alpha.runtimeVersion).not.toEqual(lane.runtimeVersion);
+
+        const alphaWithLegacyOverrides = withCleanEnv(() => {
+            process.env.APP_ENV = 'alpha';
+            process.env.EXPO_UPDATES_CHANNEL = 'dev';
+            process.env.HAPPIER_EXPO_RUNTIME_VERSION = '0.2.14-native';
+            process.env.HAPPIER_EXPO_RUNTIME_VERSION_POLICY = 'fingerprint';
+            return getPublicConfig();
+        });
+        expect(alphaWithLegacyOverrides.runtimeVersion).toBe(alpha.runtimeVersion);
+        expect(alphaWithLegacyOverrides.updates?.requestHeaders?.['expo-channel-name']).toBe('alpha');
+    });
+
     it('includes a default EAS project id so EAS can link dynamic configs', () => {
         const exp = withCleanEnv(() => getPublicConfig());
 

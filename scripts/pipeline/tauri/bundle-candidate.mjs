@@ -81,7 +81,7 @@ function resolveLayout(platformKey, tauriTarget) {
 export function packBundleCandidate(options) {
   const layout = resolveLayout(options.platformKey, options.tauriTarget);
   if (!/^[0-9a-f]{40}$/u.test(options.sourceSha)) throw new Error('source SHA must be a full lowercase Git SHA');
-  if (!['preview', 'dev', 'production'].includes(options.environment)) throw new Error('unsupported environment');
+  if (!['preview', 'dev', 'alpha', 'production'].includes(options.environment)) throw new Error('unsupported environment');
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(options.uiVersion)) throw new Error('invalid UI version');
   if (!/^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/u.test(options.buildVersion)) throw new Error('invalid build version');
 

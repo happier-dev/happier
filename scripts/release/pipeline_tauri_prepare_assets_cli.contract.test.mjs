@@ -40,7 +40,7 @@ async function listFilesRecursive(root) {
   return out;
 }
 
-for (const environment of ['preview', 'dev', 'production']) {
+for (const environment of ['preview', 'dev', 'alpha', 'production']) {
   test(`pipeline CLI can prepare tauri publish assets for ${environment} in dry-run`, async () => {
     const out = execFileSync(
       process.execPath,
@@ -68,6 +68,8 @@ for (const environment of ['preview', 'dev', 'production']) {
 
     assert.match(out, /scripts\/pipeline\/tauri\/prepare-publish-assets\.mjs/);
     assert.match(out, new RegExp(`\\[pipeline\\] tauri publish assets: env=${environment}`));
+    const tag = environment === 'production' ? 'ui-desktop-v1.2.3' : `ui-desktop-${environment}`;
+    assert.ok(out.includes(`release_tag=${tag}`));
   });
 }
 

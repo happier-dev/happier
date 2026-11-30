@@ -8,6 +8,7 @@ import {
   formatPublicReleaseChannel,
   formatPublicReleaseChannelChoices,
   normalizePublicReleaseChannel,
+  resolveRollingReleaseTagSuffix,
 } from '../release/lib/public-release-rings.mjs';
 import { createSignedReleaseAssetEnvelope } from '../release/lib/signed-asset-envelope.mjs';
 
@@ -143,13 +144,12 @@ function normalizeBaseVersion(uiVersion) {
 
 /**
  * @param {string} uiVersion
- * @param {'preview' | 'publicdev'} environment
+ * @param {string} suffix
  */
-function computeRollingVersion(uiVersion, environment) {
+function computeRollingVersion(uiVersion, suffix) {
   const base = normalizeBaseVersion(uiVersion);
   const runNumberRaw = Number(process.env.GITHUB_RUN_NUMBER ?? '');
   const runNumber = Number.isFinite(runNumberRaw) ? Math.max(0, Math.floor(runNumberRaw)) : Math.floor(Date.now() / 1000);
-  const suffix = environment === 'publicdev' ? 'dev' : 'preview';
   return `${base}-${suffix}.${runNumber}`;
 }
 
@@ -174,7 +174,7 @@ async function main() {
   if (!environment) {
     fail(
       `--environment must be ${JSON.stringify(
-        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'stable'] })
+        formatPublicReleaseChannelChoices({ stableAlias: 'production', preferredOrder: ['dev', 'preview', 'alpha', 'stable'] })
       )} (got: ${requestedEnvironment})`
     );
   }
@@ -189,15 +189,10 @@ async function main() {
   const dryRun = values['dry-run'] === true;
   const opts = { dryRun };
 
-  const version = environment === 'production' ? uiVersion : computeRollingVersion(uiVersion, /** @type {'preview' | 'publicdev'} */ (environment));
-  const releaseTag =
-    environment === 'preview' ? 'ui-desktop-preview' : environment === 'publicdev' ? 'ui-desktop-dev' : `ui-desktop-v${uiVersion}`;
-  const notes =
-    environment === 'preview'
-      ? 'Rolling preview build.'
-      : environment === 'publicdev'
-        ? 'Rolling dev build.'
-        : 'See the UI release notes for details.';
+  const rollingSuffix = normalizedChannel && normalizedChannel !== 'stable' ? resolveRollingReleaseTagSuffix(normalizedChannel) : '';
+  const version = rollingSuffix ? computeRollingVersion(uiVersion, rollingSuffix) : uiVersion;
+  const releaseTag = rollingSuffix ? `ui-desktop-${rollingSuffix}` : `ui-desktop-v${uiVersion}`;
+  const notes = rollingSuffix ? `Rolling ${rollingSuffix} build.` : 'See the UI release notes for details.';
   const pubDate = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
 
   console.log(
@@ -233,17 +228,12 @@ async function main() {
 
   // Assemble per-release payloads (folder names intentionally stable and public).
   // These are uploaded to GitHub Releases.
-  const previewDir = path.join(publishDir, 'ui-desktop-preview');
-  const publicdevDir = path.join(publishDir, 'ui-desktop-dev');
-  const versionedDir = path.join(publishDir, 'ui-desktop-v');
-
-  if (environment === 'preview') {
-    copyFile(repoRoot, latestJsonRel, path.join(previewDir, 'latest.json'), opts);
-    copyDir(repoRoot, artifactsDir, previewDir, opts);
-  } else if (environment === 'publicdev') {
-    copyFile(repoRoot, latestJsonRel, path.join(publicdevDir, 'latest.json'), opts);
-    copyDir(repoRoot, artifactsDir, publicdevDir, opts);
+  if (rollingSuffix) {
+    const rollingDir = path.join(publishDir, releaseTag);
+    copyFile(repoRoot, latestJsonRel, path.join(rollingDir, 'latest.json'), opts);
+    copyDir(repoRoot, artifactsDir, rollingDir, opts);
   } else {
+    const versionedDir = path.join(publishDir, 'ui-desktop-v');
     if (opts.dryRun) {
       console.log(`[dry-run] create signed immutable desktop envelope in ${path.relative(repoRoot, versionedDir)}`);
       return;

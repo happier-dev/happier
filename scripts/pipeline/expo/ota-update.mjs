@@ -20,6 +20,7 @@ import {
   normalizeMobileReleaseEnvironment,
   resolveMobileBuildNodeEnvironment,
   resolveMobileAppEnvironmentConfig,
+  resolveAlphaExpoRuntimeVersion,
 } from './mobile-release-environments.mjs';
 
 const OTA_IDENTITY_ENV_KEYS = Object.freeze([
@@ -71,7 +72,7 @@ function run(opts, cmd, args, extra) {
 function resolvePreviewMessage(environment, rawMessage, opts) {
   const explicit = String(rawMessage ?? '').trim();
   if (explicit) return explicit;
-  if (environment !== 'internaldev' && environment !== 'internalpreview' && environment !== 'publicdev' && environment !== 'preview') return '';
+  if (environment !== 'internaldev' && environment !== 'internalpreview' && environment !== 'publicdev' && environment !== 'preview' && environment !== 'alpha') return '';
 
   const sha = String(process.env.GITHUB_SHA ?? '').trim() || run(opts, 'git', ['rev-parse', 'HEAD'], { stdio: 'pipe' }).trim();
   const runId = String(process.env.GITHUB_RUN_ID ?? '').trim();
@@ -320,6 +321,10 @@ function main() {
   const nodeEnvironment = resolveMobileBuildNodeEnvironment(normalizedEnvironment);
   const otaFingerprintEnv = resolveOtaFingerprintEnv(uiDir, normalizedEnvironment);
   const explicitRuntimeVersion = String(values['runtime-version'] ?? '').trim();
+  const alphaRuntimeVersion = normalizedEnvironment === 'alpha' ? resolveAlphaExpoRuntimeVersion() : '';
+  if (alphaRuntimeVersion && explicitRuntimeVersion && explicitRuntimeVersion !== alphaRuntimeVersion) {
+    fail('Alpha OTA must use the alpha runtime version from the app config.');
+  }
   if (explicitRuntimeVersion && platform === 'all') {
     fail('--runtime-version requires --platform ios or --platform android so the override targets one runtime.');
   }
@@ -340,9 +345,9 @@ function main() {
   const easCommandEnv = withEasGitCaseSensitiveEnv(
     applyExpoNodeHeapEnv({
       ...process.env,
-      APP_ENV: process.env.APP_ENV ?? appEnvironment,
+      APP_ENV: alphaRuntimeVersion ? appEnvironment : process.env.APP_ENV ?? appEnvironment,
       NODE_ENV: process.env.NODE_ENV ?? nodeEnvironment,
-      EXPO_UPDATES_CHANNEL: process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
+      EXPO_UPDATES_CHANNEL: alphaRuntimeVersion ? updateLane : process.env.EXPO_UPDATES_CHANNEL ?? updateLane,
       ...injectedEnv,
       EXPO_UNSTABLE_WEB_MODAL: '1',
     }, {
@@ -350,7 +355,7 @@ function main() {
     }),
   );
   let runtimeVersion =
-    explicitRuntimeVersion ||
+    alphaRuntimeVersion || explicitRuntimeVersion ||
     (phase !== 'publish' && normalizedEnvironment === 'publicdev' && platform !== 'all'
       ? generateCanonicalOtaFingerprintHash({
           opts,
@@ -412,7 +417,7 @@ function main() {
       expectedSourceSha,
       environment: normalizedEnvironment,
       platform,
-      requestedRuntimeVersion: explicitRuntimeVersion,
+      requestedRuntimeVersion: alphaRuntimeVersion || explicitRuntimeVersion,
       updateLane,
       easCliVersion,
     });

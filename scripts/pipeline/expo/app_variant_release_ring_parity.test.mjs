@@ -11,6 +11,7 @@ const environmentToReleaseRing = Object.freeze({
   internalpreview: 'internalpreview',
   publicdev: 'publicdev',
   preview: 'preview',
+  alpha: 'alpha',
   production: 'stable',
 });
 
