@@ -453,8 +453,7 @@ describe('the mounted Pin/Unpin affordance', () => {
         // Dropping it would strand durable intent the reader could not remove.
         await expect(shell.getByText('A change this device has not read'))
             .resolves.toEqual({ content: 'A change this device has not read' });
-        await expect(shell.getByText('Open to read details'))
-            .resolves.toEqual({ content: 'Open to read details' });
+        await expect(shell.getByText('· Open to read details')).resolves.toBeDefined();
 
         // The pin is removed from the row's one menu, like every other row: no inline control sits beside it.
         await expect(shell.queryByRole('button', { name: 'Unpin A change this device has not read' })).resolves.toBeUndefined();

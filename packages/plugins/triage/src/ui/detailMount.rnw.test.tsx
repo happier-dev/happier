@@ -2637,7 +2637,7 @@ describe('opening a row into the source detail', () => {
         });
         await expect(shell.queryByText('The list could not be read')).resolves.toBeUndefined();
     });
-    it('puts settled source attention and Retry in the toolbar over retained rows', async () => {
+    it('keeps settled source attention and Retry with the retained results', async () => {
         let release!: () => void;
         const secondInitialScan = new Promise<void>(resolve => { release = resolve; });
         const refusedHostReads = new Set(['ui/mounted-v1']);
@@ -2652,12 +2652,11 @@ describe('opening a row into the source detail', () => {
         } finally {
             await act(async () => { release(); });
         }
-        const attention = '[role="status"][aria-label="2 sources need attention."]';
-        await vi.waitFor(() => expect(document.querySelector(attention)).not.toBeNull());
+        const attention = () => [...document.querySelectorAll('[role="status"]')]
+            .find(node => node.textContent?.includes('2 sources need attention.'));
+        await vi.waitFor(() => expect(attention()).toBeDefined());
         await expect(shell.getByRole('button', { name: 'Another source matching entry' })).resolves.toBeDefined();
-        const refresh = document.querySelector('[aria-label="Refresh"]');
-        expect(refresh?.parentElement?.querySelector(attention)).toBeTruthy();
-        expect(refresh?.parentElement?.querySelector('[aria-label="Retry"]')).toBeTruthy();
+        expect(attention()?.parentElement?.querySelector('[aria-label="Retry"]')).toBeTruthy();
         expect(document.body.textContent).not.toMatch(/could not be (read|reached)|Reading your sources/);
 
         // A host refusal of the mounted Action must reach the person pressing Retry.

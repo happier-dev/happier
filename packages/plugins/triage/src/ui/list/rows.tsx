@@ -506,14 +506,11 @@ function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
   return <TriageRowWhere source={item.row.entryRef.source} label={place} keep={designation} trail={label} />;
 }
 
-/**
- * Whether a row says why it is here: a reason that is not only a summary, and not the one suggestion its group's
- * line already says for every entry (`readTriageSharedGroupReasonsV1`). The column is drawn only while a row does.
- */
-export function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
+function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
   return row.materialized ? null : row.detail;
 }
 
+/** The group's shared suggestion is already in its heading. */
 function readTriageRowSaysReasonV1(
   item: Pick<TriageListItemV1, 'row' | 'group'>,
   sharedGroupReasons: ReadonlyMap<TriageListGroupIdV1, string>,
@@ -712,7 +709,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
         const { row } = item;
         if (row.detail === null || !readTriageRowSaysReasonV1(item, sharedGroupReasons)) return null;
         return <Text testID={TRIAGE_ROW_REASON_TEST_ID_V1} variant="meta"
-          tone={row.detailDanger === true ? 'danger' : 'warning'} value={row.detail} numberOfLines={1} />;
+          tone="warning" value={row.detail} numberOfLines={1} />;
       } } : {}),
       ...(withSignal ? {
         signal: (item: TriageListItemV1) => {

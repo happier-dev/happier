@@ -510,9 +510,9 @@ it('puts an attention chip on a rail when Auto has no eligible Machine', async (
 });
 
 it('publishes the selected Auto Machine as a rail menu row and opens the same chooser from it', async () => {
-    const machine = candidate({ machineId: 'machine-a', materializationId: 'mat-a', version: '1.0.0' });
+    const machine = candidate({ machineId: 'rail-menu-machine', materializationId: 'mat-a', version: '1.0.0' });
     const origin: PluginMachineExecutionOriginV1 = { serverIdentityId: 'srv_one',
-        materializationRef: { machineId: 'machine-a', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
+        materializationRef: { machineId: 'rail-menu-machine', materializationId: 'mat-a', pluginId: 'acme.plugin' } };
     const fixture = selection({ candidates: [machine],
         state: { kind: 'selected', candidate: machine, origin, selectionSource: 'auto' } });
     const publishLeading = vi.fn<Extract<PluginMachineExecutionChipFit, { rail: true }>['publishLeading']>();

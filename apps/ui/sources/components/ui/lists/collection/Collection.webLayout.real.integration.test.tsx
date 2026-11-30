@@ -198,7 +198,7 @@ function ToolbarCollection({ presentation }: { presentation: 'list' | 'table' })
     </CoreCollectionScope>;
 }
 
-it('uses the standard section gap between a toolbar and its desktop table', async () => {
+it('uses the collection header gap between a toolbar and its desktop table', async () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);

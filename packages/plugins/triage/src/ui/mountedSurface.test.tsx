@@ -1696,7 +1696,7 @@ describe('the mounted PRs & Issues surface', () => {
             'Older change',
         ]);
         const statusLines = [...document.querySelectorAll('[role="status"]')].map(sourceStatusName);
-        expect(statusLines.filter(line => line === '1 source needs attention.')).toHaveLength(1);
+        expect(statusLines.filter(line => line.includes('1 source needs attention.'))).toHaveLength(1);
         await expect(shell.getByRole('button', { name: 'Manage sources' })).resolves.toBeDefined();
         await expect(shell.queryByText('Up to date')).resolves.toBeUndefined();
         // The healthy connection is never named as a failure, and the published
@@ -1759,7 +1759,7 @@ describe('the mounted PRs & Issues surface', () => {
         harness.state.sourceBFails = true;
         await settleWindow('manual', shell);
         const failureLine = () => [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => sourceStatusName(element) === '1 source needs attention.');
+            .find(element => sourceStatusName(element).includes('1 source needs attention.'));
         await vi.waitFor(() => expect(failureLine()).toBeDefined());
         await expect(shell.getByRole('button', { name: 'Manage sources' })).resolves.toBeDefined();
         await act(async () => { await shell.updateSurface({ ...context, machineConnectionPending: false, machineExecutionReady: false }); });
@@ -1826,12 +1826,12 @@ describe('the mounted PRs & Issues surface', () => {
 
         await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
         const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(sourceStatusName);
-        expect(statusLines.filter(line => line === '2 sources need attention.')).toHaveLength(1);
+        expect(statusLines.filter(line => line.includes('2 sources need attention.'))).toHaveLength(1);
         expect(statusLines.join(' ')).not.toContain('could not be read');
         await expect(shell.getByRole('button', { name: 'Manage sources' })).resolves.toBeDefined();
         await expect(shell.queryByText('Some sources could not be read')).resolves.toBeUndefined();
         await expect(shell.queryByText('Could not be reached just now.')).resolves.toBeUndefined();
-        // The toolbar recovery opens the same source management with the original diagnostics.
+        // The result recovery opens the same source management with the original diagnostics.
         await expect(shell.queryByRole('button', { name: 'Details' })).resolves.toBeUndefined();
         const manage = await shell.getByRole('button', { name: 'Manage sources' });
         await act(async () => { await shell.press(manage); });
@@ -1909,7 +1909,7 @@ describe('the mounted PRs & Issues surface', () => {
 
         const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(element => element.textContent);
         const warning = [...document.querySelectorAll<HTMLElement>('[role="status"]')]
-            .find(element => sourceStatusName(element) === '2 sources need attention.');
+            .find(element => sourceStatusName(element).includes('2 sources need attention.'));
         expect(warning).toBeDefined();
         expect(warning?.textContent).not.toContain(offlineA);
         expect(warning?.textContent).not.toContain(offlineB);
@@ -1994,13 +1994,13 @@ describe('the mounted PRs & Issues surface', () => {
 
         const listRegion = document.querySelector(`[data-testid="${TRIAGE_SHELL_LIST_REGION_TEST_ID_V1}"]`);
         expect(listRegion).not.toBeNull();
-        expect(listRegion?.textContent).not.toContain('2 sources need attention.');
+        expect(listRegion?.textContent).toContain('2 sources need attention.');
         await expect(shell.queryByText('Showing the last known list')).resolves.toBeUndefined();
-        // The toolbar carries the count and the existing Retry even before the first successful read.
+        // The empty result explains the source failures and offers the same Retry before the first successful read.
         const retry = await shell.getByRole('button', { name: 'Retry' });
         const attention = [...document.querySelectorAll('[role="status"]')]
-            .find(node => sourceStatusName(node) === '2 sources need attention.');
-        expect(attention?.closest('[data-testid="triage-shell-list-region"]')).toBeNull();
+            .find(node => sourceStatusName(node).includes('2 sources need attention.'));
+        expect(attention?.closest('[data-testid="triage-shell-list-region"]')).toBe(listRegion);
         harness.state.sourceAFails = false;
         harness.state.sourceBFails = false;
         await act(async () => { await shell.press(retry); });

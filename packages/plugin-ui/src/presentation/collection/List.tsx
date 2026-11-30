@@ -399,13 +399,6 @@ export function HappierList({
   );
 }
 
-/** A card corner's actions fade (a positioned overlay). */
-const CARD_ACTIONS_REVEAL_TRANSITION = {
-  transitionProperty: 'opacity',
-  transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
-  transitionTimingFunction: HAPPIER_MOTION_V1.standardEasingCss,
-} as ViewStyle;
-
 const COLLECTION_ROW_FILL_TRANSITION = {
   transitionProperty: 'background-color',
   transitionDuration: `${HAPPIER_MOTION_V1.fastMs}ms`,
@@ -757,7 +750,7 @@ export function HappierListItem({
   const cardRing = useContext(HappierCardSelectionRingContext);
   const cardFillsCell = useContext(HappierCardFillsCellContext);
   const cardCorner = useContext(HappierCardActionsCornerContext);
-  const [cardActionsShown, setCardActionsShown] = useState({ hovered: false, focused: false });
+  const [actionsFocused, setActionsFocused] = useState(false);
   const reducedMotion = useOptionalHappierUiAccessibility()?.reducedMotion === true;
   // Page and Collection rows with wrapping controls share the existing narrow
   // row measurement: controls move below rather than squeezing the label.
@@ -1135,11 +1128,11 @@ export function HappierListItem({
   // A grid card's actions sit at its title line's end; a precise pointer reveals them, touch always shows them.
   const cardCornerAccessory = isGridRow && cardCorner !== null && behavior.accessoryPlacement === 'outside' && accessory
     ? cardCorner : null;
-  const cardActionsVisible = cardCornerAccessory === null || !precisePointer
-    || cardActionsShown.hovered || cardActionsShown.focused || accessoryHeld === true;
+  const revealsCardActions = cardCornerAccessory !== null && precisePointer;
   const hoverRevealRowActions = !rowActionsAtRest && (collectionItem !== null || navigationRow) && hasSecondaryActions && cardCornerAccessory === null
     && behavior.accessoryPlacement === 'outside' && !replaceTrailingValue && !overlayTouchActions && (precisePointer || collectionItem?.table === true);
-  const rowActionsRevealed = cardActionsShown.focused || selected === true || openRow || accessoryHeld === true;
+  const trailingActionsRevealed = actionsFocused || accessoryHeld === true;
+  const rowActionsRevealed = trailingActionsRevealed || selected === true || openRow;
   const layered = contentBesidePressable === true && isInteractive && resolvedTheme !== undefined && resolvedTheme !== null;
   const fillCell = cardFillsCell && Platform.OS === 'web';
   const withRowLayer = (style: HappierPortableStyle): HappierPortableStyle => layered ? { ...style, ...ROW_LAYER_TARGET_STYLE } : style;
@@ -1163,7 +1156,7 @@ export function HappierListItem({
       onKeyDown={roving?.onKeyDown}
       onFocusChange={focused => {
         if (focused) roving?.onFocus?.();
-        if (hoverRevealRowActions || replaceTrailingValue) setCardActionsShown(state => state.focused === focused ? state : { ...state, focused });
+        if (hoverRevealRowActions || replaceTrailingValue || revealsCardActions) setActionsFocused(focused);
       }}
       onContextMenu={onContextMenu}
       onLongPress={Platform.OS === 'web' ? undefined : onContextMenu}
@@ -1246,8 +1239,7 @@ export function HappierListItem({
       style={{ position: 'absolute', end: collectionItem?.trailingInsetPx ?? (replaceTrailingValue ? 0
         : collectionItem?.hairline === false ? 0 : resolvedTheme?.spacing.medium ?? 0), top: 0, bottom: 0, justifyContent: 'center' }}>
       {replaceTrailingValue ? (
-        <View onFocus={() => setCardActionsShown(state => state.focused ? state : { ...state, focused: true })}
-          onBlur={() => setCardActionsShown(state => state.focused ? { ...state, focused: false } : state)}>
+        <View onFocus={() => setActionsFocused(true)} onBlur={() => setActionsFocused(false)}>
           {overflow}
         </View>
       ) : (
@@ -1270,10 +1262,10 @@ export function HappierListItem({
         : { flex: 1, minWidth: outsideAccessory && accessoryWraps ? '50%' : 0, ...(fillCell ? { alignSelf: 'stretch' as const } : {}) }}
       accessory={cardCornerAccessory !== null ? (
         // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
-        <View role="gridcell" style={[{
+        <View role="gridcell" pointerEvents="box-none" style={{
           position: 'absolute', top: cardCornerAccessory.top, end: cardCornerAccessory.end, height: cardCornerAccessory.height,
-          justifyContent: 'center', opacity: cardActionsVisible ? 1 : 0,
-        }, reducedMotion ? null : CARD_ACTIONS_REVEAL_TRANSITION]}>{accessory}</View>
+          justifyContent: 'center',
+        }}>{accessory}</View>
       ) : outsideAccessory ? (accessory ? (
         // The control keeps the row's trailing inset, as its text keeps the leading one.
         // @ts-expect-error React Native's role union omits RNW's standard gridcell role.
@@ -1334,7 +1326,7 @@ export function HappierListItem({
 
   return (
     <ListItemFrame
-      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue) && isInteractive && !(cardCornerAccessory !== null && precisePointer))}
+      hoverEnabled={Boolean((collectionRow || navigationRow || hoverRevealRowActions || replaceTrailingValue || revealsCardActions) && isInteractive)}
       hoverFill={collectionRow && resolvedTheme && isInteractive && disabled !== true && selected !== true && !openRow
         ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationHover) : undefined}
       restingFill={collectionRow && resolvedTheme
@@ -1342,9 +1334,9 @@ export function HappierListItem({
           ? paintColor(collectionPalette(resolvedTheme, navigationPalette).navigationSelected)
           : 'transparent'
         : undefined}
-      actionsRevealed={replaceTrailingValue ? cardActionsShown.focused || accessoryHeld === true
+      actionsRevealed={replaceTrailingValue || revealsCardActions ? trailingActionsRevealed
         : hoverRevealRowActions ? rowActionsRevealed : null}
-      replaceTrailingValue={replaceTrailingValue}
+      replaceTrailingValue={replaceTrailingValue || revealsCardActions}
       overrideStyle={style}
       {...(suppressListItemRole ? (isGridRow ? {
         role: 'row',
@@ -1387,11 +1379,9 @@ export function HappierListItem({
       testID={isInteractive ? undefined : testID}
       // RNW observes only at mount, so retain the measurement when a compound accessory arrives later.
       onLayout={pageSection !== null || collectionItem !== null ? handlePageRowLayout : undefined}
-      {...(cardCornerAccessory !== null && precisePointer ? {
-        onMouseEnter: () => { setCardActionsShown(state => state.hovered ? state : { ...state, hovered: true }); },
-        onMouseLeave: () => { setCardActionsShown(state => state.hovered ? { ...state, hovered: false } : state); },
-        onFocus: () => { setCardActionsShown(state => state.focused ? state : { ...state, focused: true }); },
-        onBlur: () => { setCardActionsShown(state => state.focused ? { ...state, focused: false } : state); },
+      {...(revealsCardActions ? {
+        onFocus: () => setActionsFocused(true),
+        onBlur: () => setActionsFocused(false),
       } : {})}
       style={[itemStyle, isGridRow ? {
         flexDirection: stackPageAccessory ? 'column' : 'row',

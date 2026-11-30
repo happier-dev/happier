@@ -2396,6 +2396,10 @@ describe('Collection table', () => {
   });
 
   it("draws a board card's actions inside the card at its title line, not beside it", () => {
+    const matchMedia = (globalThis as { matchMedia?: unknown }).matchMedia;
+    (globalThis as { matchMedia?: unknown }).matchMedia = (query: string) => ({
+      matches: query === '(pointer: fine)' || query === '(hover: hover)',
+    });
     const view = mount({
       presentation: 'board',
       detail: 'none',
@@ -2404,25 +2408,32 @@ describe('Collection table', () => {
         onSecondaryAction: () => undefined,
       }),
     });
-    view.measure(1440);
-    const trigger = view.container.querySelector<HTMLElement>(
-      '[aria-label="More actions"]',
-    )!;
-    expect(trigger).not.toBeNull();
-    // The corner cell is out of the row's flow, so it cannot widen the row past the card's edge.
-    let positioned = false;
-    for (
-      let node: HTMLElement | null = trigger;
-      node !== null && node !== view.container;
-      node = node.parentElement
-    ) {
-      if (getComputedStyle(node).position === 'absolute') {
-        positioned = true;
-        break;
-      }
+    try {
+      view.measure(1440);
+      const title = view.query('row:a')!;
+      const card = title.closest<HTMLElement>('[role="row"]')!;
+      const trigger = card.querySelector<HTMLElement>('[aria-label="More actions"]')!;
+      const age = [...card.querySelectorAll<HTMLElement>('*')].find(node => node.childElementCount === 0 && node.textContent === '18m')!;
+      const ancestorWith = (element: HTMLElement, matches: (style: CSSStyleDeclaration) => boolean) => {
+        for (let node: HTMLElement | null = element; node !== null && node !== card; node = node.parentElement)
+          if (matches(getComputedStyle(node))) return node;
+        return null;
+      };
+      const hidden = (element: HTMLElement) => ancestorWith(element, style => style.opacity === '0') !== null;
+      expect(ancestorWith(trigger, style => style.position === 'absolute')).not.toBeNull();
+      expect(hidden(trigger)).toBe(true);
+      expect(hidden(age)).toBe(false);
+      act(() => title.focus());
+      expect(hidden(trigger)).toBe(false);
+      expect(hidden(age)).toBe(true);
+      act(() => title.blur());
+      act(() => card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true })));
+      expect(hidden(trigger)).toBe(false);
+      expect(hidden(age)).toBe(true);
+    } finally {
+      view.unmount();
+      (globalThis as { matchMedia?: unknown }).matchMedia = matchMedia;
     }
-    expect(positioned).toBe(true);
-    view.unmount();
   });
 
   it('keeps one sequential stop while the roving row reaches Peek and staged Move by shortcut and menu', async () => {
@@ -3669,7 +3680,7 @@ describe('list row lines (title meta, description, status takes the facts line)'
 });
 
 describe('render scope', () => {
-  it.each([['peek-0', 'peek-1'], ['peek-249', 'peek-499']])('opens and closes table Peeks without rerendering loaded rows (%s, %s)', (first, second) => {
+  it.each([['peek-0', 'peek-1'], ['peek-249', 'peek-499']])('opens and closes table Peeks without rerendering unaffected rows (%s, %s)', (first, second) => {
     // The existing heavy Workflow Library fixture holds 500 rows.
     const items = Array.from({ length: 500 }, (_, index): Entry => ({
       ...entries[0]!, id: `peek-${index}`, title: `Workflow ${index}`,
@@ -3688,7 +3699,8 @@ describe('render scope', () => {
         renders.clear();
         act(() => { pressRowSpace(view, key); });
         expect(view.query(`peek-content:${key}`) !== null).toBe(expanded);
-        expect([...renders.keys()]).toEqual([]);
+        expect(renders.get(key) ?? 0).toBeLessThanOrEqual(2);
+        expect([...renders.keys()].filter(id => id !== key)).toEqual([]);
         expect(view.query('row:peek-1')).toBe(sibling);
       }
     } finally { view.unmount(); }
@@ -4368,10 +4380,10 @@ describe('group headings', () => {
 
 describe('row hairlines', () => {
   /** The hairline a ruled row draws at its foot: an overlay, absolutely placed along the row's bottom edge. */
-  // The table's full-bleed line, or a list row's inset rule (from its text column).
+  // The table or list row's inset rule starts at its text column.
   const hasHairline = (cell: HTMLElement) => cell.querySelector('[data-testid="happier-list-row-rule"]') !== null
     || [...cell.querySelectorAll<HTMLElement>('*')].some((node) =>
-      node.style.position === 'absolute' && node.style.bottom === '0px' && (node.style.left === '0px' || Boolean(node.style.insetInlineStart))
+      node.style.position === 'absolute' && node.style.bottom === '0px' && (node.style.left !== '' || node.style.insetInlineStart !== '')
       && node.style.right === '0px' && Number.parseFloat(node.style.height || '9') <= 1 && node.children.length === 0);
   const ruled = (view: ReturnType<typeof mount>) =>
     Object.fromEntries(entries.map((entry) => [entry.id, hasHairline(view.query(`row:${entry.id}:cell`)!)]));

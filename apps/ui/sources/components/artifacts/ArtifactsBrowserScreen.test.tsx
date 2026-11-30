@@ -838,7 +838,7 @@ describe('Artifacts browser recovery', () => {
         expect(screen.findByTestId('artifacts:row:from-session:provenance')).not.toBeNull();
     });
 
-    it('shows wide list headings for the actual anatomy and retains row operations when narrowed', async () => {
+    it('omits an empty Source column and retains row operations when narrowed', async () => {
         const served = await serveActionHomes({
             homes: [{ key: 'owner', serverUrl: 'https://artifact-list-view.test', accountId: 'owner' }],
             route: () => undefined,
@@ -847,7 +847,7 @@ describe('Artifacts browser recovery', () => {
         const screen = await renderRows([artifactFixture('document')]);
         await screen.pressByTestIdAsync('artifacts:view:list');
         await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.kindLabel'));
-        expect(screen.getTextContent()).toContain('artifacts.browser.sourceLabel');
+        expect(screen.getTextContent()).not.toContain('artifacts.browser.sourceLabel');
         await act(async () => { invokeTestInstanceHandler(screen.findHostByTestId('artifacts:collection:stage'), 'onLayout', {
             nativeEvent: { layout: { x: 0, y: 0, width: 390, height: 800 } },
         }); });
