@@ -1,3 +1,5 @@
+import { SITE_ORIGIN } from '../siteOrigin';
+
 /**
  * Analytics wiring constants.
  *
@@ -24,7 +26,7 @@
  */
 
 /** First-party ingest path. Proxied to PostHog Cloud EU (Frankfurt). */
-export const INGEST_ORIGIN = 'https://happier.dev/ingest';
+export const INGEST_ORIGIN = `${SITE_ORIGIN}/ingest`;
 
 /** Where the proxy forwards to. Also used by worker/index.ts. */
 export const POSTHOG_EU_ORIGIN = 'https://eu.i.posthog.com';

@@ -19,6 +19,8 @@ export const SITE_URL = (process.env.NEXT_PUBLIC_SITE_URL || 'https://docs.happi
 
 export const SITE_NAME = 'Happier Docs';
 
+export const IS_NEXT_DEPLOYMENT = process.env.HAPPIER_NEXT_DEPLOYMENT === 'true';
+
 /**
  * Used as the site-wide `<meta name="description">` and the fallback share
  * description. It names agents on purpose: the single most common way people

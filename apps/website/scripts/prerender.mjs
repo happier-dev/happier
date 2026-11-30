@@ -31,6 +31,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import path from 'node:path';
 
 import { writeSitemap } from './sitemap.mjs';
+import { prepareStaticDeployment, websiteDeployment } from './siteDeployment.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DIST = path.join(ROOT, 'dist');
@@ -269,6 +270,7 @@ async function main() {
         throw new Error('dist-ssr/entry-server.js does not export routeManifest().');
     }
 
+    const deployment = websiteDeployment();
     const shell = await readFile(CLIENT_HTML, 'utf8');
     if (!ROOT_DIV.test(shell)) {
         throw new Error(
@@ -415,7 +417,8 @@ async function main() {
     // ran before the prerenderer had emitted anything, so its "every route has a
     // built page" assertion could only ever be true for the one page Vite itself
     // emitted. Same module, same assertions, correct moment.
-    const sitemapResult = writeSitemap({ dist: DIST, routes });
+    const sitemapResult = writeSitemap({ dist: DIST, routes, siteOrigin: deployment.siteOrigin });
+    await prepareStaticDeployment(DIST, deployment);
 
     for (const route of written) {
         // The island count is omitted while it is zero, so the log stays exactly

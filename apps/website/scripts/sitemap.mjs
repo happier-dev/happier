@@ -46,14 +46,12 @@ import path from 'node:path';
  * ignores lastmod it does not trust.
  */
 
-const SITE = 'https://happier.dev';
-
-function buildXml(routes, lastmod) {
+function buildXml(routes, lastmod, siteOrigin) {
     const urls = routes
         .map(
             (route) =>
                 `    <url>\n` +
-                `        <loc>${SITE}${route.path}</loc>\n` +
+                `        <loc>${siteOrigin}${route.path}</loc>\n` +
                 `        <lastmod>${lastmod}</lastmod>\n` +
                 `    </url>`,
         )
@@ -68,10 +66,10 @@ function buildXml(routes, lastmod) {
 }
 
 /**
- * @param {{ dist: string, routes: Array<{ path: string, file: string }> }} params
+ * @param {{ dist: string, routes: Array<{ path: string, file: string, noindex?: boolean }>, siteOrigin: string }} params
  * @returns {{ count: number }}
  */
-export function writeSitemap({ dist, routes }) {
+export function writeSitemap({ dist, routes, siteOrigin }) {
     if (!fs.existsSync(dist)) throw new Error(`sitemap: ${dist} does not exist.`);
     if (!Array.isArray(routes) || routes.length === 0) {
         throw new Error('sitemap: the route manifest is empty. Nothing would be indexable.');
@@ -107,6 +105,8 @@ export function writeSitemap({ dist, routes }) {
     }
 
     const lastmod = new Date().toISOString().slice(0, 10);
-    fs.writeFileSync(path.join(dist, 'sitemap.xml'), buildXml(routes, lastmod), 'utf8');
-    return { count: routes.length };
+    // A noindex route (/thanks) is built and declared, but never submitted to crawlers.
+    const indexable = routes.filter((route) => !route.noindex);
+    fs.writeFileSync(path.join(dist, 'sitemap.xml'), buildXml(indexable, lastmod, siteOrigin), 'utf8');
+    return { count: indexable.length };
 }

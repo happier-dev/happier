@@ -30,10 +30,11 @@ describe('analytics taxonomy', () => {
     // is on EU cloud, losing every event that shipped without
     // EXPO_PUBLIC_POSTHOG_HOST set. Fixed in apps/ui/sources/track/tracking.ts;
     // this is the assertion that keeps the same mistake off the web.
-    it('never points ingest at a US or unspecified PostHog host', () => {
+    it('uses first-party ingest for the deployment and the EU PostHog project', () => {
+        const host = process.env.HAPPIER_NEXT_DEPLOYMENT === 'true' ? 'next.happier.dev' : 'happier.dev';
         expect(POSTHOG_EU_ORIGIN).toBe('https://eu.i.posthog.com');
         expect(UI_ORIGIN).toBe('https://eu.posthog.com');
-        expect(INGEST_ORIGIN.startsWith('https://happier.dev/')).toBe(true);
+        expect(INGEST_ORIGIN).toBe(`https://${host}/ingest`);
 
         for (const { file, code } of SOURCES) {
             expect(code, `${file} references a non-EU PostHog host`).not.toMatch(

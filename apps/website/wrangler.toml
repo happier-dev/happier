@@ -54,6 +54,7 @@ run_worker_first = ["/ingest/*", "/api/github/stars"]
 [env.next]
 name = "happier-website-next"
 workers_dev = false
+preview_urls = false
 
 [[env.next.routes]]
 pattern = "next.happier.dev"

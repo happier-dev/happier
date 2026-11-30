@@ -8,7 +8,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { App } from '../App';
 import { mount } from '../entries/_mount';
 
-import { LOCALES, LOCALE_META, SITE_ORIGIN, localePath, localeUrl, pathForLocale } from './index';
+import { LOCALES, LOCALE_META, localePath, localeUrl, pathForLocale } from './index';
+import { SITE_ORIGIN } from '../siteOrigin';
 import { ROUTES, localesFor, fileForRoute, findRoute, headTagsFor } from '../routes';
 
 // Renderer boundary capture keeps the actual framework implementation and permits root cleanup.

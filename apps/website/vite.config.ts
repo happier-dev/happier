@@ -1,9 +1,10 @@
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import react from '@vitejs/plugin-react';
 import { readdirSync } from 'node:fs';
 import path from 'node:path';
 import tailwindcss from 'tailwindcss';
 import autoprefixer from 'autoprefixer';
+import { rebaseDocsLinks, renderSiteOrigin, websiteDeployment } from './scripts/siteDeployment.mjs';
 
 /**
  * One config, two builds.
@@ -65,6 +66,23 @@ function assertAnalyticsKey(mode: string) {
  * chunks the entries that need them share.
  */
 const ENTRY_DIR = path.resolve(__dirname, 'src/entries');
+const SOURCE_DIR = normalizePath(path.resolve(__dirname, 'src')) + '/';
+
+function deploymentLinks({ siteOrigin, docsOrigin }: ReturnType<typeof websiteDeployment>) {
+    return {
+        name: 'happier:deployment-links',
+        enforce: 'pre' as const,
+        transformIndexHtml(html: string) {
+            return renderSiteOrigin(html, siteOrigin);
+        },
+        transform(source: string, id: string) {
+            // Rewrite the authored links for both the prerenderer and the browser bundle.
+            if (!id.startsWith(SOURCE_DIR)) return;
+            const code = rebaseDocsLinks(source, docsOrigin);
+            if (code !== source) return { code, map: null };
+        },
+    };
+}
 
 function routeEntryInputs(): Record<string, string> {
     const files = readdirSync(ENTRY_DIR).filter((f) => f.endsWith('.tsx') && !f.startsWith('_'));
@@ -82,13 +100,18 @@ function routeEntryInputs(): Record<string, string> {
     );
 }
 
+const deployment = websiteDeployment();
+
 export default defineConfig(({ isSsrBuild, mode }) => ({
     // The sitemap is NOT a plugin any more. As a closeBundle hook it ran before
     // scripts/prerender.mjs had written a single route file, so its "every route
     // has a built page" assertion could only ever check the empty shell Vite
     // itself emitted. It now runs from the prerenderer, after every file exists
     // — see scripts/sitemap.mjs.
-    plugins: [react(), assertAnalyticsKey(mode)],
+    plugins: [react(), assertAnalyticsKey(mode), deploymentLinks(deployment)],
+    define: {
+        'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(deployment.siteOrigin),
+    },
     resolve: {
         alias: {
             '@': path.resolve(__dirname, './src'),

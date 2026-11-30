@@ -1,4 +1,5 @@
 import type { ReactElement } from 'react';
+import { SITE_ORIGIN as SITE } from './siteOrigin';
 
 import { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localeUrl, type Locale } from './i18n/locales';
 import { AGENTS, AGENT_META } from './data/agents';
@@ -42,8 +43,6 @@ import { preloadTagsFor } from './components/Picture';
  * bug the moment a second page existed: `@id` was hardcoded to
  * `https://happier.dev/#webpage`.
  */
-
-export const SITE = 'https://happier.dev';
 
 export type Route = {
     /** Origin-relative path. Always starts with `/`; only `/` ends with one. */

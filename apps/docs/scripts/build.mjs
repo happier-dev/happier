@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { writeFile } from 'node:fs/promises';
+import { appendFile, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,7 +74,11 @@ export async function runDocsBuild({
   // AFTER the export, because it rearranges what the export produced: the
   // Markdown sources move from the route's staging path to the URLs they are
   // served at, so `<page>.mdx` is a static asset rather than a Worker rewrite.
-  await relocateMdxSourcesImpl({ outDir: resolve(packageRoot, 'out') });
+  const outDir = resolve(packageRoot, 'out');
+  await relocateMdxSourcesImpl({ outDir });
+  if (env.HAPPIER_NEXT_DEPLOYMENT === 'true') {
+    await appendFile(resolve(outDir, '_headers'), '\n/*\n  X-Robots-Tag: noindex\n', 'utf8');
+  }
 }
 
 const isEntrypoint = process.argv[1]

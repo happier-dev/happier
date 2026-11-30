@@ -1,3 +1,5 @@
+import { IS_NEXT_DEPLOYMENT } from './site';
+
 /**
  * Every off-site destination the docs link to.
  *
@@ -21,7 +23,19 @@ export const DISCORD_INVITE_URL = 'https://discord.gg/W6Pb8KuHfg';
 
 export const GITHUB_REPO_URL = 'https://github.com/happier-dev/happier';
 
-export const WEBSITE_URL = 'https://happier.dev/';
+const PRODUCTION_WEBSITE_ORIGIN = 'https://happier.dev';
+const WEBSITE_ORIGIN = IS_NEXT_DEPLOYMENT ? 'https://next.happier.dev' : PRODUCTION_WEBSITE_ORIGIN;
+
+export const WEBSITE_URL = `${WEBSITE_ORIGIN}/`;
+
+export function resolveWebsiteLink(href: string): string {
+  if (IS_NEXT_DEPLOYMENT && (
+    href === PRODUCTION_WEBSITE_ORIGIN || href.startsWith(`${PRODUCTION_WEBSITE_ORIGIN}/`)
+  )) {
+    return WEBSITE_ORIGIN + href.slice(PRODUCTION_WEBSITE_ORIGIN.length);
+  }
+  return href;
+}
 
 export const GUIDES_URL = 'https://guides.happier.dev/';
 
@@ -31,7 +45,7 @@ export const GUIDES_URL = 'https://guides.happier.dev/';
  * is the section that carries the App Store badge, the Android APK and the four
  * desktop installers.
  */
-export const DOWNLOAD_URL = 'https://happier.dev/#get-started';
+export const DOWNLOAD_URL = `${WEBSITE_URL}#get-started`;
 
 /**
  * Where the MDX for a page lives on GitHub, for the "Open in GitHub" link.

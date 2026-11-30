@@ -1,5 +1,5 @@
 # Happier — security contact information (RFC 9116).
-# Canonical location: https://happier.dev/.well-known/security.txt
+# Canonical location: %HAPPIER_SITE_ORIGIN%/.well-known/security.txt
 #
 # NOTE ON RENEWAL: `Expires` below is a hard requirement of RFC 9116 and must be
 # under one year out. Scanners treat an expired file as no file at all. Put a
@@ -12,7 +12,7 @@ Expires: 2027-08-08T00:00:00.000Z
 
 Preferred-Languages: en
 
-Canonical: https://happier.dev/.well-known/security.txt
+Canonical: %HAPPIER_SITE_ORIGIN%/.well-known/security.txt
 
 Policy: https://github.com/happier-dev/happier/security/policy
 

@@ -75,10 +75,10 @@
             name="description"
             content="Run Claude Code, Codex and 11 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions."
         />
-        <link rel="canonical" href="https://happier.dev/" />
+        <link rel="canonical" href="%HAPPIER_SITE_ORIGIN%/" />
         <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
 
-        <meta property="og:url" content="https://happier.dev/" />
+        <meta property="og:url" content="%HAPPIER_SITE_ORIGIN%/" />
         <!-- og:title is the social headline, not the SERP title: shared links are read
              by humans, so it matches the words rendered in og.png rather than the
              keyword-bearing <title>. -->
@@ -87,7 +87,7 @@
             property="og:description"
             content="Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable."
         />
-        <meta property="og:image" content="https://happier.dev/images/og.png" />
+        <meta property="og:image" content="%HAPPIER_SITE_ORIGIN%/images/og.png" />
         <meta property="og:image:type" content="image/png" />
         <meta property="og:image:width" content="1200" />
         <meta property="og:image:height" content="630" />
@@ -103,7 +103,7 @@
             name="twitter:description"
             content="Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable."
         />
-        <meta name="twitter:image" content="https://happier.dev/images/og.png" />
+        <meta name="twitter:image" content="%HAPPIER_SITE_ORIGIN%/images/og.png" />
         <meta
             name="twitter:image:alt"
             content="The Happier wordmark over the words: One client for every AI coding agent."
@@ -202,12 +202,12 @@
                 "@graph": [
                     {
                         "@type": "Organization",
-                        "@id": "https://happier.dev/#org",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#org",
                         "name": "Happier",
-                        "url": "https://happier.dev/",
+                        "url": "%HAPPIER_SITE_ORIGIN%/",
                         "logo": {
                             "@type": "ImageObject",
-                            "url": "https://happier.dev/icons/icon-512.png",
+                            "url": "%HAPPIER_SITE_ORIGIN%/icons/icon-512.png",
                             "width": 512,
                             "height": 512
                         },
@@ -222,23 +222,23 @@
                     },
                     {
                         "@type": "WebSite",
-                        "@id": "https://happier.dev/#site",
-                        "url": "https://happier.dev/",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#site",
+                        "url": "%HAPPIER_SITE_ORIGIN%/",
                         "name": "Happier",
                         "inLanguage": "en",
-                        "publisher": { "@id": "https://happier.dev/#org" }
+                        "publisher": { "@id": "%HAPPIER_SITE_ORIGIN%/#org" }
                     },
                     {
                         "@type": "SoftwareApplication",
-                        "@id": "https://happier.dev/#app",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#app",
                         "name": "Happier",
                         "alternateName": "Happier: Claude Codex OpenCode",
                         "applicationCategory": "DeveloperApplication",
                         "applicationSubCategory": "AI coding agent client",
                         "operatingSystem": "iOS 15.1+, macOS, Windows, Linux, Web",
-                        "url": "https://happier.dev/",
-                        "downloadUrl": "https://happier.dev/#get-started",
-                        "installUrl": "https://happier.dev/#get-started",
+                        "url": "%HAPPIER_SITE_ORIGIN%/",
+                        "downloadUrl": "%HAPPIER_SITE_ORIGIN%/#get-started",
+                        "installUrl": "%HAPPIER_SITE_ORIGIN%/#get-started",
                         "softwareVersion": "0.2",
                         "license": "https://github.com/happier-dev/happier/blob/main/LICENCE",
                         "isAccessibleForFree": true,
@@ -250,12 +250,12 @@
                             "Self-hostable runtime",
                             "Phone, web, desktop and terminal clients"
                         ],
-                        "publisher": { "@id": "https://happier.dev/#org" },
-                        "isRelatedTo": { "@id": "https://happier.dev/#source" }
+                        "publisher": { "@id": "%HAPPIER_SITE_ORIGIN%/#org" },
+                        "isRelatedTo": { "@id": "%HAPPIER_SITE_ORIGIN%/#source" }
                     },
                     {
                         "@type": "MobileApplication",
-                        "@id": "https://happier.dev/#app-ios",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#app-ios",
                         "name": "Happier: Claude Codex OpenCode",
                         "applicationCategory": "DeveloperApplication",
                         "operatingSystem": "iOS 15.1+",
@@ -263,11 +263,11 @@
                         "downloadUrl": "https://apps.apple.com/us/app/happier-claude-codex-opencode/id6758554297",
                         "isAccessibleForFree": true,
                         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-                        "publisher": { "@id": "https://happier.dev/#org" }
+                        "publisher": { "@id": "%HAPPIER_SITE_ORIGIN%/#org" }
                     },
                     {
                         "@type": "MobileApplication",
-                        "@id": "https://happier.dev/#app-android",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#app-android",
                         "name": "Happier for Android",
                         "applicationCategory": "DeveloperApplication",
                         "operatingSystem": "Android",
@@ -275,11 +275,11 @@
                         "downloadUrl": "https://github.com/happier-dev/happier/releases/download/ui-mobile-stable/happier-android.apk",
                         "isAccessibleForFree": true,
                         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
-                        "publisher": { "@id": "https://happier.dev/#org" }
+                        "publisher": { "@id": "%HAPPIER_SITE_ORIGIN%/#org" }
                     },
                     {
                         "@type": "SoftwareSourceCode",
-                        "@id": "https://happier.dev/#source",
+                        "@id": "%HAPPIER_SITE_ORIGIN%/#source",
                         "name": "happier",
                         "description": "Source for Happier — an open-source client for AI coding agents.",
                         "codeRepository": "https://github.com/happier-dev/happier",
@@ -287,7 +287,7 @@
                         "programmingLanguage": ["TypeScript", "Rust"],
                         "runtimePlatform": "Node.js",
                         "license": "https://spdx.org/licenses/MIT.html",
-                        "author": { "@id": "https://happier.dev/#org" }
+                        "author": { "@id": "%HAPPIER_SITE_ORIGIN%/#org" }
                     }
                 ]
             }

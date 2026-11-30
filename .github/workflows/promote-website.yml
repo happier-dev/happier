@@ -321,6 +321,7 @@ jobs:
       # assert:perf before anything leaves this secret-free job.
       - name: Build website
         env:
+          HAPPIER_NEXT_DEPLOYMENT: ${{ inputs.environment == 'next' }}
           # PostHog project keys are public by design — posthog-js ships this
           # value to every browser — so it is a var, not a secret, and this job
           # stays secret-free. vite.config.ts hard-fails when it is undefined
@@ -447,6 +448,21 @@ jobs:
           test -f apps/website/dist/sitemap.xml
           test -f apps/website/dist/catalog.json
           node -e "const fs=require('fs');const snapshot=JSON.parse(fs.readFileSync('apps/website/dist/catalog.json','utf8'));if(snapshot?.source?.sourceUrl!=='https://marketplace.happier.dev/catalog.json'||snapshot?.source?.kind!=='curated')throw new Error('catalog source identity mismatch');if(!Array.isArray(snapshot.entries))throw new Error('catalog entries missing');console.log('catalog entries:',snapshot.entries.length);"
+      - name: Verify next indexing policy
+        if: inputs.environment == 'next'
+        working-directory: apps/website/dist
+        run: |
+          set -euo pipefail
+          grep -Fq '<link rel="canonical" href="https://next.happier.dev/"' index.html
+          grep -Fq 'name="robots" content="index, follow,' index.html
+          awk '/^[^[:space:]#]/ { wildcard = ($0 == "/*") }
+               wildcard && tolower($0) ~ /^[[:space:]]+x-robots-tag:.*(noindex|none)/ { exit 1 }' _headers
+          grep -Fx 'Sitemap: https://next.happier.dev/sitemap.xml' robots.txt
+          grep -Fx 'Allow: /' robots.txt
+          if grep -Eq '^Disallow:[[:space:]]*/[[:space:]]*$' robots.txt; then
+            echo 'The next website must allow crawling.' >&2
+            exit 1
+          fi
       - name: Publish to Cloudflare
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

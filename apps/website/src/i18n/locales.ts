@@ -1,3 +1,5 @@
+import { SITE_ORIGIN } from '../siteOrigin';
+
 /**
  * Locale registry for the marketing site.
  *
@@ -271,8 +273,6 @@ export const LOCALE_META: Record<Locale, LocaleMeta> = {
         productLanguage: 'ca',
     },
 };
-
-export const SITE_ORIGIN = 'https://happier.dev';
 
 /** Absolute URL for a locale's copy of a route. `route` is always the
  *  locale-independent path, e.g. `/` or `/pricing`. */

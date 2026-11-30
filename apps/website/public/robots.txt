@@ -1,4 +1,4 @@
-# https://happier.dev/robots.txt
+# %HAPPIER_SITE_ORIGIN%/robots.txt
 #
 # Happier is an open-source client for AI coding agents. Source: MIT, public.
 # There is nothing on this site worth withholding from a crawler.
@@ -133,8 +133,8 @@ Allow: /
 # docs.happier.dev). Stated affirmatively so the permission is ours and
 # explicit, rather than inherited from a zone-level default we did not choose.
 # NOTE: Cloudflare's managed robots.txt can PREPEND its own signals block to an
-# origin robots.txt. Confirm after deploy that `curl https://happier.dev/robots.txt`
+# origin robots.txt. Confirm after deploy that `curl %HAPPIER_SITE_ORIGIN%/robots.txt`
 # returns THIS file and that no injected `ai-train=no` contradicts the line below.
 Content-Signal: search=yes, ai-input=yes, ai-train=yes
 
-Sitemap: https://happier.dev/sitemap.xml
+Sitemap: %HAPPIER_SITE_ORIGIN%/sitemap.xml
