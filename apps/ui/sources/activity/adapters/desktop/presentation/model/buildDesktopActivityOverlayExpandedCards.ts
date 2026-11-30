@@ -1,7 +1,7 @@
 import { t } from '@/text';
 import { activityInstanceKey, normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
-import { buildSessionPermissionChoiceActionAnswer, isRefusingPermissionChoice, resolveSessionPermissionChoiceShortLabels,
-    selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
+import { buildSessionPermissionChoiceActionAnswer, getSessionPermissionChoiceKind, isRefusingPermissionChoice,
+    resolveSessionPermissionChoiceShortLabels, selectPrimaryPermissionChoice } from '@/sync/ops/sessionPermissionChoices';
 
 import type {
     DesktopActivityOverlayExpandedCard,
@@ -53,6 +53,7 @@ export function buildDesktopActivityOverlaySessionRows(
         agentId: session.agentId ?? null,
         machineId: session.machineId ?? null,
         botFace: session.botFace ?? null,
+        ...(session.askHeadline && { askHeadline: session.askHeadline }),
         ...(session.askSinceMs !== undefined && { askSinceMs: session.askSinceMs }),
         ...(session.executionRun && { executionRun: session.executionRun }),
     }));
@@ -123,6 +124,7 @@ function buildPermissionActions(
                 ...(request.turnId ? { turnId: request.turnId } : {}), sessionId: request.sessionId, ...response }, request.serverId),
             tone: choice.id === primaryId ? 'primary' as const
                 : isRefusingPermissionChoice(choice) ? 'danger' as const : 'quiet' as const,
+            choiceKind: getSessionPermissionChoiceKind(choice),
         };
     });
     return [...actions, {

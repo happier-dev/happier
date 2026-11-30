@@ -31,6 +31,8 @@ export function DesktopActivityOverlayCardFrame(props: Readonly<{
     body?: string | null;
     /** When the ask began: its wait, in amber, ends the title's line. */
     waitSinceMs?: number | null;
+    /** When the person answered (a choice is sending or settled): the wait stops there, in ink. */
+    waitStoppedAtMs?: number | null;
     children?: React.ReactNode;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
@@ -84,7 +86,7 @@ export function DesktopActivityOverlayCardFrame(props: Readonly<{
                 titleNumberOfLines={2}
                 headerAccessory={badge || props.waitSinceMs != null ? (
                     <View style={styles.accessories}>
-                        {props.waitSinceMs != null ? <NotchWaitTimer testID={`${props.testID}-wait`} sinceMs={props.waitSinceMs} /> : null}
+                        {props.waitSinceMs != null ? <NotchWaitTimer testID={`${props.testID}-wait`} sinceMs={props.waitSinceMs} stoppedAtMs={props.waitStoppedAtMs} /> : null}
                         {badge}
                     </View>
                 ) : null}

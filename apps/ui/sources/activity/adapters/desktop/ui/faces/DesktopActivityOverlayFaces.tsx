@@ -273,6 +273,30 @@ function NotchSessionMark(props: Readonly<{ mark: DesktopActivityOverlayAttentio
 }
 
 /**
+ * The leading wing of a Top or Floating island at rest: who needs you, then the Show-Bots faces (Quiet forms: "at
+ * rest, shoulders show who and the measure"). A Session that asks and has no face of its own leads with its Agent
+ * mark and the needs-you dot, the island's compact leading; a Bot that asks already carries its dot in the faces.
+ */
+export const DesktopActivityOverlayRowMarks = React.memo(function DesktopActivityOverlayRowMarks(
+  props: Readonly<{
+    faces: NotchBotFaces | null;
+    attention: readonly DesktopActivityOverlayAttentionMark[];
+    handlers: NotchConversationHandlers;
+    onMore: () => void;
+  }>,
+) {
+  const asker = props.attention[0] ?? null;
+  const faces = props.faces && props.faces.faces.length > 0 ? props.faces : null;
+  if (!asker && !faces) return null;
+  return (
+    <View style={styles.row}>
+      {asker ? <NotchSessionMark mark={asker} /> : null}
+      {faces ? <DesktopActivityOverlayFaces faces={faces} handlers={props.handlers} onMore={props.onMore} /> : null}
+    </View>
+  );
+});
+
+/**
  * A side dock at rest (lab `ntshape` R): a slim column of what needs you, Bots by their face and Sessions by
  * their mark, then the other Show-Bots faces; three, then "+N". No text: the list says the rest.
  */

@@ -24,11 +24,16 @@ import { useNotchPlanePaint } from '../notch/NotchShape';
 const NODE_SIZE = 10;
 /** The hairline between nodes. */
 const CONNECTOR_THICKNESS = 1.5;
-/** The receding bars of a Triage queue: the head's length, the bar's thickness. */
-const QUEUE_BAR_WIDTH = 12;
+/**
+ * A drawn measure (the Review seal, the Triage queue) at the size the island settled on for a form that reads beside
+ * an action (`LiveActivityFormRow.tokenSize`). The 14 pt ruling of 2026-11-18 covers identity marks and chrome, not
+ * measures: at 14 pt the seal's scallops vanish and it reads as a lone ring (LA-NOTCH-ACCEPT #3).
+ */
+export const NOTCH_FORM_GLYPH_SIZE = 20;
+/** The receding bars of a Triage queue, as the island draws them (`ActivityQueueBars`, width 0.8 of the form). */
+const QUEUE_BAR_WIDTH = NOTCH_FORM_GLYPH_SIZE * 0.8;
 const QUEUE_BAR_THICKNESS = 2;
-/** The seal at the notch's glyph size (owner 2026-11-18: 14 pt marks on the island). */
-export const NOTCH_FORM_GLYPH_SIZE = 14;
+const QUEUE_BAR_GAP = Math.round(QUEUE_BAR_WIDTH * 0.18);
 
 export function NotchActivityNode(
   props: Readonly<{ state: ActivityNodeState; testID?: string; size?: number }>,
@@ -126,7 +131,10 @@ export function NotchActivityRail(
   );
 }
 
-/** The Review seal: an outline while a verdict is owed or it reports, stamped once given. Its words say the tally. */
+/**
+ * The Review seal: an empty outline while a verdict is owed, the finding count inside while it only reports, stamped
+ * once given (`ActivitySealView`). Its words say the tally.
+ */
 export function NotchActivitySeal(
   props: Readonly<{
     form: Extract<ActivityItemForm, { kind: 'seal' }>;
@@ -146,6 +154,18 @@ export function NotchActivitySeal(
         size={NOTCH_FORM_GLYPH_SIZE}
         color={theme.colors.text.primary}
       />
+      {!props.form.owed && !props.form.stamped && props.form.findings > 0 ? (
+        <View style={styles.sealCount} pointerEvents="none">
+          <Text
+            testID={props.testID ? `${props.testID}-count` : undefined}
+            variant="micro"
+            emphasis="semiBold"
+            style={styles.sealCountText}
+          >
+            {props.form.findings}
+          </Text>
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -195,7 +215,10 @@ export function NotchActivityQueue(
   );
 }
 
-/** The queue's tail under its head: up to two lines, each in a lighter ink with a shorter marker. */
+/**
+ * The queue's tail under its head: up to two lines, each in a lighter ink. The queue's bars stand on the decision row,
+ * so the tail draws no bar-like markers of its own: the queue is drawn once (LA-NOTCH-ACCEPT #13).
+ */
 export function NotchActivityQueueTail(
   props: Readonly<{ tail: readonly string[] }>,
 ): React.ReactElement | null {
@@ -210,14 +233,6 @@ export function NotchActivityQueueTail(
             : theme.colors.text.tertiary;
         return (
           <View key={index} style={styles.tailLine}>
-            <View
-              style={{
-                width: index === 0 ? 8 : 5,
-                height: CONNECTOR_THICKNESS,
-                borderRadius: 1,
-                backgroundColor: color,
-              }}
-            />
             <Text
               variant="meta"
               numberOfLines={1}
@@ -272,9 +287,29 @@ export function NotchActivityBranch(
 
 /**
  * How long something has waited on you, in amber: with the dot on the mark, the one amber a waiting row carries.
- * One shared second serves every clock on screen and stops while the island is hidden.
+ * One shared second serves every clock on screen and stops while the island is hidden. Once the person answers
+ * (`stoppedAtMs`, from the press) it no longer waits on them: the figure stops there, in ink, and reads no clock
+ * (the island's `Text(timerInterval:pauseTime:)`).
  */
 export function NotchWaitTimer(
+  props: Readonly<{ sinceMs: number; stoppedAtMs?: number | null; testID?: string; variant?: 'meta' | 'body' }>,
+): React.ReactElement {
+  if (props.stoppedAtMs != null) {
+    return (
+      <Text
+        testID={props.testID ? `${props.testID}-stopped` : undefined}
+        variant={props.variant ?? 'meta'}
+        numberOfLines={1}
+        style={[styles.wait, styles.waitStopped]}
+      >
+        {formatAgentActivityElapsed(props.stoppedAtMs - props.sinceMs)}
+      </Text>
+    );
+  }
+  return <NotchRunningWait {...props} />;
+}
+
+function NotchRunningWait(
   props: Readonly<{ sinceMs: number; testID?: string; variant?: 'meta' | 'body' }>,
 ): React.ReactElement {
   const nowMs = useAgentActivityClockNow();
@@ -320,11 +355,21 @@ const styles = StyleSheet.create((theme) => ({
     marginHorizontal: theme.space.s2,
     borderRadius: CONNECTOR_THICKNESS / 2,
   },
+  // The seal stands on the title's edge: its frame is the glyph, with no inset of its own (LA-NOTCH-ACCEPT #14).
   seal: {
-    width: NOTCH_FORM_GLYPH_SIZE + theme.space.s4,
-    height: NOTCH_FORM_GLYPH_SIZE + theme.space.s4,
+    width: NOTCH_FORM_GLYPH_SIZE,
+    height: NOTCH_FORM_GLYPH_SIZE,
     alignItems: 'center',
     justifyContent: 'center',
+  },
+  sealCount: {
+    ...StyleSheet.absoluteFillObject,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  sealCountText: {
+    color: theme.colors.text.primary,
+    fontVariant: ['tabular-nums'],
   },
   queue: {
     flexDirection: 'row',
@@ -333,7 +378,7 @@ const styles = StyleSheet.create((theme) => ({
   },
   bars: {
     width: QUEUE_BAR_WIDTH,
-    gap: theme.space.s2,
+    gap: QUEUE_BAR_GAP,
   },
   queueCount: {
     color: theme.colors.text.primary,
@@ -376,5 +421,8 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.state.attention.textForeground,
     fontVariant: ['tabular-nums'],
     flexShrink: 0,
+  },
+  waitStopped: {
+    color: theme.colors.text.secondary,
   },
 }));

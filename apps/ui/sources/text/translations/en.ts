@@ -6526,6 +6526,9 @@ const enSettingsNotifications = {
       heroReview: "A review needs your verdict",
       heroTriage: "Something in your queue needs you",
       heroExecutionRun: "A subagent needs your input",
+      outcomeAllowedOnce: "Allowed once",
+      outcomeAlwaysAllowed: "Always allowed here",
+      outcomeDenied: "Denied",
     },
     liveActivities: {
       maxConcurrentNeedsSessionSpecific:

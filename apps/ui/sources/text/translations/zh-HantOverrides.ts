@@ -5235,6 +5235,9 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                 heroReview: "有審查需要你的結論",
                 heroTriage: "佇列中有事項需要你處理",
                 heroExecutionRun: "有子代理需要你的輸入",
+                outcomeAllowedOnce: "已允許一次",
+                outcomeAlwaysAllowed: "此處一律允許",
+                outcomeDenied: "已拒絕",
             },
             liveActivities: {
                 maxConcurrentNeedsSessionSpecific: '在「按工作階段」策略下可用。',

@@ -7,7 +7,11 @@ import type { DesktopActivityOverlaySnapshot } from '@/activity/adapters/desktop
 import { DesktopActivityOverlayExpandedCards } from '@/activity/adapters/desktop/ui/cards/DesktopActivityOverlayExpandedCards';
 import { DesktopActivityOverlaySessionRow } from '@/activity/adapters/desktop/ui/DesktopActivityOverlaySessionRow';
 import { resolveNotchMetrics } from '@/activity/adapters/desktop/ui/notch/notchShapeGeometry';
-import { useNotchPlanePaint } from '@/activity/adapters/desktop/ui/notch/NotchShape';
+import { NotchShape, useNotchPlanePaint } from '@/activity/adapters/desktop/ui/notch/NotchShape';
+import type { NotchCameraBlock } from '@/activity/adapters/desktop/ui/notch/notchShapeGeometry';
+import { DesktopActivityOverlayRowMarks } from '@/activity/adapters/desktop/ui/faces/DesktopActivityOverlayFaces';
+import type { DesktopActivityOverlayAttentionMark } from '@/activity/adapters/desktop/presentation/model/desktopActivityOverlayModelTypes';
+import type { DesktopActivityOverlayStatusWord } from '@/activity/adapters/desktop/ui/DesktopActivityOverlayCollapsed';
 import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionPermissionChoices } from '@/sync/ops/sessionPermissionChoices';
 import { Text } from '@/components/ui/text/Text';
@@ -79,22 +83,11 @@ const SESSIONS: readonly SessionSnapshot[] = [
     'muse',
     'search-infra',
   ),
-  session(
-    's-auth',
-    'Token refresh race',
-    'Action required',
-    'attention',
-    'claude',
-    'happier/server',
-  ),
-  session(
-    's-docs',
-    'Release notes draft',
-    'Action required',
-    'attention',
-    'muse',
-    'happier/docs',
-  ),
+  // Waiting Sessions carry their ask and its start, as the request projection admits them at include_preview.
+  { ...session('s-auth', 'Token refresh race', 'Action required', 'attention', 'claude', 'happier/server'),
+    askHeadline: 'Allow a test run in happier/server?', askSinceMs: Date.now() - 2 * 60_000 - 8_000 },
+  { ...session('s-docs', 'Release notes draft', 'Action required', 'attention', 'muse', 'happier/docs'),
+    askHeadline: 'Edit CHANGELOG.md?', askSinceMs: Date.now() - 5 * 60_000 - 41_000 },
 ];
 
 const MUSE_CHOICES = resolveSessionPermissionChoices({
@@ -211,8 +204,11 @@ function noticeItem(id: string, glyph: 'review' | 'triage', title: string, needs
     kind: 'item', glyph, scope: SCOPE, subject: { kind: 'account_notice', artifactId: id, pluginId: 'triage', itemId: id },
     sourceKey: id, occurrenceKey: id, activityInstanceKey: id, meaningfulActivityAt: NOW, active: true, hasAttention: needsYou,
     priority: needsYou ? 3 : 1, attentionState: needsYou ? 'action_required' : 'ready',
-    workStatus: { state: needsYou ? 'decision' : 'update', bucket: needsYou ? 'needs_you' : 'idle', tone: needsYou ? 'attention' : 'neutral',
-      glyph: needsYou ? 'attention' : 'waiting', word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision') : t('inbox.updates'),
+    // A Review that reported a result is finished, as the notice owner says it; any other notice at rest is an update.
+    workStatus: { state: needsYou ? 'decision' : 'update',
+      bucket: needsYou ? 'needs_you' : facts.review?.result ? 'finished' : 'idle', tone: needsYou ? 'attention' : 'neutral',
+      glyph: needsYou ? 'attention' : facts.review?.result ? 'check' : 'waiting',
+      word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision') : facts.review?.result ? t('workStatus.buckets.finished') : t('inbox.updates'),
       attentionType: needsYou ? 'decision' : 'update' },
     title, subtitle: glyph === 'triage' ? 'GitHub · happier/web' : null,
     openTarget: { kind: 'notice', id, serverId: SERVER_ID }, openRoute: `/inbox/${id}`, template: needsYou ? 'needs_you' : 'status',
@@ -234,7 +230,9 @@ const FAILED = workflowItem('run-migrate', 'Billing migration', {
 const REVIEW_OWED = noticeItem('review-charges', 'review', 'Retry failed card charges', true, {
   sinceMs: NOW - 12 * 60_000 - 4_000, review: { verdictOwed: true, findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1 } });
 const REVIEW_REPORTED = noticeItem('review-auth', 'review', 'Session token rotation', false, {
-  review: { verdictOwed: false, findingsBySeverity: { low: 3, nit: 1 } } });
+  review: { verdictOwed: false, findingsBySeverity: { low: 3, nit: 1 }, result: 'reported' } });
+const REVIEW_SETTLED = noticeItem('review-cache', 'review', 'Cache warm-up on deploy', false, {
+  review: { verdictOwed: false, findingsBySeverity: { low: 1 }, result: 'settled' } });
 const TRIAGE_WAITING = noticeItem('triage-safari', 'triage', 'Checkout fails on Safari 18', true, {
   sinceMs: NOW - 14 * 60_000 - 5_000,
   triage: { outstanding: 4, tailTitles: ['Login loops on Firefox', 'Billing page 500 for EU accounts'] } });
@@ -256,13 +254,13 @@ const ITEMS: readonly ItemSnapshot[] = [
 const FORM_STATES: readonly ItemSnapshot[] = [
   itemView(HELD), itemView(HELD, 'title_only'), itemView(HELD, 'status_only'),
   itemView(RUNNING), itemView(FAILED),
-  itemView(REVIEW_OWED), itemView(REVIEW_OWED, 'status_only'), itemView(REVIEW_REPORTED),
+  itemView(REVIEW_OWED), itemView(REVIEW_OWED, 'status_only'), itemView(REVIEW_REPORTED), itemView(REVIEW_SETTLED),
   itemView(TRIAGE_WAITING), itemView(TRIAGE_WAITING, 'status_only'), itemView(TRIAGE_REST),
 ].map(item => ({ ...item, sessionsBefore: 0 }));
 
 const ITEM_SESSIONS: readonly SessionSnapshot[] = [
   { ...session('s-auth', 'Token refresh race', 'Action required', 'attention', 'claude', 'happier/server'),
-    askSinceMs: Date.now() - 3 * 60_000 - 12_000,
+    askHeadline: 'Allow a test run in happier/server?', askSinceMs: Date.now() - 3 * 60_000 - 12_000,
     // Its background runs hang under it: two done, one waiting on you.
     executionRun: { subagentCount: 3, waiting: true, children: [{ state: 'done' }, { state: 'done' }, { state: 'waiting' }] } },
   { ...session('s-docs', 'Release notes draft', 'Working', 'neutral', 'muse', 'happier/docs'), attentionState: 'thinking' },
@@ -369,12 +367,13 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null; captur
         </Panel>
       ) : null}
       {show('rest') ? (
-        <Panel title="At rest: while something needs you, the island's measure is the first ask's wait">
-          {[{ text: 'Needs you', needsYou: true, waitSinceMs: NOW - 46_000 }, { text: '2 working', needsYou: false }].map((word) => (
-            <DesktopActivityOverlayCollapsed key={word.text} orientation="row" cameraGap={null}
-              slots={{ faces: null, word }} accessibilityLabel={word.text} onPress={() => {}} onLayout={() => {}} />
-          ))}
-        </Panel>
+        <View style={styles.section}>
+          {props.capture ? null : <Text variant="meta" style={styles.note}>
+            At rest: who needs you on the leading shoulder, the first ask's wait on the trailing one (camera notch, then an
+            external display); under and over ten minutes; calm
+          </Text>}
+          {REST_STATES.map((state) => <RestNotch key={state.key} camera={state.camera} attention={state.attention} word={state.word} />)}
+        </View>
       ) : null}
       {show('forms') ? (
         <Panel title="Every kind in every state: rail, seal, queue, branch; include preview, title only, status only">
@@ -450,6 +449,45 @@ export function NotchPanelSpecimen(props: Readonly<{ only: string | null; captur
   );
 }
 
+/** A MacBook camera housing, as native measures it (`physicalNotchSize`). */
+const CAMERA: NotchCameraBlock = { width: 185, height: 32 };
+const ASKER: DesktopActivityOverlayAttentionMark = { serverId: SERVER_ID, sessionId: 's-ask', agentId: 'muse', machineId: null, botFace: null };
+const REST_STATES: readonly Readonly<{ key: string; camera: NotchCameraBlock | null; attention: readonly DesktopActivityOverlayAttentionMark[];
+  word: DesktopActivityOverlayStatusWord }>[] = [
+  { key: 'camera-needs-you', camera: CAMERA, attention: [ASKER], word: { text: 'Needs you', needsYou: true, waitSinceMs: NOW - 46_000 } },
+  { key: 'camera-long-wait', camera: CAMERA, attention: [ASKER, { ...ASKER, sessionId: 's-auth', agentId: 'claude' }],
+    word: { text: 'Needs you', needsYou: true, waitSinceMs: NOW - 10 * 60_000 - 4_000 } },
+  { key: 'display-needs-you', camera: null, attention: [{ ...ASKER, agentId: 'claude' }],
+    word: { text: 'Needs you', needsYou: true, waitSinceMs: NOW - 9 * 60_000 - 40_000 } },
+  { key: 'camera-calm', camera: CAMERA, attention: [], word: { text: '2 working', needsYou: false } },
+];
+const NO_HANDLERS = { onOpen: () => {}, onOpenIn: () => {} };
+
+/** The resting island in its real shape (`NotchShape`, Top dock), drawn by the route's own wings, under a menu bar. */
+function RestNotch(props: Readonly<{ camera: NotchCameraBlock | null; attention: readonly DesktopActivityOverlayAttentionMark[];
+  word: DesktopActivityOverlayStatusWord }>) {
+  const { theme } = useUnistyles();
+  const slots = React.useMemo(() => ({
+    faces: props.attention.length > 0
+      ? () => <DesktopActivityOverlayRowMarks faces={null} attention={props.attention} handlers={NO_HANDLERS} onMore={() => {}} />
+      : null,
+    word: props.word,
+  }), [props.attention, props.word]);
+  return (
+    <View testID="notch-panel-plane" style={[styles.menuBar, { width: resolveNotchMetrics(theme).openWidth }]}>
+      {/* The island is one dark material in every app theme, as the overlay route scopes it; the desktop is the app's. */}
+      <ScopedTheme name="dark">
+      <NotchShape dock="top" form="standard" growth={{ x: null, y: 'down' }} anchorOffset={{ x: 0, y: 0 }} camera={props.camera}
+        tipAccessibilityLabel={props.word.text} onTipPress={() => {}} onPresent={() => {}} renderOpen={() => null}
+        renderStandard={(onLayout) => (
+          <DesktopActivityOverlayCollapsed orientation="row" cameraGap={props.camera ? props.camera.width : null} slots={slots}
+            accessibilityLabel={props.word.text} onPress={() => {}} onLayout={onLayout} />
+        )} />
+      </ScopedTheme>
+    </View>
+  );
+}
+
 const TURNS = [
   'Can you trace why the nightly import stalls after the first batch?',
   'The importer holds one connection per shard and never releases it when a batch ends early, so the pool runs dry around batch 40 and every later batch waits on its acquire timeout.',
@@ -513,5 +551,7 @@ const styles = StyleSheet.create((theme) => ({
   capture: { alignItems: 'center' },
   note: { color: theme.colors.text.secondary },
   planeBare: { borderRadius: theme.borderRadius.lg, overflow: 'hidden' },
+  // A strip of desktop under the menu bar: the island hangs from its top edge, shoulders and all.
+  menuBar: { height: theme.space.s48 + theme.space.s24, backgroundColor: theme.colors.surface.base, overflow: 'hidden' },
   plane: { padding: theme.space.s12, borderRadius: theme.borderRadius.lg },
 }));

@@ -446,6 +446,14 @@ describe('DesktopActivityOverlayRoute', () => {
         expect(notchForm(asking)).toBe('open');
     });
 
+    it('rests on Top with the asker\'s mark in the leading wing, so the island says who needs you', async () => {
+        const base = createWindowState();
+        const screen = await renderRoute({ ...base, policy: { ...base.policy, dock: 'top' },
+            model: { ...base.model, attention: [{ serverId: 'server-1', sessionId: 'session-1', agentId: 'claude', machineId: null, botFace: null }] } });
+        expect(notchForm(screen)).toBe('standard');
+        expect(screen.findByTestId('desktop-activity-overlay-rest-mark-session-1')).toBeTruthy();
+    });
+
     it('rests on a side dock as the marks of what needs you with no word, and opens with no title row', async () => {
         const base = createWindowState();
         const screen = await renderRoute({ ...base, policy: { ...base.policy, dock: 'left' },

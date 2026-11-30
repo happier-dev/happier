@@ -6122,6 +6122,9 @@ export const ru: TranslationStructure = {
         heroReview: "Ревью ждёт вашего решения",
         heroTriage: "Что-то в очереди ждёт вас",
         heroExecutionRun: "Субагент ждёт вашего ответа",
+        outcomeAllowedOnce: "Разрешено один раз",
+        outcomeAlwaysAllowed: "Всегда разрешено здесь",
+        outcomeDenied: "Отклонено",
       },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: 'Доступно со стратегией «Для сессии».',

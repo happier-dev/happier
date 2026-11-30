@@ -85,7 +85,9 @@ describe('Quiet forms item words', () => {
       expect(items.queuePartial({ count: 25 }), locale).toBe(native('liveActivity.queuePartial', locale, 25));
       for (const [ts, key] of [['reviewStep', 'liveActivity.reviewStep'], ['openReview', 'liveActivity.openReview'],
         ['openIssue', 'liveActivity.openIssue'], ['heroWorkflow', 'liveActivity.hero.workflow'], ['heroReview', 'liveActivity.hero.review'],
-        ['heroTriage', 'liveActivity.hero.triage'], ['heroExecutionRun', 'liveActivity.hero.executionRun']] as const) {
+        ['heroTriage', 'liveActivity.hero.triage'], ['heroExecutionRun', 'liveActivity.hero.executionRun'],
+        ['outcomeAllowedOnce', 'liveActivity.allowedOnce'], ['outcomeAlwaysAllowed', 'liveActivity.alwaysAllowed'],
+        ['outcomeDenied', 'liveActivity.denied']] as const) {
         expect(items[ts], `${locale} ${ts}`).toBe(native(key, locale));
       }
     }

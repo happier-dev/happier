@@ -796,6 +796,80 @@ describe('DesktopActivityOverlayExpanded', () => {
         expect(screen.getTextContent()).toContain('Allow');
     });
 
+    it('leads a waiting Session row with its ask, its name stepping down to the whisper (no state word)', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const asking = { sessionId: 'session-1', serverId: 'server-1', title: 'Fix settings modal remount', subtitle: 'happier',
+            statusText: 'Action required', previewText: null, tone: 'attention' as const,
+            askHeadline: 'Allow a test run in happier?', askSinceMs: Date.now() - 30_000 };
+        const other = { sessionId: 'session-2', serverId: 'server-1', title: 'Docs pass', subtitle: 'happier/docs',
+            statusText: 'Working', previewText: null, tone: 'neutral' as const };
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Sessions', rows: [asking, other],
+                    cards: [{ id: 'multi-session-list', kind: 'multi_session_list', title: 'Sessions', rows: [asking, other] }] } })}
+                onOpenSession={() => {}}
+            />,
+        );
+
+        const row = 'desktop-activity-overlay-session-row-session-1';
+        expect(screen.getTextContent()).toContain('Allow a test run in happier?');
+        expect(screen.findByTestId(`${row}-whisper`)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Fix settings modal remount · happier');
+        expect(screen.getTextContent()).not.toContain('Action required');
+        expect(screen.findByTestId(`${row}-wait`)).toBeTruthy();
+    });
+
+    it('says a settled refusal as a refusal: a cross and the outcome, never a check beside the choice', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const base = createPermissionRequestCard();
+        const card = createPermissionRequestCard({
+            actions: base.actions!.map((action) => action.id === 'deny' ? { ...action, label: 'Reject', choiceKind: 'deny' as const }
+                : action.id === 'allow' ? { ...action, choiceKind: 'approve' as const } : action),
+        });
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards: [card] } })}
+                onOpenSession={() => {}}
+                onAction={() => ({ ok: true })}
+            />,
+        );
+
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'deny'));
+        });
+
+        const answered = `desktop-activity-overlay-card-answered-${card.id}`;
+        expect(screen.findByTestId(`${answered}-glyph`)?.props.name).toBe('x');
+        expect(screen.findByTestId(answered)).toBeTruthy();
+        expect(screen.getTextContent()).toContain('Denied');
+        expect(screen.getTextContent()).not.toContain('Reject');
+    });
+
+    it('stops the wait once a choice is pressed: the ask no longer waits on the person', async () => {
+        const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
+        const card = createPermissionRequestCard({ askSinceMs: Date.now() - 48_000 });
+        const testID = resolveDesktopActivityOverlayCardInstanceTestID(card);
+        const screen = await renderScreen(
+            <DesktopActivityOverlayExpanded
+                visualMode="notch_integrated"
+                model={createModel({ expanded: { title: 'Actions', rows: [], cards: [card] } })}
+                onOpenSession={() => {}}
+                // It sends and never settles.
+                onAction={() => new Promise(() => {})}
+            />,
+        );
+        expect(screen.findByTestId(`${testID}-wait`)).toBeTruthy();
+        expect(screen.findByTestId(`${testID}-wait-stopped`)).toBeNull();
+
+        await act(async () => {
+            screen.pressByTestId(resolveDesktopActivityOverlayCardActionInstanceTestID(card.id, 'allow'));
+        });
+
+        expect(screen.findByTestId(`${testID}-wait-stopped`)).toBeTruthy();
+    });
+
     it('keeps the reply out of the open list: it lives in the pinned conversation', async () => {
         const { DesktopActivityOverlayExpanded } = await import('./DesktopActivityOverlayExpanded');
         const screen = await renderScreen(

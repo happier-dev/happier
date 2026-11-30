@@ -7,6 +7,7 @@ import type {
     DesktopActivityOverlayExpandedCard,
 } from '../shared/desktopActivityOverlayUiModel';
 import { DesktopActivityOverlayCardActions } from './DesktopActivityOverlayCardActions';
+import { useDesktopActivityOverlayCardAnsweredAtMs } from './DesktopActivityOverlayCardActionState';
 import { DesktopActivityOverlayCardFrame } from './DesktopActivityOverlayCardFrame';
 import { resolveDesktopActivityOverlayRequestCardActions } from './resolveDesktopActivityOverlayCardActions';
 
@@ -22,6 +23,7 @@ export function DesktopActivityOverlayUserQuestionCard(props: Readonly<{
     onDismissKey?: () => void;
 }>): React.ReactElement {
     const actions = resolveDesktopActivityOverlayRequestCardActions(props.card);
+    const answeredAtMs = useDesktopActivityOverlayCardAnsweredAtMs(props.card.id);
     // The asker's options are equal answers (chips); only the allow/deny fallback is a decision.
     const layout = actions.some((action) => action.tone === 'primary') ? 'decision' : 'choices';
 
@@ -33,6 +35,7 @@ export function DesktopActivityOverlayUserQuestionCard(props: Readonly<{
             title={props.card.title}
             body={props.card.body}
             waitSinceMs={props.card.askSinceMs ?? null}
+            waitStoppedAtMs={answeredAtMs}
             badgeText={props.card.count > 1 ? String(props.card.count) : null}
         >
             <DesktopActivityOverlayCardActions

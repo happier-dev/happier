@@ -16,7 +16,7 @@ import type { DesktopActivityOverlayVisualModeForTestID as DesktopActivityOverla
 import { DesktopActivityOverlayLeadRowClearance, DesktopActivityOverlaySessionRow } from '../DesktopActivityOverlaySessionRow';
 import { DesktopActivityOverlayItemRow } from '../DesktopActivityOverlayItemRow';
 import { NotchActivityBranch } from '../forms/NotchActivityForms';
-import { resolveActivityExecutionRunBranch } from '@/activity/presentation/activityItemForm';
+import { formatActivitySentence, resolveActivityExecutionRunBranch } from '@/activity/presentation/activityItemForm';
 import type { DesktopActivityOverlayItemRowModel } from '../../presentation/model/desktopActivityOverlayModelTypes';
 import type {
     DesktopActivityOverlayActionHandler,
@@ -28,7 +28,7 @@ import {
     resolveDesktopActivityOverlayCardInstanceTestID,
     resolveDesktopActivityOverlayCardKindTestID,
 } from '../shared/desktopActivityOverlaySelectors.mjs';
-import { DesktopActivityOverlayCardActionStateProvider } from './DesktopActivityOverlayCardActionState';
+import { DesktopActivityOverlayCardActionStateProvider, useDesktopActivityOverlayCardsSettled } from './DesktopActivityOverlayCardActionState';
 import { DesktopActivityOverlayCardFrame } from './DesktopActivityOverlayCardFrame';
 import { DesktopActivityOverlayCompletionStateCard } from './DesktopActivityOverlayCompletionStateCard';
 import { DesktopActivityOverlayPermissionRequestCard } from './DesktopActivityOverlayPermissionRequestCard';
@@ -106,6 +106,8 @@ function renderCard(params: Readonly<{
     onDismissKey?: () => void;
     initialFocusTarget: DesktopActivityOverlayInitialFocusTarget | null;
     initialFocusRef?: DesktopActivityOverlayFocusTargetRef;
+    /** Another ask leads the panel: this one's primary choice stands bordered, so the list keeps one filled button. */
+    quietPrimary?: boolean;
 }>): React.ReactElement {
     const instanceTestID = resolveDesktopActivityOverlayCardInstanceTestID(params.card);
     const focusTarget = params.initialFocusTarget;
@@ -142,6 +144,7 @@ function renderCard(params: Readonly<{
                     card={params.card}
                     testID={instanceTestID}
                     visualMode={params.visualMode}
+                    quietPrimary={params.quietPrimary}
                     {...cardFocusProps}
                     onAction={params.onAction}
                 />,
@@ -189,10 +192,8 @@ function renderCard(params: Readonly<{
                         testID={`desktop-activity-overlay-session-row-${card.sessionId}`}
                         visualMode={params.visualMode}
                         pressableRef={resolveRowFocusRef(card.sessionId, card.serverId)}
-                        title={card.title}
-                        subtitle={card.subtitle}
-                        statusText={card.statusText ?? null}
-                        previewText={card.previewText}
+                        {...resolveSessionRowWords(card)}
+                        waitSinceMs={card.tone === 'attention' ? card.askSinceMs ?? null : null}
                         tone={card.tone}
                         agentId={card.agentId}
                         machineId={card.machineId}
@@ -211,6 +212,25 @@ function renderCard(params: Readonly<{
 }
 
 type RequestCard = Extract<DesktopActivityOverlayExpandedCard, { kind: 'permission_request' | 'user_question' }>;
+
+/** An asker's row over its asks: once every ask is answered it no longer waits on the person, so its dot leaves. */
+function AskerRow(props: Readonly<{ cardIds: readonly string[]; render: (settled: boolean) => React.ReactNode }>): React.ReactNode {
+    return props.render(useDesktopActivityOverlayCardsSettled(props.cardIds));
+}
+
+/**
+ * A Session's words in the island's grammar (`HappierFocusLiveActivityView.swift` `askTitle`, `whisper`): while it waits
+ * on you and the owner sends its ask (include_preview only), the ask is the title and the Session's name and place step
+ * down to a whisper above it, with no state word (the dot and the wait say it). Otherwise its name leads over its state.
+ */
+function resolveSessionRowWords(row: Readonly<{ title: string; subtitle: string | null; statusText?: string | null;
+    previewText: string | null; tone?: DesktopActivityOverlaySessionRowModel['tone']; askHeadline?: string }>) {
+    if (row.tone === 'attention' && row.askHeadline) {
+        return { title: row.askHeadline, whisper: formatActivitySentence([row.title, row.subtitle]), subtitle: null,
+            statusText: null, previewText: null };
+    }
+    return { title: row.title, whisper: null, subtitle: row.subtitle, statusText: row.statusText ?? null, previewText: row.previewText };
+}
 
 function isRequestCard(card: DesktopActivityOverlayExpandedCard): card is RequestCard {
     return card.kind === 'permission_request' || card.kind === 'user_question';
@@ -331,8 +351,15 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
         && !visibleCards.some((card) => card.kind === 'multi_session_list' || card.kind === 'session_overview')) {
         visibleCards.push({ id: 'multi-session-list', kind: 'multi_session_list', title: props.model.expanded.title, rows: sessionRows });
     }
+    // The open list keeps one filled button: the first ask's decision, in reading order (Bots' asks, then the others).
+    const leadAskId = [
+        ...(props.bots ? botFaces.flatMap((face) => allCards.filter((card) => isRequestCard(card)
+            && sessionRowKey(card.sessionId, card.serverId) === sessionRowKey(face.sessionId, face.serverId))) : []),
+        ...askGroups.flatMap((group) => group.cards),
+    ][0]?.id ?? null;
     const render = (card: Exclude<DesktopActivityOverlayExpandedCard, { kind: 'multi_session_list' }>) => renderCard({
         card,
+        quietPrimary: leadAskId !== null && card.id !== leadAskId,
         visualMode: props.visualMode,
         onOpenSession: props.onOpenSession,
         conversationHandlers: props.conversationHandlers,
@@ -355,7 +382,7 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     const resolveRowFocusRef = (sessionId: string, serverId: string | null) => (
         isFocusedSession(sessionId, serverId) ? props.initialFocusRef : undefined
     );
-    const sessionRow = (row: DesktopActivityOverlaySessionRowModel, asking?: number) => {
+    const sessionRow = (row: DesktopActivityOverlaySessionRowModel, asking?: Readonly<{ count: number; settled: boolean }>) => {
         // A Session's background runs hang under it as a branch, never as rows of their own (Quiet forms).
         const branch = resolveActivityExecutionRunBranch(row.executionRun, row.tone === 'attention');
         return <ConversationRow
@@ -364,9 +391,10 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
             testID={`desktop-activity-overlay-session-row-${row.sessionId}`}
             visualMode={props.visualMode}
             pressableRef={resolveRowFocusRef(row.sessionId, row.serverId)}
-            title={row.title} subtitle={row.subtitle} statusText={row.statusText} previewText={row.previewText}
+            {...(asking ? { title: row.title, subtitle: row.subtitle, statusText: row.statusText, previewText: row.previewText }
+                : resolveSessionRowWords(row))}
             tone={row.tone} agentId={row.agentId} machineId={row.machineId} botFace={row.botFace} serverId={row.serverId}
-            asking={asking ? { count: asking } : undefined}
+            asking={asking}
             waitSinceMs={row.tone === 'attention' && !asking ? row.askSinceMs ?? null : null}
             under={branch ? <NotchActivityBranch testID={`desktop-activity-overlay-session-row-${row.sessionId}-branch`} form={branch} /> : null}
             onPress={() => props.onOpenSession(row.sessionId, row.serverId)}
@@ -413,7 +441,10 @@ export function DesktopActivityOverlayExpandedCards(props: Readonly<{
     for (const group of askGroups) {
         add(`asks:${group.key}`, () => (
             <View testID={`desktop-activity-overlay-ask-group-${group.sessionId}`} style={styles.rows}>
-                {group.row && !props.askerShown ? sessionRow(group.row, group.cards.length) : null}
+                {group.row && !props.askerShown ? (
+                    <AskerRow cardIds={group.cards.map((card) => card.id)}
+                        render={(settled) => sessionRow(group.row!, { count: group.cards.length, settled })} />
+                ) : null}
                 <View style={props.askerShown ? styles.asksOnly : styles.asks}>{group.cards.map(render)}</View>
             </View>
         ), true, false, isFocusedSession(group.sessionId, group.serverId) || containsFocusCard(group.cards));

@@ -4,6 +4,7 @@ import type { DesktopActivityOverlayRequestSubject, DesktopActivityOverlaySessio
 import type { NotchBotFaces, PinnedDesktopOverlayConversation } from '../notchBotTypes';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
 import type { LocalActivityPresentationFacts } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import type { getSessionPermissionChoiceKind } from '@/sync/ops/sessionPermissionChoices';
 /** `quiet`: a bare text choice beside the decision (Always allow); never the view's primary. */
 export type DesktopActivityOverlayActionTone = 'primary' | 'secondary' | 'danger' | 'quiet';
 
@@ -16,6 +17,8 @@ export type DesktopActivityOverlayActionDescriptor = Readonly<{
     tone?: DesktopActivityOverlayActionTone;
     iconName?: string | null;
     inputKind?: 'inline_text';
+    /** A permission choice's kind (`getSessionPermissionChoiceKind`): what its answer says once it settles. */
+    choiceKind?: ReturnType<typeof getSessionPermissionChoiceKind>;
 }>;
 
 export type DesktopActivityOverlayCardKind =
@@ -35,7 +38,7 @@ export type DesktopActivityOverlaySessionRowModel = Readonly<{
     subtitle: string | null;
     statusText: string | null;
     previewText: string | null;
-}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askSinceMs' | 'executionRun'>;
+}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs' | 'executionRun'>;
 
 /**
  * A Workflow Run, Review or Triage item in the opened list. It reads just above the Session row named by
@@ -116,7 +119,7 @@ export type DesktopActivityOverlayExpandedCard =
         attentionState: string;
         active: boolean;
         updatedAt: number;
-    }> & DesktopActivityOverlaySessionIdentity)
+    }> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs'>)
     | (DesktopActivityOverlayCardBase & Readonly<{
         kind: 'multi_session_list';
         rows: readonly DesktopActivityOverlaySessionRowModel[];

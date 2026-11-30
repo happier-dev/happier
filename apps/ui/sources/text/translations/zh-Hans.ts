@@ -6125,6 +6125,9 @@ export const zhHans: TranslationStructure = {
         heroReview: "有评审需要你的结论",
         heroTriage: "队列中有事项需要你处理",
         heroExecutionRun: "有子代理需要你的输入",
+        outcomeAllowedOnce: "已允许一次",
+        outcomeAlwaysAllowed: "此处始终允许",
+        outcomeDenied: "已拒绝",
       },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: '在“按会话”策略下可用。',

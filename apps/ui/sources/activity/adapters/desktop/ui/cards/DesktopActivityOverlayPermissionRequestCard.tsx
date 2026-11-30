@@ -7,6 +7,7 @@ import type {
     DesktopActivityOverlayExpandedCard,
 } from '../shared/desktopActivityOverlayUiModel';
 import { DesktopActivityOverlayCardActions } from './DesktopActivityOverlayCardActions';
+import { useDesktopActivityOverlayCardAnsweredAtMs } from './DesktopActivityOverlayCardActionState';
 import { DesktopActivityOverlayCardFrame } from './DesktopActivityOverlayCardFrame';
 import { resolveDesktopActivityOverlayRequestCardActions } from './resolveDesktopActivityOverlayCardActions';
 
@@ -19,8 +20,10 @@ export function DesktopActivityOverlayPermissionRequestCard(props: Readonly<{
     initialFocusActionId?: string | null;
     initialFocusRef?: React.Ref<View>;
     onAction?: DesktopActivityOverlayActionHandler;
+    quietPrimary?: boolean;
 }>): React.ReactElement {
     const actions = resolveDesktopActivityOverlayRequestCardActions(props.card);
+    const answeredAtMs = useDesktopActivityOverlayCardAnsweredAtMs(props.card.id);
 
     return (
         <DesktopActivityOverlayCardFrame
@@ -32,6 +35,7 @@ export function DesktopActivityOverlayPermissionRequestCard(props: Readonly<{
             subject={props.card.subject}
             body={props.card.body}
             waitSinceMs={props.card.askSinceMs ?? null}
+            waitStoppedAtMs={answeredAtMs}
             badgeText={props.card.count > 1 ? String(props.card.count) : null}
         >
             <DesktopActivityOverlayCardActions
@@ -39,6 +43,7 @@ export function DesktopActivityOverlayPermissionRequestCard(props: Readonly<{
                 cardId={props.card.id}
                 visualMode={props.visualMode}
                 actions={actions}
+                quietPrimary={props.quietPrimary}
                 initialFocusActionId={props.initialFocusActionId}
                 initialFocusRef={props.initialFocusRef}
                 onAction={props.onAction}

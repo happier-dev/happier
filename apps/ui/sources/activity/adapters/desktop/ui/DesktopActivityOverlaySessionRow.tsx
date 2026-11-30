@@ -101,7 +101,7 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
      * This row heads its own asks (lab `ntask`): it says who asks and where (the context line, never the
      * preview, which the asks now carry), and how many asks wait when more than one does.
      */
-    asking?: Readonly<{ count: number }> | null;
+    asking?: Readonly<{ count: number; settled?: boolean }> | null;
     pressableRef?: React.Ref<View>;
     /** Absent, the row is a heading (the pinned conversation's): it reads the same and takes no press. */
     onPress?: () => void;
@@ -165,7 +165,8 @@ export function DesktopActivityOverlaySessionRow(props: Readonly<{
                 <DesktopActivityOverlayNeedsYouMark
                     testID={props.testID ? `${props.testID}-mark` : undefined}
                     slotSize={DESKTOP_ACTIVITY_OVERLAY_ROW_LEADING_SIZE}
-                    needsYou={tone === 'attention' || asking !== null}
+                    // Once its asks are answered the asker no longer waits on the person: the dot leaves on settle.
+                    needsYou={(tone === 'attention' || asking !== null) && asking?.settled !== true}
                 >
                     {props.botFace ? (
                         <SessionBotFace facts={props.botFace} size={IDENTITY_MARK_SIZE} />

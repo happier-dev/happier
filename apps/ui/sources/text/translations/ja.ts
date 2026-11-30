@@ -6725,6 +6725,9 @@ localTailscale: {
         heroReview: "レビューの判定が必要です",
         heroTriage: "キューに対応が必要な項目があります",
         heroExecutionRun: "サブエージェントが入力を待っています",
+        outcomeAllowedOnce: "一度だけ許可しました",
+        outcomeAlwaysAllowed: "ここでは常に許可",
+        outcomeDenied: "拒否しました",
       },
       liveActivities: {
         maxConcurrentNeedsSessionSpecific: '「セッション別」戦略で利用できます。',

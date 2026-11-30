@@ -40,8 +40,8 @@ import {
  * alike, is the bordered one at full ink (a dimmed label read as disabled). The quiet choice leads the
  * row, so the decision still ends on the primary.
  */
-function resolveActionDisplay(tone: DesktopActivityOverlayActionDescriptor['tone']): RoundButtonDisplay {
-    return tone === 'primary' ? 'default' : 'secondary';
+function resolveActionDisplay(tone: DesktopActivityOverlayActionDescriptor['tone'], quietPrimary: boolean): RoundButtonDisplay {
+    return tone === 'primary' && !quietPrimary ? 'default' : 'secondary';
 }
 
 /** The island's controls are pills at the small control height, one family with the choice chips. */
@@ -71,6 +71,8 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
     stateKey: string;
     actions: readonly DesktopActivityOverlayActionDescriptor[];
     layout?: 'decision' | 'choices';
+    /** Another ask leads the open list: the primary stands bordered, so one filled button remains in view. */
+    quietPrimary?: boolean;
     inlineQuestionText?: string | null;
     initialFocusActionId?: string | null;
     initialFocusRef?: React.Ref<View>;
@@ -79,13 +81,14 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
 }>): React.ReactElement | null {
     // Keep the choices until the addressed action succeeds; failures remain retryable in place.
     const { state, update } = useDesktopActivityOverlayCardActionState(props.stateKey);
-    const { answer, failure } = state;
+    const { answer, failure, sending } = state;
     const answerWith = React.useCallback(async (action: DesktopActivityOverlayActionDescriptor, label: string) => {
-        if (failure) update({ failure: null });
+        // From the press the ask no longer waits on the person: the wait stops and the other choices step back.
+        update({ failure: null, sending: { actionId: action.id, atMs: Date.now() } });
         const outcome = await props.onAction?.(action);
-        if (outcome?.ok) update({ answer: label, failure: null });
-        else if (outcome) update({ failure: { action, label, errorCode: outcome.errorCode } });
-    }, [failure, props.onAction, update]);
+        if (outcome?.ok) update({ answer: { label, choiceKind: action.choiceKind ?? null }, failure: null });
+        else update({ sending: null, ...(outcome ? { failure: { action, label, errorCode: outcome.errorCode } } : {}) });
+    }, [props.onAction, update]);
     if (props.actions.length === 0) {
         return null;
     }
@@ -93,7 +96,7 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
         // The choices give way to the check with one short fade (reduced motion: at once).
         return (
             <WordCrossFade wordKey="answered">
-                <DesktopActivityOverlayAnswered cardId={props.cardId} label={answer} />
+                <DesktopActivityOverlayAnswered cardId={props.cardId} label={answer.label} choiceKind={answer.choiceKind} />
             </WordCrossFade>
         );
     }
@@ -105,12 +108,13 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
                 <View
                     key={action.id}
                     testID={resolveDesktopActivityOverlayCardActionKindTestID(action.id)}
-                    style={styles.actionItem}
+                    // While one choice sends, the others step back (the island collapses its row to "Allowing…").
+                    style={[styles.actionItem, sending && sending.actionId !== action.id ? styles.disabled : null]}
                 >
                     <RoundButton
                         size="small"
                         capsuleHeight={ACTION_CAPSULE_HEIGHT}
-                        display={resolveActionDisplay(action.tone)}
+                        display={resolveActionDisplay(action.tone, props.quietPrimary === true)}
                         title={action.label}
                         accessibilityLabel={action.accessibilityLabel ?? action.label}
                         testID={resolveDesktopActivityOverlayCardActionInstanceTestID(props.cardId, action.id)}
@@ -139,13 +143,27 @@ export function DesktopActivityOverlayCardActions(props: Readonly<{
     );
 }
 
-/** What was answered: a check in ink (Quiet forms keep glyphs ink) and the chosen words, where the choices stood. */
-function DesktopActivityOverlayAnswered(props: Readonly<{ cardId: string; label: string }>): React.ReactElement {
+/**
+ * What was answered, where the choices stood, in ink (Quiet forms keep glyphs ink): a permission says its outcome as
+ * the island does ("Allowed once", "Always allowed here", "Denied"), with a cross for a refusal so the glyph never
+ * says the opposite of the words. Any other answer keeps its own words beside a check.
+ */
+function DesktopActivityOverlayAnswered(props: Readonly<{
+    cardId: string;
+    label: string;
+    choiceKind: DesktopActivityOverlayActionDescriptor['choiceKind'] | null;
+}>): React.ReactElement {
     const { theme } = useUnistyles();
+    const refused = props.choiceKind === 'deny' || props.choiceKind === 'stop';
+    const words = refused ? t('settingsNotifications.activitySurfaces.items.outcomeDenied')
+        : props.choiceKind === 'approve' ? t('settingsNotifications.activitySurfaces.items.outcomeAllowedOnce')
+            : props.choiceKind === 'approve_for_session' ? t('settingsNotifications.activitySurfaces.items.outcomeAlwaysAllowed')
+                : props.label;
+    const testID = `desktop-activity-overlay-card-answered-${props.cardId}`;
     return (
-        <View testID={`desktop-activity-overlay-card-answered-${props.cardId}`} style={styles.answered}>
-            <Icon name="check" size={ANSWERED_GLYPH_SIZE} color={theme.colors.text.primary} />
-            <Text variant="body" numberOfLines={1} style={styles.answeredText}>{props.label}</Text>
+        <View testID={testID} style={styles.answered}>
+            <Icon testID={`${testID}-glyph`} name={refused ? 'x' : 'check'} size={ANSWERED_GLYPH_SIZE} color={theme.colors.text.primary} />
+            <Text variant="body" numberOfLines={1} style={styles.answeredText}>{words}</Text>
         </View>
     );
 }

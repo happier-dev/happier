@@ -32,8 +32,8 @@ import { DesktopActivityOverlayListPanel } from './DesktopActivityOverlayListPan
 import { DesktopActivityOverlayPinnedPanel } from './conversation/DesktopActivityOverlayPinnedPanel';
 import { DesktopActivityOverlayConversationLiftContext, useDesktopActivityOverlayConversationLift } from './conversation/conversationLift';
 import {
-    DesktopActivityOverlayFaces,
     DesktopActivityOverlayRestMarks,
+    DesktopActivityOverlayRowMarks,
     type NotchConversationHandlers,
     type NotchConversationPresentation,
     type NotchConversationTarget,
@@ -407,8 +407,9 @@ function DesktopActivityOverlayIsland(props: Readonly<{ policy: DesktopOverlayPo
     const faceList = faces?.faces ?? NO_FACES;
     // A row carries the faces wing; a side dock rests as the column of what needs you (lab `ntshape` R).
     const renderMarks = React.useCallback((orientation: 'row' | 'column') => orientation === 'row'
-        ? faces && faceList.length > 0 ? (
-            <DesktopActivityOverlayFaces faces={faces} handlers={conversationHandlers} onMore={() => onCollapsedPress('pointer')} />
+        ? faceList.length + attention.length > 0 ? (
+            <DesktopActivityOverlayRowMarks faces={faces ?? null} attention={attention} handlers={conversationHandlers}
+                onMore={() => onCollapsedPress('pointer')} />
         ) : null
         : faceList.length + attention.length > 0 ? (
             <DesktopActivityOverlayRestMarks faces={faceList} attention={attention} handlers={conversationHandlers} />

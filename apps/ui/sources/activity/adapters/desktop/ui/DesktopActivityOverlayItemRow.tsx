@@ -47,11 +47,12 @@ function resolveItemWords(item: DesktopActivityOverlayItemRowModel, form: Activi
       : formatActivitySentence([statusOnly || countsWhatWaits || ownerWord === title ? null : ownerWord, measure]);
     return { title, whisper: whisper || null, stateWord: null, detail: null };
   }
-  // At rest under status only the owner's word is the title; say it once.
+  // At rest under status only the owner's word is the title; say it once. A queue's depth is its state at rest
+  // ("25+ in your queue"), so a generic update word beside it says nothing (LA-NOTCH-ACCEPT #12).
   return {
     title: item.title,
     whisper: null,
-    stateWord: ownerWord === item.title ? null : ownerWord,
+    stateWord: ownerWord === item.title || (form?.kind === 'queue' && formWords) ? null : ownerWord,
     // The rest of the state line after the owner's word, as the island joins it ("Running · step 3 of 5 · Docs").
     detail: [formWords, item.subtitle].filter(Boolean).join(' · ') || null,
   };
@@ -135,7 +136,8 @@ export function DesktopActivityOverlayItemRow(
               testID={`${testID}-open`}
               size="small"
               capsuleHeight={PAGE_LIST_METRICS.smallControlHeightPx}
-              display="default"
+              // Bordered: the open list keeps its one filled button for an ask's decision (LA-NOTCH-ACCEPT #11).
+              display="secondary"
               title={action}
               onPress={open}
             />

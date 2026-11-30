@@ -223,6 +223,8 @@ describe('DesktopActivityOverlay item rows', () => {
     expect(query('desktop-activity-overlay-item-triage-queue')).not.toBeNull();
     expect(query('desktop-activity-overlay-item-triage-row')?.textContent).toContain('25+ in your queue');
     expect(query('desktop-activity-overlay-item-triage-queue-count')).toBeNull();
+    // At rest the queue's depth is its state: no generic update word beside it.
+    expect(query('desktop-activity-overlay-item-triage-row')?.textContent).not.toContain('Updates');
   });
 
   it('keeps one decision row, on a hold only', async () => {
