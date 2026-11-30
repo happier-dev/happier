@@ -2479,6 +2479,9 @@ export async function updateSessionRuntimeActivityProjection(params: SessionRunt
             usageAccountingChanged: false,
             followSourceChanged: false,
             memoryInputsChanged: false,
+            // publishRuntimeActivitySnapshotResult sends this revision at the committed cursor
+            // to the Session audience. Other Account sockets still need the durable wake.
+            sessionAudienceReceivesUpdate: true,
         });
         return sessionRecipientPublicationResult({ ...activity, recipientCursors });
     }, { isolationLevel: "ReadCommitted", transactionClass: "session.runtime-activity" });

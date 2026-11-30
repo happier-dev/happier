@@ -1055,6 +1055,36 @@ describe("session update handler on SQLite", () => {
             select: { active: true },
         })).resolves.toEqual({ active: true });
 
+        const activityUpdates = vi.spyOn(eventRouter, "emitUpdate").mockImplementation(() => undefined);
+        try {
+            await getSocketHandler(socket, "session-runtime-activity-snapshot")({
+                sessionId: session.id,
+                mutationId: "activity-2",
+                snapshot: { state: "active", activeCount: 1 },
+            }, (value: unknown) => snapshotAcknowledgements.push(value));
+            expect(snapshotAcknowledgements.at(-1)).toMatchObject({ status: "applied", mutationId: "activity-2" });
+            const publications = activityUpdates.mock.calls.map(([publication]) => publication);
+            const direct = publications.find(({ payload }) => payload.body.t === "update-session");
+            expect(direct).toMatchObject({ userId: owner.id,
+                payload: { body: { id: session.id, runtimeActivityState: "active", runtimeActivityActiveCount: 1 } },
+                recipientFilter: { type: "all-interested-in-session", sessionId: session.id } });
+            const wakes = publications.filter(({ payload }) => payload.body.t === "account-change");
+            expect(wakes).toMatchObject([{
+                userId: owner.id, payload: { seq: direct!.payload.seq, body: {
+                    changeKinds: ["session"], entityIds: [session.id], sessionSystemRecords: [],
+                } },
+                recipientFilter: { type: "account-stored-content-v3", exceptSessionCurrentView: session.id },
+            }]);
+        } finally {
+            activityUpdates.mockRestore();
+        }
+        await getSocketHandler(socket, "session-runtime-activity-snapshot")({
+            sessionId: session.id,
+            mutationId: "activity-3",
+            snapshot: { state: "idle", activeCount: 0 },
+        }, (value: unknown) => snapshotAcknowledgements.push(value));
+        expect(snapshotAcknowledgements.at(-1)).toMatchObject({ status: "applied", mutationId: "activity-3" });
+
         const acknowledgements: unknown[] = [];
         await getSocketHandler(socket, "session-runtime-activity-close")(
             { sessionId: session.id },
