@@ -154,6 +154,8 @@ enum ActivityType {
   /// A headline that shares its line with the measure steps down through these before it wraps.
   static let headlineStepOne = Font.system(.callout, design: .rounded).weight(.semibold)
   static let headlineStepTwo = Font.system(.subheadline, design: .rounded).weight(.semibold)
+  static let standByHeadlineStepOne = Font.system(.title, design: .rounded).weight(.semibold)
+  static let standByHeadlineStepTwo = Font.system(.title2, design: .rounded).weight(.semibold)
 }
 
 // MARK: - Preview level

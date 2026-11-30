@@ -551,6 +551,8 @@ struct LiveActivityLead<Accessory: View>: View {
   var titleFont: Font = ActivityType.title
   var titleLines: Int = 2
   var whisperFont: Font = ActivityType.whisper
+  /// The smaller fonts a headline that shares its line with the measure steps through before it wraps.
+  var headlineSteps: (Font, Font) = (ActivityType.headlineStepOne, ActivityType.headlineStepTwo)
   /// Rides the first line's baseline: the banner's measure shares the whisper's (or the title's) baseline.
   @ViewBuilder var accessory: () -> Accessory
 
@@ -574,8 +576,8 @@ struct LiveActivityLead<Accessory: View>: View {
         firstLine {
           ViewThatFits(in: .horizontal) {
             oneLineTitle(titleFont)
-            oneLineTitle(ActivityType.headlineStepOne)
-            oneLineTitle(ActivityType.headlineStepTwo)
+            oneLineTitle(headlineSteps.0)
+            oneLineTitle(headlineSteps.1)
             askTitle
           }
         }
@@ -635,7 +637,7 @@ struct LiveActivityLead<Accessory: View>: View {
 
 extension LiveActivityLead where Accessory == EmptyView {
   init(model: LiveActivityModel, titleFont: Font = ActivityType.title, titleLines: Int = 2, whisperFont: Font = ActivityType.whisper) {
-    self.init(model: model, titleFont: titleFont, titleLines: titleLines, whisperFont: whisperFont) { EmptyView() }
+    self.init(model: model, titleFont: titleFont, titleLines: titleLines, whisperFont: whisperFont, accessory: { EmptyView() })
   }
 }
 
@@ -1082,7 +1084,7 @@ struct LiveActivityBannerLayout: View {
             // the full row beneath it instead of a column beside a 150 pt measure.
             LiveActivityLead(
               model: model, titleFont: model.leadsWithWhisper ? ActivityType.standByAsk : ActivityType.askTitle,
-              whisperFont: ActivityType.standByWhisper
+              whisperFont: ActivityType.standByWhisper, headlineSteps: (ActivityType.standByHeadlineStepOne, ActivityType.standByHeadlineStepTwo)
             ) {
               ActivityMeasureView(measure: standByMeasure, font: ActivityType.standByMeasure, slot: 120, minimumScale: 0.7, formSize: 96)
             }
