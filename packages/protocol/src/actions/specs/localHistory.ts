@@ -52,10 +52,18 @@ function retentionReview(input: unknown): boolean {
     && localHistoryCleanupNeedsReview(parsed.data.days, parsed.data.expectedCurrentDays));
 }
 
-function define<Id extends keyof typeof LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1>(
+type LocalHistoryActionId = keyof typeof LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1;
+type LocalHistoryActionSpec<Id extends LocalHistoryActionId> =
+  Omit<PreNormalizedActionSpec, 'id' | 'inputSchema' | 'outputSchema'> & {
+    id: Id;
+    inputSchema: (typeof LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1)[Id];
+    outputSchema: (typeof LOCAL_HISTORY_ACTION_OUTPUT_SCHEMAS_V1)[Id];
+  };
+
+function define<const Id extends LocalHistoryActionId>(
   id: Id, title: string, description: string, sideEffectClass: 'read' | 'write',
   review?: (input: unknown) => boolean,
-) {
+): LocalHistoryActionSpec<Id> {
   const inputSchema = LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1[id];
   return {
     id, title, description, sideEffectClass, safety: 'safe', executionPlacement: 'machine', placements: [],
@@ -72,7 +80,7 @@ function define<Id extends keyof typeof LOCAL_HISTORY_ACTION_INPUT_SCHEMAS_V1>(
       path: id.split('.').map(segment => segment.replace(/[A-Z]/g, letter => `-${letter.toLowerCase()}`)),
       visibility: 'canonical',
     }] },
-  } satisfies PreNormalizedActionSpec;
+  };
 }
 
 export const LOCAL_HISTORY_ACTION_SPECS = [
