@@ -17,6 +17,8 @@ describe('Project-bound GitHub Home Screen widgets', () => {
     it('lists both pins per GitHub Project even when Projects share a remote, qualified by Account', () => {
         const pins = projectGithubHomeWidgetPins(scope, projects, 'title_only', labels);
         expect(pins.map(pin => pin.subject.title)).toEqual(['App', 'App', 'Another Project', 'Another Project']);
+        expect(pins.slice(0, 2).map(pin => projectHomeWidgetSnapshot(pin.subject, false).glyph))
+            .toEqual(['checkmark.circle', 'arrow.triangle.branch']);
         expect(new Set(pins.map(pin => pin.subject.id)).size).toBe(4);
         expect(projectGithubHomeWidgetPins({ ...scope, accountId: 'other' }, projects, 'title_only', labels)[0]?.subject.id)
             .not.toBe(pins[0]?.subject.id);

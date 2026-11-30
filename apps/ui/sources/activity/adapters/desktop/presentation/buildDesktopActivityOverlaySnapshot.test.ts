@@ -287,10 +287,16 @@ describe('buildDesktopActivityOverlaySnapshot', () => {
         const snapshot = buildDesktopActivityOverlaySnapshot({ ...params, resolveCandidatePrivacyMode: () => 'include_preview' });
         expect(snapshot.sessions).toEqual([expect.objectContaining({ serverId: 'server-1', sessionId: 'pinned' })]);
         expect(snapshot.permissionRequests.map(request => request.requestId)).toEqual(['ask']);
+        expect(snapshot.permissionRequests[0]?.askHeadline).toBeTruthy();
+        expect(snapshot.sessions[0]).toMatchObject({ askHeadline: snapshot.permissionRequests[0]?.askHeadline, askSinceMs: 950 });
+        const titleOnly = buildDesktopActivityOverlaySnapshot({ ...params, resolveCandidatePrivacyMode: () => 'title_only' });
+        expect(titleOnly.sessions[0]).not.toHaveProperty('askHeadline');
         const hidden = buildDesktopActivityOverlaySnapshot({ ...params,
             conversation: { ...params.conversation, reply: { state: 'hidden', messages: [] } },
             resolveCandidatePrivacyMode: () => 'status_only' });
         expect(hidden.permissionRequests).toHaveLength(0);
+        expect(hidden.sessions[0]).not.toHaveProperty('askHeadline');
+        expect(hidden.sessions[0]?.askSinceMs).toBe(950);
         expect(hidden.conversation?.reply).toEqual({ state: 'hidden', messages: [] });
     });
     it('keeps reconciled lifecycle facts in a mixed-row desktop snapshot', () => {

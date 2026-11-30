@@ -60,6 +60,7 @@ struct HomeWidgetEntityRecord: Decodable, Hashable {
   let id: String
   let title: String
   let subtitle: String?
+  let agentId: String?
   let needsYou: Bool?
   let recency: Double?
 }
@@ -214,8 +215,14 @@ extension HomeWidgetSubject {
     DisplayRepresentation(
       title: "\(record.title)",
       subtitle: record.subtitle.flatMap { $0.isEmpty ? nil : "\($0)" },
-      image: .init(systemName: Self.kind.glyph)
+      image: agentMark ?? .init(systemName: Self.kind.glyph)
     )
+  }
+
+  /// A Session's row leads with its Agent's mark, in ink, as on the island; a record without one keeps the kind's glyph.
+  private var agentMark: DisplayRepresentation.Image? {
+    guard let key = record.agentId, !key.isEmpty, UIImage(named: "agent-mark-\(key)") != nil else { return nil }
+    return DisplayRepresentation.Image(named: "agent-mark-\(key)", isTemplate: true)
   }
 }
 

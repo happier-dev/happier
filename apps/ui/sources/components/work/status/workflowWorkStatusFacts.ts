@@ -4,7 +4,7 @@ import { t } from '@/text';
 import { isTerminalWorkflowRunState, type WorkStatusInput } from './resolveWorkStatusTone';
 
 export type WorkflowRunWorkStatusSummary = Pick<WorkflowRunSummaryV1, 'state'> & Partial<Pick<WorkflowRunSummaryV1,
-    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason'>>;
+    'workflowCustodyState' | 'attentionRequired' | 'failureUnseen' | 'invocationAttentionRequired' | 'startWaitReason' | 'heldStep'>>;
 export type WorkflowRunWorkStatusFacts = Extract<WorkStatusInput, { kind: 'workflow_run' }>['facts'];
 
 export type WorkflowRunWorkStatusContext = Pick<WorkflowRunWorkStatusFacts,
@@ -34,6 +34,9 @@ export function readWorkflowRunWorkStatusFacts(
     // interrupted Runs keep the outcome word, even when there is still a decision.
     const needsYou = state === 'waiting_for_review' || (inAttentionWindow === true && !isTerminalWorkflowRunState(state)
         && state !== 'interrupted' && state !== 'paused' && state !== 'pause_requested');
+    const holdWord = summary.heldStep?.kind === 'child_session_permission' ? t('status.permissionRequired')
+        : state === 'waiting_for_review' || summary.heldStep?.kind === 'waiting_for_review'
+            ? t('workflows.runState.waiting_for_review') : t('workStatus.buckets.needs_you');
     return {
         workflowCustodyState: summary.workflowCustodyState,
         ...context,
@@ -41,7 +44,7 @@ export function readWorkflowRunWorkStatusFacts(
         failureUnseen: summary.failureUnseen,
         invocationAttentionRequired: summary.invocationAttentionRequired,
         inAttentionWindow,
-        word: context.word ?? (needsYou ? t('workStatus.buckets.needs_you')
+        word: context.word ?? (needsYou ? holdWord
             : presentWorkflowRunMachineWait(state, { reachable: context.machineReachable, name: context.machineName,
                 namePending: context.machineNamePending }, summary.startWaitReason)
                 ?? t(`workflows.runState.${state}`)),

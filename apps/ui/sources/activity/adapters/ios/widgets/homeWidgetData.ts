@@ -49,7 +49,7 @@ export type HomeWidgetUnit =
     | Readonly<{ kind: 'currency'; code: string }>
     | Readonly<{ kind: 'rate'; per: 's' | 'min' | 'h' }>;
 export type HomeWidgetState = 'ok' | 'stale' | 'unreachable' | 'noAccess' | 'deleted' | 'empty' | 'signedOut';
-export type HomeWidgetGlyph = 'arrow.triangle.branch' | 'terminal' | 'tray' | 'checkmark.seal'
+export type HomeWidgetGlyph = 'arrow.triangle.branch' | 'terminal' | 'tray' | 'checkmark.seal' | 'checkmark.circle'
     | 'chart.bar' | 'waveform.path.ecg' | 'chart.xyaxis.line';
 type Point = Readonly<{ t: number; v: number | null }>;
 type Comparison = Readonly<{ value: number; label: string }>;
@@ -82,6 +82,7 @@ export type HomeWidgetTemplateData =
 export type HomeWidgetSubject = Readonly<{
     kind: HomeWidgetKind;
     id: string;
+    agentId?: string;
     title: string;
     subtitle: string;
     source: string;
@@ -186,6 +187,7 @@ export function readHomeWidgetQuietUntil(contents: string | null, subject: strin
 export function projectHomeWidgetEntity(subject: HomeWidgetSubject, quietUntil?: number) {
     return {
         id: subject.id, title: clip(subject.title, 24), subtitle: clip(subject.subtitle, 40),
+        ...(subject.agentId !== undefined && { agentId: subject.agentId }),
         kind: subject.kind, needsYou: subject.needsYou !== undefined && quietUntil === undefined, recency: numberOrZero(subject.recency),
     };
 }

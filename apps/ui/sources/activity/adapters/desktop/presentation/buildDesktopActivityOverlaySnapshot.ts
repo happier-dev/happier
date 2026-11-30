@@ -107,8 +107,14 @@ function buildDesktopActivityOverlaySessionSnapshots(
 ): readonly DesktopActivityOverlaySessionSnapshot[] {
     // A request snapshot exists only where the privacy gates let the ask itself show, so that one
     // decision also admits saying where it comes from.
-    const askingKeys = new Set(requests.flatMap(request => request.serverId
-        ? [sessionAddressKey({ serverId: request.serverId, sessionId: request.sessionId })] : []));
+    const requestsByAddress = new Map<string, DesktopActivityOverlayRequestSnapshot[]>();
+    for (const request of requests) {
+        if (!request.serverId) continue;
+        const key = sessionAddressKey({ serverId: request.serverId, sessionId: request.sessionId });
+        const addressed = requestsByAddress.get(key);
+        if (addressed) addressed.push(request);
+        else requestsByAddress.set(key, [request]);
+    }
     const candidateByAddress = new Map<string, SessionActivityAttention>();
     for (const candidate of candidates) {
         if (candidate.address) {
@@ -122,17 +128,17 @@ function buildDesktopActivityOverlaySessionSnapshots(
     };
 
     return sessionViewModels.map((viewModel) => {
-        const candidate = viewModel.serverId
-            ? candidateByAddress.get(sessionAddressKey({
-                serverId: viewModel.serverId,
-                sessionId: viewModel.sessionId,
-            }))
+        const address = viewModel.serverId
+            ? sessionAddressKey({ serverId: viewModel.serverId, sessionId: viewModel.sessionId }) : null;
+        const candidate = address
+            ? candidateByAddress.get(address)
             : resolveLegacyCandidate(viewModel.sessionId);
         const identity = candidate ? readSessionListIdentityFacts(candidate.session, candidate.presentationSource) : null;
-        const reducedAsk = candidate && resolvePrivacyMode?.(candidate) === 'status_only'
-            ? readLiveActivityAskRequest(candidate) : null;
-        const askerContext = candidate && viewModel.serverId
-            && askingKeys.has(sessionAddressKey({ serverId: viewModel.serverId, sessionId: viewModel.sessionId }))
+        const addressed = address ? requestsByAddress.get(address) : undefined;
+        const reduced = candidate && resolvePrivacyMode?.(candidate) === 'status_only';
+        const ask = candidate && (addressed || reduced) ? readLiveActivityAskRequest(candidate) : null;
+        const projectedAsk = ask && addressed?.find(request => request.requestId === ask.id);
+        const askerContext = candidate && viewModel.serverId && addressed
             ? resolveAskerContextLine(candidate, identity?.machineId, machineDisplaysByServerId?.[viewModel.serverId],
                 where.listedMachinesByServerId.get(viewModel.serverId) ?? [], where.showHome)
             : null;
@@ -146,7 +152,9 @@ function buildDesktopActivityOverlaySessionSnapshots(
             previewText: viewModel.previewText ?? null,
             attentionState: viewModel.attentionState,
             ...(viewModel.executionRun && { executionRun: viewModel.executionRun }),
-            ...(reducedAsk && projectLocalActivityAskFacts({ sinceMs: reducedAsk.createdAt }, 'status_only', false)),
+            ...(projectedAsk?.askHeadline && { askHeadline: projectedAsk.askHeadline }),
+            ...(projectedAsk?.askSinceMs !== undefined && { askSinceMs: projectedAsk.askSinceMs }),
+            ...(reduced && ask && projectLocalActivityAskFacts({ sinceMs: ask.createdAt }, 'status_only', false)),
             active: (candidate?.presentationSource?.lifecycle.active ?? candidate?.session.active) === true,
             updatedAt: viewModel.updatedAt,
             tone: candidate?.workStatus.tone ?? 'neutral',

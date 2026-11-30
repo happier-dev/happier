@@ -87,6 +87,7 @@ export function projectHomeWidgetActivitySubjects(
         result.push({
             kind: 'sessions', glyph: 'terminal', id,
             title: view.title, subtitle: candidate.workStatus.word, source: '',
+            ...(view.identity?.kind === 'agent' && { agentId: view.identity.assetKey }),
             recency: view.updatedAt, state: 'ok', privacy: view.previewCeiling, unit: { kind: 'count' },
             window: { start: since, end: view.updatedAt, label: '' },
             actionOffers,

@@ -13,7 +13,7 @@ import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usage
 import { readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
 import { REVIEW_TRIAGE_SOURCE_V1 } from '@happier-dev/triage-protocol';
 import { projectHomeWidgetActivitySubjects } from '../widgets/homeWidgetActivitySubjects';
-import { projectHomeWidgetSnapshot } from '../widgets/homeWidgetData';
+import { projectHomeWidgetEntity, projectHomeWidgetSnapshot } from '../widgets/homeWidgetData';
 
 import { resolveIosActivitySurfacePolicies } from '../runtime/resolveIosActivitySurfacePolicies';
 import {
@@ -80,6 +80,21 @@ describe('buildLiveActivitySnapshots', () => {
             } else {
                 expect(snapshot?.subtitle).toBeNull();
             }
+        }
+    });
+
+    it('offers a Session picker mark only when the Session identity is exposed', () => {
+        const scope = { serverId: 'home', accountId: 'viewer' };
+        const policy = resolveActivitySurfacePolicy({});
+        const session = createSessionFixture({ id: 'session', serverId: scope.serverId, encryptionMode: 'plain',
+            metadata: { flavor: 'claude', path: '/workspace', host: 'machine' } });
+        const candidate = buildSessionActivityAttention({ session, nowMs: 1_000 });
+        for (const privacy of ['status_only', 'title_only', 'include_preview'] as const) {
+            const [subject] = projectHomeWidgetActivitySubjects({ candidates: [candidate],
+                fingerprint: '', privacyModeFor: () => privacy }, new Map([[scope.serverId, scope]]), policy);
+            const entity = projectHomeWidgetEntity(subject!);
+            if (privacy === 'status_only') expect(entity).not.toHaveProperty('agentId');
+            else expect(entity).toMatchObject({ agentId: 'claude' });
         }
     });
 

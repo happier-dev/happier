@@ -28,7 +28,7 @@ export function projectGithubHomeWidgetPins(scope: ServerAccountScope, projects:
                 ...(kind === 'ci' && privacy === 'include_preview' && { openRoute: createHomeWidgetGithubRoute(scope, project.workspaceRefId) }),
                 kind: 'status', id: activityItemInstanceKey(scope, JSON.stringify(['status', 'github', project.key, kind])),
                 title: privacy === 'status_only' ? labels[kind] : project.title || labels[kind],
-                subtitle: labels[kind], source: labels[kind], glyph: 'arrow.triangle.branch',
+                subtitle: labels[kind], source: labels[kind], glyph: kind === 'ci' ? 'checkmark.circle' : 'arrow.triangle.branch',
                 recency: 0, state: 'stale', privacy, unit: { kind: 'count' },
                 window: { start: 0, end: 0, label: '' }, data: statusData('unknown'),
             },

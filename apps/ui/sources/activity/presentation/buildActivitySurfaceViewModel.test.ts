@@ -39,7 +39,9 @@ describe('buildActivitySurfaceViewModel', () => {
 
         expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'include_preview' }))
             .toMatchObject({ askHeadline: 'Approve the production deploy' });
-        expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'title_only' })).not.toHaveProperty('askHeadline');
+        const titleOnly = buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'title_only' });
+        expect(titleOnly).not.toHaveProperty('askHeadline');
+        expect(titleOnly.workStatus.word).toBe('Waiting for your review');
         expect(buildActivitySurfaceViewModel({ candidate: held, privacyMode: 'status_only' })).not.toHaveProperty('askHeadline');
     });
 

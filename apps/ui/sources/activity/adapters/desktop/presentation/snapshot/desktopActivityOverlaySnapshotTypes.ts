@@ -29,7 +29,7 @@ export type DesktopActivityOverlaySessionSnapshot = Pick<
 > & Readonly<{
     active: boolean;
     updatedAt: number;
-}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askSinceMs' | 'decisionsAllowed'>;
+}> & DesktopActivityOverlaySessionIdentity & Pick<LocalActivityPresentationFacts, 'askHeadline' | 'askSinceMs' | 'decisionsAllowed'>;
 
 /**
  * What a permission request acts on, when its tool names one: the file (with its line delta when the
