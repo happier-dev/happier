@@ -1327,7 +1327,8 @@ async function runObservedSource(input: Readonly<{
     const observations: PluginEventObservationV1[] = [];
     for (const observation of classified.observations.flat()) {
       if (observation.eventRef.localId !== input.source.definition.eventRef.localId) continue;
-      if (template && candidate.readOpenPreviewPullRequest && 'pullRequest' in observation.payload) {
+      if (template && candidate.readOpenPreviewPullRequest && 'pullRequest' in observation.payload
+        && 'action' in observation.payload.pullRequest) {
         const { action, id, number } = observation.payload.pullRequest;
         // The timeline records past activity. Only a still-open PR can start Preview work.
         if ((action === 'opened' || action === 'reopened' || action === 'synchronize')

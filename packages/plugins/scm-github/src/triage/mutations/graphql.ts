@@ -45,6 +45,13 @@ import type { GithubResponseFailureV1 } from '../../observations/githubResponseF
 
 export const GITHUB_GRAPHQL_URL = buildGithubApiUrl(['graphql']);
 
+function graphqlUrl(apiBaseUrl: string | undefined): string {
+  if (apiBaseUrl === undefined) return GITHUB_GRAPHQL_URL;
+  const api = new URL(apiBaseUrl);
+  // GitHub Enterprise REST uses /api/v3; its GraphQL endpoint is /api/graphql.
+  return new URL(api.pathname.replace(/\/+$/, '') === '/api/v3' ? '/api/graphql' : '/graphql', api.origin).href;
+}
+
 /** A GraphQL response that carried neither `errors` nor a usable `data` object. */
 const GRAPHQL_RESPONSE_INVALID_FAILURE: TriageSourceFailureV1 = Object.freeze({
   class: 'unsupportedContract',
@@ -114,6 +121,8 @@ export async function sendGithubGraphqlRequest(
   request: Readonly<{
     query: string;
     variables: Readonly<Record<string, unknown>>;
+    /** Provider REST endpoint already resolved by the hosting owner. */
+    apiBaseUrl?: string;
     /** Trusted static query call sites only; mutation callers never set this. */
     readOnlyGraphql?: true;
   }>,
@@ -122,7 +131,7 @@ export async function sendGithubGraphqlRequest(
   let response;
   try {
     response = await dependencies.client.request({
-      url: GITHUB_GRAPHQL_URL,
+      url: graphqlUrl(request.apiBaseUrl),
       method: 'POST',
       ...(request.readOnlyGraphql === true ? { readOnlyGraphql: true } : {}),
       headers: { 'content-type': 'application/json' },

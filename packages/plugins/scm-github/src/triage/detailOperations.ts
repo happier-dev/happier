@@ -993,6 +993,7 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   if (read.observation.kind !== 'present' || read.overview === null || read.facts === null) {
     return { status: unavailable(ENTRY_NOT_OBSERVED_FAILURE) };
   }
+  const pullRequestFacts = read.facts;
   const repositoryId = readGithubRepositoryIdFromCollisionScope(admitted.localRef.collisionScope);
   if (repositoryId === null) return { status: unavailable(INVALID_INPUT_FAILURE) };
   const baseBranch = read.overview.baseBranch;
@@ -1017,10 +1018,10 @@ async function readGithubPullRequestStatusEvidenceForAdmittedEntry(
   const [checksOutcome, preflightRulesOutcome] = await Promise.all([
     (async () => {
       try {
-        const value = read.facts.headRevision === null ? null : await readGithubPullRequestChecks({
-          route: admitted.route, headSha: read.facts.headRevision, repositoryId,
+        const value = pullRequestFacts.headRevision === null ? null : await readGithubPullRequestChecks({
+          route: admitted.route, headSha: pullRequestFacts.headRevision, repositoryId,
           includeStatus: true, includeOutput: options.includeCheckOutput === true,
-          observation: { pullRequestNumber: read.facts.number, selection: 'all' },
+          observation: { pullRequestNumber: pullRequestFacts.number, selection: 'all' },
         }, dependencies);
         return { ok: true as const, value };
       } catch (error) {
