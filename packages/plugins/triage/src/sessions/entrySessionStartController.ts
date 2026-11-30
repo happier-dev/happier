@@ -1043,7 +1043,6 @@ export function createTriageEntrySessionStartController(
                         return;
                     }
                     settlement = draft.settlement;
-                    if (checkout === 'preparedReviewWorkspace' && draft.project) placementCandidates = [draft.project];
                 } else if (composes || settlement === undefined) {
                     // The host composer owns ordinary Agent authoring and delivery,
                     // including a Start whose Agent or placement is unsettled.
