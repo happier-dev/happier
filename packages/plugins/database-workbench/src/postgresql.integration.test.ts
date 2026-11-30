@@ -61,7 +61,7 @@ $guard$`;
         } finally { await reader.close(); }
     });
 
-    it('holds installed statistics facts for one demand and refreshes them with one setup call on reopen', async () => {
+    it('loads statistics facts on demand and refreshes them on the first read after reopen', async () => {
         expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
             sql: "SELECT count(*)::text FROM pg_catalog.pg_extension WHERE extname='pg_stat_statements'", parameters: [],
         } })).toMatchObject({ ok: true, results: [{ rows: [{ cells: [{ type: 'text', value: '0' }] }] }] });
@@ -69,7 +69,7 @@ $guard$`;
         const statementCount = (log: string) => (log.match(/LOG:  (?:execute [^\n]*?:|statement:)/gu) ?? []).length;
         const beforeOpen = (await readFile(logPath, 'utf8')).length;
         const demand = await openPostgresqlConnection(databaseUrl);
-        const opened = (await readFile(logPath, 'utf8')).slice(beforeOpen);
+        expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeOpen))).toBe(0);
         const input = { operation: 'stats.read', target, request: { kind: 'stats.read', group: 'statements',
             selection: { page: { rows: 10 }, order: 'calls' } } } as const;
         try {
@@ -81,10 +81,11 @@ $guard$`;
                 expect(await demand.execute(input)).toMatchObject({ ok: true, operation: 'stats.read', observation: {
                     status: 'unavailable', reason: 'extension_missing', group: 'statements', scope: { database: 'postgres' },
                 } });
-                expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeRead))).toBe(2); // BEGIN and COMMIT; no discovery query.
+                const statements = (await readFile(logPath, 'utf8')).slice(beforeRead);
+                // BEGIN and COMMIT surround both reads. Only the first discovers the extension.
+                expect(statementCount(statements)).toBe(read === 0 ? 3 : 2);
+                expect(statements.includes('pg_extension')).toBe(read === 0);
             }
-            expect(statementCount(opened)).toBe(1);
-            expect(opened).toContain('pg_extension');
             expect((await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
                 { sql: 'CREATE SCHEMA "fixture stats"', parameters: [] },
                 { sql: 'CREATE EXTENSION pg_stat_statements SCHEMA "fixture stats"', parameters: [] },
@@ -94,13 +95,16 @@ $guard$`;
         const beforeReopen = (await readFile(logPath, 'utf8')).length;
         const refreshed = await openPostgresqlConnection(databaseUrl);
         try {
-            expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeReopen))).toBe(1);
+            expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeReopen))).toBe(0);
             const beforeRead = (await readFile(logPath, 'utf8')).length;
             expect(await refreshed.execute(input)).toMatchObject({ ok: true, operation: 'stats.read', observation: {
                 status: 'available', group: 'statements', scope: { database: 'postgres' },
                 intervalBasis: { extensionVersion: expect.stringMatching(/^1\.\d+$/u) },
             } });
-            expect(statementCount((await readFile(logPath, 'utf8')).slice(beforeRead))).toBe(3); // BEGIN, the demanded stats statement and COMMIT.
+            const statements = (await readFile(logPath, 'utf8')).slice(beforeRead);
+            // BEGIN, extension discovery, the demanded stats statement, and COMMIT.
+            expect(statementCount(statements)).toBe(4);
+            expect(statements).toContain('pg_extension');
         } finally { await refreshed.close(); }
     });
 

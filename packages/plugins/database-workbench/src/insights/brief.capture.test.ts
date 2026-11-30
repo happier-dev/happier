@@ -59,6 +59,7 @@ it('previews the selected native managed database finding through the Workbench 
     };
     const unexpected = async (): Promise<never> => { throw new Error('The selected preview must use the existing read connection'); };
     const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+        logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
         deploymentDatabases: {
             listTargets: unexpected, admit: unexpected, attachReadAccess: unexpected, createReadAccess: unexpected,
             async resolve(input, access) {
