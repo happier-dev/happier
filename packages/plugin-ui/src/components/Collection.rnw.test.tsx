@@ -4226,6 +4226,26 @@ describe('render scope', () => {
     expect(renders.get('c') ?? 0).toBe(0);
     view.unmount();
   });
+
+  it('keeps list rows beside an open detail still while the stage width moves (an animating host pane)', async () => {
+    const renders = new Map<string, number>();
+    const counting: CollectionAnatomy<Entry> = {
+      ...anatomy,
+      title: (entry) => {
+        renders.set(entry.id, (renders.get(entry.id) ?? 0) + 1);
+        return entry.title;
+      },
+    };
+    const view = mount({ anatomy: counting, pane: createPaneHost() });
+    view.measure(1440);
+    await view.setOpen('a');
+    renders.clear();
+    // The host pane's width animates: the Collection hears a new width on every frame. The list beside the
+    // detail draws no table columns, so no row's own drawing changes (DBW live profile: 20,335 renders).
+    for (let width = 1400; width >= 1000; width -= 40) view.measure(width);
+    expect(renders.get('c') ?? 0).toBe(0);
+    view.unmount();
+  });
 });
 
 describe('render scope (cards)', () => {

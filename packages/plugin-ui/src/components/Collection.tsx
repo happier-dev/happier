@@ -858,7 +858,6 @@ type CollectionStage<Item> = Readonly<{
   geometry: 'table' | 'list';
   transition: CollectionTransition | null;
   progress: HappierCollectionMotionValue;
-  columns: readonly ResolvedColumn<Item>[];
   metrics: RowMetrics;
   anatomy: CollectionAnatomy<Item>;
   rowRole: HappierCollectionRowRole;
@@ -968,6 +967,12 @@ const catalogDirectoryRowContentStyle: HappierPortableStyle = { paddingLeft: DIR
 const catalogDirectoryRowTrailingStyle: HappierPortableStyle = { ...catalogDirectoryRowContentStyle, paddingRight: DIRECTORY_ROW_INSET - 1 };
 const NO_CELLS: readonly never[] = Object.freeze([]);
 const CollectionStageContext = createContext<CollectionStage<unknown> | null>(null);
+/**
+ * The table's fitted columns, apart from the stage: they follow the stage's width, which moves on every frame of an
+ * animating host pane. Only drawn table cells read them (a table row, the travel's fading overlay), so a list beside
+ * an open detail keeps its rows still while the width moves (DBW live profile: 20,335 renders opening a detail).
+ */
+const CollectionColumnsContext = createContext<readonly ResolvedColumn<unknown>[]>(NO_CELLS);
 
 function useRowMetrics(described: boolean, catalog: boolean, singleLine: boolean, hasListDetail: boolean): RowMetrics {
   const theme = useHappierUiTheme();
@@ -1501,7 +1506,6 @@ function SlotContent(props: Readonly<{ value: ReactNode; tone?: 'secondary' | 'm
 
 function TableCells<Item>(props: Readonly<{
   item: Item | null;
-  columns: readonly ResolvedColumn<Item>[];
   height: number;
   /** Draw the title (the resting table) or leave its place empty (the fading overlay above a list row). */
   withTitle: boolean;
@@ -1514,6 +1518,8 @@ function TableCells<Item>(props: Readonly<{
   onColumnFocus?: (key: string, focused: boolean) => void;
 }>): ReactElement {
   const { item, anatomy } = props;
+  // The one Collection's fitted columns; the context carries them for its own `Item`.
+  const columns = useContext(CollectionColumnsContext) as readonly ResolvedColumn<Item>[];
   const theme = useHappierUiTheme();
   const cellCursor = useContext(HappierCollectionCellCursorContext);
   const itemKey = props.itemKey;
@@ -1534,7 +1540,7 @@ function TableCells<Item>(props: Readonly<{
       ) : anatomy.loadingGlyph === false ? null : (
         <View pointerEvents={layer?.leaf} style={glyphStyle}>{item === null || !props.withTitle ? null : anatomy.glyph(item)}</View>
       )}
-      {renderTableRowCells(item, props.columns, (column, spanWidth) => {
+      {renderTableRowCells(item, columns, (column, spanWidth) => {
         const cellKey = column.key === 'title' ? null : column.fieldKey;
         const isCell = column.key === 'title' || column.fieldKey !== null;
         const selected = isCell && props.cursorColumn !== undefined && props.cursorColumn === cellKey;
@@ -1558,7 +1564,7 @@ function TableCells<Item>(props: Readonly<{
                 style={[selectedCellRingStyle, { left: column.gutter === true ? TABLE.gap / 2 : -TABLE.gap / 2,
                   borderColor: theme.colors.focus, backgroundColor: theme.colors.surface }]} />
             ) : null}
-            {TRAILING_SLOT_KEYS.has(column.key) && column === props.columns.at(-1)
+            {TRAILING_SLOT_KEYS.has(column.key) && column === columns.at(-1)
               ? <ListItemTrailingValue>{value}</ListItemTrailingValue> : value}
           </View>
         );
@@ -2155,7 +2161,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
   }), [branchOpen, node]);
   const cursorColumn = useHappierCollectionCellCursorColumn(itemKey);
   const rowContents = geometry === 'table' ? (
-    <TableCells item={item} itemKey={itemKey} columns={stage.columns} height={height} withTitle anatomy={anatomy} leading={leading}
+    <TableCells item={item} itemKey={itemKey} height={height} withTitle anatomy={anatomy} leading={leading}
       cursorColumn={cursorColumn} onColumnFocus={stage.onColumnFocus} />
   ) : (
     <View pointerEvents={anatomy.bylineHasControls ? HAPPIER_ROW_CONTENT_POINTER_EVENTS : undefined}>
@@ -2183,7 +2189,7 @@ function CollectionRow<Item>(props: Readonly<{ item: Item; itemKey: string; befo
       {travel === null ? null : (
         // The table's other columns, fading where they stood while the rows travel.
         <AnimatedView value={progress} tracks={HAPPIER_COLLECTION_TRANSITION_TRACKS.columns} style={overlayStyle} pointerEvents="none">
-          <TableCells item={item} columns={stage.columns} height={metrics.tableRow - 2} withTitle={false} anatomy={anatomy} leading={leading} />
+          <TableCells item={item} height={metrics.tableRow - 2} withTitle={false} anatomy={anatomy} leading={leading} />
         </AnimatedView>
       )}
     </View>
@@ -3053,7 +3059,6 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     geometry: rowGeometry,
     transition,
     progress,
-    columns,
     metrics,
     anatomy,
     rowRole,
@@ -3081,7 +3086,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
     dividedKeys,
     onPeekHeight,
     onPeekSettled,
-  }), [anatomy, rowRole, columns, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, railContentEdges, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
+  }), [anatomy, rowRole, composition, dividedKeys, expandable, model.useExpanded, metrics, model.actions.toggleExpanded, treeStage, wrapTitles, narrowRows, listColumns, bylineLayout, ruledInsetPx, restingRuled, railContentEdges, pageSections, catalogDirectory, directoryRow, onPeekHeight, onPeekSettled, progress, props.testID, props.useRowActions, props.useRowItem, reportAccessoryWidth, updateFocusedColumn, rowGeometry, transition, treeLeadingWidth]);
 
   // ---- the List engine's Collection facts ----
   const authorMultiple: NonNullable<CollectionProps<Item>['selection']>['multiple'] = props.selection?.multiple
@@ -3849,6 +3854,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                 footer={gridScroll && (props.footer !== undefined || footerLine !== null) ? <>{props.footer}{footerLine}</> : null}>
               <HappierCollectionCellCursorContext.Provider value={hasTableCells ? cellCursor : null}>
               <CollectionStageContext.Provider value={stage as CollectionStage<unknown>}>
+              <CollectionColumnsContext.Provider value={columns as readonly ResolvedColumn<unknown>[]}>
                 <ListCollectionControlContext.Provider value={control}>
                   <List<CollectionCell<Item>>
                     accessibilityLabel={props.accessibilityLabel}
@@ -3890,6 +3896,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
                     )}
                   />
                 </ListCollectionControlContext.Provider>
+              </CollectionColumnsContext.Provider>
               </CollectionStageContext.Provider>
               </HappierCollectionCellCursorContext.Provider>
               </CollectionGridScroll>
