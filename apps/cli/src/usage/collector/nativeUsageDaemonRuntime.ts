@@ -8,6 +8,7 @@ import { fetchAccountProfile } from '@/api/accountProfile';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { configuredExternalSessionSourceSettingsKeys, getActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { configuredExternalSessionSourcesUseConnectedProfiles } from '@/session/external/configuredSourceMaterializer';
@@ -60,25 +61,28 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
     // uses this Machine lifetime's bearer; the server owns token revocation.
     const capturedCredentials = input.readCredentials().then(value => value && readAccountIdFromToken(value.token) === input.authority.accountId
         ? { ...value, token: input.token } : null).catch(() => null);
+    const rememberSourceSettingsKeys = (agents: ResolvedExecutablePluginRuntimeRegistry['contributes']['agents']) => {
+        sourceSettingsKeys = configuredExternalSessionSourceSettingsKeys(agents.flatMap(agent =>
+            agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []));
+    };
+    const resolveBoundary = async (registry: ResolvedExecutablePluginRuntimeRegistry, agentId: string): Promise<NativeUsageSourceBoundary | null> => {
+        const catalogEntry = await readRegistryCatalogHook(registry, agentId, entry => entry);
+        const runtime = registry.agentRuntimesByAgentId.get(agentId);
+        if (!runtime?.externalSessions || !runtime.isCurrent() || runtime.retirementSignal.aborted) return null;
+        return { catalogEntry, externalSessions: runtime.externalSessions, occurrenceId: runtime.occurrenceId,
+            retirementSignal: runtime.retirementSignal, isCurrent: runtime.isCurrent };
+    };
     const acquireBoundary = async (agent: NativeUsageCaptureSource['agent']) => {
         const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
         if (!lease) return null;
         try {
             const agents = lease.registry.contributes.agents;
             // Restored consent resumes through this boundary without a discovery request.
-            sourceSettingsKeys = configuredExternalSessionSourceSettingsKeys(agents.flatMap(agent =>
-                agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []));
+            rememberSourceSettingsKeys(agents);
             const selected = agents.find(candidate => candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.localId);
             if (!selected) return null;
-            const catalogEntry = await readRegistryCatalogHook(lease.registry, selected.id, entry => entry);
-            const runtime = lease.registry.agentRuntimesByAgentId.get(selected.id);
-            if (!runtime?.externalSessions || !runtime.isCurrent() || runtime.retirementSignal.aborted) return null;
-            const boundary: NativeUsageSourceBoundary = {
-                catalogEntry,
-                externalSessions: runtime.externalSessions, occurrenceId: runtime.occurrenceId,
-                retirementSignal: runtime.retirementSignal, isCurrent: runtime.isCurrent,
-            };
-            return { agents, agentId: selected.id, boundary };
+            const boundary = await resolveBoundary(lease.registry, selected.id);
+            return boundary ? { agents, agentId: selected.id, boundary } : null;
         } finally { await lease.release(); }
     };
     const metadata = async (source: NativeUsageCaptureSource, signal: AbortSignal, admittedSourceKey?: string) => {
@@ -116,22 +120,21 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             signal.throwIfAborted();
             discovered = true;
             const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
-            let agents: typeof lease.registry.contributes.agents;
-            try { agents = lease.registry.contributes.agents; } finally { await lease.release(); }
-            sourceSettingsKeys = configuredExternalSessionSourceSettingsKeys(agents.flatMap(agent =>
-                agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []));
-            const account = configuredExternalSessionSourcesUseConnectedProfiles(agents)
-                ? await fetchAccountProfile({ token: input.token, signal })
-                : { connectedServicesV2: [] };
-            return await discoverNativeUsageSourceMetadata({ agents, account,
-                agentSettings: getActiveAccountSettingsSnapshot()?.settings,
-                activeServerId: input.authority.serverId, activeServerDir: input.activeServerDir,
-                signal,
-                resolveBoundary: async agentId => {
-                    const agent = agents.find(candidate => candidate.id === agentId)?.identity;
-                    return agent ? (await acquireBoundary(agent))?.boundary ?? null : null;
-                },
-            });
+            try {
+                const { registry } = lease;
+                const agents = registry.contributes.agents;
+                rememberSourceSettingsKeys(agents);
+                const account = configuredExternalSessionSourcesUseConnectedProfiles(agents)
+                    ? await fetchAccountProfile({ token: input.token, signal })
+                    : { connectedServicesV2: [] };
+                return await discoverNativeUsageSourceMetadata({ agents, account,
+                    agentSettings: getActiveAccountSettingsSnapshot()?.settings,
+                    activeServerId: input.authority.serverId, activeServerDir: input.activeServerDir,
+                    signal, resolveBoundary: agentId => resolveBoundary(registry, agentId),
+                });
+            } finally {
+                await lease.release().catch(report);
+            }
         },
         resolveRoot: async (source, root) => {
             const current = await metadata(source, lifetime.signal);
