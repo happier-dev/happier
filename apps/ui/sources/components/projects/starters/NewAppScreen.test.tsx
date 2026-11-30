@@ -4,6 +4,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { act } from 'react-test-renderer';
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
+import { REGISTRY_ITEMS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/registries/registryActionIdsV1';
+import * as actionFrontDoor from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 
 vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock().module);
 
@@ -253,14 +255,38 @@ it('shows the catalog loading state until its first registry response arrives', 
 
 it('searches starters with the same field as Your code (lab f1src: one search)', async () => {
   const fixture = await starterHome('https://new-app-starter-search.test');
+  const reads: Array<{ kind: unknown; query: unknown }> = [];
+  const create = actionFrontDoor.createFrontDoorActionExecute;
+  const observer = vi.spyOn(actionFrontDoor, 'createFrontDoorActionExecute').mockImplementation((...args) => {
+    const execute = create(...args);
+    return Object.assign((...invocation: Parameters<typeof execute>) => {
+      const [action, input] = invocation;
+      if (action === REGISTRY_ITEMS_LIST_ACTION_ID_V1 && input && typeof input === 'object' && 'kind' in input && 'query' in input) {
+        reads.push({ kind: input.kind, query: input.query });
+      }
+      return execute(...invocation);
+    }, { prepare: execute.prepare, confirmed: execute.confirmed });
+  });
   try {
     const screen = await renderScreen(<NewAppScreen onClose={() => {}} />);
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy());
     expect(screen.findByTestId('newApp.starter:static-website')).toBeTruthy();
-    await act(async () => { screen.changeTextByTestId('newApp.code.address', 'expo'); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      for (const prefix of ['e', 'ex', 'exp', 'expo']) {
+        await act(async () => { screen.changeTextByTestId('newApp.code.address', prefix); });
+      }
+      expect(reads.filter(read => read.query)).toEqual([]);
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+    } finally { vi.useRealTimers(); }
     await waitForHomeGovernance(() => expect(screen.findByTestId('newApp.starter:static-website')).toBeNull());
     expect(screen.findByTestId('newApp.starter:expo-blank')).toBeTruthy();
+    expect(reads.filter(read => read.query)).toEqual(expect.arrayContaining([
+      { kind: 'starter', query: 'expo' }, { kind: 'app', query: 'expo' },
+    ]));
+    expect(reads.filter(read => read.query)).toHaveLength(2);
   } finally {
+    observer.mockRestore();
     await standardCleanup();
     await fixture.dispose();
   }

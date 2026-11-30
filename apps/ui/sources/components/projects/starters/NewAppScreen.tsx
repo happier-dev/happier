@@ -51,6 +51,7 @@ import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { formatPathRelativeToHome } from '@/utils/sessions/formatPathRelativeToHome';
+import { createAdvancedDebounce } from '@/utils/timing/debounce';
 
 import {
   buildStarterCreateInput,
@@ -99,6 +100,7 @@ const DEPLOY_STEPS: readonly DeploymentDraftFrame['step'][] = ['where', 'configu
 type Door = `built:${DeploymentNewDefinitionKind}` | `catalog:${string}` | 'describe';
 /** The lab's From the catalog row: three apps, the rest one press away in the Store. */
 const CATALOG_TILES = 3;
+const REGISTRY_SEARCH_PAUSE_MS = 180;
 /** A source tile's narrowest width before its group drops to one column (the shared card variant's measured grid). */
 const NEW_APP_TILE_MIN_WIDTH_PX = 220;
 /** A catalog tile says what the app is in its listing's own lead clause (lab: a short line); the listing has the rest. */
@@ -185,8 +187,19 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   // The step's one search (lab f1src): Your code narrows its repositories, starters and the catalog ask their
   // registry read with the same query (the Store's search owner).
   const [query, setQuery] = React.useState('');
-  // A pasted repository link is read by Your code, not searched for: starters and the catalog stay as they were.
-  const search = isRepositoryAddressCandidate(query) ? '' : query.trim();
+  const [search, setSearch] = React.useState('');
+  const registrySearch = React.useMemo(() => createAdvancedDebounce(setSearch,
+    { delay: REGISTRY_SEARCH_PAUSE_MS, immediateCount: 0 }), []);
+  React.useEffect(() => registrySearch.cancel, [registrySearch]);
+  const changeQuery = React.useCallback((next: string) => {
+    setQuery(next);
+    const term = isRepositoryAddressCandidate(next) ? '' : next.trim();
+    if (term) registrySearch.debounced(term);
+    else {
+      registrySearch.cancel();
+      setSearch('');
+    }
+  }, [registrySearch]);
   const startsWithRailpack = Boolean(props.prepareRailpack && props.projectSourceId);
   const [step, setStep] = React.useState<Step>(startsWithRailpack ? 'deploy'
     : props.suggestion || props.startOn === 'describe' ? 'auto' : 'start');
@@ -800,7 +813,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             <NewAppCodeSources scope={scope} projectSourceId={props.projectSourceId}
               value={codeSourceId} onChange={chooseCode} columns={phone ? 1 : 2}
               chosenRepository={pastedRepository?.selector ?? null} onChooseRepository={choosePastedRepository}
-              query={query} onQueryChange={setQuery} />
+              query={query} onQueryChange={changeQuery} />
           </View>
         ) : null}
         {/* Until the catalog owner has an answer the gallery is reading, never empty (it held "Nothing here yet" for
