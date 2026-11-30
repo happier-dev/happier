@@ -282,6 +282,35 @@ describe('presentExternalSessionOperationProgress', () => {
         ]);
     });
 
+    it.each([
+        ['running', 'externalSessions.operationStatusRunning'],
+        ['cancel_requested', 'externalSessions.operationStatusCancelling'],
+    ] as const)('reports an active import with a committed batch as %s', (status, summaryKey) => {
+        const progress = createProgress({
+            status,
+            phase: 'importing',
+            currentStorageState: 'server_partial',
+            checkpoint: {
+                sourcePagesRead: 2,
+                stagedItemCount: 12,
+                importedItemCount: 8,
+                requiredItemFailures: EMPTY_FAILURES,
+                acceptedThroughServerSeq: 8,
+            },
+            fence: {
+                kind: 'initial_server_partial',
+                acceptedThroughServerSeq: 8,
+            },
+        });
+
+        const presentation = presentExternalSessionOperationProgress(progress, {
+            observationContext: 'live',
+            originAvailability: 'online',
+        });
+
+        expect(presentation.summaryKey).toBe(summaryKey);
+    });
+
     it('offers separately confirmed whole-session discard only for an initial partial fence', () => {
         const initialPartial = createProgress({
             status: 'awaiting_user_resume',

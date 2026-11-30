@@ -249,6 +249,9 @@ function resolveSummaryKey(
     if (progress.status === 'reconciliation_required') {
         return 'externalSessions.operationStatusNeedsReview';
     }
+    if (originAvailability === 'online' && (effectiveStatus === 'running' || effectiveStatus === 'cancel_requested')) {
+        return resolveExternalSessionOperationStatusSummaryKey(effectiveStatus);
+    }
     if (progress.fence.kind === 'initial_server_partial') {
         return 'externalSessions.operationStatusImportIncomplete';
     }
