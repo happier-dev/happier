@@ -111,8 +111,12 @@ export function createDeploymentTelemetryHost(options: DeploymentTelemetryHostOp
                     const reportRestoreFailure = (error: unknown) => {
                         if (!receiver.signal.aborted && !signal.aborted) options.onRefreshError(error);
                     };
-                    void domains.restore().catch(reportRestoreFailure);
-                    void options.restoreLocalDeploymentRelays?.().catch(reportRestoreFailure);
+                    // The deployed App's TCP listener is reached through its platform route.
+                    // Only the loopback Machine receiver has local container routes to restore.
+                    if (readDeployedTelemetryPort(options.environment ?? process.env) === undefined) {
+                        void domains.restore().catch(reportRestoreFailure);
+                        void options.restoreLocalDeploymentRelays?.().catch(reportRestoreFailure);
+                    }
                     return retain(() => {
                         receiver.abort();
                         if (readEndpoint === read) readEndpoint = null;

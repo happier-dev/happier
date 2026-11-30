@@ -11,6 +11,23 @@ const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
 
 describe('production collector host', () => {
+    it.each(['machine', 'deployed-app'] as const)('restores private collector routes only for the Machine placement (%s)', async placement => {
+        const readInstalledCollectorCaddy = vi.fn(async () => null);
+        const restoreLocalDeploymentRelays = vi.fn(async () => {});
+        const host = createDeploymentTelemetryHost({
+            serverBaseUrl: 'https://home.test', token: 'account-token', machineId: 'collector',
+            environment: placement === 'deployed-app' ? { HAPPIER_DEPLOYED_TELEMETRY_PORT: '4318' } : {},
+            subscribeMachineChanges: () => () => {}, onRefreshError(error) { throw error; },
+            readInstalledCollectorCaddy, restoreLocalDeploymentRelays,
+        });
+        const release = host.bind(new AbortController().signal).exposeEndpoint(() => placement === 'machine'
+            ? 'http://127.0.0.1:4318' : 'http://0.0.0.0:4318');
+        try {
+            expect(host.readEndpoint()).toContain(':4318');
+            expect(readInstalledCollectorCaddy).toHaveBeenCalledTimes(placement === 'machine' ? 1 : 0);
+            expect(restoreLocalDeploymentRelays).toHaveBeenCalledTimes(placement === 'machine' ? 1 : 0);
+        } finally { release(); }
+    });
     it('recovers a reset assignment read with a fresh publisher proof and preserves access refusals', async () => {
         const proofs: Array<string | string[] | undefined> = [];
         const assignments = [{ environmentId: 'team-environment', teamId: 'team-a', tokenHash: 'a'.repeat(64) }];
