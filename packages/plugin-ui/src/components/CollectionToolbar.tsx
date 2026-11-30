@@ -25,7 +25,7 @@ import type { CollectionHeaderSlots } from './Collection.js';
 import { Select, type SelectOption } from './Form.js';
 import { Icon } from './Icon.js';
 import { Row } from './Layout.js';
-import { ListCollectionFilterOpenerContext, ListCollectionSearchActionContext } from './listCollectionHeader.js';
+import { ListCollectionSearchActionContext } from './listCollectionHeader.js';
 import { CollectionFilterMenu, type CollectionFilter } from './CollectionConditionEditor.js';
 import { HappierTextActionEdgeContext } from '../presentation/interaction/textActionEdge.js';
 import {
@@ -275,19 +275,11 @@ export function CollectionToolbar(props: CollectionToolbarProps): ReactElement {
 function FilterFunnel(props: Readonly<{ refine: NonNullable<CollectionToolbarProps['refine']>; inField: boolean }>): ReactElement | null {
   const { refine } = props;
   const [open, setOpen] = useState(false);
-  const opener = useContext(ListCollectionFilterOpenerContext);
   const conditions = refine.conditions;
-  // The funnel that ends the field is the one F opens; a second funnel (a lent title-line one) never claims it.
-  useEffect(() => {
-    if (opener === null || conditions === undefined || !props.inField) return;
-    opener.current = () => setOpen(true);
-    return () => { opener.current = null; };
-  }, [conditions, opener, props.inField]);
   if (conditions !== undefined) {
     return (
       <CollectionFilterMenu filter={conditions} trigger={props.inField ? 'funnel' : 'well'}
-        {...(refine.activeCount === undefined ? {} : { activeCount: refine.activeCount })}
-        open={open} onOpenChange={setOpen} />
+        {...(refine.activeCount === undefined ? {} : { activeCount: refine.activeCount })} />
     );
   }
   if (refine.sheet === undefined) return null;

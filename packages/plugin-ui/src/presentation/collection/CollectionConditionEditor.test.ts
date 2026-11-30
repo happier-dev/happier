@@ -312,7 +312,7 @@ describe('the token line (polish lab filters:tokens)', () => {
     const token = buildCollectionConditionTokens(sessions.source()).find(
       (candidate) => candidate.fieldId === 'machines',
     )!;
-    expect(token.operatorChoices).toEqual(['is', 'is_not']);
+    expect(token.operatorChoices).toEqual([{ operator: 'is', available: true }, { operator: 'is_not', available: true }]);
     const edit = resolveCollectionConditionOperatorEdit(
       sessions.model(),
       token.rowId,
@@ -365,5 +365,18 @@ describe('the token line (polish lab filters:tokens)', () => {
         gone.source({ hiddenFieldIds: new Set(['view', STAGE]) }),
       ),
     ).toEqual([]);
+  });
+});
+
+describe('the operator segment (polish lab filters:operator)', () => {
+  it('always offers is and is not, saying which the field can hold, so every token\'s operator opens its menu', () => {
+    const stage = stageList();
+    pick(stage.source(), row(stageValues(stage.source()), 'Ready').id);
+    const token = buildCollectionConditionTokens(stage.source({ hiddenFieldIds: BASE_ROWS }))[0]!;
+    const operators = stage.model().rows.find((candidate) => candidate.id === token.rowId)!.field.operators;
+    expect(token.operatorChoices).toEqual([
+      { operator: 'is', available: true },
+      { operator: 'is_not', available: operators.includes('is_not') },
+    ]);
   });
 });

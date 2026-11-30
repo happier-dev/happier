@@ -9,6 +9,8 @@ import {
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import {
   Collection,
+  CollectionConditionTokens,
+  CollectionFilterMenu,
   CollectionToolbar,
   useCollectionConditionEditorLabels,
   useCollectionSavedViewsSelection,
@@ -212,5 +214,47 @@ describe('the one filter menu (polish lab filters:menu)', () => {
     const menu = document.querySelector('[role="menu"]');
     expect(menu).not.toBeNull();
     expect(document.querySelector('input[placeholder="Add filter…"], input[aria-label="Add filter…"]')).not.toBeNull();
+  });
+});
+
+/** A list outside a plugin Collection (a Settings column): the funnel ends its own search field, the tokens follow. */
+function Column(props: Readonly<{ edits: CollectionConditionEdit[] }>) {
+  const labels = useCollectionConditionEditorLabels();
+  const filter = React.useMemo((): CollectionFilter => ({
+    model: { availableFields: [STATUS], rows: [{ id: 'status:is', fieldId: 'status', field: STATUS, operator: 'is', values: ['todo'], available: true }] },
+    labels, onChange: (edit) => { props.edits.push(edit); },
+  }), [labels, props.edits]);
+  return <>
+    <CollectionFilterMenu filter={filter} trigger="funnel" />
+    <CollectionConditionTokens filter={filter} testIDPrefix="column-filter" />
+  </>;
+}
+
+async function mountColumn(edits: CollectionConditionEdit[]) {
+  let fixture!: PluginUiTestkit;
+  await act(async () => { fixture = await createPluginUiTestkit({
+    identity: { instanceId: 'filter-column', mountNonce: 'filter-column' },
+    authorPlugin: { id: 'happier.example', version: '0.0.0' },
+    surface: defineUiSurface(() => <Column edits={edits} />), surfaceContext: createSurfaceContextFixture(),
+    adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+  }); });
+  mounted.push(fixture);
+  return fixture;
+}
+
+describe('every funnel, wherever its list stands (delta 29)', () => {
+  it('opens on F with nothing focused, not only inside a plugin Collection', async () => {
+    await mountColumn([]);
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => { document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'f', bubbles: true, composed: true })); });
+    expect(document.querySelector('[role="menu"]')).not.toBeNull();
+    expect(document.querySelector('input[placeholder="Add filter…"]')).not.toBeNull();
+  });
+
+  it('opens a token\'s operator in place, offering is and is not, the field\'s unsupported one disabled', async () => {
+    const fixture = await mountColumn([]);
+    await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Status is' })); });
+    await expect(fixture.getByRole('menuitemradio', { name: 'is' })).resolves.toMatchObject({ state: expect.objectContaining({ checked: true }) });
+    await expect(fixture.getByRole('menuitemradio', { name: 'is not' })).resolves.toMatchObject({ state: expect.objectContaining({ disabled: true }) });
   });
 });

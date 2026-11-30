@@ -1,5 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { View } from 'react-native';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Platform, View } from 'react-native';
 
 import {
   buildCollectionConditionMenu,
@@ -169,10 +169,14 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
     const edit = resolveCollectionConditionMenuSelection(filter, id);
     if (edit !== null) filter.onChange(edit);
   }, [filter, setOpen, views]);
+  // The funnel (or the round button standing in for it) answers F; the token line's + is the same menu, not a second F.
+  const anchor = useRef<View | null>(null);
+  useFilterKey(props.trigger !== 'add', () => anchor.current, () => setOpen(true));
   const named = props.activeCount ? `${labels.title}: ${props.activeCount}` : labels.title;
   const done = filter.doneLabel === undefined ? undefined
     : <Button title={filter.doneLabel} variant="primary" onPress={() => setOpen(false)} testID={`${filter.testID ?? 'collection-filter'}-done`} />;
   return (
+    <View ref={anchor} collapsable={false}>
     <SheetMenu
       open={open}
       onOpenChange={setOpen}
@@ -192,7 +196,74 @@ export function CollectionFilterMenu(props: CollectionFilterMenuProps): ReactEle
       onSelect={onSelect}
       {...(props.testID === undefined ? {} : { testID: props.testID })}
     />
+    </View>
   );
+}
+
+/**
+ * F opens a list's filter menu (polish lab `filters:menu`), for every funnel wherever its list stands. One document
+ * listener serves every mounted funnel; the press goes to the funnel nearest the reader's focus (the deepest shared
+ * ancestor; the most recently mounted among equals), never to one hidden in a retained pane, and never from a text field.
+ */
+type FunnelEntry = { node: () => unknown; open: () => void };
+const funnels = new Set<FunnelEntry>();
+let funnelListener: ((event: KeyboardEvent) => void) | null = null;
+
+function sharedDepth(a: Node, b: Node): number {
+  const chain = new Set<Node>();
+  for (let at: Node | null = a; at !== null; at = at.parentNode) chain.add(at);
+  let depth = 0;
+  let shared: Node | null = b;
+  while (shared !== null && !chain.has(shared)) shared = shared.parentNode;
+  for (let at = shared; at !== null; at = at.parentNode) depth += 1;
+  return depth;
+}
+
+function isPresented(node: HTMLElement): boolean {
+  if (!node.isConnected || node.closest('[aria-hidden="true"]') !== null) return false;
+  for (let at: HTMLElement | null = node; at !== null; at = at.parentElement) {
+    if (getComputedStyle(at).display === 'none') return false;
+  }
+  return true;
+}
+
+function onFilterKey(event: KeyboardEvent): void {
+  if (event.key.toLowerCase() !== 'f' || event.metaKey || event.ctrlKey || event.altKey || event.isComposing || event.defaultPrevented) return;
+  const target = event.composedPath()[0];
+  if (target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))) return;
+  const from = target instanceof Node ? target : document.body;
+  let best: Readonly<{ entry: FunnelEntry; depth: number }> | null = null;
+  for (const entry of funnels) {
+    const node = entry.node();
+    // A funnel in a hidden (retained) pane has no box: it is not the one the reader sees.
+    if (!(node instanceof HTMLElement) || !isPresented(node)) continue;
+    const depth = sharedDepth(node, from);
+    if (best === null || depth >= best.depth) best = { entry, depth };
+  }
+  if (best === null) return;
+  best.entry.open();
+  event.preventDefault();
+}
+
+function useFilterKey(enabled: boolean, node: () => unknown, open: () => void): void {
+  const latest = useRef({ node, open });
+  latest.current = { node, open };
+  useEffect(() => {
+    if (!enabled || Platform.OS !== 'web' || typeof document === 'undefined') return;
+    const entry: FunnelEntry = { node: () => latest.current.node(), open: () => latest.current.open() };
+    funnels.add(entry);
+    if (funnelListener === null) {
+      funnelListener = onFilterKey;
+      document.addEventListener('keydown', funnelListener);
+    }
+    return () => {
+      funnels.delete(entry);
+      if (funnels.size === 0 && funnelListener !== null) {
+        document.removeEventListener('keydown', funnelListener);
+        funnelListener = null;
+      }
+    };
+  }, [enabled]);
 }
 
 const TokenFilterContext = createContext<CollectionFilter | null>(null);
@@ -294,7 +365,8 @@ function TokenOperator(props: Readonly<{ token: CollectionConditionToken; testID
   const { token } = props;
   const [open, setOpen] = useState(false);
   const theme = usePluginTheme();
-  if (token.operatorChoices.length < 2) {
+  // A time condition's operator is part of its form (before / after / between): said here, chosen there.
+  if (token.operatorChoices.length === 0) {
     return <View style={[segmentStyle, { paddingHorizontal: theme.spacing.xsmall }]}><HappierText variant="meta" tone="muted">{token.operator}</HappierText></View>;
   }
   const { labels } = filter;
@@ -302,7 +374,10 @@ function TokenOperator(props: Readonly<{ token: CollectionConditionToken; testID
   return (
     <Menu open={open} onOpenChange={setOpen} trigger={token.operator} triggerAppearance="segment" triggerTextTone="muted"
       triggerAccessibilityLabel={`${token.field} ${token.operator}`} placement="bottom" testID={props.testID}
-      items={open ? token.operatorChoices.map((operator) => ({ id: operator, label: labels.operators[operator], kind: 'radio' as const, radioGroupId: 'operator' })) : NO_ITEMS}
+      items={open ? token.operatorChoices.map(({ operator, available }) => ({
+        id: operator, label: labels.operators[operator], kind: 'radio' as const, radioGroupId: 'operator',
+        ...(available ? {} : { disabled: true }),
+      })) : NO_ITEMS}
       radioGroups={[{ id: 'operator', accessibilityLabel: token.field, selectedId: row?.operator ?? null }]}
       onSelect={(id) => {
         if (id !== 'is' && id !== 'is_not') return;

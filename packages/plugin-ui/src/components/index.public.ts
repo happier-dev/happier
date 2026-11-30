@@ -96,6 +96,7 @@ export {
   resolveCollectionConditionMenuSelection,
   resolveCollectionConditionOperatorEdit,
   type CollectionConditionMenuItem,
+  type CollectionConditionOperatorChoice,
   type CollectionConditionSource,
   type CollectionConditionToken,
   type HappierCollectionConditionEditorLabels,

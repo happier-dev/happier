@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type MutableRefObject, type ReactNode, type RefObject } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ComponentProps, type ReactNode, type RefObject } from 'react';
 import { CollectionConditionTokens } from './CollectionConditionTokens.js';
 import type { CollectionFilter } from './CollectionConditionEditor.js';
 import { Platform, View } from 'react-native';
@@ -36,13 +36,6 @@ export type ListCollectionSearch = Readonly<{
  */
 export const ListCollectionSearchActionContext = createContext<ReactNode>(null);
 
-/**
- * Where the filter menu that ends the field registers its opener, so F opens it from anywhere in the list (web, with
- * focus inside the list and outside a text field), with focus in its search.
- *
- * @internal Provided only by `Collection`; filled only by `CollectionToolbar`'s funnel.
- */
-export const ListCollectionFilterOpenerContext = createContext<MutableRefObject<(() => void) | null> | null>(null);
 
 /** The field with whatever the toolbar placing it puts at its end. */
 function ListCollectionSearchField(props: ComponentProps<typeof HappierTextField>) {
@@ -52,8 +45,6 @@ function ListCollectionSearchField(props: ComponentProps<typeof HappierTextField
 
 /** The `/` key focuses the field (web, with focus inside the list); the field says so as a key cap. */
 const SEARCH_FOCUS_KEY = '/';
-/** F opens the list's filter menu (polish lab `filters:menu`). */
-const FILTER_MENU_KEY = 'f';
 
 export function useListCollectionSearch(
   search: ListCollectionSearch | undefined,
@@ -117,21 +108,14 @@ export function useListCollectionSearch(
     });
   }, [query]);
   const enabled = search !== undefined;
-  const filterOpenerRef = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!enabled || Platform.OS !== 'web' || typeof document === 'undefined') return;
     const listener = (event: KeyboardEvent) => {
-      const filterKey = event.key.toLowerCase() === FILTER_MENU_KEY && !event.metaKey && !event.ctrlKey && !event.altKey;
-      if ((event.key !== SEARCH_FOCUS_KEY && !filterKey) || event.isComposing || event.defaultPrevented) return;
+      if (event.key !== SEARCH_FOCUS_KEY || event.isComposing || event.defaultPrevented) return;
       const root = rootRef.current as unknown as { contains?: (node: Node) => boolean } | null;
       const element = event.composedPath()[0];
       if (!(element instanceof Node) || !root?.contains?.(element)) return;
       if (element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName))) return;
-      if (filterKey) {
-        const open = filterOpenerRef.current;
-        if (open !== null) { open(); event.preventDefault(); }
-        return;
-      }
       if (focusSearchRef.current) {
         focusSearchRef.current();
         event.preventDefault();
@@ -153,7 +137,7 @@ export function useListCollectionSearch(
   const conditions = search?.conditions;
   const tokenLine = conditions === undefined ? null
     : <CollectionConditionTokens filter={conditions} testIDPrefix={search?.testID === undefined ? 'collection' : `${search.testID}:tokens`} />;
-  return { query, composing: composingQuery !== null, control, tokenLine, clear, focus: () => target.focus(), filterOpenerRef };
+  return { query, composing: composingQuery !== null, control, tokenLine, clear, focus: () => target.focus() };
 }
 
 /** The field's focus key, said the way the list footer says its keys. */

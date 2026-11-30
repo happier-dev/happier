@@ -367,11 +367,16 @@ export function resolveCollectionConditionMenuSelection(
   return live ? { type: 'change', rowId: live.id, condition } : { type: 'add', condition };
 }
 
-/** The operators a token's operator segment offers: is and is not only (owner 2026-11-30), where the field has both. */
-export function collectionConditionOperatorChoices(row: CollectionConditionRow): readonly ('is' | 'is_not')[] {
+/** One operator a token's operator segment offers, and whether this field can hold it. */
+export type CollectionConditionOperatorChoice = Readonly<{ operator: 'is' | 'is_not'; available: boolean }>;
+
+/**
+ * The operators a token's operator segment offers: is and is not, always both (owner 2026-11-30, lab
+ * `filters:operator`), the one its field cannot hold drawn unavailable. A time condition's operators belong to its form.
+ */
+export function collectionConditionOperatorChoices(row: CollectionConditionRow): readonly CollectionConditionOperatorChoice[] {
   if (row.operator !== 'is' && row.operator !== 'is_not') return [];
-  const choices = (['is', 'is_not'] as const).filter((operator) => row.field.operators.includes(operator));
-  return choices.length > 1 ? choices : [];
+  return (['is', 'is_not'] as const).map((operator) => ({ operator, available: row.field.operators.includes(operator) }));
 }
 
 /** A token's operator choice as an edit of its own row; null when unchanged or when the field already holds that one. */
@@ -396,7 +401,7 @@ export type CollectionConditionToken = Readonly<{
   /** A field that is only on or off ("Needs you") reads by its name alone: no property or operator segment. */
   whole: boolean;
   operator: string;
-  operatorChoices: readonly ('is' | 'is_not')[];
+  operatorChoices: readonly CollectionConditionOperatorChoice[];
   value: string;
   /** A value the field no longer offers: the token stays, said as unknown, so it can be removed. */
   unknown: boolean;

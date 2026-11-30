@@ -448,7 +448,6 @@ export function DropdownMenu(props: DropdownMenuProps) {
     const { height: windowHeight } = usePresentationWindowDimensions();
     const maxHeightCap = props.maxHeightCap ?? windowHeight;
     const placementMinSpace = props.maxHeightCap ?? POPOVER_PREFERRED_ROOM_PX;
-    const emptyLabel = props.emptyLabel === undefined ? t('common.noMatches') : props.emptyLabel;
     const contentPadding = rowVariant === 'slim' ? 12 : 16;
     const resultsPaddingBottom = typeof props.resultsPaddingBottom === 'number'
         ? props.resultsPaddingBottom
@@ -731,6 +730,9 @@ export function DropdownMenu(props: DropdownMenuProps) {
             })
             : null,
     });
+    // An empty list says what is missing ("No labels yet"); a search that finds nothing says only that.
+    const emptyLabel = props.emptyLabel !== null && searchQuery.trim() !== '' ? t('common.noMatches')
+        : props.emptyLabel === undefined ? t('common.noMatches') : props.emptyLabel;
 
     // The menu's results keep one identity per filter result, so its row structure is rebuilt only when they change.
     const sheetCategories = React.useMemo(
