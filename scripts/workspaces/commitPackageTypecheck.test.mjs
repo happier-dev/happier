@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync } from 'node:fs';
+import fs, { existsSync, readFileSync } from 'node:fs';
 import { appendFile, mkdir, mkdtemp, readdir, rm, symlink, watch, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { createRequire, syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -341,6 +341,42 @@ test('an unavailable rolling app comparison preserves its last checked checkpoin
   const verdict = readFileSync(join(state, 'verdicts.log'), 'utf8').trimEnd().split('\n').at(-1);
   assert.match(verdict, /ROLLING-ok .*headTree=[0-9a-f]+ diagnostics=0/u);
   assert.doesNotMatch(verdict, /unavailable=/u);
+});
+
+test('compiler capture setup closes partial output and retires scratch on ENOSPC', async t => {
+  for (const scope of ['apps/cli', 'packages/leaf']) {
+    await t.test(scope, async t => {
+      const { repo, commit } = await workspace(t);
+      const head = await commit('apps/cli/package.json', JSON.stringify({ name: '@x/cli', scripts: {
+        'typecheck:source:finite': 'node ../../scripts/workspaces/runTypeScriptCli.mjs --noEmit',
+      } }));
+      const scratch = join(repo, '.scratch');
+      await mkdir(scratch);
+      const open = fs.openSync;
+      const spaceFailure = Object.assign(new Error('worker disk full'), { code: 'ENOSPC' });
+      let stdout;
+      t.mock.method(fs, 'openSync', (file, ...args) => {
+        if (typeof file === 'string' && file.startsWith(join(scratch, 'happier-commit-typecheck-'))) {
+          if (file === join(dirname(file), 'stderr')) throw spaceFailure;
+          stdout = open(file, ...args);
+          return stdout;
+        }
+        return open(file, ...args);
+      });
+      syncBuiltinESMExports();
+      t.after(() => {
+        t.mock.restoreAll();
+        syncBuiltinESMExports();
+      });
+
+      const checker = treeTypechecker({ repo, state: join(repo, '.state'), capturedWorktree: repo,
+        env: { ...process.env, TMPDIR: scratch }, log: () => {} });
+      assert.throws(() => checker.rowsAt(head, [scope]), error => error === spaceFailure);
+      assert.equal(typeof stdout, 'number');
+      assert.deepEqual(await readdir(scratch), []);
+      assert.throws(() => fs.fstatSync(stdout), { code: 'EBADF' });
+    });
+  }
 });
 
 test('an exit-2 app compiler records the failed partition and its report diagnostics while keeping the checkpoint', async t => {

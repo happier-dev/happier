@@ -234,11 +234,22 @@ export function packageTypecheckRows(result, cwd, rootDir) {
   return rows;
 }
 
+function withCompilerOutput(env, run) {
+  const output = mkdtempSync(join(env.TMPDIR || tmpdir(), 'happier-commit-typecheck-'));
+  const descriptors = [];
+  try {
+    descriptors.push(openSync(join(output, 'stdout'), 'w'));
+    descriptors.push(openSync(join(output, 'stderr'), 'w'));
+    return run(output, descriptors);
+  } finally {
+    for (const descriptor of descriptors) closeSync(descriptor);
+    rmSync(output, { recursive: true, force: true });
+  }
+}
+
 /** One compiler run through the worktree's canonical compiler owner, its output parsed into rows. */
 function runPackageCompiler(worktree, cwd, args, env) {
-  const output = mkdtempSync(join(env.TMPDIR || tmpdir(), 'happier-commit-typecheck-'));
-  const descriptors = [openSync(join(output, 'stdout'), 'w'), openSync(join(output, 'stderr'), 'w')];
-  try {
+  return withCompilerOutput(env, (output, descriptors) => {
     // Regular files, not pipes: a compiler descendant can keep a pipe open after the compiler exits.
     const result = spawnSync(process.execPath, [join(worktree, 'scripts/workspaces/runTypeScriptCli.mjs'), ...args, '--pretty', 'false'],
       { cwd, env, stdio: ['ignore', ...descriptors] });
@@ -249,10 +260,7 @@ function runPackageCompiler(worktree, cwd, args, env) {
     const diagnostics = lines.filter(line => line.startsWith('[typecheck-'));
     return { rows, failure: `exit=${result.status ?? 'none'} signal=${result.signal ?? 'none'}${result.error ? ` error=${result.error.code}` : ''}`,
       tail: diagnostics.length ? diagnostics.slice(-3) : lines.slice(0, 3) };
-  } finally {
-    for (const descriptor of descriptors) closeSync(descriptor);
-    rmSync(output, { recursive: true, force: true });
-  }
+  });
 }
 
 /** The declaration-emit project for a package whose authored project publishes declarations (its build
@@ -342,10 +350,8 @@ function compileApp(worktree, dir, env) {
   if (!step) return { rows: null, ms: 0, failure: 'no runTypeScriptCli step in typecheck:source:finite' };
   const [program, ...args] = step.split(/\s+/u);
   if (program !== 'node') return { rows: null, ms: 0, failure: `unsupported typecheck step ${program}` };
-  const output = mkdtempSync(join(env.TMPDIR || tmpdir(), 'happier-commit-typecheck-'));
-  const descriptors = [openSync(join(output, 'stdout'), 'w'), openSync(join(output, 'stderr'), 'w')];
   const started = Date.now();
-  try {
+  return withCompilerOutput(env, (output, descriptors) => {
     // HAPPIER_TYPECHECK_REPORT_DIR makes the compiler owner print plain (--pretty false) diagnostics.
     const reports = join(output, 'reports');
     mkdirSync(reports);
@@ -357,10 +363,7 @@ function compileApp(worktree, dir, env) {
     return { rows, ms: Date.now() - started,
       failureCode, failure: `exit=${result.status ?? 'none'} signal=${result.signal ?? 'none'}${result.error ? ` error=${result.error.code}` : ''}`,
       ...(rows ? {} : appCompilerFailure(reports, { stdout, stderr }, env)) };
-  } finally {
-    for (const descriptor of descriptors) closeSync(descriptor);
-    rmSync(output, { recursive: true, force: true });
-  }
+  });
 }
 const compileScope = (worktree, dir, env) => (isAppScope(dir) ? compileApp : compilePackage)(worktree, dir, env);
 
