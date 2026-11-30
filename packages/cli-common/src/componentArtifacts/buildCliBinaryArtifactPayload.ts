@@ -97,6 +97,16 @@ const CLI_OPTIONAL_RUNTIME_PACKAGES: readonly string[] = [
 // packages. Keep that package-owned worker layout in the runtime payload rather
 // than inlining it into the shared authored graph.
 const CLI_BUN_COMPILE_EXTERNAL_PACKAGES = ['pino', 'thread-stream'] as const;
+const CLI_NATIVE_CHUNK_DIR = 'package-dist/chunks';
+
+function assertNativeCliAuthoredInputs(inputs: readonly string[]): void {
+  const distInputs = inputs.map((path) => path.replaceAll('\\', '/')).filter((path) =>
+    /^(?:packages|apps)\/.*\/(?:dist|package-dist|\.happier-plugin|\.happier-plugin-build)\//.test(path),
+  );
+  if (distInputs.length) {
+    throw new Error(`[component-artifacts] native CLI consumed first-party built code: ${distInputs.join(', ')}`);
+  }
+}
 
 const DAEMON_SUPPORT_ENTRYPOINT = '.happier-daemon-support.json';
 const CLIPROXYAPI_MANAGED_RUNTIME_RELATIVE_PATH = join(
@@ -641,7 +651,7 @@ export async function buildCliBinaryArtifactCodePayload({
         ...externals.map((value) => value.trim()).filter(Boolean),
       ]),
     ];
-    const result = await esbuild.build({
+    await esbuild.build({
       absWorkingDir: repoRoot,
       entryPoints: entries,
       outdir: payloadDir,
@@ -654,8 +664,9 @@ export async function buildCliBinaryArtifactCodePayload({
       // Each authored entry keeps its own tsconfig. Forcing the CLI tsconfig on
       // third-party JavaScript wrongly parses legacy CommonJS as strict modules.
       conditions: [SOURCE_CONDITION],
-      chunkNames: 'package-dist/chunks/[name]-[hash]',
-      metafile: true,
+      // The full split graph can exceed the Node esbuild service string limit.
+      // Its entry paths and chunk directory already identify every emitted script.
+      chunkNames: `${CLI_NATIVE_CHUNK_DIR}/[name]-[hash]`,
       logLevel: 'silent',
       banner: { js: SOURCE_RUNTIME_COMMONJS_BANNER },
       define: SOURCE_RUNTIME_COMMONJS_DEFINE,
@@ -666,6 +677,14 @@ export async function buildCliBinaryArtifactCodePayload({
           requireFromProject,
           externalPackages: mergedExternals,
         }),
+        {
+          name: 'native-cli-authored-inputs',
+          setup(builder) {
+            builder.onLoad({ filter: /[/\\](dist|package-dist|\.happier-plugin|\.happier-plugin-build)[/\\]/, namespace: 'file' }, ({ path }) => {
+              assertNativeCliAuthoredInputs([relative(repoRoot, path)]);
+            });
+          },
+        },
       ],
     });
     const sidecars = await bundleCliSourceSidecars({
@@ -675,12 +694,16 @@ export async function buildCliBinaryArtifactCodePayload({
       workspacePackages,
       requireFromProject,
     });
-    Object.assign(result.metafile!.inputs, sidecars.metafile.inputs);
-    Object.assign(result.metafile!.outputs, sidecars.metafile.outputs);
-    const emitted = Object.keys(result.metafile!.outputs).map((file) => join(repoRoot, file));
+    assertNativeCliAuthoredInputs(Object.keys(sidecars.metafile.inputs));
+    const chunkDir = join(payloadDir, CLI_NATIVE_CHUNK_DIR);
+    const emitted = [
+      ...Object.keys(entries).map((name) => join(payloadDir, `${name}.js`)),
+      ...(existsSync(chunkDir) ? readdirSync(chunkDir).map((name) => join(chunkDir, name)) : []),
+      ...sidecars.codeFiles,
+    ];
     await stripUnusedSourceRuntimeBanners(emitted);
     await dropRedundantSourceRuntimeChunkImports(emitted);
-    await assertSourceRuntimeCode(Object.keys(result.metafile!.outputs).map((file) => join(repoRoot, file)));
+    await assertSourceRuntimeCode(emitted);
     const assets = join(cliDir, 'assets');
     if (existsSync(assets))
       await cp(assets, join(payloadDir, 'assets'), {
@@ -696,15 +719,6 @@ export async function buildCliBinaryArtifactCodePayload({
       await mkdir(dirname(failuresTarget), { recursive: true });
       await copyFile(join(projectedCliDir, BUNDLED_PLUGIN_FAILURES_RELATIVE_PATH), failuresTarget);
     }
-    const distInputs = Object.keys(result.metafile!.inputs).filter((file) =>
-      /^(?:packages|apps)\/.*\/(?:dist|package-dist|\.happier-plugin|\.happier-plugin-build)\//.test(
-        file.replaceAll('\\', '/'),
-      ),
-    );
-    if (distInputs.length)
-      throw new Error(
-        `[component-artifacts] native CLI consumed first-party built code: ${distInputs.join(', ')}`,
-      );
     for (const key of Object.keys(entries).filter((key) =>
       key.startsWith('package-dist/'),
     )) {
@@ -830,10 +844,6 @@ export async function buildCliBinaryArtifactCodePayload({
         runtimeRoot: payloadDir,
         packageNames: workspaceRuntimePackages,
       }).fingerprint;
-    await writeFile(
-      join(payloadDir, 'package-dist/metafile.json'),
-      JSON.stringify(result.metafile),
-    );
     cliDistBuildManifest.writeCliDistBuildManifest(
       join(payloadDir, 'package-dist/index.mjs'),
       {

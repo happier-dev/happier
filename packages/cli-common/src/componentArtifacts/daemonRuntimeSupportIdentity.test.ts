@@ -5,6 +5,7 @@ import {
   lstat,
   mkdtemp,
   mkdir,
+  readdir,
   readFile,
   rename,
   rm,
@@ -15,7 +16,7 @@ import {
 } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterEach, describe, expect, it } from 'vitest';
@@ -356,6 +357,47 @@ await main(['--root', ${JSON.stringify(root)}, ...process.argv.slice(2)]);`);
 }
 
 describe('daemon runtime support identity', () => {
+  it('emits a usable native code payload when the split bundle metafile exceeds the esbuild IPC string limit', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    const esbuildPath = createRequire(new URL('../../../../apps/cli/package.json', import.meta.url)).resolve('esbuild');
+    const fixtureEsbuild = join(root, 'apps/cli/node_modules/esbuild');
+    await rm(fixtureEsbuild);
+    // Model the esbuild service's IPC limit without allocating a 512 MiB response.
+    // The permitted response still comes from the real esbuild and writes real code.
+    await writeFixtureFile(join(fixtureEsbuild, 'index.js'), `
+const esbuild = require(${JSON.stringify(esbuildPath)});
+module.exports = {
+  ...esbuild,
+  build(options) {
+    if (options.splitting && options.metafile) {
+      throw Object.assign(new Error('esbuild metafile exceeds the IPC string limit'), { code: 'ERR_STRING_TOO_LONG' });
+    }
+    return esbuild.build(options);
+  },
+};
+`);
+    const payloadDir = join(root, 'payload');
+    await buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir,
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    });
+    const emitted = await import(pathToFileURL(join(payloadDir, 'package-dist/index.mjs')).href);
+    expect(emitted.daemonCode).toBe(true);
+  });
+
+  it('refuses a first-party dist input loaded by the native code bundle', async () => {
+    const root = await makeTempRepo();
+    await createSupportIdentityFixture(root, { nativeSupport: false });
+    await writeFixtureFile(join(root, 'apps/cli/src/index.ts'), "export * from '../../../packages/cli-common/dist/index.js';");
+    await expect(buildCliBinaryArtifactCodePayload({
+      repoRoot: root,
+      payloadDir: join(root, 'payload'),
+      compileBinary: async ({ outfile }) => writeFixtureFile(outfile, 'external native compiler'),
+    })).rejects.toThrow(/native CLI consumed first-party built code: packages\/cli-common\/dist\/index\.js/);
+  });
+
   it('emits Latin-1 source chunks and sidecars while preserving Unicode values, legal notices and stack frames', async () => {
     const root = await makeTempRepo();
     await createSupportIdentityFixture(root, { nativeSupport: false });
@@ -397,8 +439,8 @@ export const readLazy = () => import('./lazy');
       expect((error as Error).message).toBe('雪 😀');
       expect((error as Error).stack).toMatch(/namedUnicodeFailure .*\.js:\d+:\d+/);
     }
-    const metadata = JSON.parse(await readFile(join(payloadDir, 'package-dist/metafile.json'), 'utf8'));
-    const outputs = Object.keys(metadata.outputs).map(path => resolve(root, path));
+    const outputs = (await readdir(payloadDir, { recursive: true, withFileTypes: true }))
+      .filter((entry) => entry.isFile()).map((entry) => join(entry.parentPath, entry.name));
     for (const path of outputs.filter(path => /\.[cm]?js$/.test(path))) {
       expect(await readFile(path, 'utf8'), path).not.toMatch(/[^\x00-\xFF]/u);
     }
@@ -741,14 +783,6 @@ await prepareSourcePluginUiArtifacts(JSON.parse(input));`);
     );
     expect(sidecar.status).toBe(0);
     expect(sidecar.stdout.trim()).toBe('object');
-    const metadata = JSON.parse(
-      await readFile(join(payloadDir, 'package-dist/metafile.json'), 'utf8'),
-    );
-    expect(
-      Object.keys(metadata.inputs).some((path) =>
-        /packages\/shared\/dist\//.test(path),
-      ),
-    ).toBe(false);
     // Match the canonical daemon-projection composed suite's allowance: this
     // fixture now executes its real generator and UI-preparation child tools.
   }, 240_000);
