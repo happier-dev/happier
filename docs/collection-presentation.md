@@ -150,6 +150,11 @@ back to the previous device preference before an Account choice exists.
 
 ## Model and presentation
 
+The Home **New for you** widget uses the PRs & Issues Collection anatomy.
+A full-width frame footprint requests the table. Collection fits and hides
+columns using its shared rules. Other footprints use the rail row. The widget
+frame supplies the surrounding surface and scrolls the rows with its body.
+
 Row secondary actions carry optional menu-selection context through Overlay,
 ItemOverflow, List and Collection, including destination decorations. Its
 `anchorRef` is the existing trigger reference; host consumers resolve it through

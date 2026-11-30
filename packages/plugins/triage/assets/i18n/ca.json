@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "Tingues a mà els PR i incidències d’aquesta sessió",
   "plugins.triage.sessionLinks.empty.inviteDescription": "Vincula un pull request o una incidència, o inicia una sessió des d’un. Es queda aquí amb el seu estat i comentaris, a un toc dels detalls.",
   "plugins.triage.sessionLinks.browse": "Explora PRs & Issues",
+  "plugins.triage.widget.needYou": "{count} et necessiten",
   "plugins.triage.widget.latest": "Novetats per a tu",
   "plugins.triage.widget.loading": "S’estan carregant les entrades més recents",
   "plugins.triage.widget.empty": "De moment, res de nou",

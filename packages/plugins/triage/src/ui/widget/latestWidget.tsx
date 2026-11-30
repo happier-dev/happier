@@ -2,6 +2,8 @@ import * as React from 'react';
 import type { RenderSurface } from '@happier-dev/plugin-sdk/ui';
 import {
   Button,
+  Collection,
+  type CollectionAnatomy,
   EmptyState,
   ErrorState,
   Icon,
@@ -13,6 +15,7 @@ import {
   Status,
   TaskStatusGlyph,
   defineUiSurface,
+  useHappierCollection,
   usePluginHostApi,
   usePluginTranslation,
   usePluginUiEphemeralSharedScope,
@@ -23,13 +26,13 @@ import {
 } from '@happier-dev/plugin-ui';
 
 import { TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1, type TriageMountedUiOperationV1, type TriageMountedUiResultV1 } from '../../actions/mountedUiProtocol.js';
-import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, formatTriageCompactAgeV1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1, triageTaskStatusCategoryV1 } from '@happier-dev/triage-protocol/v1';
 import { bindTriageMountedUiActions, presentTriageMountedUiActionFailure } from '../mountedActions.js';
 import { useTriageCurrentUiContextPublication } from '../currentContextPublication.js';
 import { TRIAGE_ENTRY_DETAIL_DESTINATION_V1, TRIAGE_TASK_DETAIL_DESTINATION_V1 } from '../../composer/openEntryDetails.js';
 import { TRIAGE_LIST_DEFAULT_LENS_V1, triageEntryRowKey } from '../../projection/listWindow.js';
 import { projectTriageSourceDescriptorsV1 } from '../detail/sourceSurface.js';
-import { readTriageRowBylinePlaceV1, readTriageRowDetailToneV1, readTriageRowMarkV1, readTriageSignalCellMarkV1, readTriageTaskDueV1 } from '../list/rows.js';
+import { readTriageRowBylinePlaceV1, readTriageRowMarkV1, readTriageTaskDueV1, useTriageListAnatomyV1 } from '../list/rows.js';
 import { openTriageLinkedEntry } from '../navigation/openLinkedEntry.js';
 import { projectTriageEntryDisplay } from '../window/entryDisplay.js';
 import { projectTriageListWindow } from '../window/mountedWindow.js';
@@ -37,13 +40,15 @@ import { useTriageListWindow } from '../window/useTriageListWindow.js';
 import { useTriageListWindowViewDemand } from '../window/useTriageListWindowViewDemand.js';
 import { useTriageListSessionActivityV1 } from '../list/useListSessionActivity.js';
 import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionActivitySources.js';
-import { planTriageListItemsV1 } from '../list/sections.js';
+import { planTriageListItemsV1, type TriageListItemV1 } from '../list/sections.js';
 import { planTriageTaskViewInventoryV1 } from '../list/viewInventory.js';
 import { TRIAGE_ROUTE_DEFAULT_LENS_V1 } from '../navigation/location.js';
 import { readTriageHostOutageV1, readTriageListFailureNotice, resolveTriageListShellState } from '../shell/windowState.js';
 import { readTriageListEmptyScene, readTriageListEmptyState, readTriageListEmptyStateKeys } from '../shell/emptyState.js';
 import { TRIAGE_DISPLAY_NAME } from '../../displayName.js';
 import { isHostCancellation } from '../../hostCancellation.js';
+import { TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1 } from '../shell/layout.js';
+import { useTriagePaneMinimumWidthsV1 } from '../shell/usePaneMinimumWidths.js';
 import { stageTriageTaskDraft } from '../taskDraftHandoff.js';
 
 /**
@@ -54,6 +59,51 @@ export const TRIAGE_LATEST_WIDGET_ROWS_V1 = 5;
 
 /** The widget has no lens of its own to narrow with. */
 const NOT_NARROWED = Object.freeze({ facets: false, search: false, narrowed: false });
+
+const latestItemKey = (item: TriageListItemV1) => item.key;
+const LatestRowOpenContext = React.createContext<(key: string) => void>(() => {});
+
+function useLatestRowActions(item: TriageListItemV1) {
+  const text = usePluginTranslation();
+  const open = React.useContext(LatestRowOpenContext);
+  return {
+    secondaryActions: [{ id: 'open', label: text('plugins.triage.surface.peek.open', 'Open') }],
+    secondaryActionAccessibilityLabel: text('plugins.triage.surface.row.moreActions', 'More actions for {title}', { title: item.row.title }),
+    onSecondaryAction: () => open(item.key),
+  };
+}
+
+function LatestEntries({ items, readSourceDescriptor, wide }: Readonly<{
+  items: readonly TriageListItemV1[];
+  readSourceDescriptor: ReturnType<typeof projectTriageSourceDescriptorsV1>;
+  wide: boolean;
+}>) {
+  const hostApi = usePluginHostApi();
+  const text = usePluginTranslation();
+  const shared = useTriageListAnatomyV1({ readSourceDescriptor });
+  // This glance opens the page directly and has no detail peek, page drag surface, Signal or Agent columns.
+  const anatomy = React.useMemo<CollectionAnatomy<TriageListItemV1>>(() => ({
+    ...shared, wrapItem: undefined, peek: undefined, signal: undefined, agent: undefined,
+  }), [shared]);
+  const open = React.useCallback((key: string | null) => {
+    const item = items.find(item => item.key === key);
+    if (item === undefined) return;
+    void openTriageLinkedEntry(hostApi, item.row.entryRef).then(result => {
+      if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(hostApi, result.error, text);
+    });
+  }, [hostApi, items, text]);
+  const model = useHappierCollection({ items, keyOf: latestItemKey, openKey: null, onOpenChange: open });
+  const minimumWidths = useTriagePaneMinimumWidthsV1();
+  return (
+    <LatestRowOpenContext.Provider value={open}>
+      <Collection model={model} anatomy={anatomy} {...minimumWidths}
+        preferredListRatio={TRIAGE_SPLIT_LIST_RATIO_PREFERENCE_V1}
+        presentation={wide ? 'table' : 'list'} titleKind="section" detail="none" scroll="page"
+        accessibilityLabel={TRIAGE_DISPLAY_NAME} useRowActions={useLatestRowActions}
+        testID="triage-latest-widget.rows" />
+    </LatestRowOpenContext.Provider>
+  );
+}
 
 /**
  * **New for you**, the Home widget (`shell-extensibility` §2.1, §3.5).
@@ -121,17 +171,15 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
             .includesKind } } : {}) });
       // The section owner ranks needs-you, overdue, today, then started; Done and Canceled stay
       // on the page behind their collapsed bands (lab `tasks-widget`).
-      const byKey = new Map(projected.map((row) => [triageEntryRowKey(row.entryRef), row] as const));
       const shown = items.filter((item) => !tasksOnly || item.group !== 'completed' && item.group !== 'canceled').slice(0, shownRows);
-      return { rows: shown.flatMap((item) => byKey.get(item.key) ?? []),
-        // Each row's status fact (checks), as the page's Signal cell has it.
-        signalOf: new Map(shown.map((item) => [item.key, item.signal] as const)),
+      const byKey = tasksOnly ? new Map(projected.map(row => [triageEntryRowKey(row.entryRef), row] as const)) : null;
+      return { items: shown, taskRows: byKey === null ? [] : shown.flatMap(item => byKey.get(item.key) ?? []),
         inProgress: items.filter((item) => item.group === 'started').length,
         needsYou: items.filter((item) => item.group === 'needsYou').length };
     },
     [hostApi, sharedScope, shownRows, snapshot.window, readSourceDescriptor, surfaceContext.locale, tasksOnly, sessionActivity.agentStates, text],
   );
-  const rows = view?.rows;
+  const rows = view?.items;
   const openPage = React.useCallback(() => {
     void hostApi.openSurface(tasksOnly ? TRIAGE_TASK_DETAIL_DESTINATION_V1 : TRIAGE_ENTRY_DETAIL_DESTINATION_V1,
       undefined, { subPath: tasksOnly ? 'tasks,mine' : '' }).catch(error => { if (!isHostCancellation(error, undefined)) return presentTriageMountedUiActionFailure(hostApi, error, text); });
@@ -149,17 +197,16 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
     ? <IconButton icon={<Icon name="add" size="small" />} accessibilityLabel={newTaskLabel} onPress={createTask}
       testID="triage-tasks-widget.new" />
     : null), [createTask, newTaskLabel, tasksOnly]);
-  // The frame names the plugin's page each glance comes from, "Tasks" or "PRs & Issues", not the whole plugin; its
-  // one live fact is the count the page leads with: in progress on My tasks, needs you on PRs & Issues.
   const inProgress = view?.inProgress ?? 0;
   const needsYou = view?.needsYou ?? 0;
+  const openAttention = tasksOnly || needsYou === 0 ? undefined
+    : needsYou === 1 ? text('plugins.triage.sessionLinks.needsYouCount', '{count} needs you', { count: needsYou })
+      : text('plugins.triage.widget.needYou', '{count} need you', { count: needsYou });
   const header = <PaneHeaderContent
     caption={tasksOnly ? text('plugins.triage.tasks.title', 'Tasks') : TRIAGE_DISPLAY_NAME}
-    line={tasksOnly
-      ? inProgress > 0 ? [text('plugins.triage.tasks.widget.inProgress', '{count} in progress', { count: inProgress })] : []
-      : needsYou > 0 ? [{ text: text('plugins.triage.sessionLinks.needsYouCount', '{count} needs you', { count: needsYou }), attention: true }] : []}
+    line={tasksOnly && inProgress > 0 ? [text('plugins.triage.tasks.widget.inProgress', '{count} in progress', { count: inProgress })] : []}
     {...(headerActions === null ? {} : { actions: headerActions })}
-    // The frame's one footer link, "Open Tasks": the way to every row this glance leaves out.
+    {...(openAttention === undefined ? {} : { openAttention })}
     onOpen={openPage} />;
   // A glance says a degraded read in one quiet line above its rows, where the host's own notice stands, never a card:
   // a widget has one notice place (owner 2026-11-11). The page beside it owns
@@ -267,70 +314,43 @@ export function TriageLatestWidget({ tasksOnly = false }: Readonly<{ tasksOnly?:
     <>
     {header}
     {degradedLine}
-    <ItemGroup testID="triage-latest-widget.rows">
-      {rows.map((row) => {
+    {!tasksOnly ? <LatestEntries items={rows} readSourceDescriptor={readSourceDescriptor} wide={footprint?.width === 'full'} />
+    : <ItemGroup testID="triage-latest-widget.rows">
+      {view?.taskRows.map((row) => {
         const display = projectTriageEntryDisplay(row, text);
         // The page's row mark and detail tone (one owner): the entry's kind glyph, loud only when it
         // needs the reader.
         const workflowSubject = readSourceDescriptor(row.entryRef.source)
           ?.kinds.find((kind) => kind.id === row.entryRef.kindId)?.workflowSubject ?? null;
         const mark = readTriageRowMarkV1(display, workflowSubject);
-        const detailTone = readTriageRowDetailToneV1(display);
         // My tasks (lab `tasks-widget`): the status category leads, line two is where and the key, and the one
         // loud fact is Overdue, then Due today, then Blocked (the page's precedence); why-it's-here reasons stay on
         // PRs & Issues.
         const snapshot = row.content?.outcome.snapshot;
-        const category = tasksOnly && snapshot !== undefined ? triageTaskStatusCategoryV1(snapshot.state) : null;
-        if (tasksOnly) {
-          const blocked = (snapshot?.relations?.blockedBy?.length ?? 0) > 0;
-          const due = readTriageTaskDueV1(snapshot?.dueDate, category, surfaceContext.locale, Date.now(), text);
-          const loud = due !== null && due.tone !== null ? { detail: due.label, detailTone: due.tone }
-            : blocked ? { detail: text('plugins.triage.tasks.progress.blocked', 'Blocked') } : null;
-          return (
-            <Item
-              key={display.key}
-              testID={`triage-latest-widget.row.${display.key}`}
-              title={display.title}
-              titleNumberOfLines={1}
-              subtitle={readTriageRowBylinePlaceV1(display)}
-              subtitleNumberOfLines={1}
-              icon={category === null ? <Icon name={mark.name} size="small" tone={mark.tone} /> : <TaskStatusGlyph category={category} />}
-              {...(loud === null ? {} : { ...loud, detailNumberOfLines: 1 })}
-              density="compact"
-              onPress={() => { void openTriageLinkedEntry(hostApi, row.entryRef, undefined,
-                { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } }).then(result => {
-                  if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(hostApi, result.error, text);
-                }); }}
-            />
-          );
-        }
-        // The page row's facts in a glance's room (lab `merged-list`): where and its number, then its compact age, the
-        // reason as the one loud word, and the checks' dot when they need the reader (the page's Signal cell).
-        const signal = view?.signalOf.get(triageEntryRowKey(row.entryRef)) ?? null;
-        const signalMark = signal === null ? null : readTriageSignalCellMarkV1(signal.tone);
-        const age = display.activityAtMs === null ? null : formatTriageCompactAgeV1(surfaceContext.locale, display.activityAtMs, Date.now());
+        const category = snapshot === undefined ? null : triageTaskStatusCategoryV1(snapshot.state);
+        const blocked = (snapshot?.relations?.blockedBy?.length ?? 0) > 0;
+        const due = readTriageTaskDueV1(snapshot?.dueDate, category, surfaceContext.locale, Date.now(), text);
+        const loud = due !== null && due.tone !== null ? { detail: due.label, detailTone: due.tone }
+          : blocked ? { detail: text('plugins.triage.tasks.progress.blocked', 'Blocked') } : null;
         return (
           <Item
             key={display.key}
             testID={`triage-latest-widget.row.${display.key}`}
             title={display.title}
             titleNumberOfLines={1}
-            subtitle={age === null ? readTriageRowBylinePlaceV1(display) : `${readTriageRowBylinePlaceV1(display)} · ${age}`}
+            subtitle={readTriageRowBylinePlaceV1(display)}
             subtitleNumberOfLines={1}
-            icon={<Icon name={mark.name} size="small" tone={mark.tone} />}
-            {...(signal === null || signalMark === null || !signalMark.marked ? {} : { accessory: <Status presentation="inline"
-              tone={signalMark.tone} indicator label={signal.label} testID={`triage-latest-widget.signal.${display.key}`} /> })}
-            {...(display.detail === null ? {} : { detail: display.detail, detailNumberOfLines: 1 })}
-            {...(detailTone === undefined ? {} : { detailTone })}
+            icon={category === null ? <Icon name={mark.name} size="small" tone={mark.tone} /> : <TaskStatusGlyph category={category} />}
+            {...(loud === null ? {} : { ...loud, detailNumberOfLines: 1 })}
             density="compact"
             onPress={() => { void openTriageLinkedEntry(hostApi, row.entryRef, undefined,
-              tasksOnly ? { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } } : undefined).then(result => {
+              { ...TRIAGE_ROUTE_DEFAULT_LENS_V1, filters: { ...TRIAGE_ROUTE_DEFAULT_LENS_V1.filters, tasks: 'mine' } }).then(result => {
                 if (result.kind === 'refused' && result.reason === 'unavailable') return presentTriageMountedUiActionFailure(hostApi, result.error, text);
               }); }}
           />
         );
       })}
-    </ItemGroup>
+    </ItemGroup>}
     </>
   );
 }

@@ -359,11 +359,18 @@ function createSemanticPaneHeader(): Readonly<{ binding: PluginUiPaneHeaderHost;
     const input = useSyncExternalStore(subscribe, read, read);
     if (input === null) return null;
     return (
-      <View role="group" aria-label="Pane header">
-        {input.caption == null ? null : <NativeText>{input.caption}</NativeText>}
-        {input.line === null ? null : <NativeText>{input.line.map((part) => typeof part === 'string' ? part : part.text).join(' · ')}</NativeText>}
-        {input.actions}
-      </View>
+      <>
+        <View role="group" aria-label="Pane header">
+          {input.caption == null ? null : <NativeText>{input.caption}</NativeText>}
+          {input.line === null ? null : <NativeText>{input.line.map((part) => typeof part === 'string' ? part : part.text).join(' · ')}</NativeText>}
+          {input.actions}
+        </View>
+        {input.open == null || input.caption == null ? null : (
+          <NativeText role="link" aria-label={`${input.openAttention ? `${input.openAttention} · ` : ''}Open ${input.caption}`} onPress={input.open}>
+            {input.openAttention ? `${input.openAttention} · ` : ''}Open {input.caption}
+          </NativeText>
+        )}
+      </>
     );
   }
   return {

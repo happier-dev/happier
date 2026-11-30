@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "讓此工作階段的 PR 和議題觸手可及",
   "plugins.triage.sessionLinks.empty.inviteDescription": "關聯拉取請求或議題，或從其中一個開始工作階段。它會連同狀態和留言留在這裡，輕點即可查看詳情。",
   "plugins.triage.sessionLinks.browse": "瀏覽 PRs & Issues",
+  "plugins.triage.widget.needYou": "{count} 個需要你處理",
   "plugins.triage.widget.latest": "與你有關的新動態",
   "plugins.triage.widget.loading": "正在載入最新項目",
   "plugins.triage.widget.empty": "目前沒有新內容",

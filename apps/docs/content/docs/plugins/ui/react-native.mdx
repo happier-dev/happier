@@ -2457,7 +2457,10 @@ plugin's context. In a widget on Home or a Board the same content goes to the
 widget's frame header (its live fact and its "+", before ⋯). A widget can also
 pass `caption` to name the part of your plugin it comes from beside its title
 ("Tasks" when the plugin also has "PRs & Issues"); without it the frame names your
-plugin. Tab headers have no such slot and ignore `caption`. Where the host
+plugin. When the widget passes `onOpen` with `caption`, the frame draws a
+footer link to that page. An optional `openAttention` adds a highlighted fact
+inside the link, for example `openAttention="5 need you"`. Omit it when there
+is nothing to flag. Tab headers ignore these widget fields. Where the host
 mounts the surface without either header (a page), `PaneHeaderContent` renders
 nothing, so keep an add path in the body as well (an empty state's action). `triggerIcon` on `Menu` and `Popover`
 draws the trigger as a glyph alone, the way the host's own "+" and ⋯ look. With

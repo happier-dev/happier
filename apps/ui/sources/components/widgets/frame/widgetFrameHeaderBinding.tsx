@@ -7,6 +7,7 @@ import type { PluginPaneHeaderSlotInput } from '@/components/appShell/panes/pane
 
 import {
   WidgetFrameBodyMetaContext,
+  WidgetFrameHeaderActionContext,
   useWidgetFrameBodyCaption,
   useWidgetFrameBodyIdentity,
   useWidgetFrameBodyMeta,
@@ -91,9 +92,10 @@ function PluginWidgetFrameHeaderPublisher(
   // …and the way to that page, as the frame's one footer link ("Open Tasks").
   const destination = props.input.caption ?? null;
   const onOpen = props.input.open ?? null;
+  const attention = props.input.openAttention ?? undefined;
   const open = React.useMemo(
-    () => (destination === null || onOpen === null ? null : { destination, onPress: onOpen }),
-    [destination, onOpen],
+    () => (destination === null || onOpen === null ? null : { destination, onPress: onOpen, attention }),
+    [attention, destination, onOpen],
   );
   useWidgetFrameBodyOpen(open);
   return null;
@@ -128,3 +130,16 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.space.s6,
   },
 }));
+
+/** Put the host's action in the frame that owns the header. Unframed bodies keep their inline placement. */
+export function WidgetFrameHeaderAction(props: Readonly<{
+  children: (inHeader: boolean) => React.ReactNode;
+}>) {
+  const publish = React.useContext(WidgetFrameHeaderActionContext);
+  const action = React.useMemo(() => props.children(publish !== null), [props.children, publish]);
+  React.useLayoutEffect(() => {
+    publish?.(action);
+    return () => publish?.(null);
+  }, [action, publish]);
+  return publish === null ? action : null;
+}

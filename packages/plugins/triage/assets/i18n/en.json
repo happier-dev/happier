@@ -296,6 +296,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "Keep this session’s PRs and issues at hand",
   "plugins.triage.sessionLinks.empty.inviteDescription": "Link a pull request or issue, or start a session from one. It stays here with its state and comments, one tap from the details.",
   "plugins.triage.sessionLinks.browse": "Browse PRs & Issues",
+  "plugins.triage.widget.needYou": "{count} need you",
   "plugins.triage.widget.latest": "New for you",
   "plugins.triage.widget.loading": "Loading the latest entries",
   "plugins.triage.widget.empty": "Nothing new right now",

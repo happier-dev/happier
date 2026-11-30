@@ -60,7 +60,7 @@ const TITLE = 'Replace the duplicated normalizer';
 function createListHarness(withTasks = false, mineFacts: Readonly<Record<string, unknown>> = {}, withPersonal = false,
     failing: Readonly<{ now: boolean }> = { now: false }, morePullRequests = 0,
     /** The first pull request's own facts, as its source reports them. */
-    pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number }> = {},
+    pullRequest: Readonly<{ snapshot?: Record<string, unknown>; sourceUpdatedAtMs?: number; needsYou?: boolean }> = {},
     /** The source is set up for the person (an Account-data instance, as Reviews is) and lists no row yet. */
     setupFree = false) {
     const { collections, control } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
@@ -118,13 +118,13 @@ function createListHarness(withTasks = false, mineFacts: Readonly<Record<string,
             localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: '17' },
             locator: testkitLocator(),
             snapshot: testkitSnapshot({ title: TITLE, ...pullRequest.snapshot }),
-            viewer: testkitViewer(),
+            viewer: testkitViewer(pullRequest.needsYou ? { involvement: ['reviewRequested'] } : {}),
             sourceUpdatedAtMs: pullRequest.sourceUpdatedAtMs ?? 3_000,
         }, ...Array.from({ length: morePullRequests }, (_, index) => ({
             kind: 'present' as const,
             localRef: { kindId: 'pull-request', collisionScope: 'example/repository', entryId: `${20 + index}` },
             locator: testkitLocator(), snapshot: testkitSnapshot({ title: `Pull request ${index}` }),
-            viewer: testkitViewer(), sourceUpdatedAtMs: 2_000 + index,
+            viewer: testkitViewer(pullRequest.needsYou ? { involvement: ['reviewRequested'] } : {}), sourceUpdatedAtMs: 2_000 + index,
         })), ...(withTasks ? [true, false].map((mine, index) => ({
             kind: 'present' as const,
             localRef: { kindId: 'issue', collisionScope: 'example/repository', entryId: `issue-${index}` },
@@ -352,16 +352,44 @@ describe('the New for you widget', () => {
             { machine: { machineExecutionReady: false, machineConnectionPending: true } });
         await vi.waitFor(() => connecting.getByRole('progressbar', { name: 'Loading the latest entries' }));
     });
-    it('says a pull request with the Triage row\'s facts: where and its number, its age and its checks', async () => {
-        const harness = createListHarness(false, {}, false, { now: false }, 0, {
-            snapshot: { designation: '#17',
-                facts: [{ id: 'checks', label: 'Checks', importance: 'primary', value: { kind: 'status', value: '2 failing', tone: 'danger' } }] },
-            sourceUpdatedAtMs: Date.now() - 2 * 60 * 60 * 1000,
-        });
-        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input));
+    it.each(['small', 'medium', 'wide'] as const)('uses the frame size to present shared rows at %s', async (size) => {
+        // Give Collection the same roomy box in all cases: the frame's footprint must choose the rail on small and medium.
+        const measure = vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1100);
+        try {
+            const wide = size === 'wide';
+            const harness = createListHarness(false, {}, false, { now: false }, 0, {
+                snapshot: { designation: '#17' }, needsYou: true,
+                sourceUpdatedAtMs: Date.now() - 2 * 60 * 60 * 1000,
+            });
+            const presentation = { size, footprint: { columns: 2, columnSpan: wide ? 2 : 1, rowSpan: 1,
+                height: 'compact' as const, width: wide ? 'full' as const : 'half' as const } };
+            const surface = defineUiSurface(() => <WidgetPresentationProvider value={presentation}><TriageLatestWidget /></WidgetPresentationProvider>);
+            const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+                undefined, { surface, targetedContributions: harness.targetedContributions });
+            await vi.waitFor(() => widget.getByText(TITLE));
+            await expect(widget.getByText('2h')).resolves.toBeDefined();
+            await expect(widget.getByText('Review requested')).resolves.toBeDefined();
+            // Collection marks its static headers aria-hidden on web. Inspect the rendered columns.
+            const rows = document.querySelector('[data-testid="triage-latest-widget.rows"]');
+            expect(rows).not.toBeNull();
+            const labels = Array.from(rows!.querySelectorAll('*'), element => element.textContent);
+            for (const label of ['Entry', 'Where', 'Why it’s here', 'Age']) {
+                expect(labels.includes(label), label).toBe(wide);
+            }
+            expect(labels).not.toContain('Signal');
+        } finally {
+            measure.mockRestore();
+        }
+    });
+    it('publishes the attention count with the frame footer and leaves the header quiet', async () => {
+        const harness = createListHarness(false, {}, false, { now: false }, 4, { needsYou: true });
+        const widget = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), input => harness.executeAction(input),
+            undefined, { frameHeader: true });
         await vi.waitFor(() => widget.getByText(TITLE));
-        await expect(widget.getByText('example/repository #17 · 2h')).resolves.toBeDefined();
-        await expect(widget.getByText('2 failing')).resolves.toBeDefined();
+        const footer = await widget.getByRole('link', { name: '5 need you · Open PRs & Issues' });
+        expect(document.querySelector('[aria-label="Pane header"]')?.textContent).not.toMatch(/5 needs? you/);
+        await act(async () => { await widget.press(footer); });
+        expect(opened).toEqual([TRIAGE_ENTRY_DETAIL_DESTINATION_V1]);
     });
     it('uses the shared window for My tasks without showing PRs or uninvolved tasks', async () => {
         const harness = createListHarness(true);
@@ -406,12 +434,13 @@ describe('the New for you widget', () => {
         await vi.waitFor(() => tasks.getByText('My assigned task'));
         // The frame header (a sibling of the body): "My tasks · Tasks", with its plus (lab `tasks-widget`).
         await expect(tasks.getByRole('group', { name: 'Pane header' })).resolves.toBeDefined();
-        await expect(tasks.getByText('Tasks')).resolves.toBeDefined();
+        expect(document.querySelector('[aria-label="Pane header"]')?.textContent).toContain('Tasks');
         await expect(tasks.getByRole('button', { name: 'New task' })).resolves.toBeDefined();
-        const latest = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => harness.executeAction(input),
-            undefined, { targetedContributions: harness.targetedContributions, frameHeader: true });
+        const noAttention = createListHarness();
+        const latest = await mountWidget(createTriageEphemeralSharedScopeOriginFixture(), (input) => noAttention.executeAction(input),
+            undefined, { targetedContributions: noAttention.targetedContributions, frameHeader: true });
         await vi.waitFor(() => latest.getByText(TITLE));
-        await vi.waitFor(() => latest.getByText('PRs & Issues'));
+        await expect(latest.getByRole('link', { name: 'Open PRs & Issues' })).resolves.toBeDefined();
     });
     it('says an overdue task as its one loud fact, ahead of a blocker', async () => {
         const blocker = { source: SOURCE, kindId: 'issue', collisionScope: 'example/repository', entryId: 'issue-9' };

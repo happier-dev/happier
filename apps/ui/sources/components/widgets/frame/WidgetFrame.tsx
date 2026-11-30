@@ -46,7 +46,7 @@ import { MiddleEllipsisText } from '@/components/ui/text/MiddleEllipsisText';
 import { isWidgetResourceQuietRefresh, WidgetFrameResourceActivityContext } from './widgetFrameResourceActivity';
 import { useWidgetBodyRowHeight, WidgetFrameBodyRowsContext, widgetFootprintBodyRows } from './widgetFrameBody';
 import { WidgetFrameLoadingBody } from './WidgetFrameLoadingBody';
-import { WidgetFrameBodyOpenContext, type WidgetFrameBodyOpen } from './widgetFrameBodyCaption';
+import { WidgetFrameBodyOpenContext, WidgetFrameHeaderActionContext, type WidgetFrameBodyOpen } from './widgetFrameBodyCaption';
 import { GlassLivePictureBackdropContext } from '@/components/ui/glass/livePictureBackdrop';
 import { useScrollEdgeFades } from '@/components/ui/scroll/useScrollEdgeFades';
 import { resolveVerticalScrollEdgeMaskStyle } from '@/components/ui/scroll/resolveScrollEdgeMaskStyle';
@@ -89,7 +89,7 @@ export type WidgetFrameBody =
  * refresh, or after a change to this card was refused — why it is not as expected, with Retry.
  */
 export type WidgetFrameFooter =
-    | Readonly<{ kind: 'open'; label: string; onPress: () => void;
+    | Readonly<{ kind: 'open'; label: string; onPress: () => void; attention?: string;
         secondary?: Readonly<{ label: string; onPress: () => void }> }>
     | Readonly<{ kind: 'refreshFailed'; reason: string; onRetry?: () => void | Promise<unknown> }>
     /** A change to this card waits for someone's approval. */
@@ -311,10 +311,11 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // the placement's generic Open. A headerless frame belongs to a page section that draws its own link row.
     const [lentOpen, setLentOpen] = React.useState<WidgetFrameBodyOpen | null>(null);
     const placementFooter = props.footer ?? null;
+    const [headerAction, setHeaderAction] = React.useState<React.ReactNode>(null);
     const footer = React.useMemo<WidgetFrameFooter | null>(() => (
         lentOpen === null || props.title === null || placementFooter?.kind === 'refreshFailed' || placementFooter?.kind === 'pending'
             ? placementFooter
-            : { kind: 'open', label: t('homeWidgets.open', { destination: lentOpen.destination }), onPress: lentOpen.onPress }
+            : { kind: 'open', label: t('homeWidgets.open', { destination: lentOpen.destination }), onPress: lentOpen.onPress, attention: lentOpen.attention }
     ), [lentOpen, placementFooter, props.title]);
     const [refreshingResources, setRefreshingResources] = React.useState<ReadonlySet<symbol>>(() => new Set());
     const reportResourceActivity = React.useCallback((key: symbol, refreshing: boolean) => {
@@ -353,12 +354,15 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     const authoredMeta = typeof props.meta === 'string' || typeof props.meta === 'number'
         ? <Text testID={`${props.testID}.meta`} style={styles.source} numberOfLines={1}>{props.meta}</Text>
         : props.meta;
-    const meta = !refreshing || props.title === null ? authoredMeta : (
+    const metaContent = !refreshing || props.title === null ? authoredMeta : (
         <View testID={`${props.testID}.refreshing`} style={styles.refreshing} accessibilityLiveRegion="polite"
             accessible accessibilityLabel={t('widgetDefinition.refreshing')}>
             <ActivitySpinner size={ICON_SIZE.xs - 2} color={theme.colors.text.tertiary} />
             {refreshingWords ? <Text style={styles.source} numberOfLines={1}>{t('widgetDefinition.refreshing')}</Text> : null}
         </View>
+    );
+    const meta = headerAction === null ? metaContent : (
+        <View style={styles.headerActions}>{metaContent}{headerAction}</View>
     );
     // The frame sizes every state inside it (W1 bodies, a refusal, a plugin's own): a card's states on
     // Home and a Board, one line under the header in a Companion or other column (lab ST "Compact").
@@ -396,7 +400,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
         <HappierPressable
             testID={`${props.testID}.open`}
             accessibilityRole="link"
-            accessibilityLabel={footer.label}
+            accessibilityLabel={footer.attention ? `${footer.attention} · ${footer.label}` : footer.label}
             onPress={footer.onPress}
             style={(state) => [
                 styles.footer, { flexGrow: 1 },
@@ -405,7 +409,10 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                 focusRingStyle({ focused: state.focused, color: theme.colors.border.focus }),
             ]}
         >
-            <Text style={styles.footerLabel} numberOfLines={1}>{footer.label}</Text>
+            <Text style={styles.footerLabel} numberOfLines={1}>
+                {footer.attention ? <Text style={styles.footerAttention}>{footer.attention} · </Text> : null}
+                {footer.label}
+            </Text>
             <Icon name="caret-right" size={ICON_SIZE.xs} color={theme.colors.text.tertiary} />
         </HappierPressable>
         {footer.secondary ? (
@@ -460,8 +467,9 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
     // meta steps aside by their width (owner 2026-11-11).
     const accessory = plainControls ?? controls;
     const shiftedMeta = revealOnHover && meta ? <PlainMetaShift engagement={engagement} testID={props.testID}>{meta}</PlainMetaShift> : meta;
-    const shiftedCompactMeta = revealOnHover && refreshingMark
-        ? <PlainMetaShift engagement={engagement} testID={`${props.testID}.compact`}>{refreshingMark}</PlainMetaShift> : refreshingMark;
+    const compactMeta = headerAction === null ? refreshingMark : meta;
+    const shiftedCompactMeta = revealOnHover && compactMeta
+        ? <PlainMetaShift engagement={engagement} testID={`${props.testID}.compact`}>{compactMeta}</PlainMetaShift> : compactMeta;
     const body = props.body;
     if (props.presentation === 'body') {
         return <>{authoredMeta}{body ? <SurfaceStateSizeProvider size={stateSize} actions="quiet">
@@ -524,6 +532,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
             {body ? <SurfaceStateSizeProvider size={stateSize} actions="quiet">
                 <WidgetFrameBodyRowsContext.Provider value={rows}>
                 <WidgetFrameBodyOpenContext.Provider value={setLentOpen}>
+                <WidgetFrameHeaderActionContext.Provider value={props.title === null ? null : setHeaderAction}>
                 <WidgetPresentationProvider value={widgetPresentation}>
                 {props.widgetPresentation && bodyHeight !== 'fixed' ? (
                     // The frame grows with its content or its band's tallest cell.
@@ -553,6 +562,7 @@ export const WidgetFrame = React.memo(function WidgetFrame(props: WidgetFramePro
                     <WidgetFrameBodyView testID={props.testID} body={body} rows={rows} />
                 )}
                 </WidgetPresentationProvider>
+                </WidgetFrameHeaderActionContext.Provider>
                 </WidgetFrameBodyOpenContext.Provider>
                 </WidgetFrameBodyRowsContext.Provider>
             </SurfaceStateSizeProvider> : null}
@@ -776,6 +786,14 @@ const stylesheet = StyleSheet.create((theme) => {
         },
         footerPressed: {
             opacity: motionTokens.press.opacity,
+        },
+        headerActions: {
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: theme.space.s6,
+        },
+        footerAttention: {
+            color: theme.colors.state.warning.foreground,
         },
         footerLabel: {
             ...Typography.default('medium'),

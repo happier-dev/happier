@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "PR-y i zgłoszenia tej sesji zawsze pod ręką",
   "plugins.triage.sessionLinks.empty.inviteDescription": "Połącz pull request lub zgłoszenie albo rozpocznij od niego sesję. Zostanie tutaj ze stanem i komentarzami, jedno dotknięcie od szczegółów.",
   "plugins.triage.sessionLinks.browse": "Przeglądaj PRs & Issues",
+  "plugins.triage.widget.needYou": "{count} wymaga ciebie",
   "plugins.triage.widget.latest": "Nowości dla Ciebie",
   "plugins.triage.widget.loading": "Wczytywanie najnowszych wpisów",
   "plugins.triage.widget.empty": "Na razie nic nowego",

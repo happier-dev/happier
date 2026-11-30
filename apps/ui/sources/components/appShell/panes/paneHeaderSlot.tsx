@@ -210,6 +210,7 @@ export type PluginPaneHeaderSlotInput = Readonly<{
     caption?: string | null;
     /** A widget frame's footer link to the page `caption` names; a tab's pane header has no footer. */
     open?: (() => void) | null;
+    openAttention?: string | null;
 }>;
 
 function PluginPaneHeaderPublisher(props: Readonly<{ input: PluginPaneHeaderSlotInput }>) {

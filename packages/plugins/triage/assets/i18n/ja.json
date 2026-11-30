@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "このセッションの PR と Issue を手元に",
   "plugins.triage.sessionLinks.empty.inviteDescription": "プルリクエストや Issue をリンクするか、そこからセッションを始めましょう。状態とコメントとともにここに残り、ワンタップで詳細を開けます。",
   "plugins.triage.sessionLinks.browse": "PRs & Issues を見る",
+  "plugins.triage.widget.needYou": "{count} 件の対応が必要",
   "plugins.triage.widget.latest": "あなたへの新着",
   "plugins.triage.widget.loading": "最新のエントリを読み込んでいます",
   "plugins.triage.widget.empty": "新着はありません",

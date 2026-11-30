@@ -3769,7 +3769,7 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
         {...{ dataSet: { happierSelectionMode: multipleSnapshot.isSelectionMode ? 'true' : undefined } }}>
         {/* A page-sized collection scrolls the page's own header and footer with its items. */}
         {pageScroll || pushedPage || panePushed || headerOverList ? null : toolbarHeader}
-        <PageScroller enabled={pageScroll && !pageVirtualized} viewport={viewport} request={viewportScrollRequest}>
+        <PageScroller enabled={pageScroll && !pageVirtualized && !onBodyEdge} viewport={viewport} request={viewportScrollRequest}>
         {pageScroll && !pushedPage && !panePushed ? toolbarHeader : null}
         {/* Page sections sit in the page's content column, on the edge of the page header and sections around them. */}
         <PageColumn maxWidthPx={pageColumnMaxWidthPx} fill={!pageScroll}>

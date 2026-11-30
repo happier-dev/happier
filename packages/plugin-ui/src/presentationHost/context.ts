@@ -224,6 +224,8 @@ export type PluginUiPaneHeaderPresentation = Readonly<{
   caption?: string | null;
   /** A widget frame's footer link, "Open <caption>": the page the glance comes from. Tab headers ignore it. */
   open?: (() => void) | null;
+  /** Attention fact inside the widget’s Open link. Tab headers ignore it. */
+  openAttention?: string | null;
 }>;
 
 /** Bounded presentation facts: attention styles the fact, never grants authority. */

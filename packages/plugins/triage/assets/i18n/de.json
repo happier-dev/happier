@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "Die PRs und Issues dieser Sitzung griffbereit",
   "plugins.triage.sessionLinks.empty.inviteDescription": "Verknüpfe einen Pull Request oder ein Issue oder starte eine Sitzung daraus. Es bleibt hier mit Status und Kommentaren, einen Tipp von den Details entfernt.",
   "plugins.triage.sessionLinks.browse": "PRs & Issues durchsuchen",
+  "plugins.triage.widget.needYou": "{count} brauchen dich",
   "plugins.triage.widget.latest": "Neu für dich",
   "plugins.triage.widget.loading": "Die neuesten Einträge werden geladen",
   "plugins.triage.widget.empty": "Gerade nichts Neues",

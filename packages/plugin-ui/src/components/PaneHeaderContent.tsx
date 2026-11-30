@@ -33,6 +33,8 @@ export type PaneHeaderContentProps = Readonly<{
    * with `caption`. Tab headers have no footer and ignore it.
    */
   onOpen?: () => void;
+  /** An attention fact before the widget’s Open link label, such as “5 need you”. */
+  openAttention?: string;
 }>;
 
 export type PaneHeaderContentLineSegment = PluginUiPaneHeaderLineSegment;
@@ -69,5 +71,5 @@ export function PaneHeaderContent(props: PaneHeaderContentProps): ReactElement |
     [bridge, props.actions],
   );
   if (binding === null) return null;
-  return <>{binding.renderPaneHeader({ line, actions, title: props.title ?? null, caption: props.caption ?? null, open: props.onOpen ?? null })}</>;
+  return <>{binding.renderPaneHeader({ line, actions, title: props.title ?? null, caption: props.caption ?? null, open: props.onOpen ?? null, openAttention: props.openAttention ?? null })}</>;
 }

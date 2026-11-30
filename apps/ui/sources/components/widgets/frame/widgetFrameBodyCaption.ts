@@ -89,7 +89,10 @@ export function useWidgetFrameBodyIdentity(identity: WidgetFrameBodyIdentity | n
  * provides it, on every placement, and keeps a failed refresh or a pending change in that row first. Pass an
  * identity-stable value: a new one re-lends it.
  */
-export type WidgetFrameBodyOpen = Readonly<{ destination: string; onPress: () => void }>;
+export type WidgetFrameBodyOpen = Readonly<{ destination: string; onPress: () => void; attention?: string }>;
+
+/** The host’s own header action, alongside any meta supplied by the widget body. */
+export const WidgetFrameHeaderActionContext = React.createContext<((action: React.ReactNode) => void) | null>(null);
 export const WidgetFrameBodyOpenContext = React.createContext<
   ((open: WidgetFrameBodyOpen | null) => void) | null
 >(null);

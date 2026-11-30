@@ -288,3 +288,46 @@ it('retries an unavailable room when a deferred body activates with unchanged pr
         container.remove();
     }
 });
+
+
+it('places the Machine action on the right of the title and keeps attention in the footer link', async () => {
+    const header = await import('./widgetFrameHeaderBinding');
+    const { WidgetFrameBodyMetaContext } = await import('./widgetFrameBodyCaption');
+    const { Text } = await import('react-native');
+    const open = () => {};
+    function Body() {
+        const binding = header.useWidgetFrameHeaderBinding();
+        const input = { line: null, actions: null, caption: 'PRs & Issues', open, openAttention: '5 need you' };
+        return <>
+            <header.WidgetFrameHeaderAction>{() => <Text testID="machine-chip">Studio Mac</Text>}</header.WidgetFrameHeaderAction>
+            {binding?.renderPaneHeader(input)}
+            <Text testID="source-attention">Could not read ledger</Text>
+        </>;
+    }
+    function Placement() {
+        const [meta, setMeta] = React.useState<React.ReactNode>(null);
+        return <WidgetFrameBodyMetaContext.Provider value={setMeta}>
+            <WidgetFrame testID="triage-frame" placement="home" frameStyle="card" title="New for you"
+                source="PRs & Issues" meta={meta} body={{ kind: 'content', children: <Body /> }} />
+        </WidgetFrameBodyMetaContext.Provider>;
+    }
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => root.render(<Placement />));
+        const find = (id: string) => container.querySelector<HTMLElement>(`[data-testid="${id}"]`)!;
+        const title = find('triage-frame.title');
+        const chip = find('machine-chip');
+        const notice = find('source-attention');
+        const row = Array.from(container.querySelectorAll<HTMLElement>('div')).reverse().find(node =>
+            node.contains(title) && node.contains(chip) && !node.contains(notice));
+        expect(row).toBeDefined();
+        expect(getComputedStyle(row!).flexDirection).toBe('row');
+        expect(title.compareDocumentPosition(chip) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect(find('triage-frame.open').getAttribute('aria-label')).toBe('5 need you · Open PRs & Issues');
+    } finally {
+        await act(async () => root.unmount());
+        container.remove();
+    }
+});

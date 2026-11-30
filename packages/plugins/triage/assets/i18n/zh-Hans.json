@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "让此会话的 PR 和议题触手可及",
   "plugins.triage.sessionLinks.empty.inviteDescription": "关联拉取请求或议题，或从其中一个开始会话。它会连同状态和评论留在这里，轻点即可查看详情。",
   "plugins.triage.sessionLinks.browse": "浏览 PRs & Issues",
+  "plugins.triage.widget.needYou": "{count} 个需要你处理",
   "plugins.triage.widget.latest": "与你有关的新动态",
   "plugins.triage.widget.loading": "正在加载最新条目",
   "plugins.triage.widget.empty": "暂无新内容",

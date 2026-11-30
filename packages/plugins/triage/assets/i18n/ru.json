@@ -292,6 +292,7 @@
   "plugins.triage.sessionLinks.empty.inviteTitle": "PR и задачи этой сессии под рукой",
   "plugins.triage.sessionLinks.empty.inviteDescription": "Привяжите пул-реквест или задачу либо начните сессию с них. Они останутся здесь со статусом и комментариями, в одном касании от подробностей.",
   "plugins.triage.sessionLinks.browse": "Открыть PRs & Issues",
+  "plugins.triage.widget.needYou": "Нужны вы: {count}",
   "plugins.triage.widget.latest": "Новое для вас",
   "plugins.triage.widget.loading": "Загружаем последние записи",
   "plugins.triage.widget.empty": "Пока ничего нового",

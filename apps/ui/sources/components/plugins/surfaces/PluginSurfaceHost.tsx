@@ -49,7 +49,7 @@ import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef, getPluginMachineExecutionRouting, type PluginMachineExecutionOriginV1 } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
 import { PluginMachineExecutionOriginSelectorView, usePluginMachineExecutionOriginPickerOpener } from '@/components/settings/machines/PluginMachineExecutionOriginSelector';
 import { readPluginSurfaceMachineDemand, usePluginSurfaceExecutionOrigin } from './pluginSurfaceExecutionOrigin';
-import { useWidgetFrameHeaderBinding } from '@/components/widgets/frame/widgetFrameHeaderBinding';
+import { useWidgetFrameHeaderBinding, WidgetFrameHeaderAction } from '@/components/widgets/frame/widgetFrameHeaderBinding';
 import {
     PluginSurfaceSourceCauseContext,
     PluginSurfaceMachineRecoveryContext,
@@ -2077,7 +2077,6 @@ function PluginSurfaceHostMount(props: Readonly<(
         contextualTarget: props.contextualExecutionTarget,
     }) : 'none', [accountUnionMount, descriptor, mountedPluginId, props.contextualExecutionTarget, props.pluginUiProjection]);
     const needsMachineExecution = machineDemand !== 'none';
-    // Inside a widget frame the body's own inset is the edge: the pane band's inset would push the chip past it.
     const insideWidgetFrame = useWidgetPresentation() !== undefined;
     // A widget is a glance: it offers the plugin-wide Run-on choice only when it reads its own data on a
     // Machine (Channels' conversations). One bound only by its plugin's daemon Actions or contributed sources
@@ -4339,13 +4338,20 @@ function PluginSurfaceHostMount(props: Readonly<(
             pluginUiProjection={mountedPresentationUiProjection} pluginUiMachineId={machineId ?? null}
             accountLifetime={accountLifetime ?? undefined} isCurrent={controller.isCurrent}
             contextKey={surfaceTargetAuthorityKey ?? undefined}>
-            {showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery) ? <View style={[surfaceHostStyles.executionOriginBand, insideWidgetFrame ? surfaceHostStyles.executionOriginBandInWidget : null]}>
-            <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
-                // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
-                {...(ephemeralMachineChoice ? { pluginId: mountedPluginId } : {})}
-                presentation="chip" groupTitle={t('settingsPlugins.executionOriginTitle')}
-                testIDPrefix="plugin-surface-execution" />
-        </View> : null}
+            {showsExecutionOriginSelector || (ephemeralMachineChoice && machineRecovery) ? (
+                <WidgetFrameHeaderAction>{inHeader => {
+                    const chip = <PluginMachineExecutionOriginSelectorView selection={pluginExecution.selection}
+                        // A picker's chip answers its host's "Choose another Machine"; placements keep their own picker.
+                        {...(ephemeralMachineChoice ? { pluginId: mountedPluginId } : {})}
+                        presentation="chip" compact={inHeader} groupTitle={t('settingsPlugins.executionOriginTitle')}
+                        testIDPrefix="plugin-surface-execution" />;
+                    return inHeader ? chip : (
+                        <View style={[surfaceHostStyles.executionOriginBand, insideWidgetFrame ? surfaceHostStyles.executionOriginBandInWidget : null]}>
+                            {chip}
+                        </View>
+                    );
+                }}</WidgetFrameHeaderAction>
+            ) : null}
         {/* A page's own Machine chip already says it is connecting, and the page's states say what waits on it; a
             notice floating over the page would cover its footer and Load more. */}
         {machineConnectionPending && !pageOwnsMachineChip ? <PluginSurfaceConnectingLine /> : null}
