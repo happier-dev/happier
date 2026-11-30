@@ -23,7 +23,15 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
     const store = createPluginUiResourceStore({ accountLifetime: input.lifetime, client: {
         async readResource(resource) {
             const target = targetFor(resource);
-            await ensureReviewRunComments(target);
+            // Invalidations consume a settled failure instead of issuing another request.
+            // Explicit recovery below is the canonical owner's refresh operation.
+            if (readReviewRunComments(target).status !== 'failed') {
+                try { await ensureReviewRunComments(target); }
+                catch (error) {
+                    throw error instanceof Error ? Object.assign(error, { retryable: false })
+                        : Object.assign(new Error('review_run_comments_unavailable'), { retryable: false });
+                }
+            }
             const snapshot = readReviewRunComments(target);
             const window = { ...snapshot,
                 ...projectReviewFindingRoots(target.reviewId, snapshot.comments) } satisfies HappierReviewFindingWindow;
@@ -33,7 +41,12 @@ export function createPluginReviewFindingsHostReadStore(input: Readonly<{
         async watchResource(resource, listener, options) {
             if (options?.signal?.aborted) return { dispose() {} };
             const target = targetFor(resource);
-            const unsubscribe = subscribeReviewRunComments(target, () => listener({ kind: 'invalidated' }));
+            const unsubscribe = subscribeReviewRunComments(target, () => {
+                const snapshot = readReviewRunComments(target);
+                if ((snapshot.status === 'loaded' && !snapshot.loadingMore) || snapshot.status === 'failed') {
+                    listener({ kind: 'invalidated' });
+                }
+            });
             const release = observeReviewCommentChanges({ ...target,
                 readComments: () => readReviewRunComments(target).comments,
                 reload: () => loadReviewRunComments(target),

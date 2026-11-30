@@ -103,4 +103,68 @@ describe('Review proposal Resource sharing', () => {
             resourceStore.dispose();
         }
     });
+
+    it('settles to failed in one read without a retry storm when initial proposal load fails, and recovers on explicit retry', async () => {
+        const accountId = 'alice';
+        const reviewId = 'proposal-failure-settle-review';
+        const url = 'https://github.com/example/repository/pull/5';
+        const proposal = buildReviewCommentFixture({ id: 'prop-1', reviewId, state: 'proposed',
+            linkedRefs: [{ kind: 'pullRequest', url }] });
+        let attempts = 0;
+        let shouldFail = true;
+        const artifact = createPlainArtifactHttpFixture({ id: reviewId, title: 'Review failure settle', isDecrypted: true,
+            rawHeader: { kind: 'review.v1', v: 1, reviewId, title: 'Review failure settle' },
+            body: JSON.stringify({ v: 1, rounds: [] }), headerVersion: 1, bodyVersion: 1,
+            seq: 1, createdAt: 1, updatedAt: 1 }, accountId);
+        fixture = await createSessionFilesViewFixture({ request: async requestUrlInput => {
+            const requestUrl = new URL(String(requestUrlInput));
+            if (requestUrl.pathname !== '/v1/reviews/comments') return null;
+            attempts += 1;
+            // Break an unguarded retry storm after 3 failed attempts so RED fails fast instead of spinning.
+            // Use 409 so HTTP transport retry does not mask the Resource store's own retry count.
+            if (shouldFail && attempts <= 3) return Response.json({ error: 'comments_unavailable' }, { status: 409 });
+            return Response.json({ items: [storePlainReviewCommentFixture(proposal)], cursor: null });
+        } });
+        fixture.artifacts.replaceStoredRow(artifact);
+        const { createFrontDoorUiActionExecutor } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
+        const { createPluginReviewFindingsHostReadStore } = await import('./pluginReviewFindingsHostRead');
+        const { serverId } = fixture.scope;
+        const scope = { serverId, accountId };
+        const execute = createFrontDoorUiActionExecutor(undefined, { serverId, expectedAccountId: accountId });
+        const lifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const resourceStore = createPluginReviewFindingsHostReadStore({ lifetime });
+        const hostApi = { executeAction: execute, readResource: async () => { throw new Error('Host Resource is bound'); } } as unknown as PluginUiHostApi;
+        let currentRead: ReviewCommentProposalReadV1 | undefined;
+        function Proposal() {
+            currentRead = useReviewCommentProposalsForEntry({ reviewId, linkedSessionIds: [], entry: { kind: 'pullRequest', url } });
+            return null;
+        }
+        let tree: renderer.ReactTestRenderer | undefined;
+        try {
+            // Let the fixture's background Sync finish its initial connect wake before mounting
+            // so an unrelated catch-up wake does not conflate with Resource-store retry counts.
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 150)); });
+            await act(async () => {
+                tree = renderer.create(<PluginHostApiProviderInternal hostApi={hostApi} resourceStore={resourceStore}>
+                    <Proposal />
+                </PluginHostApiProviderInternal>);
+            });
+            await vi.waitFor(() => expect(currentRead?.status).toBe('failed'), { timeout: 2000 });
+            expect(attempts).toBe(1);
+            // Wait long enough that an unguarded invalidation loop or backoff reread would fire again.
+            await act(async () => { await new Promise(resolve => setTimeout(resolve, 350)); });
+            expect(attempts).toBe(1);
+            expect(currentRead?.status).toBe('failed');
+            expect(currentRead?.loadMore).toEqual(expect.any(Function));
+
+            shouldFail = false;
+            await act(async () => { currentRead?.loadMore?.(); });
+            await vi.waitFor(() => expect(currentRead?.status).toBe('ready'), { timeout: 2000 });
+            expect(attempts).toBe(2);
+            expect(currentRead?.proposals.map(comment => comment.id)).toEqual(['prop-1']);
+        } finally {
+            act(() => tree?.unmount());
+            resourceStore.dispose();
+        }
+    });
 });

@@ -781,7 +781,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
             const dataKey = artifactDataKeys.get(reviewId)?.dataKey;
             if (mode === 'e2ee' && !dataKey) throw artifactContentUnavailable();
             const codec = associatedContentCodec(reviewId, mode, dataKey, operationSignal);
-            return { mode, open: codec.openAssociatedContent, seal: codec.sealAssociatedContent };
+            return { mode, open: codec.openAssociatedContent, seal: codec.sealAssociatedContent,
+                associatedContentCommitment: codec.associatedContentCommitment };
         };
         const projectArtifactDocument = async (artifact: DecryptedArtifact | null,
             options?: ArtifactContentReadOptions, assertAssociatedContentCurrent = assertCurrent): Promise<ArtifactContentRead | null> => {
