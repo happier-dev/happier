@@ -32,8 +32,12 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
     const receipt = settleTargetActionApprovalReplayInputs(request);
     return await current.update({ header: buildTargetActionApprovalArtifactHeaderV1(receipt), body: JSON.stringify(receipt) });
   };
-  const targetActionApprovalsUpdate = async ({ artifactId, request }: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => {
-    const updated = await writeTransition(artifactId, request);
+  const isDefiniteVersionConflict = (updated: Awaited<ReturnType<typeof writeTransition>>) =>
+    !updated.ok && updated.errorCode === 'version_mismatch' && 'writeCommitted' in updated && updated.writeCommitted === false;
+  const targetActionApprovalsUpdate = async ({ artifactId, request }: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>,
+    admittedBasis?: ArtifactUpdateBasis) => {
+    let updated = await writeTransition(artifactId, request, admittedBasis);
+    if (admittedBasis && isDefiniteVersionConflict(updated)) updated = await writeTransition(artifactId, request);
     return updated.ok ? { ok: true as const } : updated;
   };
 
@@ -48,7 +52,7 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
         if (request.status === 'executing') claim = updated.next ?? undefined;
         return { ok: true as const };
       }
-      if (previous && updated.errorCode === 'version_mismatch' && 'writeCommitted' in updated && updated.writeCommitted === false) {
+      if (previous && isDefiniteVersionConflict(updated)) {
         // Another writer advanced the Artifact. Re-admit the transition against the new revision.
         return await targetActionApprovalsUpdate({ artifactId, request });
       }

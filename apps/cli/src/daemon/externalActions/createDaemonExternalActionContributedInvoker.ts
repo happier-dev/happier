@@ -168,13 +168,13 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
         ...(signal ? { signal } : {}) });
     } finally { await prepared?.dispose?.(); }
   };
-  return createTargetActionApprovalDecision({
+  const createDecision = (preview: Parameters<NonNullable<ActionExecutorDeps['targetActionApprovalReplay']>>[0]['initialRead']) => createTargetActionApprovalDecision({
     read: async (artifactId, initialRead) => {
       if (!initialRead) return targetActionApprovals.targetActionApprovalsGet({ artifactId });
       const retained = StoredTargetActionApprovalRequestV1Schema.safeParse(initialRead.request);
       return retained.success ? retained.data : null;
     },
-    update: args => targetActionApprovals.targetActionApprovalsUpdate(args),
+    update: args => targetActionApprovals.targetActionApprovalsUpdate({ ...args, initialRead: preview }),
     now,
     hasLiveInvocation: artifactId => getSharedBlockingApprovalCoordinator().getLiveWaiterCount(artifactId) > 0,
     isRequesterSourceCurrent,
@@ -435,6 +435,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       } finally { await workflowRequester?.release(); await preparedSource?.dispose?.(); }
     },
   });
+  return args => createDecision(args.initialRead)(args);
 }
 
 /**

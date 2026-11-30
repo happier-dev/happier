@@ -39,6 +39,7 @@ import { isRpcError } from '@happier-dev/protocol/rpcErrors';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
 import { parseActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createClientActionReverseDispatcher } from "@/session/actions/clientActionReverseDispatch";
+import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import type { ApiMachineClient } from "@/api/apiMachine";
 import { createProviderErrorV1 as createForegroundProviderError } from "@happier-dev/protocol/providers/errors";
@@ -747,8 +748,15 @@ resolveServerFeaturesSnapshot?: () =>
         const prepared = await prepareRequesterApprovalExecutionAuthorization(request);
         return prepared ? { ...prepared, authorization: decorateRequesterAuthorization(prepared.authorization) } : null;
       };
+      const decisionApprovalStore = actionId === 'approval.request.decide'
+        && (requesterAccountContext || externalActionContributedApprovalReplay)
+        ? createCliApprovalsArtifactStore({ credentials, serverId: params.serverId,
+            serverHttpBaseUrl: requesterAccountContext?.serverHttpBaseUrl ?? params.serverBaseUrl,
+            operationContext: requesterAccountContext?.savedSecretOperationContext,
+            retainTargetDecisionBasis: true }) : undefined;
       const invocationContributedApprovalReplay = requesterAccountContext || externalActionContributedApprovalReplay
         ? createDaemonExternalActionContributedApprovalReplay({ credentials,
+            ...(decisionApprovalStore ? { targetActionApprovals: decisionApprovalStore } : {}),
             isApprovalExecutionOriginCurrent: invocationApprovalCurrentness,
             prepareApprovalExecutionAuthorization: prepareInvocationApprovalExecutionAuthorization,
             resolvePreparedApprovalExecutionOriginCurrentness: authorization => {
@@ -1116,6 +1124,7 @@ resolveServerFeaturesSnapshot?: () =>
       const executor: ReturnType<
         typeof createCliActionExecutorFromCredentials
       > = await trace('daemon.cli_factory', () => createCliActionExecutorFromCredentials({
+        ...(decisionApprovalStore ? { decisionApprovalStore } : {}),
         readRequesterWorkspaceScope: async () => {
           const ingress = resolveRequesterIngress(executionContext);
           return apiMachineForSessions && ingress ? await apiMachineForSessions.readRequesterWorkspaceScope(ingress)

@@ -75,6 +75,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   operationContext?: SavedSecretOperationContextV1;
   getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   approvalAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders;
+  /** This store belongs to one deciding invocation and will consume its own preview basis. */
+  retainTargetDecisionBasis?: true;
 }>): Readonly<{
   approvalsList: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsList']>;
   approvalsCreate: NonNullable<import('@happier-dev/protocol').ActionExecutorDeps['approvalsCreate']>;
@@ -88,7 +90,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     onReady?: (created: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => void;
   }>): Promise<Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>>;
   targetActionApprovalsGet(args: Readonly<{ artifactId: string }>): Promise<TargetActionApprovalRequestV1 | null>;
-  targetActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
+  targetActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1;
+    initialRead?: Readonly<{ request: unknown }> }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
   createTargetActionExecutionUpdater: ReturnType<typeof createTargetActionApprovalLifecycle>['createTargetActionExecutionUpdater'];
   approvalsRecoverExecuting(args: Readonly<{ machineId: string }>): ReturnType<typeof recoverExecutingApprovals>;
   executionRunHostActionApprovalsCreate(args: Readonly<{ request: ExecutionRunHostActionApprovalRequestV1;
@@ -113,6 +116,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     getAccountEncryptionMode: options => timeWebLatencyPhase('approval.account_mode', () => getAccountEncryptionMode(options)),
   });
   type ApprovalUpdateHandle = NonNullable<Awaited<ReturnType<typeof rawAccountArtifactStore.readForUpdate>>>;
+  const decisionBasis = params.retainTargetDecisionBasis && !params.approvalAuthorizationHeaders
+    ? new WeakMap<object, ApprovalUpdateHandle>() : undefined;
   const wrapApprovalUpdateHandle = (handle: ApprovalUpdateHandle): ApprovalUpdateHandle => ({
     ...handle,
     update: async (content) => {
@@ -165,6 +170,8 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
     }),
   }, prepareRequesterRecipient,
     getAccountId: () => readAccountIdFromToken(params.credentials.token) });
+  const targetLifecycle = createTargetActionApprovalLifecycle({ accountArtifactStore, newId: randomUUID,
+    getAccountId: () => readAccountIdFromToken(params.credentials.token), prepareRequesterRecipient });
   const folderBaseUrl = params.operationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const folderStore = runWithServerHttpBaseUrl(folderBaseUrl,
     () => createCliPromptLibraryStore({ credentials: params.credentials, operationContext: params.operationContext }));
@@ -318,8 +325,14 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
         header: buildExecutionRunHostActionApprovalArtifactHeaderV1(request), body: JSON.stringify(request) });
       return updated.ok ? { ok: true } : updated;
     },
-    ...createTargetActionApprovalLifecycle({ accountArtifactStore, newId: randomUUID,
-      getAccountId: () => readAccountIdFromToken(params.credentials.token), prepareRequesterRecipient }),
+    ...targetLifecycle,
+    targetActionApprovalsUpdate: ({ artifactId, request, initialRead }) => {
+      const preview = initialRead?.request;
+      const basis = preview && typeof preview === 'object' ? decisionBasis?.get(preview) : undefined;
+      const matches = basis?.artifact.artifactId === artifactId;
+      if (matches && preview && typeof preview === 'object') decisionBasis?.delete(preview);
+      return targetLifecycle.targetActionApprovalsUpdate({ artifactId, request }, matches ? basis : undefined);
+    },
     approvalsRecoverExecuting: ({ machineId }) => recoverExecutingApprovals({ machineId, accountArtifactStore,
       approvalsUpdate: store.approvalsUpdate, targetActionApprovalsUpdate: store.targetActionApprovalsUpdate }),
     approvalsList: args => listApprovalArtifactsV1({ ...args,
@@ -350,6 +363,9 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
       }
       if (parsed?.family === 'built_in') {
         rememberApprovalUpdateBasis(artifactId, current);
+      }
+      if (parsed?.family === 'target_action' && artifact.access === 'owner') {
+        decisionBasis?.set(parsed.request, current);
       }
       return parsed?.request ?? null;
     },

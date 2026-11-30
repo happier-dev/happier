@@ -6,6 +6,7 @@ import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionsV1';
 import { ApprovalQueueListResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
+import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { StoredTargetActionApprovalRequestV1Schema } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import { ActionApprovalRequestCreatedResultSchema, ActionOperationAcceptedResultSchema, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
@@ -28,6 +29,7 @@ import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportH
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+const ISSUE_ROUTE = '/v1/actions/action.invoke/execution-authorization';
 const VERIFY_ROUTE = '/v1/actions/action.invoke/execution-authorization/verify';
 const CURRENTNESS_ROUTE = '/v1/account/encryption/currentness';
 const ENCRYPTION_ROUTE = '/v1/account/encryption';
@@ -114,7 +116,7 @@ async function prepare() {
         ...(approvalArtifactId ? { approvalArtifactReads: count(`/v1/artifacts/${approvalArtifactId}`, 'GET') } : {}),
       };
       console.info('F10 Workbench machine-bound admission', phase, JSON.stringify(work));
-      return { result, work };
+      return { result, work, requests };
     };
     return { fixture, input, agent, target: descriptor.target, measure, stopCensus };
   } catch (error) {
@@ -296,6 +298,33 @@ describe.sequential('F10 real agent database access', () => {
     expect(query.work.actionInvokeVerifies).toBe(1);
     expect(ask.work.actionInvokeVerifies).toBe(1);
     expect(replay.work.actionInvokeVerifies).toBe(0);
+    const issue = ask.requests.findIndex(request => request.method === 'POST' && request.path === ISSUE_ROUTE);
+    const verify = ask.requests.findIndex(request => request.method === 'POST' && request.path === VERIFY_ROUTE);
+    expect(issue).toBeGreaterThanOrEqual(0);
+    expect(verify).toBeGreaterThan(issue);
+    const exactSessionPath = `/v2/sessions/${encodeURIComponent(agent.sessionId)}`;
+    expect.soft(ask.requests.slice(issue + 1, verify).filter(request =>
+      request.method === 'GET' && request.path === exactSessionPath), 'Session reads from Apply mint to verify').toHaveLength(0);
+    const specVerifies = ask.requests.filter(request =>
+      request.method === 'POST' && request.path === '/v1/actions/action.spec.get/execution-authorization/verify');
+    const consentReads = ask.requests.filter(request => {
+      if (request.method !== 'GET') return false;
+      const url = new URL(request.path, 'https://home.invalid');
+      return url.pathname === '/v1/artifacts'
+        && url.searchParams.get('kinds') === JSON.stringify([SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1])
+        && url.searchParams.get('approvalSessionIds') === JSON.stringify([agent.sessionId]);
+    });
+    expect.soft(consentReads, 'one consent inventory per independent descriptor operation and one for Apply')
+      .toHaveLength(specVerifies.length + 1);
+
+    const decisionVerify = replay.requests.findIndex(request => request.method === 'POST'
+      && request.path === '/v1/actions/approval.request.decide/execution-authorization/verify');
+    const approvalPath = `/v1/artifacts/${encodeURIComponent(artifactId)}`;
+    const firstDecisionWrite = replay.requests.findIndex(request => request.method === 'POST' && request.path === approvalPath);
+    expect(decisionVerify).toBeGreaterThanOrEqual(0);
+    expect(firstDecisionWrite).toBeGreaterThan(decisionVerify);
+    expect.soft(replay.requests.slice(decisionVerify + 1, firstDecisionWrite).filter(request =>
+      request.method === 'GET' && request.path === approvalPath), 'daemon decision CAS basis').toHaveLength(1);
     for (const { work } of [query, ask, replay]) {
       expect(work.homeHttp).toBeGreaterThan(0);
       expect(work.homeSql).toBeGreaterThan(0);

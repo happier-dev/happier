@@ -61,7 +61,7 @@ import { resolveConnectedServicesMaterializationBaseDir } from '../connectedServ
 import { normalizeMaterializationKeyForPath } from '../connectedServices/materialize/normalizeMaterializationKeyForPath';
 import { isContainedMaterializedHomeDirectory } from '../connectedServices/materialize/cleanup/ConnectedServiceMaterializedHomeCleanupScheduler';
 export { releaseUnretainedRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
-import { readHostAccountExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
+import { readHostAccountExecutionIdentity, type AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveMachineAgentExecutionPlacementV1 } from '@happier-dev/protocol/machines/agentIsolationV1';
 import { isHostAgentIsolationPolicyUnread, selectHostRequesterExecutionIdentity, type HostAgentIsolationLaunchContext,
   type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -74,6 +74,7 @@ export async function resolveRequesterSessionExecutionIdentityForHost(input: Rea
   hostHomeServerIdentityId: string | null; sessionCustodianAccountId?: string | null;
   credentials: StoredCredentials; attribution?: RequesterWorkAttributionV1;
   runtimeContext: RequesterSessionRuntimeContext | null | undefined;
+  admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
   isCurrent(): boolean | Promise<boolean>; signal?: AbortSignal;
 }>): Promise<HostRequesterExecutionIdentity> {
   const unavailable = (): HostRequesterExecutionIdentity => ({ kind: 'unknown', reason: 'session_requester_unavailable' });
@@ -93,7 +94,8 @@ export async function resolveRequesterSessionExecutionIdentityForHost(input: Rea
     const identity = await readHostAccountExecutionIdentity({ credentials: input.credentials, catalogCredentials: input.credentials,
       kind: 'agent', machineId: input.machineId, hostHomeServerIdentityId: input.hostHomeServerIdentityId,
       serverHttpBaseUrl: input.serverHttpBaseUrl,
-      exactSession: { sessionId: input.sessionId, serverId: input.serverId, happyHomeDir: input.happyHomeDir },
+      exactSession: { sessionId: input.sessionId, serverId: input.serverId, happyHomeDir: input.happyHomeDir,
+        admittedOwnerRead: input.admittedSessionOwnerRead },
       isCurrent: input.isCurrent, signal: input.signal });
     if (identity.kind !== 'isolated' || identity.separationRequired) return unavailable();
     // A public owner launch can retain the original Machine attribution without

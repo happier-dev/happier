@@ -1,6 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
 import { readPublishedMachineRow, readPublishedMachineRowWithLegacyOwnerProof } from '@/api/machine/readPublishedMachineRow';
-import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { normalizeServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { hasStoredSessionCredentialProvenance, sameStoredCredentials, type StoredCredentials } from '@/persistence';
@@ -9,6 +9,14 @@ import type { RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 import { selectHostRequesterExecutionIdentity, type HostRequesterExecutionIdentity,
   type HostRequesterExecutionIdentityInput } from './agentIsolationLaunchPolicy';
 
+type SessionOwnershipProjection = Readonly<Pick<RawSessionRecord, 'id' | 'effectiveAccess' | 'share' | 'metadataLayoutVersion'>>;
+/** The exact bearer read captured by this invocation's Session admission. */
+export type AdmittedSessionOwnerRead = Readonly<{
+  token: string;
+  serverHttpBaseUrl: string;
+  session: SessionOwnershipProjection;
+}>;
+
 /** The HTTP producer and already-admitted receiver qualify the same exact raw
  * Session. Captured rows never mint Account/Machine custody or private birth. */
 export function selectHostAccountExecutionIdentityForSession(input: Readonly<{
@@ -16,7 +24,7 @@ export function selectHostAccountExecutionIdentityForSession(input: Readonly<{
   hostAccount: NonNullable<HostRequesterExecutionIdentityInput['hostAccountAgent']>;
   hostHomeServerIdentityId: string | null | undefined;
   sessionId: string;
-  session: RawSessionRecord | null;
+  session: SessionOwnershipProjection | null;
 }>): HostRequesterExecutionIdentity {
   if (!input.sessionId || !input.session || input.session.id !== input.sessionId
     || readSessionAccessProjectionRoleV1(input.session) !== 'owner') {
@@ -37,7 +45,8 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
   serverHttpBaseUrl: string | null | undefined;
   /** Ordinary Session custody additionally proves this exact Session belongs
    * to the captured Account. Machine-only composition omits this fact. */
-  exactSession?: Readonly<{ sessionId: string; serverId: string; happyHomeDir: string }>;
+  exactSession?: Readonly<{ sessionId: string; serverId: string; happyHomeDir: string;
+    admittedOwnerRead?: AdmittedSessionOwnerRead }>;
   isCurrent(): boolean | Promise<boolean>;
   signal?: AbortSignal;
 }>): Promise<HostRequesterExecutionIdentity> {
@@ -81,15 +90,22 @@ export async function readHostAccountExecutionIdentity(input: Readonly<{
       if (await readRequesterSessionExecutionCustodyForHost({ ...exactSession,
         attribution: { serverId: exactSession.serverId, accountId, machineId: row.id, installationId: installation.installationId },
         credentials, homeServerIdentityId: input.hostHomeServerIdentityId }) === 'unavailable') return unavailable();
-      const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
-      const session = await fetchSessionById({ token: credentials.token, sessionId: exactSession.sessionId,
-        serverUrl: input.serverHttpBaseUrl, reason: 'requester-binding', signal: input.signal }).catch(async error => {
-        // Preserve the Session custody owner's retryable Home-read disposition;
-        // a temporary read failure does not prove ownership or revocation.
-        const { rethrowRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
-        rethrowRequesterHomeReadFailure(error);
-        return null;
-      });
+      const admitted = exactSession.admittedOwnerRead;
+      let session: SessionOwnershipProjection | null;
+      if (admitted && admitted.token === credentials.token
+        && normalizeServerHttpBaseUrl(admitted.serverHttpBaseUrl) === normalizeServerHttpBaseUrl(input.serverHttpBaseUrl)
+        && admitted.session.id === exactSession.sessionId) {
+        session = admitted.session;
+      } else {
+        const { fetchSessionById } = await import('@/session/transport/http/sessionsHttp');
+        session = await fetchSessionById({ token: credentials.token, sessionId: exactSession.sessionId,
+          serverUrl: input.serverHttpBaseUrl, reason: 'requester-binding', signal: input.signal }).catch(async error => {
+          // A temporary Home read failure does not establish Session custody.
+          const { rethrowRequesterHomeReadFailure } = await import('@/daemon/sessionEncryption/requesterCurrentness');
+          rethrowRequesterHomeReadFailure(error);
+          return null;
+        });
+      }
       input.signal?.throwIfAborted();
       if (!await input.isCurrent() || readInstallationIdentityIfExistsSync()?.installationId !== installation.installationId) return unavailable();
       return selectHostAccountExecutionIdentityForSession({ kind: input.kind, hostAccount: custody,

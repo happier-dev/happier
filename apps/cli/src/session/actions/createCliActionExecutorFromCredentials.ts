@@ -894,6 +894,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   credentials: StoredCredentials;
   happyHomeDir?: Parameters<typeof createCliActionExecutor>[0]['happyHomeDir'];
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
+  decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
   executeTeamCredentialBrokerAction?: Parameters<typeof createCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
   requesterSessionBootstrap?: Parameters<typeof createCliActionDeps>[0]['requesterSessionBootstrap'];
@@ -1271,6 +1272,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
       ...(params.admittedAccountEncryptionMode !== undefined
         ? { admittedAccountEncryptionMode: params.admittedAccountEncryptionMode } : {}),
+      ...(params.decisionApprovalStore ? { decisionApprovalStore: params.decisionApprovalStore } : {}),
       ...(params.connectedAccountAuthenticationHost ? { connectedAccountAuthenticationHost: params.connectedAccountAuthenticationHost } : {}),
       ...(params.executeTeamCredentialBrokerAction ? { executeTeamCredentialBrokerAction: params.executeTeamCredentialBrokerAction } : {}),
       ...(routeHostChildAction ? { routeHostChildAction } : {}),

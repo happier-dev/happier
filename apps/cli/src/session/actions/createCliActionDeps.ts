@@ -4,6 +4,7 @@ import { createCliActionAutomationPortV1 } from '@/api/actionAutomations';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { readHeldSessionApprovalConsents } from '@/settings/profiles/sessionApprovalConsentsCatalog';
 import { loadSessionApprovalConsentsV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
+import { readSessionActionConsentOnce } from './approvals/sessionActionConsentRead';
 import { createCliPrivateLabelActionOpener } from '@/api/privateLabels';
 import { createActionExecuteFailureError, createActionRefusalDetailsV1, isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { apiTokenEncryptionAccessRequired } from '@/auth/apiTokenDeploymentCustody';
@@ -554,11 +555,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
   const resolveActionCallerSession = async (context: ActionExecutorContext, readPause?: boolean) => await resolveCliActionCallerSession(callerSessionResolution(context, readPause));
   const resolveAgentStartContext = createCliAgentStartContext(params, { prepareAccountRoleOverrides, readReadyAccountRoleOverrides, readRoleSources, resolveActionCallerSession,
     readWorkflowActionStartContext: context => readWorkflowActionStartContext(context) }, () => readEffectiveDeps?.() ?? actionDeps);
-  const approvalsStore = params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
+  const approvalsStore = params.decisionApprovalStore ?? (params.credentials ? createCliApprovalsArtifactStore({ credentials: params.credentials,
     serverId: params.serverId ?? configuration.activeServerId, serverHttpBaseUrl: params.serverHttpBaseUrl,
     operationContext: params.savedSecretOperationContext,
     ...(params.admittedAccountEncryptionMode !== undefined
-      ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}) }) : null;
+      ? { getAccountEncryptionMode: async () => params.admittedAccountEncryptionMode! } : {}) }) : null);
   const artifactAuthorizationForContext = (context: ActionExecutorContext | undefined, effectActionId: string) => {
     const root = context?.externalActionExecutionAuthorization;
     if (!context?.externalActionCredential && (!root || root.binding.accountId === homeAccountId)) return null;
@@ -1255,8 +1256,11 @@ export function createCliActionDeps(params: CliActionDepsParams,
       const store = () => createCredentialedAccountArtifactStore(credentials);
       // A requester's Session on someone else's Machine has no owner change feed here: read at admission.
       const read = async () => params.savedSecretOperationContext
-        ? loadSessionApprovalConsentsV1(store(), boundSessionId, context.signal).then(record => record
-          ? { sessionId: record.sessionId, rows: record.rows } : { sessionId: boundSessionId, rows: [] })
+        ? readSessionActionConsentOnce({ token: credentials.token, sessionId: boundSessionId, requestId: context.actionRequestId },
+          async () => {
+            const record = await loadSessionApprovalConsentsV1(store(), boundSessionId, context.signal);
+            return { sessionId: boundSessionId, rows: record?.rows ?? [] };
+          })
         : readHeldSessionApprovalConsents({ token: credentials.token, sessionId: boundSessionId, store });
       return await (params.serverHttpBaseUrl ? runWithServerHttpBaseUrl(params.serverHttpBaseUrl, read) : read());
     },

@@ -232,6 +232,8 @@ export type CliActionDepsParams = Readonly<{
   }>) => Promise<import('@/session/agentTransition/sessionAgentTransitionCoordinator').SessionAgentTransitionParams['connectedServiceAdmission']>;
   /** Immutable Account mode from finite requester admission, including unavailable. */
   admittedAccountEncryptionMode?: ConnectedServiceAccountEncryptionMode;
+  /** Shared by the preview and target lifecycle of one daemon decision. */
+  decisionApprovalStore?: ReturnType<typeof import('../approvals/artifactStore').createCliApprovalsArtifactStore>;
   connectedAccountAuthenticationHost?: CredentialedConnectedAccountAuthenticationHost;
   /** Daemon startup already owns this service; do not loop through its not-yet-open control transport. */
   pluginChangeService?: DaemonPluginChangeService;

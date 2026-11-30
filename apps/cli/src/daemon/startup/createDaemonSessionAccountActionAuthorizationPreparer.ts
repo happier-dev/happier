@@ -43,7 +43,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
   readTrackedSessionAttribution(sessionId: string): RequesterWorkAttributionV1 | undefined;
 }>): NonNullable<Parameters<typeof createDaemonSessionAccountActionExecutor>[0]['prepareExternalActionAuthorization']> {
   const { credentials, requesterRuntime, serverHttpBaseUrl } = params;
-  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, targetMachineId, workflowTarget }) => {
+  return async ({ operation, authority, isCallerCurrent, sessionActionOrigin, admittedSessionOwnerRead, targetMachineId, workflowTarget }) => {
     const refused = (phase: ExternalActionIssuerRefusal['phase'], requiredFact: string) =>
       projectSessionActionIssuerRefusal({ ok: false, phase, requiredFact }, params.machineId, authority.signal);
     // Private/client-only Actions retain their existing Session channel;
@@ -269,7 +269,7 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(params: Re
         happyHomeDir: configuration.happyHomeDir, serverId: custodyServerId, serverHttpBaseUrl,
         sessionId: sessionActionOrigin.caller.sessionId, machineId: params.machineId,
         hostHomeServerIdentityId: origin.serverIdentityId, sessionCustodianAccountId: params.externalActionAccountId,
-        credentials, attribution,
+        credentials, attribution, admittedSessionOwnerRead,
         isCurrent: isCustodyCurrent, ...(authority.signal ? { signal: authority.signal } : {}),
       });
       authorization = custody ? await projectRequesterAccountActionAuthorization({ authorization,

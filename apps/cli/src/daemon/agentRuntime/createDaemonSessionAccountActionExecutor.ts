@@ -26,6 +26,7 @@ import { WORKFLOW_AUTHORING_ACTION_ID } from '@happier-dev/protocol/actions/work
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { fetchSessionById } from '@/session/transport/http/sessionsHttp';
+import type { AdmittedSessionOwnerRead } from '@/daemon/agentIsolation/agentIsolationAccountCustody';
 import { resolveSessionStoredContentEncryptionMode, tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { resolveSessionApprovalProfileReferenceV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { resolveSessionRoleRpcOrigin } from '@/session/actions/sessionRoleRpcOrigin';
@@ -60,6 +61,7 @@ import { readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime }
 import { bindScmActionToSessionWorkspace } from '@/scm/actions/placement';
 import { requiresExplicitScmMachineTarget } from '@happier-dev/protocol/actions/actionSpecs';
 import { readContributedActionExecutionPlacement } from '@/session/actions/readContributedActionExecutionPlacement';
+import { withSessionActionConsentRead } from '@/session/actions/approvals/sessionActionConsentRead';
 import { readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { refreshAccountSettingsForMinimumVersion } from '@/settings/accountSettings/refreshAccountSettingsForMinimumVersion';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -103,6 +105,7 @@ export type SessionAccountActionAuthorizationPreparation = Readonly<{
   authority: SessionActionAuthority;
   isCallerCurrent(): Promise<boolean>;
   sessionActionOrigin: SessionActionRpcOriginV1;
+  admittedSessionOwnerRead?: AdmittedSessionOwnerRead;
   /** Selected by the existing host target owner, never by an author-provided authority field. */
   targetMachineId?: string;
   /** Caller workspace resolved under authenticated Session custody, before Home minting. */
@@ -144,7 +147,14 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
   const actionSettingsProvider = runWithServerHttpBaseUrl(params.serverHttpBaseUrl, () => createActionSettingsProvider({
     scopeKey: resolveAccountSettingsScopeKeyForToken(params.token),
   }));
-  const execute = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
+  const execute = (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
+    const run = () => executeOperation(operation, authority, observationSetup, targetMachineId);
+    return operation.actionId === ACTION_INVOKE_ACTION_ID_V1
+      ? withSessionActionConsentRead({ token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl,
+        sessionId: authority.sessionId, requestId: operation.requestId }, run)
+      : run();
+  };
+  const executeOperation = async (operation: SessionActionOperation, authority: SessionActionAuthority, observationSetup?: true, targetMachineId?: string): Promise<ActionExecuteResult> => {
     const elapsedSubphasesMs: Partial<Record<ActionStartPhaseV1, number>> = {};
     const recordPhase = params.machineId
       ? createExternalActionStartDiagnosticRecorder(operation.actionId, operation.requestId, params.machineId)
@@ -217,6 +227,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
     // The same owner read admits the Session's approval profile once; the executor's
     // profile reader does not read the Session again for this Action.
     const admitted: {
+      sessionOwnerRead?: AdmittedSessionOwnerRead;
       approvalProfile?: Readonly<{ approvalProfileId: string | null; approvalProfileTeamOrGroupDerived: boolean }> | null;
       sessionEncryptionMode?: ActionExecutorContext['sourceSessionEncryptionMode'];
     } = {};
@@ -232,6 +243,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
           }), credentials && params.readAccountEncryptionMode ? params.readAccountEncryptionMode(authority.signal) : undefined]);
           if (!session || session.id !== authority.sessionId) return 'session_owner_missing';
           if (readSessionAccessProjectionRoleV1(session) !== 'owner') return 'session_not_owner';
+          admitted.sessionOwnerRead = { token: params.token, serverHttpBaseUrl: params.serverHttpBaseUrl, session };
           admitted.sessionEncryptionMode = session.encryptionMode === undefined
             ? 'unknown' : resolveSessionStoredContentEncryptionMode(session);
           if (credentials && accountEncryptionMode) {
@@ -501,6 +513,7 @@ export function createDaemonSessionAccountActionExecutor(params: Readonly<{
         ? await runTracedExternalActionStage(operation.actionId, operation.requestId, 'session_action.authorization',
           () => readRequesterHomeWithinActionLifetime(async () => !await authority.isCurrent() ? null
             : await prepare({ operation, authority, isCallerCurrent, sessionActionOrigin,
+              admittedSessionOwnerRead: admitted.sessionOwnerRead,
               ...(targetMachineId ? { targetMachineId } : {}),
               ...(workflowTarget ? { workflowTarget } : {}) }), authority.signal)) : undefined;
     } catch (error) {

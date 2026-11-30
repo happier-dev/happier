@@ -1,5 +1,7 @@
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AccountSettingsSchema } from '@happier-dev/protocol';
+import type { ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import {
   normalizeActionsSettingsV1,
@@ -21,6 +23,8 @@ import {
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AgentRuntimeDaemonServiceRequestV1 } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { artifactKindListResponse } from '@/testkit/http/artifactHome';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
@@ -39,6 +43,14 @@ const accountAskFirst = normalizeActionsSettingsV1({
   v: 1,
   actions: { 'machines.list': { approvalRequiredSurfaces: ['agent'] } },
 });
+const contribution = { pluginId: 'com.acme.consents', localId: 'inspect' } as const;
+const descriptor: ActionDefinitionV1 = {
+  kindVersion: 1, id: 'com.acme.consents/actions/inspect', title: 'Inspect', description: 'Inspect the resource',
+  safety: 'safe', sideEffectClass: 'read', executionPlacement: 'account', placements: [], slash: null, bindings: null, examples: null,
+  surfaces: { ui: true, voice: false, agent: true, mcp: true, cli: true, rpc: true, api: false, plugin: true },
+  inputHints: { fields: [] },
+  inputSchema: { type: 'object' },
+};
 
 /** HTTP is the only replaced boundary: the daemon executor, the consent owner and the ladder stay real. */
 function serveSession(
@@ -135,9 +147,10 @@ function serveSession(
  * Action: its credentialed executor is not Session-bound (`cli-global`), the same as the
  * production factory, and the Session comes only from the daemon's verified caller witness.
  */
-async function forwardMachinesList(
+async function forwardSessionAction(
   settings: ActionsSettingsV1,
   tokenSalt: string,
+  action: 'machines.list' | 'action.invoke' = 'machines.list',
 ) {
   const credentials = {
     token: `fixture.${Buffer.from(JSON.stringify({ sub: 'owner', salt: tokenSalt })).toString('base64url')}.signature`,
@@ -152,6 +165,11 @@ async function forwardMachinesList(
     credentials,
     machineId: 'consent-machine',
     createExecutor: () => {
+      const operationContext = action === 'action.invoke' ? createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl, isCurrent: async () => true,
+        snapshot: { source: 'network', settings: AccountSettingsSchema.parse({}), settingsVersion: 1, loadedAtMs: 1,
+          settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) },
+      }) : undefined;
       const cliDeps = createCliActionDeps({
         token: credentials.token,
         credentials,
@@ -159,6 +177,7 @@ async function forwardMachinesList(
         mode: 'plain',
         ctx: null,
         serverHttpBaseUrl,
+        ...(operationContext ? { savedSecretOperationContext: operationContext } : {}),
       });
       const executor = createActionExecutor({
         readActionsSettings: () => settings,
@@ -171,6 +190,12 @@ async function forwardMachinesList(
           listed++;
           return { items: [] };
         },
+        listContributedActionDefinitions: () => [descriptor],
+        readContributedActionSchemas: async () => ({ inputSchema: descriptor.inputSchema }),
+        invokeContributedAction: async () => {
+          listed++;
+          return { ok: true, result: { inspected: true } };
+        },
       });
       return {
         execute: (id, input, context) => executor.execute(id, input, context),
@@ -181,8 +206,8 @@ async function forwardMachinesList(
   const operation: Operation = {
     kind: 'action.execute',
     requestId: `request-${tokenSalt}`,
-    actionId: 'machines.list',
-    input: {},
+    actionId: action,
+    input: action === 'action.invoke' ? { action: contribution, input: {} } : {},
     toolCallId: `tool-${tokenSalt}`,
     witness: {
       turnId: 'turn-1',
@@ -208,9 +233,23 @@ async function forwardMachinesList(
 }
 
 describe('Session approval rows on Actions the Session forwards to the daemon', () => {
+  it('reads consent once for a contributed Action and reads again on the next invocation', async () => {
+    serveSession({ boundSessionId: sessionId, mode: 'allowed' });
+    const reads = () => vi.mocked(axios.get).mock.calls.filter(([input]) => {
+      const url = new URL(String(input));
+      return url.pathname === '/v1/artifacts' && url.searchParams.has('approvalSessionIds');
+    }).length;
+    for (const total of [1, 2]) {
+      const { outcome, listed } = await forwardSessionAction(normalizeActionsSettingsV1({ v: 1 }), 'contributed', 'action.invoke');
+      expect(outcome, JSON.stringify(outcome)).toMatchObject({ ok: true, result: { inspected: true } });
+      expect(listed).toBe(1);
+      expect(reads()).toBe(total);
+    }
+  });
+
   it('asks when the calling Session has "Ask first", even though the Account allows it', async () => {
     serveSession({ boundSessionId: sessionId, mode: 'ask_first' });
-    const { outcome, approvals, listed } = await forwardMachinesList(
+    const { outcome, approvals, listed } = await forwardSessionAction(
       normalizeActionsSettingsV1({ v: 1 }),
       'ask',
     );
@@ -224,7 +263,7 @@ describe('Session approval rows on Actions the Session forwards to the daemon', 
 
   it('runs without asking when the calling Session has "Allowed" over the Account "Ask first"', async () => {
     serveSession({ boundSessionId: sessionId, mode: 'allowed' });
-    const { outcome, approvals, listed } = await forwardMachinesList(
+    const { outcome, approvals, listed } = await forwardSessionAction(
       accountAskFirst,
       'allowed',
     );
@@ -235,7 +274,7 @@ describe('Session approval rows on Actions the Session forwards to the daemon', 
 
   it("never applies another Session's row", async () => {
     serveSession({ boundSessionId: 'another-session', mode: 'allowed' });
-    const { outcome, approvals, listed } = await forwardMachinesList(
+    const { outcome, approvals, listed } = await forwardSessionAction(
       accountAskFirst,
       'other',
     );
