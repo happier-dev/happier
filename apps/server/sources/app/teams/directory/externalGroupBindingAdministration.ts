@@ -18,7 +18,7 @@ import {
     validateTeamGroupNameV1,
 } from "@happier-dev/protocol/teams";
 
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { isPrismaErrorCode } from "@/storage/prisma";
 import { acquireTeamMutationLockInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { authorizeTeamIdentityAdministrationInTx } from "../identity/teamIdentityAdministrationAuthority";
@@ -172,7 +172,7 @@ async function validateOwnerInTx(
 export async function listExternalGroupBindingsForActor(
     input: TeamExternalGroupBindingsListInputV1 & Partial<TeamOperationAuthenticationContext> & Readonly<{ actorAccountId: string }>,
 ): Promise<Result<TeamExternalGroupBindingsPageV1>> {
-    return inTx(async (tx) => {
+    return inReadSnapshot(async (tx) => {
         const authorized = await authorizeInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const owner = ownerFromListInput(input);

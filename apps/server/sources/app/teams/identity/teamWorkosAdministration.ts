@@ -22,7 +22,7 @@ import {
     type WorkosPlatformRequestPolicy,
 } from "@/app/integrations/workos/workosPlatform";
 import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import {
     createTeamIdentityConnectionInTx,
     isTeamIdentityConnectionNamespaceActivatedInTx,
@@ -471,7 +471,7 @@ export async function reconcileTeamWorkosConnection(
         return {
             ok: true,
             value: projectIdentityConnectionResult(
-                await inTx((tx) => projectCurrentTeamIdentityConnectionV1InTx(tx, {
+                await inReadSnapshot((tx) => projectCurrentTeamIdentityConnectionV1InTx(tx, {
                     env: input.env,
                     teamId: input.teamId,
                     connection: preflight.value.connection,

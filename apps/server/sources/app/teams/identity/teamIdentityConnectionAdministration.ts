@@ -44,7 +44,7 @@ import {
     readHomeGovernancePolicyInTx,
     resolveIdentityConnectionProviderKindPolicy,
 } from "@/app/home/governance/governancePolicy";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { readDatabaseErrorCode } from "@/storage/transactionErrors";
 import {
     createTeamIdentityConnectionInTx,
@@ -99,7 +99,7 @@ export async function preflightTeamIdentityConnectionRemovalForActor(
         env: NodeJS.ProcessEnv;
     }>,
 ): Promise<Result<IdentityConnectionRemovalPreflightV1>> {
-    return await inTx(async (tx) => await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, input));
+    return await inReadSnapshot(async (tx) => await resolveTeamIdentityConnectionRemovalPreflightInTx(tx, input));
 }
 
 async function resolveTeamIdentityConnectionRemovalPreflightInTx(
@@ -278,7 +278,7 @@ export function listTeamIdentityConnectionsForActor<TeamId extends string | null
 export async function listTeamIdentityConnectionsForActor(
     input: Partial<TeamOperationAuthenticationContext> & Readonly<{ teamId: string | null; actorAccountId: string; env: NodeJS.ProcessEnv }>,
 ): Promise<Result<TeamIdentityConnectionListProjectionV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authority = await authorizeTeamIdentityAdministrationInTx(tx, input, "view");
         if (!authority.ok) return authority;
         if (input.teamId === null) {

@@ -26,7 +26,7 @@ import {
     readTeamKeysetTimeV1,
 } from "@happier-dev/protocol/teams";
 
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import { getDbProviderFromEnv, prismaRuntime } from "@/storage/prisma";
 import { resolveTeamWorkosConnectionRuntimeInTx } from "@/app/auth/providers/workos/teamWorkosConnectionRuntime";
 import {
@@ -170,7 +170,7 @@ export async function listDirectorySourceSetupOptionsForActor(
     const limit = input.limit ?? DEFAULT_PAGE_LIMIT;
     const query = input.query?.trim().toLowerCase() ?? "";
     const queryKey = `directory-source-setup:${input.teamId}:${query}`;
-    const preflight = await inTx(async (tx) => {
+    const preflight = await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const [workosAllowed, githubAllowed] = await Promise.all([
@@ -217,7 +217,7 @@ export async function listDirectorySourceSetupOptionsForActor(
         // connection rows refer to the same WorkOS organization.
         const runtimesByOrganization = new Map<string, WorkosSetupConnectionRuntime>();
         for (const connection of preflight.value.connections) {
-            const runtime = await inTx(async (tx) => await resolveTeamWorkosConnectionRuntimeInTx(tx, {
+            const runtime = await inReadSnapshot(async (tx) => await resolveTeamWorkosConnectionRuntimeInTx(tx, {
                 env: input.env,
                 teamId: input.teamId,
                 connectionId: connection.id,
@@ -291,7 +291,7 @@ export async function listDirectorySourceSetupOptionsForActor(
             }
             const candidateKeys = [...candidatesByExternalSourceKey.keys()];
             const existingKeys = candidateKeys.length > 0
-                ? new Set((await inTx(async (tx) => await tx.teamDirectorySource.findMany({
+                ? new Set((await inReadSnapshot(async (tx) => await tx.teamDirectorySource.findMany({
                     where: {
                         teamId: input.teamId,
                         kind: "workos_directory",
@@ -322,7 +322,7 @@ export async function listDirectorySourceSetupOptionsForActor(
         return { ok: true, value: { v: 1, items: [], nextCursor: null, complete: true } };
     }
     const githubCursor = cursor?.phase === "github" ? cursor : null;
-    const githubRows = await inTx(async (tx) => await tx.gitHubAppInstallation.findMany({
+    const githubRows = await inReadSnapshot(async (tx) => await tx.gitHubAppInstallation.findMany({
         where: {
             state: "verified",
             suspendedAt: null,
@@ -506,7 +506,7 @@ async function readDirectorySourceRemovalImpactInTx(
 export async function listDirectorySourcesForActor(
     input: TeamDirectorySourcesListInputV1 & Partial<TeamOperationAuthenticationContext> & Readonly<{ actorAccountId: string; now?: Date }>,
 ): Promise<DirectoryAdministrationResult<TeamDirectorySourcePageV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const limit = input.limit ?? DEFAULT_PAGE_LIMIT;
@@ -553,7 +553,7 @@ export async function getDirectorySourceForActor(input: Partial<TeamOperationAut
     actorAccountId: string;
     now?: Date;
 }>): Promise<DirectoryAdministrationResult<TeamDirectorySourceSummaryV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const source = await tx.teamDirectorySource.findFirst({
@@ -569,7 +569,7 @@ export async function getDirectorySourceForActor(input: Partial<TeamOperationAut
 export async function listDirectoryPeopleForActor(
     input: TeamDirectoryPeopleListInputV1 & Partial<TeamOperationAuthenticationContext> & Readonly<{ actorAccountId: string }>,
 ): Promise<DirectoryAdministrationResult<TeamDirectoryPeoplePageV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const source = await tx.teamDirectorySource.findFirst({
@@ -650,7 +650,7 @@ export async function listDirectoryPeopleForActor(
 export async function listDirectoryGroupsForActor(
     input: TeamDirectoryGroupsListInputV1 & Partial<TeamOperationAuthenticationContext> & Readonly<{ actorAccountId: string }>,
 ): Promise<DirectoryAdministrationResult<TeamDirectoryGroupPageV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const source = await tx.teamDirectorySource.findFirst({
@@ -915,7 +915,7 @@ export async function preflightDirectorySourceRemovalForActor(input: Partial<Tea
     sourceId: string;
     actorAccountId: string;
 }>): Promise<DirectoryAdministrationResult<TeamDirectorySourceRemovalPreflightV1>> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const authorized = await authorizeDirectoryAdministrationInTx(tx, input, "view");
         if (!authorized.ok) return authorized;
         const source = await tx.teamDirectorySource.findFirst({
@@ -936,7 +936,7 @@ export async function preflightDirectorySourceRemovalForActor(input: Partial<Tea
                 }),
             },
         };
-    }, { isolationLevel: "ReadCommitted" /* Advisory impact only; the removal transaction repeats its deciding census. */ });
+    });
 }
 
 export async function removeDirectorySourceForActor(input: Partial<TeamOperationAuthenticationContext> & Readonly<{

@@ -23,7 +23,7 @@ import {
 } from "@/app/auth/providers/providerReference";
 import { createExternalAuthorizeAttempt } from "@/app/api/routes/connect/oauthExternal/createExternalAuthorizeUrl";
 import { consumeIdentityConnectionTestResultInTx } from "@/app/api/routes/connect/oauthExternal/identityConnectionTestResult";
-import { inTx, type Tx } from "@/storage/inTx";
+import { inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { AccountAdmissionIntent } from "@/app/encryption/accountSessionOwnerMetadataFence";
 import {
     authorizeTeamIdentityAdministrationInTx,
@@ -154,7 +154,7 @@ type HomeManagedIdentityProviderListInput = Readonly<{
 }> & Partial<TeamOperationAuthenticationContext>;
 
 export async function listHomeManagedIdentityProviders(input: HomeManagedIdentityProviderListInput) {
-    return await inTx(tx => listHomeManagedIdentityProvidersInTx(tx, input));
+    return await inReadSnapshot(tx => listHomeManagedIdentityProvidersInTx(tx, input));
 }
 
 /** Authorize and read inside an enclosing administration read snapshot. */

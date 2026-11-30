@@ -4,6 +4,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 
 import { registerTeamDirectoryRoutes } from "./registerTeamDirectoryRoutes";
 
@@ -83,11 +84,13 @@ describe("Team directory routes", () => {
         expect(forbidden.statusCode).toBe(403);
         expect(forbidden.json()).toEqual({ error: "team_forbidden" });
 
-        const listed = await app.inject({
-            method: "GET",
-            url: `/v1/teams/${team.id}/directory-sources?limit=25`,
-            headers: auth(owner.id),
-        });
+        const { result: listed, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("TeamDirectorySource", () =>
+            app.inject({
+                method: "GET",
+                url: `/v1/teams/${team.id}/directory-sources?limit=25`,
+                headers: auth(owner.id),
+            }));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect(listed.statusCode).toBe(200);
         expect(listed.json()).toMatchObject({
             items: [{

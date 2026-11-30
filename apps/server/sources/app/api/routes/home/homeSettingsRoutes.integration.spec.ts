@@ -1,3 +1,4 @@
+import { captureSqliteTransactionModes } from "@/testkit/observeSqliteRequests";
 import Fastify from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -248,7 +249,9 @@ describe("Home settings routes", () => {
         const password = read.json().entries.find((entry: { key: string }) => entry.key === "HAPPIER_AUTH_EMAIL_SMTP_PASSWORD");
         expect(password).toMatchObject({ value: null, secretSet: true, source: "home" });
 
-        const audit = await post(app, "/v1/home/audit/list", admin.token, {});
+        const { result: audit, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("HomeAdministrationEvent", () =>
+            post(app, "/v1/home/audit/list", admin.token, {}));
+        expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
         expect(audit.statusCode).toBe(200);
         expect(audit.body).not.toContain(PASSWORD);
         expect(audit.json().items).toEqual(expect.arrayContaining([

@@ -4,7 +4,7 @@ import { listHomeManagedIdentityProviders } from "@/app/home/governance/homeMana
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
-import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { captureSqliteTransactionModes, observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { listExternalGroupBindingsForActor } from "../directory/externalGroupBindingAdministration";
 import { preflightTeamIdentityConnectionRemovalForActor } from "./teamIdentityConnectionAdministration";
 import { authorizeTeamIdentityAdministrationInTx } from "./teamIdentityAdministrationAuthority";
@@ -68,12 +68,14 @@ describe("Team identity administration admission", () => {
             }
         } });
         try {
-            const result = operation === "providers"
-                ? await listHomeManagedIdentityProviders({ actorAccountId: f.owner.id, owner: { kind: "team", teamId: f.team.id } })
-                : await preflightTeamIdentityConnectionRemovalForActor({
-                    v: 1, teamId: f.team.id, actorAccountId: f.owner.id, connectionId: f.connection.id,
-                    expectedRevision: 1, env: process.env,
-                });
+            const { result, readSnapshots, writeTransactions } = await captureSqliteTransactionModes("Team",
+                () => operation === "providers"
+                    ? listHomeManagedIdentityProviders({ actorAccountId: f.owner.id, owner: { kind: "team", teamId: f.team.id } })
+                    : preflightTeamIdentityConnectionRemovalForActor({
+                        v: 1, teamId: f.team.id, actorAccountId: f.owner.id, connectionId: f.connection.id,
+                        expectedRevision: 1, env: process.env,
+                    }));
+            expect({ readSnapshots, writeTransactions }).toEqual({ readSnapshots: 1, writeTransactions: 0 });
             expect("status" in result ? result.status === "ready" : result.ok).toBe(true);
         } finally { stop(); }
         expect(audienceReads).toEqual([]);

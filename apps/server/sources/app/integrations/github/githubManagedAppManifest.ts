@@ -9,7 +9,7 @@ import { createOutboundIdentityFetch } from "@/app/net/outboundIdentityFetch";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { oauthCallbackUrl } from "@/app/oauth/oauthCallbackUrl";
 import { db } from "@/storage/db";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { readGitHubAppInstallationEvidence } from "./githubAppInstallationClient";
 import { managedGitHubAppUserAuthorizationCallbackUrl } from "./githubManagedUserOAuth";
@@ -312,7 +312,7 @@ export async function completeGitHubAppManifestInstallationSetup(input: Readonly
         return { status: "registration_revision_conflict" };
     }
     if (!runtime.runtime.secrets.privateKey) return { status: "github_app_not_configured" };
-    const network = await inTx(async (tx) => await resolveManagedIdentityNetworkPolicyInTx(tx, {
+    const network = await inReadSnapshot(async (tx) => await resolveManagedIdentityNetworkPolicyInTx(tx, {
         env: input.env,
         timeoutSeconds: 30,
     }));

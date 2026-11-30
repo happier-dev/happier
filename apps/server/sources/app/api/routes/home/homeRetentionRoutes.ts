@@ -5,7 +5,7 @@ import { resolveApiHotEndpointRateLimit } from "@/app/api/utils/apiRateLimitCata
 import { authorizeHomeGovernanceMutationInTx } from "@/app/home/governance/homeCapabilities";
 import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { runRetentionDryRun } from "@/app/retention/runtime/runRetentionDryRun";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 
@@ -38,7 +38,7 @@ export function registerHomeRetentionRoutes(app: Fastify): void {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
             // Read before any transaction: SQLite runs one connection.
             const requestHomeEnv = await readRequestHomeEnv(request);
-            const authorization = await inTx(async (tx) => await authorizeHomeGovernanceMutationInTx(tx, {
+            const authorization = await inReadSnapshot(async (tx) => await authorizeHomeGovernanceMutationInTx(tx, {
                 actorAccountId: request.userId,
                 request: { operation: "manage_home_settings" },
             }));

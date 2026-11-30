@@ -71,6 +71,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                     statements.length = 0;
                     const response = await app.inject(request);
                     expect(response.statusCode, response.body).toBe(200);
+                    expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
                     const body = ManagedIdentityProvidersListResultV1Schema.parse(response.json());
                     expect(body.items).toHaveLength(providers);
                     expect(body.items.every(item => item.kind === 'oidc' && item.secret.health === 'configured')).toBe(true);
@@ -143,6 +144,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('I
                 const result = await list();
                 expect(result).toMatchObject({ ok: true });
                 if (!result.ok) throw new Error(result.error);
+                expect(statements.filter(({ query }) => /^SET TRANSACTION READ ONLY\b/i.test(query))).toHaveLength(1);
                 expect(result.value.items).toHaveLength(connections);
                 expect(result.value.admissionModeApplicability.modes.jit).toEqual({ status: 'available' });
                 measurements.push({ connections,

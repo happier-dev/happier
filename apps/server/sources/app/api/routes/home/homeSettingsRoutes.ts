@@ -14,7 +14,7 @@ import {
 } from "@/app/home/settings/homeSettings";
 import { readRequestHomeMailConfig } from "@/app/home/settings/requestHomeEnv";
 import { resolveJoinScreenHomeDisplayName } from "@/app/teams/invitations/joinScreenHome";
-import { inReadSnapshot, inTx } from "@/storage/inTx";
+import { inReadSnapshot } from "@/storage/inTx";
 
 import type { Fastify } from "../../types";
 
@@ -143,7 +143,7 @@ export function registerHomeSettingsRoutes(app: Fastify, deps: Readonly<{ authEm
         },
         async (request, reply) => {
             if (request.validationError) return await reply.code(400).send({ error: "invalid_home_input" as const });
-            const listing = await inTx(async (tx) => {
+            const listing = await inReadSnapshot(async (tx) => {
                 const authorization = await authorizeHomeGovernanceMutationInTx(tx, {
                     actorAccountId: request.userId,
                     request: { operation: "view" },
