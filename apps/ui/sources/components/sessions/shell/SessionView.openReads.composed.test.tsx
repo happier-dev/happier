@@ -64,6 +64,22 @@ let coldOpenId = 'cold-open-settled-turn';
 let coldOpenRead = createDeferred<void>();
 let serveColdTranscriptInBatch = true;
 const coldOpenRequests: string[] = [];
+const linkedOpenId = 'cold-linked-session';
+const linkedOpenMetadata = {
+    path: '/Users/tester/project',
+    host: 'tester.local',
+    machineId: 'machine-1',
+    externalSessionV1: {
+        v: 1 as const,
+        agentId: 'codex',
+        machineId: 'machine-1',
+        remoteSessionId: 'external-open-fixture',
+        source: { kind: 'codexHome' as const, home: 'user' as const },
+        linkedAtMs: 1,
+    },
+};
+const linkedOpenTranscripts: Array<string | null> = [];
+
 const revisitId = 'turn-marker-revisit';
 const jumpId = 'turn-marker-jump';
 const failedId = 'turn-marker-failed';
@@ -112,6 +128,9 @@ const runtime = installSessionPaneRuntimeTestHarness({
             if (batch.includeSnapshot && batch.sessionIds.includes(coldOpenId)) {
                 coldOpenRequests.push(`${batch.includeTurns ? 'snapshot with turns' : 'snapshot without turns'} and ${url.searchParams.get('initialTranscript') ?? 'no transcript'}`);
             }
+            if (batch.includeSnapshot && batch.sessionIds.includes(linkedOpenId)) {
+                linkedOpenTranscripts.push(url.searchParams.get('initialTranscript'));
+            }
             if (batch.sessionIds.includes(revisitId)) revisitReads.push(`${path} ${String(batch.includeTurns)}`);
         }
     },
@@ -153,6 +172,27 @@ const runtime = installSessionPaneRuntimeTestHarness({
                     } },
                 }] });
             }
+        }
+        if (url.pathname === `/v2/sessions/${linkedOpenId}`) {
+            return Response.json({ session: {
+                ...createPlainSessionWithDisplayRecordFixture({ id: linkedOpenId, metadata: linkedOpenMetadata }),
+                currentStorageState: 'machine_only',
+            } });
+        }
+        if (url.pathname === `/v1/sessions/${linkedOpenId}/turns`) {
+            return Response.json(buildSessionTurnsProjectionV1({ sessionId: linkedOpenId, updatedAt: 1, turns: [] }));
+        }
+        if (/^\/v2\/sessions\/pending-open-[^/]+\/pending$/.test(url.pathname)) {
+            const discarded = url.pathname.includes('pending-open-recovery');
+            const hasRow = discarded || url.pathname.includes('pending-open-queued');
+            return Response.json({ pending: hasRow ? [{
+                localId: 'input-1',
+                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Keep this input' } } },
+                position: 0,
+                status: discarded ? 'discarded' : 'queued',
+                createdAt: 1, updatedAt: 2,
+                ...(discarded ? { discardedAt: 2, discardedReason: 'manual' } : {}),
+            }] : [] });
         }
         const markerId = [revisitId, jumpId, failedId].find(id => url.pathname === `/v2/sessions/${id}`
             || url.pathname.startsWith(`/v1/sessions/${id}/`));
@@ -262,6 +302,55 @@ it.each([
     } finally {
         await screen?.unmount();
         legendViewport.renderAllRows = false;
+    }
+});
+
+it('opens a cold linked list row with one Session snapshot and no hosted transcript prefetch', async () => {
+    const id = linkedOpenId;
+    const serverId = runtime.serverId;
+    linkedOpenTranscripts.length = 0;
+    storage.getState().applyServerScopedSessionListRows(serverId, [
+        createSessionListRenderableSessionFixture({ id, serverId, metadata: linkedOpenMetadata }),
+    ], { source: 'rowOnly', mode: 'append' });
+    expect(storage.getState().sessions[id]).toBeUndefined();
+
+    await expect(sync.ensureSessionVisibleForMessageRoute(id, { serverId, includeTurnsProjection: true }))
+        .resolves.toMatchObject({ kind: 'available' });
+
+    expect(linkedOpenTranscripts).toEqual([null]);
+});
+
+it.each([
+    { kind: 'empty', pendingCount: 0, pendingVersion: 0, reads: 0 },
+    { kind: 'queued', pendingCount: 1, pendingVersion: 1, reads: 1 },
+    { kind: 'recovery', pendingCount: 0, pendingVersion: 2, reads: 1 },
+])('settles pending hydration on open for $kind with $reads GETs', async ({ kind, pendingCount, pendingVersion, reads }) => {
+    const id = `pending-open-${kind}`;
+    const serverId = runtime.serverId;
+    storage.getState().applySessions([createSessionFixture({ id, serverId, pendingCount, pendingVersion })]);
+    const screen = await renderScreen(
+        <DestinationInstanceHost tabId={id}
+            ref={{ kind: 'session', params: { id, serverId } }} pathname={`/session/${id}`} focused visible
+            navigation={{ push: () => {}, replace: () => {}, back: () => {} }}>
+            <SessionDestinationBody />
+        </DestinationInstanceHost>, { wrapper: runtime.Wrapper },
+    );
+    try {
+        await act(async () => {
+            await waitForHomeGovernance(() => expect(storage.getState().sessionPending[id]?.isLoaded).toBe(true));
+        });
+        const pendingRequests = () => httpRequests.filter(path => new URL(path).pathname === `/v2/sessions/${id}/pending`);
+        expect(pendingRequests()).toHaveLength(reads);
+        const pending = storage.getState().sessionPending[id];
+        expect(pending?.messages.map(row => row.text)).toEqual(kind === 'queued' ? ['Keep this input'] : []);
+        expect(pending?.discarded.map(row => row.text)).toEqual(kind === 'recovery' ? ['Keep this input'] : []);
+
+        if (kind === 'empty') {
+            await act(async () => { await sync.fetchPendingMessages(id); });
+            expect(pendingRequests()).toHaveLength(1);
+        }
+    } finally {
+        await screen.unmount();
     }
 });
 

@@ -4291,6 +4291,9 @@ class Sync {
             // Fast-path when we already know the session exists on this server and the stored record is
             // already authoritatively hydrated (deep links can occur before the sessions snapshot bootstraps).
             const existingSession = readHydrationSession(normalized);
+            const listRenderable = preferredServerId
+                ? readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, preferredServerId, normalized)
+                : null;
             const isKnownOnRequestedServer = prefersActiveServer
                 ? this.isSessionKnownOnActiveServer(normalized)
                 : Boolean(preferredServerId && storage.getState().sessionListRowsByServerId[preferredServerId]?.[normalized]);
@@ -4314,9 +4317,6 @@ class Sync {
                 const needsTurnsProjection = includeTurnsProjection
                     && !hasCurrentSessionTurnsProjection(existingSession)
                     && isSessionContentReadable(readSessionContentAvailability(existingSession));
-                const listRenderable = preferredServerId
-                    ? readSessionListRowForServerId(storage.getState().sessionListRowsByServerId, preferredServerId, normalized)
-                    : null;
                 const hasCurrentListState = !listRenderable
                     || isHydratedSessionCurrentForListState(existingSession, () => listRenderable,
                         readSessionFullPublicationUpdatedAt(existingSession));
@@ -4346,6 +4346,8 @@ class Sync {
             const authorityScopeKey = resolveAuthCredentialsScopeKey(credentials);
             const initialTranscript = includeTurnsProjection && !existingSession && prefersActiveServer
                 && !options?.authority && options?.hydrateMessages !== false && !embedScope
+                // Linked transcripts acquire their own authority and cannot use the hosted prefetch.
+                && !listRenderable?.metadata?.externalSessionV1
                 && storage.getState().sessionMessages[normalized]?.isLoaded !== true ? 'main' : undefined;
             // A lean background read cannot satisfy an opened transcript's turn demand.
             const inFlightKey = `${buildSessionByIdHydrationInFlightKey(normalized, preferredServerId)}:${authorityScopeKey}:${includeTurnsProjection}`;
@@ -6611,7 +6613,7 @@ class Sync {
         sessionId: string,
         expectedOutboxScope?: ServerAccountScope,
         recipient?: PendingMessage['recipient'],
-        options?: Readonly<{ invalidateSnapshot: boolean }>,
+        options?: Readonly<Pick<Parameters<typeof fetchAndApplyPendingMessagesV2>[0], 'invalidateSnapshot' | 'reason'>>,
     ): Promise<void> {
         if (
             expectedOutboxScope
@@ -6635,6 +6637,7 @@ class Sync {
             sessionId,
             recipient,
             invalidateSnapshot: options?.invalidateSnapshot,
+            reason: options?.reason,
             encryption,
             readBinding,
             request,

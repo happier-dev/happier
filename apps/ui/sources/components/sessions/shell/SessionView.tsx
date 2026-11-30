@@ -387,7 +387,9 @@ const SessionPendingMessagesRefresh = React.memo(function SessionPendingMessages
     React.useEffect(() => {
         if (!sessionAccepted) return;
         return runAfterInteractionsWithFallback(() => {
-            fireAndForget(sync.fetchPendingMessages(sessionId), { tag: 'SessionView.fetchPendingMessages' });
+            fireAndForget(sync.fetchPendingMessages(sessionId, undefined, undefined, { reason: 'session_open' }), {
+                tag: 'SessionView.fetchPendingMessages',
+            });
         });
     }, [sessionAccepted, sessionId, pendingVersion]);
 

@@ -86,6 +86,7 @@ import {
 } from '@/sync/ops/pendingMessageComposerAdmission';
 import { log } from '@/log';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import {
     isPendingOutboxProjectionForIdentity,
     isPendingOutboxProjectionInScope,
@@ -1103,6 +1104,7 @@ type PendingSnapshotRefreshToken = {
     readonly acceptedLocalIdsAfterCapture: Set<string>;
     readonly committedTranscriptSeqAtCapture: number | null;
     readonly pendingVersionAtCapture: number | null;
+    readonly skipHttpRead: boolean;
     readonly sessionEncryptionAtCapture: ReturnType<PendingQueueUpdateEncryption['getSessionEncryption']>;
     readonly transcriptAtCapture: ReturnType<typeof storage.getState>['sessionMessages'][string] | undefined;
     readonly requestAtCapture: Parameters<typeof fetchAndApplyPendingMessagesV2>[0]['request'];
@@ -2041,6 +2043,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
     outboxScope: ServerAccountScope;
     isOutboxScopeCurrent?: () => boolean | Promise<boolean>;
     invalidateSnapshot?: boolean;
+    reason?: 'session_open';
     readBinding?: PendingSnapshotReadBinding;
 }): Promise<void> {
     const { sessionId } = params;
@@ -2063,6 +2066,13 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         pendingVersionAtCapture = readPendingSnapshotVersion(params.outboxScope, sessionId);
         transcriptAtCapture = storage.getState().sessionMessages[sessionId];
     }
+    // A nonzero revision with no queued inputs can still have recoverable discarded inputs.
+    // Only the never-written queue proves an empty snapshot from the scoped Session facts.
+    const session = storage.getState().sessions[sessionId];
+    const skipHttpRead = params.reason === 'session_open' && !params.recipient && !params.invalidateSnapshot
+        && pendingVersionAtCapture === 0 && session?.pendingCount === 0 && session.pendingVersion === 0
+        && areServerAccountScopesEqual(getActiveServerAccountScope(), params.outboxScope)
+        && areServerProfileIdentifiersEquivalent(session.serverId, params.outboxScope.serverId);
     const inFlightRefresh = latestPendingSnapshotRefreshByScopedSession.get(refreshKey);
     const sameReadOwner = inFlightRefresh && (params.readBinding && inFlightRefresh.readBinding
         ? params.readBinding.key === inFlightRefresh.readBinding.key
@@ -2073,6 +2083,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
             && inFlightRefresh.isOutboxScopeCurrentAtCapture === params.isOutboxScopeCurrent);
     if (inFlightRefresh
         && !inFlightRefresh.isInvalidated
+        && (!inFlightRefresh.skipHttpRead || skipHttpRead)
         && inFlightRefresh.pendingVersionAtCapture === pendingVersionAtCapture
         && inFlightRefresh.sessionEncryptionAtCapture === sessionEncryptionAtCapture
         && sameReadOwner
@@ -2089,6 +2100,7 @@ export async function fetchAndApplyPendingMessagesV2(params: {
         acceptedLocalIdsAfterCapture: new Set<string>(),
         committedTranscriptSeqAtCapture: captureCommittedTranscriptSeqForSession(sessionId),
         pendingVersionAtCapture,
+        skipHttpRead,
         sessionEncryptionAtCapture,
         transcriptAtCapture,
         requestAtCapture: params.request,
@@ -2125,33 +2137,36 @@ async function fetchAndApplyPendingMessagesV2Owned(
     try {
     const sessionEncryption = await refreshToken.sessionEncryptionAtCapture ?? null;
     if (!await isRefreshScopeCurrent()) return;
-    if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
-    const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
-    if (!await isRefreshScopeCurrent()) return;
-    // A refresh that cannot answer for its scope clears only that scope's discarded history: an
-    // exact-target GET that fails (404 from a Home without the nested resource, transport error)
-    // must not wipe main and sibling-Run discarded rows it never asked about.
-    const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
-        (storage.getState().sessionPending[sessionId]?.discarded ?? [])
-            .filter((message) => !isPendingMessageForRecipient(message, params.recipient));
-    if (!response.ok) {
-        await throwPendingAuthErrorIfNeeded(response);
-        storage.getState().applyPendingSnapshot(sessionId, {
-            messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
-            discarded: keepDiscardedOutsideRefreshScope(),
-        });
-        return;
-    }
+    let rows: ReturnType<typeof parsePendingRows> = [];
+    if (!refreshToken.skipHttpRead) {
+        if (!params.recipient) storage.getState().setPendingReadState(sessionId, 'loading');
+        const response = await request(`${pendingQueuePath(sessionId, params.recipient)}?includeDiscarded=1`, { method: 'GET', cache: 'no-store' });
+        if (!await isRefreshScopeCurrent()) return;
+        // A refresh that cannot answer for its scope clears only that scope's discarded history: an
+        // exact-target GET that fails (404 from a Home without the nested resource, transport error)
+        // must not wipe main and sibling-Run discarded rows it never asked about.
+        const keepDiscardedOutsideRefreshScope = (): DiscardedPendingMessage[] =>
+            (storage.getState().sessionPending[sessionId]?.discarded ?? [])
+                .filter((message) => !isPendingMessageForRecipient(message, params.recipient));
+        if (!response.ok) {
+            await throwPendingAuthErrorIfNeeded(response);
+            storage.getState().applyPendingSnapshot(sessionId, {
+                messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
+                discarded: keepDiscardedOutsideRefreshScope(),
+            });
+            return;
+        }
 
-    const json = await response.json().catch(() => null);
-    if (!await isRefreshScopeCurrent()) return;
-    const rows = parsePendingRows(json, params.outboxScope.serverId);
-    if (!rows || rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
-        storage.getState().applyPendingSnapshot(sessionId, {
-            messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
-            discarded: keepDiscardedOutsideRefreshScope(),
-        });
-        return;
+        const json = await response.json().catch(() => null);
+        if (!await isRefreshScopeCurrent()) return;
+        rows = parsePendingRows(json, params.outboxScope.serverId);
+        if (!rows || rows.some((row) => !isPendingMessageForRecipient(row, params.recipient))) {
+            storage.getState().applyPendingSnapshot(sessionId, {
+                messages: storage.getState().sessionPending[sessionId]?.messages ?? [],
+                discarded: keepDiscardedOutsideRefreshScope(),
+            });
+            return;
+        }
     }
     if (!pendingSnapshotRepresentsAcceptedLocalIdsAfterCapture(refreshToken, rows)) return;
 

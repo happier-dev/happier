@@ -1791,7 +1791,7 @@ describe('SessionView (transcript rendering for seq-only sessions)', () => {
         await flushHookEffects({ cycles: 5, turns: 5 });
 
         expect(chatListRenderSpy).not.toHaveBeenCalled();
-        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1');
+        expect(fetchPendingMessagesSpy).toHaveBeenCalledWith('s1', undefined, undefined, { reason: 'session_open' });
 
         await screen.unmount();
     });

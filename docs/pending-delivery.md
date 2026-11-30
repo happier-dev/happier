@@ -880,6 +880,12 @@ materialization; row retirement still waits for that materialization. Existing
 acceptance and committed-sequence fences continue to protect in-flight sends and
 legitimate durable Pending/transcript coexistence.
 
+In 0.3 development source, opening a Session can reconcile an empty main
+Pending snapshot locally when the scoped Session carries both a queued count
+and a Pending revision of zero. A nonzero revision can still carry recoverable
+discarded inputs when the queued count is zero. Explicit refreshes and exact
+Run reads continue through the server snapshot owner.
+
 In development source, acceptance fences bind to the recipient's refresh
 outstanding when HTTP success arrives. Waiting for response-body identity
 validation cannot attach that earlier acceptance to a newer read that already
