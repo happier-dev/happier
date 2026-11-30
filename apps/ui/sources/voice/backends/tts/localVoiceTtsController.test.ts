@@ -404,6 +404,41 @@ describe('localVoiceTtsController', () => {
         } finally { controller.stopSay(); reading(); ordinary?.(); await Promise.all([saying, speaking]); }
     });
 
+    it.each([
+        ['device', 'finish'], ['device', 'cancel'],
+        ['local_neural', 'finish'], ['local_neural', 'cancel'],
+    ] as const)('prepares %s speech without replacing the playing sentence: %s', async (provider, terminal) => {
+        const { createDeferred } = await import('@/dev/testkit');
+        const settings = storage.getState().settings;
+        const local = readLocalConversationVoiceSettings(settings.voice);
+        const tts = { ...local.tts, provider, localNeural: { ...local.tts.localNeural, execution: 'daemon' as const } };
+        const controller = createLocalVoiceTtsController();
+        const order: string[] = [];
+        const first = speechBoundary.holdNextPlayback(provider === 'device' ? 'device' : 'encoded');
+        const request = (text: string) => ({ text, settings, tts, networkTimeoutMs: 15000,
+            registerPlaybackStopper: () => () => {}, onSpeaking: () => { order.push(text); } });
+        const head = controller.prepare(request('Sentence one.'));
+        const playing = head.play();
+        await first.started;
+        // Hold the second synthesis RPC to exercise cancellation before it returns.
+        const synth = createDeferred<void>();
+        daemonStreamStartRpc.mockImplementationOnce(async () => { await synth.promise; });
+        const next = controller.prepare(request('Sentence two.'));
+        try {
+            if (provider === 'local_neural') {
+                await vi.waitFor(() => expect(daemonStreamStartRpc).toHaveBeenCalledTimes(2));
+            } else expect(expoSpeechSpeak).toHaveBeenCalledTimes(1);
+            expect(order).toEqual(['Sentence one.']);
+            if (terminal === 'cancel') next.cancel();
+            if (terminal === 'cancel') await next.done;
+            synth.resolve();
+            first();
+            await playing;
+            await next.play();
+            expect(order).toEqual(terminal === 'finish' ? ['Sentence one.', 'Sentence two.'] : ['Sentence one.']);
+        } finally { head.cancel(); next.cancel(); synth.resolve(); first(); await Promise.all([playing, next.done]); }
+    });
+
     it('refuses Say after the saved provider is turned Off', async () => {
         const current = storage.getState().settings;
         const local = readLocalConversationVoiceSettings(current.voice);

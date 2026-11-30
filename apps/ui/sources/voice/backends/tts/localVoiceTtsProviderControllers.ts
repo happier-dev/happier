@@ -29,6 +29,7 @@ import { voiceConversationRuntimeMachine } from '@/voice/runtime/machine/VoiceCo
 import { isCapturedVoiceExecutionMachineCurrent, resolveVoiceExecutionMachineId } from '@/voice/settings/executionMachine';
 import type { BundledSpeechPreparation } from '@/voice/runtime/bundledSpeech/bundledSpeechRuntime';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
+import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 
 /** Ephemeral presentation identity; never included in synthesis or Action payloads. */
 export type VoiceReadAloudSource = Readonly<{ sessionAddress: SessionAddress; routeMessageId: string }>;
@@ -43,6 +44,9 @@ export type LocalVoiceTtsRequest = Readonly<{
     networkTimeoutMs: number;
     registerPlaybackStopper: VoicePlaybackStopperRegistrar;
     onSpeaking: () => void;
+    /** Prepared speech holds audio at the existing playback boundary. */
+    playback?: typeof playAudioBytesWithStopper;
+    waitForPlayback?: () => Promise<boolean>;
     /**
      * Surface a non-fallback TTS synthesis/playback failure to the runtime as a
      * recoverable `tts_failed` machine error. Callers that omit the callback
@@ -86,16 +90,27 @@ export type LocalVoiceTtsProviderId = VoiceLocalTtsSettings['provider'];
 
 export type LocalVoiceTtsProviderController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
+    supportsPrefetch?: boolean;
     sessionVoiceProviderId?: string;
 }>;
 
 export type LocalVoiceTtsController = Readonly<{
     speak: (ctx: LocalVoiceTtsRequest) => Promise<void>;
+    prepare: (ctx: LocalVoiceTtsRequest) => PreparedLocalVoiceSpeech;
     say: (ctx: Pick<LocalVoiceTtsRequest, 'text' | 'onSpeaking'> & { signal?: AbortSignal; source?: VoiceReadAloudSource }) => Promise<Readonly<{ status: 'completed' | 'cancelled' }>>;
     stopSay: () => boolean;
     readSay: () => import('@happier-dev/plugin-ui').VoiceReadAloudPhase;
     readSaySource: () => VoiceReadAloudSource | null;
     subscribeSay: (listener: () => void) => () => void;
+}>;
+
+export type PreparedLocalVoiceSpeech = Readonly<{
+    /** Release audio and surface the original synthesis/playback failure. */
+    play: () => Promise<void>;
+    /** Stops synthesis and playback; the caller owns interruption registration. */
+    cancel: () => void;
+    /** Cancellation/cleanup settlement, including synthesis that was never played. */
+    done: Promise<void>;
 }>;
 
 async function speakWithDeviceSpeech(ctx: LocalVoiceTtsRequest): Promise<void> {
@@ -153,7 +168,7 @@ async function speakWithLocalNeuralDaemonRuntime(
     }>,
 ): Promise<void> {
     try {
-        await new DaemonTtsController().speak({
+        await new DaemonTtsController(ctx.playback ? { playAudioBytesWithStopper: ctx.playback } : undefined).speak({
             sessionId: ctx.sessionId ?? null,
             text: ctx.text,
             packId: resolveKokoroDaemonTtsPackId(params.assetSetId),
@@ -237,6 +252,7 @@ async function speakWithLocalNeuralTts(ctx: LocalVoiceTtsRequest): Promise<void>
         return;
     }
 
+    if (ctx.waitForPlayback && !await ctx.waitForPlayback()) return;
     await speakWithLocalNeuralDeviceRuntime(playbackRequest, selection);
 }
 
@@ -328,7 +344,7 @@ export async function speakWithBundledSpeechTts(
     );
     if (!descriptor || (descriptor.role !== 'tts' && descriptor.role !== 'both')) return false;
     if (!prepared.isCurrent()) return true;
-    const runtime = runtimeModule.createBundledSpeechRuntime({ registry });
+    const runtime = runtimeModule.createBundledSpeechRuntime({ registry, play: ctx.playback });
     await runtime.speak(providerId, {
         text: ctx.text,
         readAloudChunkChars: ctx.readAloudChunkChars,
@@ -347,7 +363,7 @@ export async function speakWithBundledSpeechTts(
 export function createDefaultLocalVoiceTtsProviderControllers(): ReadonlyMap<string, LocalVoiceTtsProviderController> {
     const entries: Array<readonly [string, LocalVoiceTtsProviderController]> = [
         ['device', { speak: speakWithDeviceSpeech }],
-        ['local_neural', { speak: speakWithLocalNeuralTts, sessionVoiceProviderId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID }],
+        ['local_neural', { speak: speakWithLocalNeuralTts, supportsPrefetch: true, sessionVoiceProviderId: BUILT_IN_LOCAL_NEURAL_VOICE_PROVIDER_ID }],
     ];
     return new Map(entries);
 }

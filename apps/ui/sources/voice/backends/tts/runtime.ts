@@ -3,6 +3,10 @@ import type { VoicePlaybackStopperRegistrar } from '@/voice/runtime/playback/Voi
 import type { VoiceMachineError } from '@/voice/runtime/machine/voiceMachineError';
 import { localVoiceTtsController } from '@/voice/backends/tts/localVoiceTtsController';
 
+export function prepareWithLocalTtsProvider(ctx: Parameters<typeof speakWithLocalTtsProvider>[0]) {
+  return localVoiceTtsController.prepare(ctx);
+}
+
 export async function speakWithLocalTtsProvider(ctx: {
   sessionId?: string | null;
   text: string;

@@ -1,7 +1,7 @@
 import { storage } from '@/sync/domains/state/storage';
 import { sync } from '@/sync/sync';
 import { createTtsPlaybackController, type TtsSpeakHandle } from '@/voice/output/TtsController';
-import { speakAssistantSpeech, speakAssistantText } from '@/voice/output/speakAssistantText';
+import { prepareAssistantSpeech, speakAssistantText } from '@/voice/output/speakAssistantText';
 import { toSpeechText } from '@happier-dev/protocol/voice/speechText';
 import { resolveVoiceNetworkTimeoutMs } from '@/voice/runtime/fetchWithTimeout';
 import { captureAssistantTextMessageBaseline, waitForNextAssistantTextMessageEntry } from '@/voice/runtime/waitForNextAssistantTextMessage';
@@ -240,6 +240,7 @@ async function dispatchVoiceTextTurn(
     voiceConversationRuntimeMachine.transitionToThinking({ controlSessionId: sessionId });
     const canonicalOutputTurnIds = new Set<string>();
     let streamingPlaybackError: unknown = null;
+    let disposeStreamingSpeech = async () => {};
     try {
       throwIfAborted();
       let currentOutputTurnId: string | null = null;
@@ -250,6 +251,37 @@ async function dispatchVoiceTextTurn(
       let queuedChunkCount = 0;
       let nextChunkIndex = 0;
       const pendingChunks: string[] = [];
+      type SpeechChunk = { text: string; prepared?: ReturnType<typeof prepareAssistantSpeech> };
+      const speechChunks = new Set<SpeechChunk>();
+      let clearStreamingStopper = () => {};
+      const stopStreamingSpeech = () => {
+        canonicalTurnCancelled = true;
+        speakHandle?.abort();
+        for (const chunk of speechChunks) chunk.prepared?.cancel();
+      };
+      params.signal?.addEventListener('abort', stopStreamingSpeech, { once: true });
+      disposeStreamingSpeech = async () => {
+        clearStreamingStopper();
+        params.signal?.removeEventListener('abort', stopStreamingSpeech);
+        stopStreamingSpeech();
+        await Promise.all(Array.from(speechChunks, chunk => chunk.prepared?.done));
+        speechChunks.clear();
+      };
+      const prefetchSpeech = () => {
+        if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
+        // Two resident sentences: the playing head and one synthesized successor.
+        let resident = 0;
+        for (const chunk of speechChunks) {
+          if (resident++ === 2) break;
+          chunk.prepared ??= prepareAssistantSpeech({
+            sessionId, text: chunk.text, settings, networkTimeoutMs, registerPlaybackStopper,
+            onSpeaking: () => {
+              seedReplyTtsGuard(chunk.text);
+              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
+            },
+          });
+        }
+      };
 
       const beginOutputTurn = (turnId: string) => {
         if (currentOutputTurnId === turnId) return;
@@ -268,44 +300,36 @@ async function dispatchVoiceTextTurn(
       // turn share a `groupId`, advance only on a contiguous `chunkIndex` run,
       // and the queue serializes `playChunk` with per-chunk backpressure. This is
       // the single ordering owner — the previous ad-hoc serial promise chain is
-      // gone, and every provider TTS controller converges on `speakAssistantSpeech`
-      // inside `playChunk` below.
-      const playbackQueue = createTtsPlaybackController<{ text: string }>({
+      // gone. Prepared speech retains the provider synthesis lifecycle while
+      // this queue alone releases each sentence's audio for playback.
+      const playbackQueue = createTtsPlaybackController<SpeechChunk>({
         playChunk: async (chunk) => {
           // The terminal sentinel carries empty text purely to mark the group's
           // last chunk; nothing to speak, just advance/retire the queue.
           if (!chunk.text) return;
-          if (await params.waitForPendingReadout?.()) return;
-          if (params.signal?.aborted) return;
-          if (!params.playbackController.isEpochCurrent(playbackEpoch)) return;
-          // The provider playback registered by speakAssistantSpeech is the one
-          // physical target. Registering this ordering queue as another target
-          // would make the latest-wins playback owner stop the queue when the
-          // first real chunk registers, discarding every later chunk. An
-          // interrupt advances playbackEpoch and stops the active provider;
-          // the checks above then retire every queued successor without audio.
-          await speakAssistantSpeech({
-            sessionId,
-            text: chunk.text,
-            settings,
-            networkTimeoutMs,
-            registerPlaybackStopper,
-            onSpeaking: () => {
-              seedReplyTtsGuard(chunk.text);
-              voiceConversationRuntimeMachine.transitionToSpeaking({ controlSessionId: sessionId });
-            },
-          });
+          if (await params.waitForPendingReadout?.()) {
+            chunk.prepared?.cancel();
+            await chunk.prepared?.done;
+            speechChunks.delete(chunk);
+            prefetchSpeech();
+            return;
+          }
+          if (params.signal?.aborted || !params.playbackController.isEpochCurrent(playbackEpoch)) return;
+          await chunk.prepared?.play();
+          speechChunks.delete(chunk);
+          prefetchSpeech();
         },
         onPlaybackError: (_chunk, error) => {
           if (canonicalTurnCancelled || params.signal?.aborted || streamingPlaybackError !== null) return;
           streamingPlaybackError = error;
-          speakHandle?.abort();
+          stopStreamingSpeech();
         },
       });
 
       const ensureQueueStarted = () => {
         if (speakHandle) return;
         speakHandle = playbackQueue.speak();
+        clearStreamingStopper = registerPlaybackStopper(stopStreamingSpeech);
       };
 
       // When the assistant text ends we mark the latest enqueued chunk as the
@@ -316,12 +340,14 @@ async function dispatchVoiceTextTurn(
         ensureQueueStarted();
         const batch = pendingChunks.splice(0, pendingChunks.length);
         batch.forEach((text, offset) => {
-          playbackQueue.enqueue({
+          const chunk: SpeechChunk = { text };
+          speechChunks.add(chunk);
+          prefetchSpeech();
+          playbackQueue.enqueue(Object.assign(chunk, {
             groupId: streamingGroupId,
             chunkIndex: nextChunkIndex + offset,
             isLastChunk: markLast && offset === batch.length - 1,
-            text,
-          });
+          }));
         });
         nextChunkIndex += batch.length;
       };
@@ -339,7 +365,7 @@ async function dispatchVoiceTextTurn(
 
       // Mark the end of the streamed turn and wait for the queue to drain. If
       // every real chunk was already emitted eagerly, enqueue a terminal sentinel
-      // (empty text → `speakAssistantSpeech` no-ops) so the group retires and the
+      // (empty text → playback no-ops) so the group retires and the
       // speak handle's `done` resolves.
       const finalizeStreamedTurn = async () => {
         const handle = speakHandle;
@@ -370,6 +396,7 @@ async function dispatchVoiceTextTurn(
           }
         } finally {
           speakHandle = null;
+          clearStreamingStopper();
         }
       };
 
@@ -381,8 +408,10 @@ async function dispatchVoiceTextTurn(
         const handle = speakHandle;
         if (handle) {
           handle.abort();
+          for (const chunk of speechChunks) chunk.prepared?.cancel();
           params.playbackController.interrupt();
           await handle.done;
+          await Promise.all(Array.from(speechChunks, chunk => chunk.prepared?.done));
         }
       };
 
@@ -530,6 +559,7 @@ async function dispatchVoiceTextTurn(
       }
       throw error instanceof Error ? error : new Error('send_failed');
     } finally {
+      await disposeStreamingSpeech();
       for (const turnId of canonicalOutputTurnIds) {
         voiceOutputStatusStore.clear({ sessionId, turnId });
       }

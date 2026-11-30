@@ -16,6 +16,7 @@ import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voic
 import { storage } from '@/sync/domains/state/storage';
 import { parseLocalVoiceTtsSettings, resolveLocalVoiceAdapterSettingsFromVoice } from '@/voice/local/localVoiceSettings';
 import { createVoicePlaybackController } from '@/voice/runtime/playback/VoicePlaybackController';
+import { playAudioBytesWithStopper } from '@/voice/output/playAudioBytesWithStopper';
 
 export function createLocalVoiceTtsController(options?: Readonly<{
   controllers?: Partial<Record<LocalVoiceTtsProviderId, LocalVoiceTtsProviderController>>;
@@ -47,6 +48,7 @@ export function createLocalVoiceTtsController(options?: Readonly<{
     if (!preparation) return;
     const controller = controllers.get(ctx.tts.provider);
     if (controller) {
+      if (!controller.supportsPrefetch && ctx.waitForPlayback && !await ctx.waitForPlayback()) return;
       // Selection-less engines cannot consume a declared preference by silently using a default.
       if (preparation.preference && !controller.sessionVoiceProviderId) {
         reportTtsFailure(ctx, new Error('voice_preference_unavailable'));
@@ -64,6 +66,32 @@ export function createLocalVoiceTtsController(options?: Readonly<{
     throw Object.assign(new Error('voice_tts_provider_unavailable'), { code: 'provider_unavailable' });
   };
   const controller: LocalVoiceTtsController = {
+    prepare: (ctx) => {
+      const preparedPlayback = createVoicePlaybackController();
+      const register = preparedPlayback.registerStopper.captureAttempt!();
+      let release!: () => void;
+      let cancelled = false;
+      const ready = new Promise<void>(resolve => { release = resolve; });
+      const waitForPlayback = async () => { await ready; return !cancelled; };
+      // Use the ordinary dispatch and its provider lifecycle. Only audio waits;
+      // synthesis and bounded daemon segment residency proceed unchanged.
+      const outcome = dispatchSpeech({ ...ctx, registerPlaybackStopper: register, waitForPlayback,
+        playback: async params => {
+          if (!await waitForPlayback()) return;
+          await playAudioBytesWithStopper(params);
+        },
+      }).then(() => null, (error: unknown) => ({ error }));
+      return {
+        play: async () => {
+          if (!cancelled) controller.stopSay();
+          release();
+          const failure = await outcome;
+          if (failure && !cancelled) throw failure.error;
+        },
+        cancel: () => { cancelled = true; preparedPlayback.interrupt(); release(); },
+        done: outcome.then(() => {}),
+      };
+    },
     speak: (ctx) => {
       controller.stopSay();
       return dispatchSpeech(ctx);
@@ -122,6 +150,10 @@ let sharedController: LocalVoiceTtsController | null = null;
 
 // Provider declarations are read on first use, after the storage/runtime import graph has loaded.
 export const localVoiceTtsController: LocalVoiceTtsController = {
+  prepare: (ctx) => {
+    sharedController ??= createLocalVoiceTtsController();
+    return sharedController.prepare(ctx);
+  },
   speak: (ctx) => {
     sharedController ??= createLocalVoiceTtsController();
     return sharedController.speak(ctx);

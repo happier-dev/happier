@@ -397,6 +397,32 @@ describe('sendVoiceTextTurn streaming playback convergence', () => {
     expect(spoken.join(' ').replace(/\s+/g, ' ').trim()).toBe('Bundled first. Bundled second.');
   });
 
+  it.each(['finish', 'interrupt', 'abort'] as const)('prefetches exactly one successor while playback is held: %s', async terminal => {
+    await establishProductionBinding();
+    streamDeltas.current = ['First sentence. ', 'Second sentence. ', 'Third sentence.'];
+    const first = speechBoundary.holdNextPlayback('encoded');
+    const playback = makePlaybackController();
+    const abort = new AbortController();
+    const send = sendVoiceTextTurn({
+      sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+      settings: buildAccountSettings('happier.voice.google/google-cloud-tts'),
+      userText: 'go', playbackController: playback, voiceAgentSessions, signal: abort.signal,
+    });
+    try {
+      await first.started;
+      await vi.waitFor(() => expect(readBundledSpeech()).toEqual(['First sentence.', 'Second sentence.']));
+      expect(encodedAudio.start).toHaveBeenCalledTimes(1);
+      if (terminal === 'interrupt') playback.interrupt();
+      if (terminal === 'abort') abort.abort();
+      first();
+      await send;
+      expect(encodedAudio.start).toHaveBeenCalledTimes(terminal === 'finish' ? 3 : 1);
+      expect(readBundledSpeech()).toEqual(terminal === 'finish'
+        ? ['First sentence.', 'Second sentence.', 'Third sentence.']
+        : ['First sentence.', 'Second sentence.']);
+    } finally { playback.interrupt(); first(); await send.catch(() => {}); }
+  });
+
   it.each(['device', 'happier.voice.google/google-cloud-tts'])('preserves normalized inline code and link labels through %s streamed playback', async provider => {
     await establishProductionBinding();
     streamDeltas.current = ['Call `f(*args, ', '**kwargs)` and see [`parser`](u), literal `[x](url)`, then **done**.'];
@@ -522,7 +548,7 @@ describe.each([
     );
 
     expect(provider === 'local_neural' ? speechBoundary.daemonStreamStartRpc : speechSynthesizeRpc,
-      outcome.error instanceof Error ? outcome.error.message : undefined).toHaveBeenCalledTimes(1);
+      outcome.error instanceof Error ? outcome.error.message : undefined).toHaveBeenCalledTimes(failure === 'playback_start' ? 2 : 1);
     expect(provider === 'local_neural' ? outputStart : encodedAudio.start).toHaveBeenCalledTimes(failure === 'synthesis' ? 0 : 1);
     expect(outcome).toMatchObject({
       ok: false,
@@ -588,7 +614,7 @@ describe('sendVoiceTextTurn playback cancellation', () => {
     expect(onInterrupt).toHaveBeenCalledTimes(1);
     expect(encodedAudio.stop).toHaveBeenCalledTimes(1);
     expect(encodedAudio.start).toHaveBeenCalledTimes(1);
-    expect(speechSynthesizeRpc).toHaveBeenCalledTimes(1);
+    expect(speechSynthesizeRpc).toHaveBeenCalledTimes(2);
     expect(events.indexOf('stop')).toBeLessThan(events.indexOf('turn:settled'));
     expect(voiceConversationRuntimeMachine.getSnapshot()).toMatchObject({
       state: 'connected',
