@@ -6,9 +6,48 @@ import { describe, expect, it, vi } from 'vitest';
 
 import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
+import { writeJsonAtomic } from '@/utils/fs/writeJsonAtomic';
 
 import { createDaemonPluginSecretCustodyRouter, createDeclaredPluginSecretsService } from './secrets';
 import { createPluginStorageOwner, createStablePluginStorageService } from './storage';
+
+describe('daemon storage read cost', () => {
+    it('parses one unchanged file across invocation readers and observes an external atomic replacement', async () => {
+        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-storage-read-'));
+        const paths = resolvePluginStorePaths({ happyHomeDir });
+        const pluginId = 'acme.plugin';
+        const file = join(paths.storageDir, pluginId, 'daemon.v1.json');
+        const scope = (occurrenceId: string) => createStablePluginStorageService({
+            paths, pluginId, occurrenceId, signal: new AbortController().signal, isOccurrenceCurrent: () => true,
+        }).daemon;
+        const keys = Array.from({ length: 24 }, (_, index) => `finding/${index}`);
+        const replace = async (dismissed: string) => await writeJsonAtomic(file, {
+            t: 'happier_plugin_storage_scope_v1',
+            values: Object.fromEntries(keys.map(key => [key, { marker: 'parse-storage-fixture', dismissed }])),
+        });
+        const parse = JSON.parse;
+        let parses = 0;
+        const observer = vi.spyOn(JSON, 'parse').mockImplementation((text, reviver) => {
+            if (text.includes('parse-storage-fixture')) parses += 1;
+            return parse(text, reviver);
+        });
+        try {
+            await replace('yes');
+            const a = scope('one');
+            const b = scope('two');
+            const reads = async () => await Promise.all(keys.map((key, index) =>
+                (index % 2 === 0 ? a : b).get(key)));
+            expect(await reads()).toEqual(keys.map(() => ({ marker: 'parse-storage-fixture', dismissed: 'yes' })));
+            expect(parses).toBe(1);
+            await replace('new');
+            expect(await reads()).toEqual(keys.map(() => ({ marker: 'parse-storage-fixture', dismissed: 'new' })));
+            expect(parses).toBe(2);
+        } finally {
+            observer.mockRestore();
+            await rm(happyHomeDir, { recursive: true, force: true });
+        }
+    });
+});
 
 describe('plugin file mutation lifetime', () => {
     it.each(['storage', 'secrets'] as const)('%s retains an old lock whose owner cannot be proven dead', async (kind) => {

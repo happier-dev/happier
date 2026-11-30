@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { readFile } from 'node:fs/promises';
+import { open, readFile, stat } from 'node:fs/promises';
+import type { BigIntStats } from 'node:fs';
 import { join } from 'node:path';
 
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -103,6 +104,20 @@ type StorageFileV1 = Readonly<{
     t: 'happier_plugin_storage_scope_v1';
     values: JsonObject;
 }>;
+
+type DaemonStorageSnapshot = Readonly<{
+    identity: string;
+    values: Promise<JsonObject>;
+}>;
+
+// An invocation creates fresh service wrappers. Share daemon file snapshots
+// for the lifetime of their host's store paths, never across Session files.
+const daemonStorageSnapshots = new WeakMap<PluginStorePaths, Map<string, DaemonStorageSnapshot>>();
+
+function daemonStorageFileIdentity(info: BigIntStats): string | null {
+    if (info.ino === 0n) return null;
+    return `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`;
+}
 
 type StorageListCursorV1 = Readonly<{
     t: 'happier_plugin_storage_list_cursor_v1';
@@ -274,14 +289,37 @@ export function createPluginEphemeralStorageScope(): PluginStorageOwnerScope {
     return createMemoryScope();
 }
 
-function createFileScope(filePath: string): PluginStorageOwnerScope {
-    async function readValues(): Promise<JsonObject> {
+function createFileScope(filePath: string, snapshots?: Map<string, DaemonStorageSnapshot>): PluginStorageOwnerScope {
+    const parseValues = (raw: string) => parseStorageFile(JSON.parse(raw) as unknown, filePath).values;
+    async function readValues(useSnapshot = true): Promise<JsonObject> {
         try {
-            const raw = await readFile(filePath, 'utf8');
-            const parsed = JSON.parse(raw) as unknown;
-            return { ...parseStorageFile(parsed, filePath).values };
+            if (!snapshots || !useSnapshot) return parseValues(await readFile(filePath, 'utf8'));
+            const identity = daemonStorageFileIdentity(await stat(filePath, { bigint: true }));
+            if (!identity) return parseValues(await readFile(filePath, 'utf8'));
+            const cached = snapshots.get(filePath);
+            if (cached?.identity === identity) return await cached.values;
+            const values: Promise<JsonObject> = (async () => {
+                const file = await open(filePath, 'r');
+                try {
+                    // Atomic replacement can occur between stat and open.
+                    // Tag a snapshot only with the identity of the opened file.
+                    if (daemonStorageFileIdentity(await file.stat({ bigint: true })) !== identity
+                        && snapshots.get(filePath)?.values === values) snapshots.delete(filePath);
+                    return parseValues(await file.readFile('utf8'));
+                } finally {
+                    await file.close();
+                }
+            })();
+            snapshots.set(filePath, { identity, values });
+            try {
+                return await values;
+            } catch (error) {
+                if (snapshots.get(filePath)?.values === values) snapshots.delete(filePath);
+                throw error;
+            }
         } catch (error) {
             if ((error as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+                if (useSnapshot) snapshots?.delete(filePath);
                 return {};
             }
             throw error;
@@ -290,6 +328,7 @@ function createFileScope(filePath: string): PluginStorageOwnerScope {
 
     async function writeValues(values: JsonObject): Promise<void> {
         await writeJsonAtomic(filePath, createStorageFile(values));
+        snapshots?.delete(filePath);
     }
 
     async function mutateValues<T>(
@@ -304,7 +343,7 @@ function createFileScope(filePath: string): PluginStorageOwnerScope {
             errorCode: 'PLUGIN_STORAGE_LOCK_UNAVAILABLE',
             ...(signal ? { signal } : {}),
         }, async () => {
-            const values = await readValues();
+            const values = { ...await readValues(false) };
             const result = await operation(values);
             if (shouldWrite(result)) await writeValues(values);
             return result;
@@ -438,13 +477,22 @@ export async function preparePluginStorageDataRemoval(
     });
     return Object.freeze({
         hadDaemonData: daemon.existed,
-        removeDaemon: daemon.remove,
+        removeDaemon: async () => {
+            await daemon.remove();
+            const namespace = normalizePluginStorageNamespace(params.pluginId);
+            daemonStorageSnapshots.get(params.paths)?.delete(join(params.paths.storageDir, namespace, 'daemon.v1.json'));
+        },
     });
 }
 
 export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams): PluginStorageOwner {
     const pluginNamespace = normalizePluginStorageNamespace(params.pluginId);
     const pluginStorageDir = join(params.paths.storageDir, pluginNamespace);
+    let snapshots = daemonStorageSnapshots.get(params.paths);
+    if (!snapshots) {
+        snapshots = new Map();
+        daemonStorageSnapshots.set(params.paths, snapshots);
+    }
 
     return Object.freeze({
         ephemeral: params.ephemeralScope ?? createPluginEphemeralStorageScope(),
@@ -453,7 +501,7 @@ export function createPluginStorageOwner(params: CreatePluginStorageOwnerParams)
             pluginNamespace,
             sessionId: params.sessionId,
         }),
-        daemon: createFileScope(join(pluginStorageDir, 'daemon.v1.json')),
+        daemon: createFileScope(join(pluginStorageDir, 'daemon.v1.json'), snapshots),
     });
 }
 
