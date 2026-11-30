@@ -133,7 +133,7 @@ const SLOT_A = '11111111-2222-3333-4444-555555555555';
 const SLOT_B = '66666666-7777-8888-9999-000000000000';
 const overrun = (slotId, ageMs, p99DurationMs = 100) => ({ slotId, durationClass: 'targeted-validation', ageMs, p99DurationMs });
 
-test('admission overruns post once when a queue forms after p99 without rerunning graphs', { timeout: 2_000 }, async t => {
+test('admission overruns post once when a queue forms after the broker threshold without rerunning graphs', { timeout: 2_000 }, async t => {
   const { fixture, graph } = await fixtureGraph(t);
   const controller = new AbortController();
   t.after(() => controller.abort());
@@ -152,14 +152,14 @@ test('admission overruns post once when a queue forms after p99 without rerunnin
   await ready.promise;
   const settle = () => new Promise(resolve => setTimeout(resolve, 20));
   const requester = { entry: 'vitest', component: 'apps/ui' };
-  publish({ target: 'fixture', waitingCount: 3, overruns: [overrun(SLOT_A, 100)] });
+  publish({ target: 'fixture', waitingCount: 3, overruns: [] });
   await settle();
-  publish({ target: 'fixture', waitingCount: 0, overruns: [{ ...overrun(SLOT_A, 101), requester }] });
+  publish({ target: 'fixture', waitingCount: 0, overruns: [{ ...overrun(SLOT_A, 401), requester }] });
   await settle();
   assert.equal(posts.length, 0, 'a flag without waiters is ledger material');
   const ledger = JSON.parse(await readFile(fixture.path('.project/tmp/load-sentinel/OVERRUNS.json'), 'utf8'));
   assert.deepEqual(ledger.active.map(row => row.slotId), [SLOT_A]);
-  publish({ target: 'fixture', waitingCount: 2, overruns: [{ ...overrun(SLOT_A, 102), requester }] });
+  publish({ target: 'fixture', waitingCount: 2, overruns: [{ ...overrun(SLOT_A, 402), requester }] });
   await posted.promise;
   publish({ target: 'fixture', waitingCount: 2, overruns: [overrun(SLOT_A, 470)] });
   await settle();

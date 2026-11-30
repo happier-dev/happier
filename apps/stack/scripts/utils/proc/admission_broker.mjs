@@ -4,7 +4,7 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, 
 import { createConnection, createServer } from 'node:net';
 import { dirname, isAbsolute, join, posix, relative } from 'node:path';
 import { availableParallelism, hostname } from 'node:os';
-import { COLD_ADMISSION_CPU_CORES, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
+import { COLD_ADMISSION_CPU_CORES, FOCUSED_TEST_ADMISSION_CLASSES, HEAVYWEIGHT_COMMAND_RESOURCES, LEGACY_VALIDATION_ADMISSION_CLASSES, SOURCE_RELOAD_ADMISSION_CLASS, SOURCE_WEB_EXPORT_ADMISSION_CLASS, SOURCE_WEB_EXPORT_MEMORY, resolveSourceWebExportMemoryFloorKiB, resolveColdAdmissionCpuCost, usesElasticAdmissionWorkers, isTypeScriptCompilationClass } from '../dev_targets/command_resources.mjs';
 import { createInterface } from 'node:readline';
 import { appendExecutionProvenance, DURATION_WINDOW, nearestRankP99 } from '../dev_targets/execution_provenance.mjs';
 import { pathToFileURL } from 'node:url';
@@ -21,6 +21,7 @@ export { brokerAddress } from './admission_socket.mjs';
 // this measured opportunity window, then accumulate releases for the old head.
 const HEAD_RESERVATION_DELAY_MS = 1_344_000;
 const RECENT_JUDGMENT_WINDOW_MS = 15 * 60 * 1000;
+const OVERRUN_P99_MULTIPLIER = 4;
 const STALL_CPU_WINDOW_MS = 30 * 60 * 1000;
 const STALL_CPU_SAMPLE_MS = 60 * 1000;
 // CPU use below 1% of one core over a full window is treated as idle.
@@ -589,13 +590,15 @@ export function createAdmissionBroker({ root,
     let durationHistoryUnavailableCount = 0;
     for (const slot of slots.values()) {
       const { p99DurationMs, durationClass } = slot.identityDuration ?? slot;
-      if (!(p99DurationMs > 0)) {
+      const ownDuration = slot.identityDuration !== undefined || durationClass === slot.className
+        || (slot.className === 'validation' && LEGACY_VALIDATION_ADMISSION_CLASSES.includes(durationClass));
+      if (!ownDuration || !(p99DurationMs > 0)) {
         durationHistoryUnavailableCount += 1;
         continue;
       }
       if (!Number.isFinite(slot.admittedAt) || slot.judgmentFinished) continue;
       const ageMs = Math.max(0, now - slot.admittedAt);
-      const thresholdAt = slot.admittedAt + p99DurationMs;
+      const thresholdAt = slot.admittedAt + OVERRUN_P99_MULTIPLIER * p99DurationMs;
       if (now > thresholdAt) {
         const [, component, entry] = slot.identityKey ? JSON.parse(slot.identityKey) : [];
         overruns.push({ slotId: slot.slotId,

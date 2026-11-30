@@ -125,25 +125,32 @@ test('a head past its class learned duration stops focused backfill until it can
   await late.admit();
 });
 
-test('status flags each admitted slot past its recorded p99 and never releases it', linux, async t => {
+test('status flags each admitted slot past four times its own recorded p99 and never releases it', linux, async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
   const { root, broker } = await fixture(t);
   const duration = { durationClass: 'targeted-validation', p99DurationMs: 100 };
   await (await acquire(root, 1, t, duration)).admit();
   await (await acquire(root, 1, t, duration)).admit();
-  await (await acquire(root, 1, t, { durationClass: 'source-search', p99DurationMs: 1000 })).admit();
+  await (await acquire(root, 1, t, { durationClass: 'validation', p99DurationMs: 1000 })).admit();
   await (await acquire(root, 1, t)).admit();
-  now += 100;
+  await (await acquire(root, 1, t, { className: 'compilation', ...duration })).admit();
+
+  const initially = await requestAdmissionSample(root);
+  assert.deepEqual({
+    untilOverrunMs: initially.nextOverrunAt - now,
+    unavailable: initially.durationHistoryUnavailableCount,
+  }, { untilOverrunMs: 401, unavailable: 2 }, 'missing and cross-class durations cannot support an alert');
+  now += 400;
   assert.deepEqual((await requestAdmissionSample(root)).overruns, []);
   now += 1;
   const first = await requestAdmissionSample(root);
   assert.equal(first.overruns.length, 2);
   assert.equal(new Set(first.overruns.map(slot => slot.slotId)).size, 2);
-  assert.ok(first.overruns.every(slot => slot.durationClass === duration.durationClass && slot.p99DurationMs === 100 && slot.ageMs === 101));
+  assert.ok(first.overruns.every(slot => slot.durationClass === duration.durationClass && slot.p99DurationMs === 100 && slot.ageMs === 401));
   assert.deepEqual(broker.status().overruns, first.overruns);
-  assert.equal(first.activeCount, 4, 'overrun reporting never releases a reservation or stops the job');
-  assert.equal(first.durationHistoryUnavailableCount, 1, 'no-history jobs remain explicitly observable without an invented threshold');
+  assert.equal(first.activeCount, 5, 'overrun reporting never releases a reservation or stops the job');
+  assert.equal(first.durationHistoryUnavailableCount, 2, 'no-history jobs remain explicitly observable without an invented threshold');
   const posts = [];
   const board = join(root, 'HANDOFF.md');
   const notice = join(root, 'notice.md');
@@ -407,13 +414,13 @@ test('current admission clients retain duration metadata across broker successio
   const replacement = createAdmissionBroker({ root, oldLockPath: join(root, 'old-admission.lock'), sampleResources });
   t.after(() => replacement.close());
   await replacement.start();
-  now += 201;
+  now += 401;
   // A sample is an ordered control boundary after the retained client socket
   // advertises the metadata to the replacement broker.
   await new Promise(resolve => setImmediate(resolve));
   const sample = await requestAdmissionSample(root);
   assert.equal(sample.overruns.length, 1);
-  assert.equal(sample.overruns[0].ageMs, 201);
+  assert.equal(sample.overruns[0].ageMs, 401);
   assert.equal(sample.overruns[0].p99DurationMs, 100);
   assert.ok(slotId > 0);
   finished.resolve();
@@ -3734,7 +3741,7 @@ test('an admitted slot past p99 charges its current working set and keeps its pa
   const charged = await requestAdmissionSample(root);
   assert.equal(charged.activeCount, 2, 'the next job fits beside the admitted holder');
   assert.equal(charged.reservedMemoryKiB, 92);
-  assert.equal(charged.overruns.length, 1, 'the elapsed report and the observed working set are independent');
+  assert.deepEqual(charged.overruns, [], 'memory accounting can use the live scope before an overrun is proven');
   const newJob = await small.admit();
   await newJob.release();
   await holder.release();
