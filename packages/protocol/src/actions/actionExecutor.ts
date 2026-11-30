@@ -4212,7 +4212,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           actionId, input: admittedInput, semanticInput, context: ctx,
           phase: existingAdmission ? 'dispatch' : 'prepare' });
         if (!ctx.signal?.aborted) {
-          workflowApprovedOperationResolved = workflowRunId ? true : undefined;
+          // Preparation can precede the durable admitting row that supplies the
+          // exact child input. A null read is not a decision for dispatch.
+          workflowApprovedOperationResolved = workflowRunId && approvedOperation ? true : undefined;
           workflowApprovedOperation = workflowRunId ? approvedOperation : null;
         }
       } catch {

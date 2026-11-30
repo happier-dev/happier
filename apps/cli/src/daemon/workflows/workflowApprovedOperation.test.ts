@@ -6,6 +6,7 @@ import { prepareWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -842,6 +843,43 @@ describe('Workflow approved operation private custody', () => {
     expect(h.storage.operations()).not.toContain('list');
     h.storage.requestControl('cancelled');
     expect(await h.reader({ runId, context: h.context, phase: 'dispatch' })).toBeNull();
+  });
+
+  it('uses exact reviewed input that first becomes available in the admitting invocation', async () => {
+    const action = { pluginId: 'example.publisher', localId: 'publish' };
+    const actionId = formatQualifiedPluginActionId(action);
+    const input = { revision: 'reviewed' };
+    const initial = snapshot();
+    const leaf = { ...initial.materializedLeaves[0]!, actionId, actionInput: input,
+      actionContract: { inputSchema: { type: 'object', additionalProperties: true }, outputSchema: {}, secretInputPaths: [] } };
+    const otherInput = { revision: 'other' };
+    const sourceKey = 'builtin:child';
+    const apply = (revision: string) => ({ kind: 'action', id: leaf.blockId, actionId,
+      input: { revision: { kind: 'literal', value: revision } } });
+    const nested = { kind: 'workflow', id: 'nested', workflowRef: sourceKey, input: {} };
+    const root = { ...initial.definition, blocks: [apply(input.revision), nested] };
+    const h = await fixture(false, false, WorkflowAcceptedSnapshotV1Schema.parse({ ...initial,
+      definition: root, authoredDefinition: root, frozenChildren: { [sourceKey]: { ...initial.definition, blocks: [apply(otherInput.revision)] } },
+      materializedLeaves: [leaf, { sourceKey: '$root', blockId: nested.id, kind: nested.kind, authoredWorkspace: leaf.authoredWorkspace,
+        selection: leaf.selection, executionTarget: leaf.executionTarget, childRef: sourceKey },
+      { ...leaf, sourceKey, actionInput: otherInput }],
+      approvedOperation: { parent, approvedBy: { accountId }, steps: [{ actionId, input }] },
+    }));
+    const context = { ...h.context, surface: 'agent' as const, authority: 'account_automation' as const };
+    const executor = createActionExecutor({
+      readApprovedOperation: request => request.runId ? h.reader({ ...request, runId: request.runId }) : Promise.resolve(null),
+      invokeContributedAction: async request => readHostReviewedChildOperationV1(request.context, actionId, request.input)
+        ? { ok: true, result: { kind: 'published' } }
+        : { ok: false, errorCode: 'approval_required', error: 'approval_required' },
+    });
+    const envelope = { action, input };
+    expect(await h.reader({ runId, actionId, input, context, phase: 'prepare' })).toBeNull();
+    const prepared = await executor.prepare('action.invoke', envelope, context);
+    if (prepared.kind !== 'ready') throw new Error(JSON.stringify(prepared));
+    await h.admit(input);
+    expect(await h.reader({ runId, actionId, input, context, phase: 'dispatch' }))
+      .toMatchObject({ approvedBy: { accountId }, steps: [{ actionId, input }] });
+    expect(await prepared.invocation.run()).toEqual({ ok: true, result: { kind: 'published' } });
   });
 
   it('refuses changed durable child input and arbitrary matching-run callers', async () => {
