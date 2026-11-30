@@ -72,6 +72,14 @@ Choosing between the first two is really a question about where you want the
 history to live afterwards. Import when you want the session on your phone
 tomorrow; keep it direct when the agent's own logs are the record you care about.
 
+Some sessions can't be taken over at all — for example, a Cursor app
+conversation, which Cursor's CLI cannot resume. When neither takeover choice is
+available and the outside agent isn't running, the footer offers **Continue in a
+new session** instead (0.3 development builds). One press imports the session if
+it isn't imported yet, then starts a replay fork: a new session that begins from
+this conversation, and Happier opens it for you. It needs **Enable replay resume** (on by default, in the session resume
+settings); with it off, only **Import into Happier** is offered.
+
 ## What controls are available
 
 A direct session Happier is only following — rather than locally controlling —
