@@ -10,7 +10,7 @@ import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier
 import { computeSessionMutationEqualityPlainDigestV1, SessionMutationEqualityEvidenceV1Schema, type SessionMutationEqualityEvidenceV1 } from '@happier-dev/protocol/sessions/mutations/sessionMutationEqualityV1';
 import type { StrictSessionStoredMessageContentEnvelope } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { evaluateCurrentResourceContextPairInTx } from '@/app/session/access/sessionContextInjection';
+import { evaluateCurrentResourceContextPairInTx, type ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { acquireArtifactPublicationLocksInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
@@ -116,11 +116,26 @@ async function readMessageByLocalIdInTx(tx: Tx, discussionId: string, localId: s
     return tx.discussionMessage.findUnique({ where: { discussionId_localId: { discussionId, localId } }, select: { ...DISCUSSION_MESSAGE_SELECT, requestEqualityEvidenceV1: true } });
 }
 
+const DISCUSSION_MESSAGE_SCALAR_SELECT = {
+    id: true,
+    discussionId: true,
+    localId: true,
+    seq: true,
+    authorAccountId: true,
+    producerV1: true,
+    replyTargetV1: true,
+    addressingV1: true,
+    docEditProposalDispositionV1: true,
+    content: true,
+    createdAt: true,
+} as const;
+
 async function insertMessageInTx(tx: Tx, input: Readonly<{
     discussionId: string; actorAccountId: string; seq: number; intent: Intent; producer?: DiscussionProducerV1; at: Date;
     addressedSessionIds?: readonly string[];
     watcherSessionIds?: readonly string[];
 }>): Promise<DiscussionMessageRow> {
+    const mentionedAccountIds = [...input.intent.mentionedAccountIds].sort();
     const message = await tx.discussionMessage.create({ data: {
         discussionId: input.discussionId, authorAccountId: input.actorAccountId, seq: input.seq,
         localId: input.intent.localId, requestEqualityEvidenceV1: input.intent.evidence,
@@ -130,13 +145,20 @@ async function insertMessageInTx(tx: Tx, input: Readonly<{
         ...(input.intent.replyTarget ? { replyTargetV1: input.intent.replyTarget } : {}),
         addressingV1: { throughSeq: input.seq, participantSessionIds: [...input.addressedSessionIds ?? []],
             ...(input.watcherSessionIds?.length ? { watcherSessionIds: [...input.watcherSessionIds] } : {}) },
-    }, select: { id: true } });
-    if (input.intent.mentionedAccountIds.length) await tx.discussionMessageMention.createMany({ data: input.intent.mentionedAccountIds.map(accountId => ({ messageId: message.id, accountId })) });
-    return tx.discussionMessage.findUniqueOrThrow({ where: { id: message.id }, select: DISCUSSION_MESSAGE_SELECT });
+        ...(mentionedAccountIds.length ? { mentions: { create: mentionedAccountIds.map(accountId => ({ accountId })) } } : {}),
+    }, select: DISCUSSION_MESSAGE_SCALAR_SELECT });
+    return {
+        ...message,
+        mentions: mentionedAccountIds.map(accountId => ({ accountId })),
+        attachments: [],
+    };
 }
 
-async function publishChangedInTx(tx: Tx, discussionId: string, accessChanged = false): Promise<void> {
-    const cursors = await markDiscussionReadersChangedInTx({ tx, discussionId, accessChanged });
+async function publishChangedInTx(
+    tx: Tx, discussionId: string, accessChanged = false,
+    options?: Readonly<{ audienceAccountIds?: readonly string[]; skipPublicationAudienceRecheck?: boolean }>,
+): Promise<void> {
+    const cursors = await markDiscussionReadersChangedInTx({ tx, discussionId, accessChanged, ...options });
     scheduleDiscussionBadgeRefreshInTx({ tx, accountIds: cursors.map(row => row.accountId) });
 }
 
@@ -156,7 +178,7 @@ async function readDiscussionCreationAdmissionInTx(tx: Tx, input: DiscussionCrea
     const sourceAudienceAccountIds = await readDiscussionDocSourceAuthorityAccountIdsInTx(tx,
         request.firstMessage.replyTarget?.kind === 'doc_passage' ? request.firstMessage.replyTarget.doc : null);
     const task = request.anchor?.kind === 'task' && isInternalTaskReferenceV1(request.anchor.entry)
-        ? await resolveTaskAnchorInTx(tx, { ...input, ref: request.anchor.entry, includeAudience: true }) : undefined;
+        ? await resolveTaskAnchorInTx(tx, { ...input, ref: request.anchor.entry, includeAudience: true, includeKey: true }) : undefined;
     const admissionAccountIds = [input.actorAccountId,
         ...(request.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : []),
         ...(task?.ok ? task.value.audienceAccountIds ?? [] : []),
@@ -184,13 +206,19 @@ export async function prepareDiscussionCreationMutationAccounts(input: Discussio
     return tx => fenceDiscussionCreationAdmissionInTx(tx, admission);
 }
 
+type PreparedDiscussionCreationAdmission = Awaited<ReturnType<typeof readDiscussionCreationAdmissionInTx>>;
+
 /** Creates the resource and first post atomically; retry identity belongs to the creator, not an anchor. */
-export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInput): Promise<DiscussionResult<DiscussionCreateResponseV1>> {
+export async function createDiscussionInTx(
+    tx: Tx,
+    input: DiscussionCreationInput,
+    preparedAdmission?: PreparedDiscussionCreationAdmission,
+): Promise<DiscussionResult<DiscussionCreateResponseV1>> {
     const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
     if (!parsed.success) return discussionFailure('discussion_invalid_content');
     const request = parsed.data;
-    const creationAdmission = await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
-    await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
+    const creationAdmission = preparedAdmission ?? await readDiscussionCreationAdmissionInTx(tx, { ...input, request });
+    if (!preparedAdmission) await fenceDiscussionCreationAdmissionInTx(tx, creationAdmission);
     if (!await isDiscussionCredentialCurrentInTx(tx, { accountId: input.actorAccountId, authentication: input.authentication })) {
         return discussionFailure('discussion_post_denied');
     }
@@ -259,11 +287,17 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
         if (isInternalTaskReferenceV1(anchor.entry)) {
             if (request.participants?.some(participant => participant.kind === 'account')) return discussionFailure('discussion_task_share_required');
             const taskInput = { actorAccountId: input.actorAccountId, authentication: creatorAuthentication, ref: anchor.entry };
-            const admitted = creationAdmission.task ?? await resolveTaskAnchorInTx(tx, taskInput);
-            if (!admitted.ok) return discussionFailure(admitted.error === 'team_authentication_required' ? admitted.error : 'discussion_not_found');
+            const admitted = creationAdmission.task ?? await resolveTaskAnchorInTx(tx, { ...taskInput, includeAudience: true, includeKey: true });
+            if (!admitted.ok) return discussionFailure(admitted.error === 'team_authentication_required' ? admitted.error
+                : admitted.error === 'task_content_unavailable' ? 'discussion_content_unavailable' : 'discussion_not_found');
             if (admitted.value.access.level === 'view') return discussionFailure('discussion_publication_read_only');
             if (!await lockTaskMutationInTx(tx, { ...admitted.value.address, actorAccountId: input.actorAccountId })) return discussionFailure('discussion_not_found');
-            const current = await resolveTaskAnchorInTx(tx, { ...taskInput, includeAudience: true, includeKey: true });
+            const reuseAdmittedTask = getDbProviderFromEnv(process.env, 'postgres') === 'sqlite'
+                && input.authentication.sessionRuntimePrincipal === undefined
+                && admitted.value.key !== undefined;
+            const current = reuseAdmittedTask
+                ? admitted
+                : await resolveTaskAnchorInTx(tx, { ...taskInput, includeAudience: true, includeKey: true });
             if (!current.ok) return discussionFailure(current.error === 'team_authentication_required' ? current.error
                 : current.error === 'task_content_unavailable' ? 'discussion_content_unavailable' : 'discussion_not_found');
             if (current.value.access.level === 'view') return discussionFailure('discussion_publication_read_only');
@@ -334,6 +368,7 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
             adapter: newDiscussionContextStorageAdapter({ resourceId: request.creationLocalId, ownerAccountId,
                 encryptionMode: mode, participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId) }) } });
     if (!sourceQuote.ok) return sourceQuote;
+    let taskPromoted = false;
     if (task && mode === 'e2ee') {
         const key = request.taskKey;
         if (!key || !task.key) return discussionFailure('discussion_content_unavailable');
@@ -341,6 +376,7 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
             const promoted = await promoteTaskResourceInTx(tx, task, key.promotion);
             if (!promoted.ok) throw new DiscussionCreationRejectedError(promoted.error === 'task_version_conflict'
                 ? 'discussion_data_key_changed' : 'discussion_content_unavailable');
+            taskPromoted = true;
         } else if (task.key.kind !== 'task' || !task.key.encryptedDataKey || key.promotion) {
             return discussionFailure('discussion_data_key_changed');
         }
@@ -368,8 +404,12 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
             request: { participant: { kind: 'session', sessionId: participant.sessionId }, answerPolicy: participant.answerPolicy } });
         if (!invited.ok) throw new DiscussionCreationRejectedError(invited.error);
     }
+    const createdSourceAdapter = newDiscussionContextStorageAdapter({
+        resourceId: row.id, ownerAccountId, encryptionMode: mode,
+        participantAccountIds: [...readers].filter(accountId => accountId !== ownerAccountId),
+    });
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication: creatorAuthentication,
-        discussionId: row.id, intent, producer });
+        discussionId: row.id, intent, producer, sourceAdapter: createdSourceAdapter });
     if (!addressed.ok) throw new DiscussionCreationRejectedError(addressed.error);
     const first = await insertMessageInTx(tx, { discussionId: row.id, actorAccountId: input.actorAccountId, seq: 1,
         intent, producer, at: now, ...addressed.value });
@@ -378,8 +418,12 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
     // Initial attachment already queues C1's after-commit source hint; its
     // receiver observes this committed seq1, never the uncommitted empty head.
     await initializeDiscussionReadBaselinesInTx(tx, { discussionId: row.id, accountIds: [...readers], lastReadSeq: 0 });
-    const context = await resolveDiscussionContextInTx(tx, { discussionId: row.id, accountId: input.actorAccountId, authentication: creatorAuthentication });
-    const discussion = await readDiscussionRowInTx(tx, { discussionId: row.id });
+    const context = await resolveDiscussionContextInTx(tx, {
+        discussionId: row.id, accountId: input.actorAccountId, authentication: creatorAuthentication,
+        includeDiscussionRow: true,
+        ...(task && !taskPromoted ? { taskAdmissions: new Map([[row.id, { ok: true as const, value: task }]]) } : {}),
+    });
+    const discussion = context?.discussionRow ?? await readDiscussionRowInTx(tx, { discussionId: row.id });
     // An invariant failure after writes must roll back, never commit an
     // incomplete resource under a returned domain failure.
     if (!context || !discussion) throw new Error('Created Discussion failed its own grant admission');
@@ -389,7 +433,7 @@ export async function createDiscussionInTx(tx: Tx, input: DiscussionCreationInpu
     const projected = await projectDiscussionForViewerInTx(tx, { context, discussion,
         viewerAccountId: input.actorAccountId, authentication: input.authentication, messageAdmissions });
     if (!projected.ok) throw new Error(`Created Discussion projection failed: ${projected.error}`);
-    await publishChangedInTx(tx, row.id);
+    await publishChangedInTx(tx, row.id, false, { audienceAccountIds: [...readers], skipPublicationAudienceRecheck: true });
     const actors = await projectDiscussionAccountActorsInTx(tx, [admitted.value]);
     const [firstMessage] = await projectDiscussionMessageDeliveriesInTx(tx, [projectDiscussionMessageV1(admitted.value, input.actorAccountId,
         actors.messages[0]?.accountActor ?? null, actors.messages[0]?.requesterAccountActor ?? null)]);
@@ -400,9 +444,23 @@ export async function createDiscussion(input: Parameters<typeof createDiscussion
     // Admission fences protect current authority; the unique creation identity
     // and reconciliation below adjudicate concurrent inserts. A Serializable
     // snapshot would also conflict with unrelated Account cursor publication.
-    return reconcileDiscussionCreationIdentityRace(() => inTx(tx => createDiscussionInTx(tx, input), {
-        prepare: () => prepareDiscussionCreationMutationAccounts(input),
-    }), input.request.anchor?.kind === 'task');
+    return reconcileDiscussionCreationIdentityRace(() => {
+        let preparedAdmission: PreparedDiscussionCreationAdmission | undefined;
+        return inTx(tx => createDiscussionInTx(tx, input, preparedAdmission), {
+            prepare: async () => {
+                preparedAdmission = undefined;
+                if (getDbProviderFromEnv(process.env, 'postgres') === 'sqlite') return async () => {};
+                const parsed = DiscussionCreateRequestV1Schema.safeParse(input.request);
+                if (!parsed.success) return async () => {};
+                const admission = await inReadSnapshot(tx =>
+                    readDiscussionCreationAdmissionInTx(tx, { ...input, request: parsed.data }));
+                return async tx => {
+                    await fenceDiscussionCreationAdmissionInTx(tx, admission);
+                    preparedAdmission = admission;
+                };
+            },
+        });
+    }, input.request.anchor?.kind === 'task');
 }
 
 /** Ordinary runtime provenance requires membership; a validated Workflow original authorizes its exact execution Session. */
@@ -451,7 +509,10 @@ async function admitProducerInTx(tx: Tx, input: ExactDiscussion & Readonly<{
 }
 
 /** The original message owns concrete addressing; C1 owns current receiver disclosure/admission. */
-async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{ intent: Intent; producer?: DiscussionProducerV1; informationalReturn?: boolean }>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[] }>> {
+async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & Readonly<{
+    intent: Intent; producer?: DiscussionProducerV1; informationalReturn?: boolean;
+    sourceAdapter?: ResourceContextStorageAdapter;
+}>): Promise<DiscussionResult<{ addressedSessionIds: string[]; watcherSessionIds: string[] }>> {
     const mentions = new Set(input.intent.mentionedSessionIds);
     const ids = new Set(mentions);
     const humanPost = !input.producer && !input.informationalReturn;
@@ -472,8 +533,7 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             ...(humanPost ? [{ answerPolicy: 'every_message', sessionId: { not: null } }] : [])] },
         select: { sessionId: true, answerPolicy: true, session: { select: { archivedAt: true } } } });
     if ([...ids].some(id => !participants.some(participant => participant.sessionId === id))) return discussionFailure('discussion_invalid_mention');
-    const addressed: string[] = [];
-    const watchers: string[] = [];
+    const eligible: Array<Readonly<{ sessionId: string; watcher: boolean }>> = [];
     for (const participant of participants) {
         if (!participant.sessionId || !discussionParticipantCanAnswerV1(participant.answerPolicy)) continue;
         if (participant.answerPolicy === 'watches_and_speaks_up') {
@@ -488,18 +548,23 @@ async function admitAddressedParticipantsInTx(tx: Tx, input: ExactDiscussion & R
             if (ids.has(participant.sessionId)) return discussionFailure('discussion_subject_ineligible');
             continue;
         }
-        // Invitation admitted the binding through actual Session control and G.
-        // Posting is not a new target-control operation, but must re-admit the
-        // current destination audience before committing another disclosure.
-        // C1/C2 independently recheck before later observation and dispatch.
-        const disclosure = await evaluateCurrentResourceContextPairInTx(tx, {
-            source: { kind: 'resource', resourceId: input.discussionId, adapter: discussionContextStorageAdapter },
-            destination: { kind: 'session', sessionId: participant.sessionId },
+        eligible.push({
+            sessionId: participant.sessionId,
+            watcher: participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId),
         });
-        if (!disclosure.ok) return discussionFailure('discussion_access_forbidden');
-        addressed.push(participant.sessionId);
-        if (participant.answerPolicy === 'watches_and_speaks_up' && !ids.has(participant.sessionId)) watchers.push(participant.sessionId);
     }
+    // Invitation admitted the binding through actual Session control and G.
+    // Posting is not a new target-control operation, but must re-admit the
+    // current destination audience before committing another disclosure.
+    // C1/C2 independently recheck before later observation and dispatch.
+    const sourceAdapter = input.sourceAdapter ?? discussionContextStorageAdapter;
+    const disclosures = await Promise.all(eligible.map(participant => evaluateCurrentResourceContextPairInTx(tx, {
+        source: { kind: 'resource', resourceId: input.discussionId, adapter: sourceAdapter },
+        destination: { kind: 'session', sessionId: participant.sessionId },
+    })));
+    if (disclosures.some(disclosure => !disclosure.ok)) return discussionFailure('discussion_access_forbidden');
+    const addressed = eligible.map(participant => participant.sessionId);
+    const watchers = eligible.filter(participant => participant.watcher).map(participant => participant.sessionId);
     return discussionSuccess({ addressedSessionIds: addressed.sort(), watcherSessionIds: watchers.sort() });
 }
 
@@ -564,9 +629,9 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     }
     const refusals = new Map<string, DiscussionFailureCode>();
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
-        authentication, lockMembershipAuthority: true, refusals });
+        authentication, lockMembershipAuthority: true, includeActorAudience: true, includeDiscussionRow: true, refusals });
     if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_publication_context_unavailable');
-    const discussion = await readDiscussionRowInTx(tx, input);
+    const discussion = context.discussionRow ?? await readDiscussionRowInTx(tx, input);
     if (!discussion) return discussionFailure('discussion_not_found');
     const admitted = await admitProducerInTx(tx, { ...input, authentication, ownerAccountId: context.ownerAccountId,
         ...(returnProgress?.workflow ? { workflowReply: returnProgress } : {}) });
@@ -632,8 +697,13 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
     const readable = await filterAccountsWithCurrentDiscussionReadAccessInTx(tx, { discussionId: discussion.id, accountIds: intent.mentionedAccountIds });
     if (intent.mentionedAccountIds.some(id => !readable.has(id))) return discussionFailure(isManagedTaskDiscussionId(discussion.id)
         ? 'discussion_task_share_required' : 'discussion_invalid_mention');
+    const postSourceAdapter = context.audienceAccountIds ? newDiscussionContextStorageAdapter({
+        resourceId: discussion.id, ownerAccountId: context.ownerAccountId, encryptionMode: context.storageMode,
+        participantAccountIds: context.audienceAccountIds.filter(accountId => accountId !== context.ownerAccountId),
+    }) : undefined;
     const addressed = await admitAddressedParticipantsInTx(tx, { ...input, authentication, producer, intent,
-        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined });
+        informationalReturn: returnProgress !== null || input.workflowReturn !== undefined,
+        sourceAdapter: postSourceAdapter });
     if (!addressed.ok) return addressed;
     // New addressed questions disclose the source again; ordinary chat and
     // historic reads retain the Discussion's independent lifecycle.
@@ -665,7 +735,8 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         outcome: terminalOutcome ?? { kind: 'answer', publicationRef: { kind: 'discussion',
             discussion: { serverId: returned.data.serverId, discussionId: discussion.id }, messageId: message.id } },
     })) throw new Error('Discussion publication lost its original reply custody');
-    await publishChangedInTx(tx, discussion.id);
+    await publishChangedInTx(tx, discussion.id, false, context.audienceAccountIds
+        ? { audienceAccountIds: context.audienceAccountIds, skipPublicationAudienceRecheck: true } : undefined);
     const admittedMessage = admitDiscussionStoredMessage(message, context.storageMode);
     if (!admittedMessage.ok) throw new Error(`Posted Discussion message projection failed: ${admittedMessage.error}`);
     const actors = await projectDiscussionAccountActorsInTx(tx, [admittedMessage.value]);

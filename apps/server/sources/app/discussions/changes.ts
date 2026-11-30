@@ -8,28 +8,34 @@ import { notifyDiscussionHumanPresenceAccessChanged } from '@/app/session/humanP
 /** First-class invalidation reaches the current resource audience after commit. */
 export async function markDiscussionReadersChangedInTx(input: Readonly<{
     tx: Tx; discussionId: string; additionalAccountIds?: readonly string[]; accessChanged?: boolean; messageSeq?: number; settingsChanged?: true;
+    audienceAccountIds?: readonly string[];
+    skipPublicationAudienceRecheck?: boolean;
 }>): Promise<AccountChangePublication[]> {
-    const audience = await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
+    const audience = input.audienceAccountIds ?? await resolveDiscussionAudienceInTx(input.tx, input.discussionId);
     const base = input.settingsChanged ? DISCUSSION_SETTINGS_CHANGE_HINT_V1 : DISCUSSION_CHANGE_HINT_V1;
     const hint: DiscussionChangeHintV1 = input.messageSeq === undefined ? base : {
         ...base,
         messageChanges: { latestSeq: input.messageSeq, previousResourceCursor: 0, previous: [] },
     };
     return markDiscussionAudiencesChangedInTx(input.tx,
-        new Map([[input.discussionId, [...audience, ...input.additionalAccountIds ?? []]]]), input.accessChanged, hint);
+        new Map([[input.discussionId, [...audience, ...input.additionalAccountIds ?? []]]]), input.accessChanged, hint,
+        input.skipPublicationAudienceRecheck ? { skipPublicationAudienceRecheck: true } : undefined);
 }
 
 /** Revalidate the current audiences together at the terminal Account publication boundary. */
 export async function markDiscussionAudiencesChangedInTx(
     tx: Tx, audiences: ReadonlyMap<string, readonly string[]>, accessChanged?: boolean,
     hint: DiscussionChangeHintV1 = DISCUSSION_CHANGE_HINT_V1,
+    options?: Readonly<{ skipPublicationAudienceRecheck?: boolean }>,
 ): Promise<AccountChangePublication[]> {
     if (audiences.size === 0) return [];
     const discussionIds = [...audiences.keys()];
-    beforeAccountChangePublication(tx, [...audiences.values()].flat(), async publicationTx => {
-        const current = await resolveDiscussionAudiencesInTx(publicationTx, discussionIds);
-        assertAccountChangePublicationAudienceInTx(publicationTx, [...current.values()].flat());
-    });
+    if (!options?.skipPublicationAudienceRecheck) {
+        beforeAccountChangePublication(tx, [...audiences.values()].flat(), async publicationTx => {
+            const current = await resolveDiscussionAudiencesInTx(publicationTx, discussionIds);
+            assertAccountChangePublicationAudienceInTx(publicationTx, [...current.values()].flat());
+        });
+    }
     const cursors: AccountChangePublication[] = [];
     for (const [discussionId, accountIds] of audiences) {
         for (const publication of await markAccountsChanged(tx, {

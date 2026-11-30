@@ -7,8 +7,8 @@ import { SessionPullRequestWatchInputV1Schema, SessionPullRequestWatchReadResult
     type ConversationBindingV1, type SessionPullRequestWatchReadResultV1, type SessionPullRequestWatchResultV1,
 } from '@happier-dev/channels-protocol/v1';
 import { CHANNEL_STATE_COLLECTION, CHANNEL_STATE_INDEX_ID, CHANNEL_STATE_RECORD_KIND } from './collections.js';
-import { readConversationBindingUpdateRow, readConversationConnectionUpdateRow,
-    updateConversationBindingPolicyInAccountCollection } from './accountLocalBindingPolicy.js';
+import { isChannelStateJsonRecord, readConversationBindingUpdateRow, readConversationConnectionUpdateRow,
+    updateConversationBindingPolicyInAccountCollection, type ChannelStateRow } from './accountLocalBindingPolicy.js';
 import { readSessionPullRequestBindingRows } from './sessionPullRequestBindings.js';
 import { requireChannelsAccountStorage } from './requiredAccountStorage.js';
 import { SESSION_PULL_REQUEST_WATCH_SETTINGS, continueSessionPullRequestFixProgress, isSessionPullRequestFixSequenceExhausted, readSessionPullRequestWatchPolicy } from './sessionPullRequestWatchPolicy.js';
@@ -75,21 +75,23 @@ async function readSessionPullRequestWatchFacts(
     collection: Pick<PluginAccountCollectionForDefinition<typeof CHANNEL_STATE_COLLECTION>, 'get'>,
     connectionIds: ReadonlySet<string>, context: SessionPullRequestWatchContext,
 ) {
-    const { contribution } = await readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal });
-    const provider = contribution.descriptor.pullRequests!;
     const watchingMachines = new Map<string, { serverId: string; machineId: string; label: string }>();
     const connectionReasons = new Map<string, 'credentials' | 'paused'>();
-    await Promise.all([...connectionIds].map(async connectionId => {
-        const row = await collection.get(connectionId, { signal: context.signal });
-        if (!row) return;
-        const connection = readConversationConnectionUpdateRow({ row, connectionId });
-        if (connection.lifecycle.deletionState !== 'none') return;
-        const readiness = connection.lifecycle.providerReadiness?.code;
-        if (readiness === 'providerCredentialInvalid' || readiness === 'providerPermissionMissing') connectionReasons.set(connectionId, 'credentials');
-        else if (!connection.lifecycle.enabled || readiness !== undefined || connection.lifecycle.pollFailure !== null) connectionReasons.set(connectionId, 'paused');
-        watchingMachines.set(connectionId, { serverId: connection.transportOrigin.serverIdentityId,
-            machineId: connection.transportOrigin.machineId, label: connection.transportOrigin.machineId });
-    }));
+    const [{ contribution }] = await Promise.all([
+        readSessionPullRequestProvider({ targetedContributions: context.services.targetedContributions, signal: context.signal }),
+        ...[...connectionIds].map(async connectionId => {
+            const row = await collection.get(connectionId, { signal: context.signal });
+            if (!row) return;
+            const connection = readConversationConnectionUpdateRow({ row, connectionId });
+            if (connection.lifecycle.deletionState !== 'none') return;
+            const readiness = connection.lifecycle.providerReadiness?.code;
+            if (readiness === 'providerCredentialInvalid' || readiness === 'providerPermissionMissing') connectionReasons.set(connectionId, 'credentials');
+            else if (!connection.lifecycle.enabled || readiness !== undefined || connection.lifecycle.pollFailure !== null) connectionReasons.set(connectionId, 'paused');
+            watchingMachines.set(connectionId, { serverId: connection.transportOrigin.serverIdentityId,
+                machineId: connection.transportOrigin.machineId, label: connection.transportOrigin.machineId });
+        }),
+    ]);
+    const provider = contribution.descriptor.pullRequests!;
     return { provider, watchingMachines, connectionReasons };
 }
 
@@ -120,24 +122,52 @@ export async function manageSessionPullRequestWatchForInvocation(input: JsonValu
     const request = SessionPullRequestWatchInputV1Schema.parse(input);
     const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
     if (request.kind === 'list') {
-        const page = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1, prefix: [CHANNEL_STATE_RECORD_KIND.binding, true],
-            order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(request.cursor ? { cursor: request.cursor } : {}) }, { signal: context.signal });
-        const ids = new Set(page.rows.flatMap(row => {
-            const { binding } = readConversationBindingUpdateRow({ row, bindingId: row.rowId });
-            const id = bindingSession(binding);
-            return id && binding.deletionState === 'none' ? [id] : [];
-        }));
-        const fixAttemptLimit = await readSessionPullRequestFixAttemptLimit(context);
-        const pageIds = new Set(page.rows.map(row => row.rowId));
-        const selected = await Promise.all([...ids].map(async sessionId => {
-            const first = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
-                prefix: [CHANNEL_STATE_RECORD_KIND.binding, true, sessionId], order: 'asc', limit: 1 }, { signal: context.signal });
-            // A Session group is emitted only on the physical page containing
-            // its first indexed PR binding, before reading its complete body group.
-            if (!first.rows[0] || !pageIds.has(first.rows[0].rowId)) return undefined;
+        const [page, fixAttemptLimit] = await Promise.all([
+            collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1, prefix: [CHANNEL_STATE_RECORD_KIND.binding, true],
+                order: 'asc', limit: PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1, ...(request.cursor ? { cursor: request.cursor } : {}) }, { signal: context.signal }),
+            readSessionPullRequestFixAttemptLimit(context),
+        ]);
+        const groupedRows = new Map<string, Array<Readonly<{ row: ChannelStateRow; binding: ConversationBindingV1 }>>>();
+        const pageIds = new Set<string>();
+        let firstPageSessionId: string | undefined;
+        let lastPageSessionId: string | undefined;
+        for (const row of page.rows) {
+            pageIds.add(row.rowId);
+            if (!isChannelStateJsonRecord(row.value)
+                || row.value['record-kind'] !== CHANNEL_STATE_RECORD_KIND.binding
+                || row.value['pr-binding'] !== true) {
+                throw new PluginError({ code: 'channels_binding_update_row_invalid', message: 'The retained binding selector returned an invalid row.' });
+            }
+            const channelRow: ChannelStateRow = { rowId: row.rowId, revision: row.revision, value: row.value };
+            const { binding } = readConversationBindingUpdateRow({ row: channelRow, bindingId: row.rowId });
+            const sessionId = bindingSession(binding);
+            if (sessionId !== undefined) {
+                if (firstPageSessionId === undefined) firstPageSessionId = sessionId;
+                lastPageSessionId = sessionId;
+            }
+            const pullRequest = binding.target.kind === 'session' ? binding.target.pullRequestLink
+                : binding.target.kind === 'automation' ? binding.target.scopedTrigger?.pullRequest : undefined;
+            if (sessionId !== undefined && pullRequest !== undefined && binding.deletionState === 'none') {
+                const list = groupedRows.get(sessionId);
+                if (list) list.push({ row: channelRow, binding });
+                else groupedRows.set(sessionId, [{ row: channelRow, binding }]);
+            }
+        }
+        const selected = await Promise.all([...groupedRows.keys()].map(async sessionId => {
+            // The index orders by (recordKind, prBinding, sessionId, bindingId):
+            // only the first Session on a cursored page can have an earlier indexed binding.
+            if (request.cursor !== undefined && sessionId === firstPageSessionId) {
+                const first = await collection.query({ index: CHANNEL_STATE_INDEX_ID.byPullRequestSessionBindingV1,
+                    prefix: [CHANNEL_STATE_RECORD_KIND.binding, true, sessionId], order: 'asc', limit: 1 }, { signal: context.signal });
+                if (!first.rows[0] || !pageIds.has(first.rows[0].rowId)) return undefined;
+            }
             const address = await resolveSessionAddress(sessionId, context);
             if (!address) return null;
-            const rows = await readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal });
+            // Only the last Session on a non-terminal page can spill onto a later page;
+            // all other Sessions already have their complete binding group on page.rows.
+            const rows = page.nextCursor !== undefined && sessionId === lastPageSessionId
+                ? await readSessionPullRequestBindingRows({ collection, sessionId, signal: context.signal })
+                : groupedRows.get(sessionId) ?? [];
             return rows.length > 0 ? { address, rows } : undefined;
         }));
         if (selected.some(session => session === null)) return { kind: 'unavailable', reason: 'sessionUnavailable' };

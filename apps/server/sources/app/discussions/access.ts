@@ -26,7 +26,6 @@ import { DISCUSSION_DEFAULT_PAGE_SIZE_V1 } from '@happier-dev/protocol/discussio
 import { beforeAccountChangePublication } from '@/app/changes/markAccountChanged';
 import { fenceSessionAccountCursorAudienceInTx, readSessionAccountCursorAudienceInTx } from '@/app/session/changeTracking/acquireSessionAccountCursorLocksInTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
-
 import { resourceGrantArmWheres, resourceGrantMembershipSqlPredicate } from '@/app/teams/resourceGrantAccess';
 import { resourceTeamShareScopeV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { qualifyTeamOperationAuthenticationInTx, resolveTeamActorContextInTx, type TeamActorContext } from '@/app/teams/actorContext';
@@ -125,8 +124,11 @@ async function fenceDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMuta
     }
     // An invite can commit while this attempt waits for the parent. Replay
     // before domain admission can discover and lock a new Session after it.
-    await validateCapturedAudience();
-    if (input.includeParticipantSessions) {
+    // SQLite already holds its single-writer lock across the census above.
+    if (provider !== 'sqlite') {
+        await validateCapturedAudience();
+    }
+    if (input.includeParticipantSessions && provider !== 'sqlite') {
         // Fanout consumes the actual Follow destinations. A newly observed
         // Session must replay the complete cohort, never acquire a parent lock
         // after this mutation has already taken its child locks.
@@ -164,6 +166,8 @@ export interface DiscussionContext {
     taskKey?: DiscussionTaskKeyContextV1;
     /** Complete explicit entitlement audience when the response also projects Account actors. */
     audienceAccountIds?: readonly string[];
+    /** Selected Discussion row when the caller requests it alongside access resolution. */
+    discussionRow?: DiscussionRow;
 }
 
 function discussionAccessFactsSelect(actorAccountId?: string) {
@@ -303,6 +307,7 @@ export async function resolveDiscussionContextInTx(tx: Tx, params: Readonly<{
     discussionId: string; accountId: string; authentication: SessionAccessAuthentication;
     lockMembershipAuthority?: boolean;
     includeActorAudience?: boolean;
+    includeDiscussionRow?: boolean;
     refusals?: Map<string, DiscussionFailureCode>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
 }>): Promise<DiscussionContext | null> {
@@ -316,6 +321,7 @@ type DiscussionContextSelection = DiscussionViewer & Readonly<{
     /** Prepared append holds its resource parents before locking authority rows. */
     lockMembershipAuthority?: boolean;
     includeActorAudience?: boolean;
+    includeDiscussionRow?: boolean;
     /** Selected-Team list admission already qualified this audience. */
     qualifiedTeamIds?: ReadonlySet<string>;
     refusals?: Map<string, DiscussionFailureCode>;
@@ -336,7 +342,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     const readRows = () => tx.discussion.findMany({
         where: { id: { in: [...params.discussionIds] }, ...(attentionRows ? { archivedAt: null } : {}) },
         select: {
-            ...(attentionRows ? DISCUSSION_SELECT : {}),
+            ...(attentionRows || params.includeDiscussionRow ? DISCUSSION_SELECT : {}),
             ...discussionAccessFactsSelect(params.includeActorAudience ? undefined : params.accountId), dataEncryptionKey: true,
             keyEnvelopes: { where: { recipientAccountId: params.accountId }, select: {
                 encryptedDataKey: true, recipientContentPublicKeyFingerprint: true,
@@ -403,7 +409,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: access.encryptionMode,
                 access: principal && access.level !== 'view' ? { ...access, level: 'edit' } : access,
                 keyReadiness: access.encryptionMode === 'plain' || taskKey !== undefined, dataEncryptionKey: null,
-                ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}) });
+                ...(taskKey ? { taskKey } : {}), ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
         const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
@@ -413,7 +420,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         if (access.encryptionMode === "plain") {
             if (privacyKit.encodeBase64(new Uint8Array(row.dataEncryptionKey)) !== ARTIFACT_PLAIN_DATA_KEY_MARKER) continue;
             contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "plain",
-                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...(audienceAccountIds ? { audienceAccountIds } : {}) });
+                access: admittedAccess, keyReadiness: true, dataEncryptionKey: null, ...(audienceAccountIds ? { audienceAccountIds } : {}),
+                ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
             continue;
         }
         const envelope = params.accountId === row.ownerAccountId && readiness.status === "available"
@@ -422,7 +430,8 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const key = envelope ? projectResourceRecipientEnvelope(account, envelope, readiness) : null;
         contexts.set(row.id, { discussionId: row.id, ownerAccountId: row.ownerAccountId, storageMode: "e2ee", access: admittedAccess,
             keyReadiness: key !== null, dataEncryptionKey: key ? privacyKit.encodeBase64(key) : null,
-            ...(audienceAccountIds ? { audienceAccountIds } : {}) });
+            ...(audienceAccountIds ? { audienceAccountIds } : {}),
+            ...(params.includeDiscussionRow ? { discussionRow: row } : {}) });
     }
     if (attentionRows) for (const row of rows) {
         if (contexts.get(row.id)?.keyReadiness) attentionRows.set(row.id, row);
