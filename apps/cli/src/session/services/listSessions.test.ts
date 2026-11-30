@@ -9,7 +9,11 @@ import { normalizeSessionListFilterV1 } from '@happier-dev/protocol/sessions/lis
 import { SESSION_ORGANIZATION_MAX_SCOPED_SNAPSHOT_IDS } from '@happier-dev/protocol/sessions/organization/constants';
 import { SESSION_LIST_PAGE_MAX_LIMIT } from '@happier-dev/protocol/sessions/listing/query';
 import { readCliSessionListOrganizationAssignmentsV1 } from '@/cli/output/session/sessionListFilterFacts';
+import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { getActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import {
+  accountSettingsParse,
   SessionAwarenessListResultV1Schema,
   encodeV2SessionListCursorV1,
   parseSessionListQueryActionResultV1,
@@ -87,6 +91,45 @@ describe('listSessions', () => {
     fetchSessionsPage.mockReset();
     fetchSessionsQueryPage.mockReset();
     getSessionTranscript.mockReset();
+  });
+
+  it('keeps a finite list fallback on its own Home and stops its Settings read on cancellation', async () => {
+    const actual = await vi.importActual<typeof import('@/settings/accountSettings/bootstrapAccountSettingsContext')>(
+      '@/settings/accountSettings/bootstrapAccountSettingsContext',
+    );
+    bootstrapAccountSettingsContext.mockImplementationOnce(actual.bootstrapAccountSettingsContext);
+    fetchSessionsPage.mockResolvedValue({ sessions: [], nextCursor: null, hasNext: false });
+    const requesting = { token: 'list-requester', encryption: null };
+    const focused = { token: 'foreground-list-settings', encryption: null };
+    const cancellation = new AbortController();
+    const readStarted = Promise.withResolvers<{ url: string; signal?: Pick<AbortSignal, 'aborted'> }>();
+    const response = Promise.withResolvers<{ status: number; data: unknown }>();
+    const get = vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
+      readStarted.resolve({ url: String(url), signal: config?.signal });
+      return response.promise;
+    });
+    const { listSessions } = await import('./listSessions');
+    await runWithServerHttpBaseUrl('https://list-home.test', async () => {
+      setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(focused) });
+      const incumbent = getActiveAccountSettingsSnapshot();
+      const outcome = listSessions({ credentials: requesting, signal: cancellation.signal, includeSystem: false,
+        resumableOnly: false }).catch((error: unknown) => error);
+      try {
+        const read = await readStarted.promise;
+        expect(read.url).toBe('https://list-home.test/v2/account/settings');
+        cancellation.abort();
+        response.resolve({ status: 200, data: { version: 2, content: null } });
+        expect(await outcome).toMatchObject({ name: 'AbortError' });
+        expect(read.signal?.aborted).toBe(true);
+        expect(getActiveAccountSettingsSnapshot()).toBe(incumbent);
+      } finally {
+        response.resolve({ status: 200, data: { version: 2, content: null } });
+        await outcome;
+        get.mockRestore();
+        resetActiveAccountSettingsSnapshotForTests();
+      }
+    });
   });
 
   it('opens no metadata for proven provenance misses while previewing a thousand encrypted Sessions', async () => {

@@ -314,7 +314,9 @@ export async function listSessions(params: ListSessionsParams): Promise<ListSess
       ? Promise.resolve({ settings: params.accountSettings ?? null })
       : bootstrapAccountSettingsContext({
           credentials: params.credentials,
-          mode: 'fast',
+          mode: 'blocking',
+          publication: 'invocation',
+          signal: params.signal,
           ...(params.resolveAuthorizationHeaders
             ? { resolveAuthorizationHeaders: params.resolveAuthorizationHeaders }
             : {}),
