@@ -11,7 +11,7 @@ import { testkitEntryRef, testkitObservation, testkitPresentOutcome } from '../.
 import { foldTriageListWindow, TRIAGE_LIST_DEFAULT_LENS_V1 } from '../../projection/listWindow.js';
 // A mounted plugin renderer loads after its real declaration/registration entry.
 import '../../manifest.js';
-import { TRIAGE_ROW_REASON_TEST_ID_V1, readTriageDataColumnsV1, useTriageListAnatomyV1 } from './rows.js';
+import { TRIAGE_ROW_REASON_TEST_ID_V1, useTriageListAnatomyV1 } from './rows.js';
 import { readTriageTaskDueV1 } from './taskColumns.js';
 import type { TriageListDisplayRowV1 } from '../marks/pinnedRows.js';
 
@@ -57,7 +57,7 @@ describe('PRs & Issues table columns', () => {
       fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-column', mountNonce: 'owner-column' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const anatomy = useTriageListAnatomyV1({ withSignal: false, tasks: true, taskAudience: 'everyone' });
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
           const owner = anatomy.fields?.find(field => field.key === 'owner');
           return <>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</>;
         }),
@@ -98,7 +98,7 @@ describe('PRs & Issues table columns', () => {
       fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-fact', mountNonce: 'task-fact' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const anatomy = useTriageListAnatomyV1({ withSignal: false, tasks: true, taskAudience: 'everyone' });
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
           return <>{cases.map(([id, item]) => <React.Fragment key={id}>{anatomy.listFact?.(item)}</React.Fragment>)}</>;
         }),
         surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
@@ -126,8 +126,8 @@ describe('PRs & Issues table columns', () => {
       fixture = await createPluginUiTestkit({ identity: { instanceId: 'task-agent', mountNonce: 'task-agent' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const tasks = useTriageListAnatomyV1({ withSignal: false, tasks: true, taskAudience: 'mine' });
-          const prs = useTriageListAnatomyV1({ withSignal: true });
+          const tasks = useTriageListAnatomyV1({ tasks: true, taskAudience: 'mine' });
+          const prs = useTriageListAnatomyV1({  });
           seen.taskBadge = tasks.glyphBadge?.(item) ?? null;
           seen.prBadge = prs.glyphBadge?.(item) ?? null;
           return <>{tasks.listFact?.(item)}</>;
@@ -156,7 +156,7 @@ describe('PRs & Issues table columns', () => {
       fixture = await createPluginUiTestkit({ identity: { instanceId: 'owner-you', mountNonce: 'owner-you' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const anatomy = useTriageListAnatomyV1({ withSignal: false, tasks: true, taskAudience: 'everyone' });
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'everyone' });
           const owner = anatomy.fields?.find(field => field.key === 'owner');
           return <>{items.map(item => <React.Fragment key={item.key}>{owner?.render(item)}</React.Fragment>)}</>;
         }),
@@ -167,16 +167,10 @@ describe('PRs & Issues table columns', () => {
     await expect(fixture.getByText('You')).resolves.toBeDefined();
     await expect(fixture.queryByText('qa-usage-visuals-owner')).resolves.toBeUndefined();
   });
-  it('keeps the entry columns from the first paint, so a fact arriving late never moves Where or the titles', () => {
-    const late = readTriageDataColumnsV1({ tasks: false, items: [], sharedGroupReasons: new Map() });
-    expect(late).toEqual({ withSignal: true, withAgent: true, withReason: true });
-    expect(readTriageDataColumnsV1({ tasks: true, items: [], sharedGroupReasons: new Map() }))
-      .toEqual({ withSignal: false, withAgent: false, withReason: false });
-  });
   it('gives Everyone its Owner field and Agents its declared Agent field', async () => {
-    const mine = await readAnatomy({ withSignal: false, tasks: true, taskAudience: 'mine' });
-    const everyone = await readAnatomy({ withSignal: false, tasks: true, taskAudience: 'everyone' });
-    const agents = await readAnatomy({ withSignal: false, tasks: true, taskAudience: 'agents' });
+    const mine = await readAnatomy({ tasks: true, taskAudience: 'mine' });
+    const everyone = await readAnatomy({ tasks: true, taskAudience: 'everyone' });
+    const agents = await readAnatomy({ tasks: true, taskAudience: 'agents' });
     expect(mine.fields?.some(field => field.key === 'owner')).toBe(false);
     expect(everyone.fields?.some(field => field.key === 'owner')).toBe(true);
     expect(agents.fields?.some(field => field.key === 'agent')).toBe(true);
@@ -184,7 +178,7 @@ describe('PRs & Issues table columns', () => {
   });
   it('gives each lens the lab’s column set: Agents leads with the agent before Where and drops Progress and Due', async () => {
     const keys = async (audience: 'mine' | 'agents' | 'everyone') =>
-      (await readAnatomy({ withSignal: false, tasks: true, taskAudience: audience })).fields?.map(field =>
+      (await readAnatomy({ tasks: true, taskAudience: audience })).fields?.map(field =>
         `${field.key}${field.leading === true ? ':lead' : ''}`);
     expect(await keys('mine')).toEqual(['status:lead', 'progress', 'due']);
     expect(await keys('agents')).toEqual(['status:lead', 'agent:lead']);
@@ -204,7 +198,7 @@ describe('PRs & Issues table columns', () => {
       fixture = await createPluginUiTestkit({ identity: { instanceId: 'agents-wide', mountNonce: 'agents-wide' },
         authorPlugin: { id: 'happier.triage', version: '0.0.0' },
         surface: defineUiSurface(() => {
-          const anatomy = useTriageListAnatomyV1({ withSignal: false, tasks: true, taskAudience: 'agents' });
+          const anatomy = useTriageListAnatomyV1({ tasks: true, taskAudience: 'agents' });
           return <>{anatomy.fields?.find(field => field.key === 'agent')?.render(item)}</>;
         }),
         surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(), handlers: {},
@@ -214,19 +208,14 @@ describe('PRs & Issues table columns', () => {
     await expect(fixture.getByText('Working')).resolves.toBeDefined();
     await expect(fixture.getByText('· Writing a regression test')).resolves.toBeDefined();
   });
-  it('draws the Agent column only when some listed entry has a linked agent, like Signal', async () => {
-    const without = await readAnatomy({ withSignal: false, withAgent: false });
-    expect(without.agent).toBeUndefined();
-    expect(without.signal).toBeUndefined();
-    const withBoth = await readAnatomy({ withSignal: true, withAgent: true });
-    expect(withBoth.agent).toBeDefined();
-    expect(withBoth.signal).toBeDefined();
-    // Why it's here, too: when every reason is already said by its group's line, the column is not a wall of dashes.
-    expect(withBoth.reason).toBeDefined();
-    expect((await readAnatomy({ withSignal: true, withAgent: true, withReason: false })).reason).toBeUndefined();
+  it('declares PRs & Issues fact slots even before any row fills them', async () => {
+    const anatomy = await readAnatomy({});
+    expect(anatomy.agent).toBeDefined();
+    expect(anatomy.signal).toBeDefined();
+    expect(anatomy.reason).toBeDefined();
   });
 
-  it('draws a suggested reason as the same quiet chip with its mark that the detail header shows, not bare words', async () => {
+  it('draws attention reasons as words and omits unmaterialized pin help from the reason column', async () => {
     const row = {
       key: 'happier.forge/items|pull-request|origin|31',
       entryRef: { source: { pluginId: 'happier.forge', sourceId: 'items' }, kindId: 'pull-request', collisionScope: 'origin', entryId: '31' },
@@ -238,8 +227,10 @@ describe('PRs & Issues table columns', () => {
     } as unknown as TriageListDisplayRowV1;
     const item: TriageListItemV1 = { key: row.key, row, group: 'everythingElse', statusGroup: 'everythingElse', summary: null, signal: null, agent: null };
     const surface = defineUiSurface(function Probe() {
-      const anatomy = useTriageListAnatomyV1({ withSignal: false, withAgent: false });
-      return <>{anatomy.reason?.(item)}</>;
+      const anatomy = useTriageListAnatomyV1({ });
+      return <>{anatomy.reason?.(item)}
+        {anatomy.reason?.({ ...item, row: { ...row, pinned: true, materialized: false, detailKind: 'presence', detail: 'Open to read details' } })}
+      </>;
     });
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -253,6 +244,7 @@ describe('PRs & Issues table columns', () => {
     mounted.push(fixture);
     await expect(fixture.getByText('Mentioned')).resolves.toBeDefined();
     expect(document.querySelector(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}"]`)).not.toBeNull();
-    expect(document.querySelector(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}:icon"]`)).not.toBeNull();
+    expect(document.querySelector(`[data-testid="${TRIAGE_ROW_REASON_TEST_ID_V1}:icon"]`)).toBeNull();
+    await expect(fixture.queryByText('Open to read details')).resolves.toBeUndefined();
   });
 });

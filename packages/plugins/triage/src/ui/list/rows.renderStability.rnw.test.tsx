@@ -46,7 +46,7 @@ describe('Triage row anatomy subscription locality', () => {
   it('retains row callbacks across unrelated serialized host facts but adopts locale changes', async () => {
     let observed: CollectionAnatomy<TriageListItemV1> | undefined;
     const renderSurface = defineUiSurface(function AnatomyProbe() {
-      observed = useTriageListAnatomyV1({ withSignal: true });
+      observed = useTriageListAnatomyV1({});
       return <span>Row anatomy probe</span>;
     });
     const initial = createSurfaceContextFixture({ targetedContributions: sourceFacts('Example forge') });

@@ -510,31 +510,17 @@ function TriageTaskRowWhere({ item }: Readonly<{ item: TriageListItemV1 }>) {
  * Whether a row says why it is here: a reason that is not only a summary, and not the one suggestion its group's
  * line already says for every entry (`readTriageSharedGroupReasonsV1`). The column is drawn only while a row does.
  */
-export function readTriageRowSaysReasonV1(
+export function readPinnedRowHelp(row: TriageListItemV1['row']): string | null {
+  return row.materialized ? null : row.detail;
+}
+
+function readTriageRowSaysReasonV1(
   item: Pick<TriageListItemV1, 'row' | 'group'>,
   sharedGroupReasons: ReadonlyMap<TriageListGroupIdV1, string>,
 ): boolean {
   const { row } = item;
-  if (row.detail === null || row.detailKind === 'summary') return false;
+  if (!row.materialized || row.detail === null || row.detailKind === 'summary') return false;
   return !(row.detailKind === 'suggestion' && sharedGroupReasons.get(item.group) === row.detail);
-}
-
-/**
- * Which fact columns the table draws. PRs & Issues keeps all of them from the first paint: signals and linked agents
- * arrive after the rows, and a column appearing then would move Where and cut the titles. A Tasks lens has its own
- * column set, so there a fact column exists only while some row can fill it.
- */
-export function readTriageDataColumnsV1(input: Readonly<{
-  tasks: boolean;
-  items: readonly TriageListItemV1[];
-  sharedGroupReasons: ReadonlyMap<TriageListGroupIdV1, string>;
-}>): Readonly<{ withSignal: boolean; withAgent: boolean; withReason: boolean }> {
-  if (!input.tasks) return { withSignal: true, withAgent: true, withReason: true };
-  return {
-    withSignal: input.items.some((item) => item.signal !== null),
-    withAgent: input.items.some((item) => item.agent !== null),
-    withReason: input.items.some((item) => readTriageRowSaysReasonV1(item, input.sharedGroupReasons)),
-  };
 }
 
 /**
@@ -543,12 +529,8 @@ export function readTriageDataColumnsV1(input: Readonly<{
  * its description, composed by the one announcement owner (`triageListRowItemProps`).
  */
 export function useTriageListAnatomyV1(input: Readonly<{
-  withSignal: boolean;
   readSourceDescriptor?: TriageSourceDescriptorReaderV1;
   sortFields?: readonly TriageListSortFieldV1[];
-  withAgent?: boolean;
-  /** Whether any row says why it is here (`readTriageRowSaysReasonV1`); otherwise the column is not drawn. */
-  withReason?: boolean;
   organizing?: boolean;
   /** Groups whose one shared suggestion their header already says (`readTriageSharedGroupReasonsV1`). */
   sharedGroupReasons?: ReadonlyMap<TriageListGroupIdV1, string>;
@@ -576,10 +558,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
   // Row facts read these serialized contributions and the locale. Other
   // host-context pushes must not replace every row's anatomy and callbacks.
   const contributionSnapshotJson = React.useMemo(() => JSON.stringify(targetedContributions), [targetedContributions]);
-  // A column no listed entry fills is not drawn: an all-dash Agent column is noise, like an all-dash Signal one.
-  const { withAgent = true, organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
-  const withSignal = input.withSignal && !tasks;
-  const withReason = (input.withReason ?? true) && !tasks;
+  const { organizing = false, sharedGroupReasons = NO_SHARED_GROUP_REASONS, tasks = false, onTaskApplied = NO_TASK_REREAD, pinMarks = false } = input;
+  const withSignal = !tasks;
   const { sortFields, taskItems, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor, taskAudience = 'mine' } = input;
   const taskItemsRef = React.useRef(taskItems);
   taskItemsRef.current = taskItems;
@@ -687,7 +667,8 @@ export function useTriageListAnatomyV1(input: Readonly<{
       title: (item) => item.row.title,
       // The table says the designation quietly after the title ("Retry … #2481") and Where is the place alone.
       titleSuffix: (item) => item.row.designation,
-      where: (item) => <TriageRowWhere source={item.row.entryRef.source} label={readTriageRowPlaceV1(item.row)} />,
+      where: ({ row }) => <TriageRowWhere source={row.entryRef.source} label={readTriageRowPlaceV1(row)}
+        trail={readPinnedRowHelp(row)} />,
       // The list says the place with the designation, and who opened it ("payments-api #2481 · Mara Oduya"); the
       // full source address stays in the peek and the detail.
       byline: (item) => {
@@ -699,7 +680,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
             source={row.entryRef.source}
             label={place}
             keep={designation}
-            trail={row.authorLabel}
+            trail={readPinnedRowHelp(row) ?? row.authorLabel}
             pinned={pinMarks && row.pinned}
           />
         );
@@ -727,26 +708,11 @@ export function useTriageListAnatomyV1(input: Readonly<{
           } }).map(field => ({ ...field, sortable: sortFields?.some(value => value === field.key) === true })),
         listFact: createTriageTaskListFactV1({ locale, text, renderAgent: agent, agentSpeaks: (state) => readTriageAgentBadgeV1(state) !== null }),
       } : {}),
-      ...(withReason ? { reason: (item: TriageListItemV1) => {
+      ...(!tasks ? { reason: (item: TriageListItemV1) => {
         const { row } = item;
-        // The group's header already says the one suggestion all its rows share; the row does not repeat it.
         if (row.detail === null || !readTriageRowSaysReasonV1(item, sharedGroupReasons)) return null;
-        // An attention reason is the detail header's chip, required or suggested (one owner for both places).
-        if (row.detailKind === 'attention' || row.detailKind === 'suggestion') {
-          return (
-            <TriageAttentionReasonChip
-              level={row.detailKind === 'attention' ? 'required' : 'suggested'}
-              {...(row.detailDanger === true ? { danger: true } : {})}
-              label={row.detail}
-              icon={row.detailIcon}
-              testID={TRIAGE_ROW_REASON_TEST_ID_V1}
-            />
-          );
-        }
-        // A presence problem keeps its caution as a tinted chip; a neutral note stays plain words.
-        const tone: TextTone = readTriageRowDetailToneV1(row) ?? 'secondary';
-        if (tone === 'secondary') return <Text variant="meta" tone={tone} value={row.detail} numberOfLines={1} />;
-        return <Badge variant="tinted" tone={tone} value={row.detail} />;
+        return <Text testID={TRIAGE_ROW_REASON_TEST_ID_V1} variant="meta"
+          tone={row.detailDanger === true ? 'danger' : 'warning'} value={row.detail} numberOfLines={1} />;
       } } : {}),
       ...(withSignal ? {
         signal: (item: TriageListItemV1) => {
@@ -761,7 +727,7 @@ export function useTriageListAnatomyV1(input: Readonly<{
           );
         },
       } : {}),
-      ...(withAgent && !(tasks && taskAudience === 'agents') ? { agent } : {}),
+      ...(!(tasks && taskAudience === 'agents') ? { agent } : {}),
       age: (item) => (item.row.activityAtMs === null
         ? null
         : formatTriageCompactAgeV1(locale, item.row.activityAtMs, Date.now())),
@@ -788,5 +754,5 @@ export function useTriageListAnatomyV1(input: Readonly<{
         age: text('plugins.triage.surface.column.age', 'Age'),
       },
     };
-  }, [sortFields, contributionSnapshotJson, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withAgent, withReason, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
+  }, [sortFields, contributionSnapshotJson, locale, onTaskApplied, organizing, pinMarks, sharedGroupReasons, tasks, taskAudience, text, withSignal, taskGroupOf, readBlockerName, personalTaskOrder, onTaskOrderOutcome, readSourceDescriptor]);
 }

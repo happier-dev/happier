@@ -847,7 +847,7 @@ describe('selecting several PRs & Issues rows', () => {
         expect(harness.sessionLinkPageSizes.reduce((sum, size) => sum + size, 0)).toBe(201);
     });
 
-    it('keeps one sequential row stop with named Peek and Move access in the composed Triage Collection', async () => {
+    it('keeps one sequential row stop and named Move access in the composed Triage Collection', async () => {
         await mountShell(createHarness(), { overlays: true });
         await settle();
         const rows = gridRows().filter(row => row.closest('[data-testid^="triage-entry-drag:"]'));
@@ -855,7 +855,7 @@ describe('selecting several PRs & Issues rows', () => {
         const primary = (row: HTMLElement) => row.querySelector<HTMLElement>('[role="gridcell"] [role="button"]')!;
         const secondary = (row: HTMLElement) => [
             row.closest<HTMLElement>('[data-testid^="triage-entry-drag:"]')!,
-            ...row.querySelectorAll<HTMLElement>('[data-testid$=":peek"]'),
+            ...(row.closest('[data-testid^="triage-entry-drag:"]')?.querySelectorAll<HTMLElement>('[aria-label="More actions"]') ?? []),
         ];
         const focused = rows[1]!;
         await act(async () => { primary(focused).focus(); });
@@ -871,17 +871,11 @@ describe('selecting several PRs & Issues rows', () => {
             .querySelectorAll<HTMLElement>('a[href], button, input, select, textarea, [tabindex]')))
             .filter(control => control.tabIndex >= 0 && !control.matches(':disabled'));
         expect(sequential).toEqual([primary(focused)]);
-        const peek = focused.querySelector<HTMLElement>('[data-testid$=":peek"]');
-        if (peek !== null) {
-            const wasExpanded = peek.getAttribute('aria-expanded');
-            await act(async () => { peek.click(); });
-            expect(peek.getAttribute('aria-expanded')).not.toBe(wasExpanded);
-        }
+        expect(focused.querySelector('[data-testid$=":peek"]')).toBeNull();
         await act(async () => { primary(focused).dispatchEvent(new KeyboardEvent('keydown', {
             key: 'F10', shiftKey: true, bubbles: true, cancelable: true,
         })); });
         const menuLabels = Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]')).map(item => item.textContent ?? '');
-        expect(menuLabels.some(label => label.includes('Peek'))).toBe(peek !== null);
         expect(menuLabels.some(label => label.includes('Move item'))).toBe(true);
         expect(selectedLabels()).toEqual([]);
     });

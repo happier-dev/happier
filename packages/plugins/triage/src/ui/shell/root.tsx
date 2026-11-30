@@ -129,7 +129,6 @@ import { useTriageListSessionActivitySourcesV1 } from '../list/useListSessionAct
 import { usePersonalTaskOrder } from '../list/usePersonalTaskOrder.js';
 import {
   TriageListRowEnvironmentContext,
-  readTriageDataColumnsV1,
   useTriageListAnatomyV1,
   useTriageListRowActions,
 } from '../list/rows.js';
@@ -213,12 +212,14 @@ const NO_LIST_ITEMS: readonly TriageListItemV1[] = Object.freeze([]);
 const NO_EXACT_PIN_READS: ReadonlyMap<string, TriageListRowV1> = new Map();
 const readTriageListItemKey = (item: TriageListItemV1): string => item.key;
 
-function formatTriageReadAgeLabelV1(
-  readAgeAtMs: number,
-  nowMs: number,
+function useTriageReadAgeLabel(
+  readAgeAtMs: number | undefined,
+  active: boolean,
   locale: string,
   text: ReturnType<typeof usePluginTranslation>,
-): string {
+): string | undefined {
+  const nowMs = useTriageRefreshEligibilityNowV1(null, readAgeAtMs, active);
+  if (readAgeAtMs === undefined) return undefined;
   return nowMs - readAgeAtMs < 60_000
     ? text('plugins.triage.surface.updatedJustNow', 'Updated just now')
     : text('plugins.triage.surface.updatedAgo', 'Updated {age}', {
@@ -234,14 +235,13 @@ function TriageReadAgeToolbar(props: Omit<CollectionToolbarProps, 'freshness'> &
   text: ReturnType<typeof usePluginTranslation>;
 }>) {
   const { freshness, readAgeAtMs, active, locale, text, ...toolbarProps } = props;
-  const liveReadAgeAtMs = freshness === 'readAge' ? readAgeAtMs : undefined;
-  const nowMs = useTriageRefreshEligibilityNowV1(null, liveReadAgeAtMs, active);
+  const label = useTriageReadAgeLabel(freshness === 'readAge' ? readAgeAtMs : undefined, active, locale, text);
   const resolvedFreshness: CollectionToolbarProps['freshness'] = freshness === 'readAge'
-    ? liveReadAgeAtMs === undefined ? null : {
+    ? label === undefined ? null : {
       tone: 'muted' as const,
       pulsing: false,
       indicator: false,
-      label: formatTriageReadAgeLabelV1(liveReadAgeAtMs, nowMs, locale, text),
+      label,
     }
     : freshness;
   return <CollectionToolbar {...toolbarProps} freshness={resolvedFreshness} />;
@@ -254,10 +254,7 @@ function TriageMachineUnreachableReadAgeStatus(props: Readonly<{
   locale: string;
   text: ReturnType<typeof usePluginTranslation>;
 }>) {
-  const nowMs = useTriageRefreshEligibilityNowV1(null, props.readAgeAtMs, props.active);
-  const value = props.readAgeAtMs === undefined
-    ? undefined
-    : formatTriageReadAgeLabelV1(props.readAgeAtMs, nowMs, props.locale, props.text);
+  const value = useTriageReadAgeLabel(props.readAgeAtMs, props.active, props.locale, props.text);
   return <Status tone="warning" label={props.label} value={value} />;
 }
 const readTriageListItemGroup = (item: TriageListItemV1): string => item.group;
@@ -2140,7 +2137,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   );
   const itemAnatomy = useTriageListAnatomyV1({
     readSourceDescriptor,
-    ...readTriageDataColumnsV1({ tasks: taskAudience !== undefined, items, sharedGroupReasons }),
     organizing,
     sortFields,
     sharedGroupReasons,
@@ -2361,17 +2357,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   // why the list is read-only, the age says how old it is, and nothing above the rows comes or goes.
   const sourceFailure = (hostSpeaksForOutage && rowCount > 0) || listWindow?.sourceMachineUnavailable || listWindow?.failure == null
     ? null : readTriageListFailureLine(listWindow.failure, text, surfaceContext.locale);
-  const sourceAttention = sourceFailure?.attention !== undefined ? sourceFailure : null;
   const freshness = state.kind !== 'window' ? null
     : hostSpeaksForOutage ? (rowCount === 0 ? null : readAge)
-    : sourceAttention?.attention !== undefined ? {
-      tone: 'muted' as const, indicator: true, label: sourceAttention.attention, attentionCount: sourceAttention.attentionCount,
-      ...(sourceAttention.recovery === 'manageSources' ? {
-        action: sourceManagementStatusAction, foldedItemId: 'manage-sources',
-      } : sourceAttention.recovery === 'retry' && refreshState.kind === 'available' ? {
-        action: <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} />,
-      } : {}),
-    }
     : state.sourceMachineUnavailable
     ? rowCount === 0 ? null
       : { tone: 'warning' as const, pulsing: false, indicator: true,
@@ -2439,7 +2426,6 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
     // Coverage is the window owner's fact: a loaded subset is never said as an authoritative total.
     const filterResult = { matchedCount: rowCount, coverage: state.kind !== 'window' ? 'unavailable' as const
       : state.body.coverage === 'complete' ? 'complete' as const : 'partial' as const };
-    const switchAsTitle = slots?.title != null;
     // A first run with nothing listed (lab `merged-connect`): filters, an order and List | Board could change nothing,
     // so the toolbar keeps only the page switch, the saved views and More.
     const tasksFirstRun = empty?.kind === 'taskFirstRun';
@@ -2460,9 +2446,10 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       active={surfaceActivity.active}
       locale={surfaceContext.locale}
       text={text}
-      {...(slots === undefined ? {} : { slots: switchAsTitle ? { ...slots, title: pageViewSwitch } : slots })}
-      // Under host chrome (a phone) the switch leads the lens, beside the saved view on both pages.
-      lens={switchAsTitle ? views.control : <Row gap="small" align="center">{pageViewSwitch}{views.control}</Row>}
+      {...(slots === undefined ? {} : { slots })}
+      sectionSwitch={pageViewSwitch}
+      statusPlacement="footer"
+      lens={views.control}
       {...(scope === undefined ? {} : { scope })}
       // New task is the Tasks page's one primary action; on the first run it is the personal list's own button.
       {...(taskAudience === undefined || tasksFirstRun ? {} : { primary: { label: text('plugins.triage.tasks.new', 'New task'),
@@ -2824,7 +2811,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
   const listFailureStatus = hostSpeaksForOutage && rowCount > 0 ? null
     : listWindow?.sourceMachineUnavailable === true
     ? <TriageMachineUnreachableReadAgeStatus label={readTriageMachineUnreachableNoticeV1(text).title} readAgeAtMs={readAgeAtMs} active={surfaceActivity.active} locale={surfaceContext.locale} text={text} />
-    : sourceFailure === null || coldMachineOutage || sourceAttention !== null ? null : (
+    : sourceFailure === null || coldMachineOutage ? null : (
     <TriageListFailureStatus line={sourceFailure} manageSources={sourceManagementStatusAction}
       retry={refreshState.kind === 'available' ? <TriageFailureLineAction label={retryLabel} onPress={requestRefresh} /> : null} />
   );
@@ -3208,7 +3195,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           // lens, Refresh and Run on) leads, and the failure is said in words in the list's own place. The host's code
           // is a diagnostic behind Details, and a retry is offered only when the host says one can succeed.
           {...(emptyBelowPins === null && readyHiddenFooter === null ? {} : { afterRows: (<>
-            {emptyBelowPins === null ? null : emptyBelowPins.kind === 'sourceFailure' && (sourceAttention !== null || listFailureStatus !== null || hostSpeaksForOutage) ? failureSlot : <EmptyState
+            {emptyBelowPins === null ? null : emptyBelowPins.kind === 'sourceFailure' && (listFailureStatus !== null || hostSpeaksForOutage) ? failureSlot : <EmptyState
               title={text(readTriageListEmptyStateKeys(emptyBelowPins.kind).title, emptyBelowPins.title)}
               description={text(readTriageListEmptyStateKeys(emptyBelowPins.kind).description, emptyBelowPins.description)}
               {...emptyNextControls}
@@ -3245,7 +3232,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           ) : empty === null ? null : empty.kind === 'taskFirstRun' ? (
             <TriageTasksFirstRun offers={taskTrackerOffers} onConnect={configureSource}
               onNewTask={startNewTask} />
-          ) : empty.kind === 'sourceFailure' && (sourceAttention !== null || listFailureStatus !== null || hostSpeaksForOutage) ? (
+          ) : empty.kind === 'sourceFailure' && (listFailureStatus !== null || hostSpeaksForOutage) ? (
             // The toolbar carries aggregate attention. The empty slot still carries any distinct outage or recovery control.
             failureSlot
           ) : (

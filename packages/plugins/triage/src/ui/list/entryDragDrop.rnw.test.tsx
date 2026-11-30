@@ -38,7 +38,7 @@ async function renderAnatomy(item: TriageListItemV1, organizing = false, tasks =
   let source: DragSourceProps | null = null;
   let target: DropTargetProps | null = null;
   const surface = defineUiSurface(function Probe() {
-    const anatomy = useTriageListAnatomyV1({ withSignal: false, organizing, tasks, personalTaskOrder, taskItems, taskGroupOf });
+    const anatomy = useTriageListAnatomyV1({ organizing, tasks, personalTaskOrder, taskItems, taskGroupOf });
     const content = <Text value="The Collection still owns this row" />;
     const wrapped = anatomy.wrapItem?.(item, content) ?? content;
     // Inspect the public author boundary, then mount its actual children through
