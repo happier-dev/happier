@@ -14,6 +14,8 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 
 import { serverAccountScopeKeySuffix, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getStorage, useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useWorkflowRunRows } from '@/sync/domains/state/storage';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { useOptionalSessionSurfacePresenceSignal } from '@/components/sessions/shell/sessionSurfacePresence';
 import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { subscribeVisibleWorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
@@ -70,6 +72,12 @@ export type SessionManagedWorkflowRunsState = Readonly<{
     refreshFailed: boolean;
     /** Time this window last completed a successful read; refresh attempts never advance it. */
     lastSuccessfulReadAt?: number | null;
+    /** Whether more bounded pages remain behind the server cursor. */
+    hasMore?: boolean;
+    /** Whether a user-demanded continuation page is currently loading. */
+    loadingMore?: boolean;
+    /** Load the next bounded page on demand. */
+    loadMore?: () => void;
     /** Re-ask this window through its existing read owner, without dropping retained rows. */
     retry: () => void;
 }>;
@@ -80,6 +88,7 @@ const EMPTY_RUNS: readonly WorkflowRunSummaryV1[] = Object.freeze([]);
 const EMPTY_METADATA: Readonly<Record<string, WorkflowRunPrivateMetadataV1>> = Object.freeze({});
 const EMPTY_CONTINUATION: Readonly<Record<string, boolean>> = Object.freeze({});
 const EMPTY_ACCESS: Readonly<Record<string, WorkflowRunGetResultV1['callerAccess']>> = Object.freeze({});
+const subscribeNoop = () => () => {};
 
 export function useSessionManagedWorkflowRuns(params: Readonly<{
     sessionId: string | null;
@@ -107,8 +116,16 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
     const relation = params.relation ?? 'origin';
     const workflows = useWorkflowsAvailability(params.accountLifetime
         ? { scopeKind: 'spawn', serverId: params.accountLifetime.scope.serverId } : undefined);
-    const enabled = (params.enabled ?? true) && workflows.available;
-    const retainWhileResolving = (params.enabled ?? true) && workflows.resolving;
+    const layoutPresented = useLayoutPresentationActive();
+    const sessionPresenceSignal = useOptionalSessionSurfacePresenceSignal();
+    const sessionPresented = React.useSyncExternalStore(
+        sessionPresenceSignal?.subscribe ?? subscribeNoop,
+        () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
+        () => sessionPresenceSignal ? sessionPresenceSignal.get().presented : true,
+    );
+    const presented = layoutPresented && sessionPresented;
+    const enabled = (params.enabled ?? true) && presented && workflows.available;
+    const retainWhileResolving = (params.enabled ?? true) && presented && workflows.resolving;
     const activeScope = useActiveServerAccountScope(params.serverId);
     const activeLifetime = useActiveServerAccountScopeLifetime();
     const lifetime = params.accountLifetime ?? activeLifetime;
@@ -120,7 +137,6 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         accountLifetime: accountScope === null ? null : lifetime,
         enabled: selected && (enabled || retainWhileResolving),
         demanded: selected && enabled,
-        readMode: 'complete',
     });
     // Capability resolution releases demand without withdrawing already-proven rows.
     // Both selectors read the shared row owner; this hook owns no request or membership.
@@ -162,8 +178,13 @@ export function useContextManagedWorkflowRuns(params: Readonly<{
         || (retainWhileResolving && window.knownAt !== null);
     const lastSuccessfulReadAt = window.knownAt;
     return React.useMemo(
-        () => ({ phase, runs, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, attentionRunIds, refreshFailed, lastSuccessfulReadAt, retry }),
-        [attentionRunIds, lastSuccessfulReadAt, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, phase, refreshFailed, retry, runs],
+        () => ({
+            phase, runs, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId, attentionRunIds,
+            refreshFailed, lastSuccessfulReadAt, hasMore: window.hasMore, loadingMore: window.loadingMore,
+            loadMore: window.loadMore, retry,
+        }),
+        [attentionRunIds, lastSuccessfulReadAt, metadataByRunId, supportsAnotherRoundByRunId, callerAccessByRunId,
+            phase, refreshFailed, retry, runs, window.hasMore, window.loadMore, window.loadingMore],
     );
 }
 
@@ -277,6 +298,7 @@ export function useSessionManagedWorkflowRunFlowRead(
             lifetime,
             runId,
             isVisibleWindowLoaded: () => true,
+            readNotCurrent: () => getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.history.loaded !== true,
             invalidate: () => setInvalidationToken((token) => token + 1),
         });
     }, [accountScopeKey, contentKey, lifetime, runId]);

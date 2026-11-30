@@ -712,6 +712,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
             // Detail is demanded even while its first read is in flight. A
             // row wake must retire that read rather than publish stale facts.
             isVisibleWindowLoaded: () => true,
+            readNotCurrent: () => loadedDetailRef.current?.contentIdentity !== contentIdentity,
             invalidate: ({ summaryCurrent, attentionUnchanged }) => {
                 summaryInvalidationRef.current = summaryCurrent ? 'materialized' : 'refresh';
                 if (!attentionUnchanged) attentionRefreshNeededRef.current = true;
@@ -784,8 +785,10 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                     previousPageCount: Math.max(1, attentionPageCountRef.current),
                     signal: controller.signal,
                 });
-                const backgroundHistory = isBackgroundRefresh ? readHistory() : undefined;
-                const backgroundAttention = isBackgroundRefresh && attentionRefreshNeededRef.current ? readAttentionSpan() : null;
+                const terminalBackgroundRefresh = isBackgroundRefresh && loadedDetail.terminal === true;
+                const backgroundHistory = isBackgroundRefresh && !terminalBackgroundRefresh ? readHistory() : undefined;
+                const backgroundAttention = isBackgroundRefresh && !terminalBackgroundRefresh && attentionRefreshNeededRef.current
+                    ? readAttentionSpan() : null;
                 void backgroundHistory?.catch(() => undefined);
                 void backgroundAttention?.catch(() => undefined);
                 if (isBackgroundRefresh && summaryInvalidation !== 'materialized'
@@ -797,6 +800,12 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
                 const summaryTerminal = refreshedSummary === undefined || refreshedSummary === null
                     ? observedTerminal
                     : isTerminalWorkflowRunState(refreshedSummary.state);
+                if (terminalBackgroundRefresh && summaryTerminal
+                    && refreshedSummary?.revision === loadedDetail.revision
+                    && getStorage().getState().workflowRunInvocationsByRunId[workflowRunStoreKey(runId, lifetime.scope)]?.history.loaded === true) {
+                    setLoadState('ready');
+                    return;
+                }
                 const needsExactDetail = !isBackgroundRefresh
                     || (summaryTerminal && loadedDetail?.terminal === false);
                 const exactRead = needsExactDetail

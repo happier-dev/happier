@@ -127,7 +127,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
         && activeLifetime.scope.accountId === scope.accountId
         && areServerProfileIdentifiersEquivalent(activeLifetime.scope.serverId, scope.serverId));
     const retainFocusedSettlement = focused && context === undefined && queryKey === 'account_all';
-    const shareAttachedPage = selected && context === undefined && queryKey !== '';
+    const shareInFlight = context === undefined && queryKey !== '';
+    const shareAttachedPage = selected && shareInFlight;
     // The semantic query, not a caller's object allocation, owns the read lifetime.
     const readRequest = React.useMemo(() => workflowTriggerRequestForQueryKey(queryKey), [queryKey]);
     const readDemanded = demanded && readRequest !== null;
@@ -237,8 +238,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             return;
         }
         const cursor = attempt.identity === identity ? attempt.cursor : undefined;
-        const sharedEntry = shareAttachedPage && lifetime.isCurrent() ? getSharedAttachedEntry(lifetime, queryKey) : null;
-        if (sharedEntry && cursor === undefined && attempt.revision === 0 && sharedEntry.page !== undefined && !sharedEntry.stale && !sharedEntry.inFlight) {
+        const sharedEntry = shareInFlight && lifetime.isCurrent() ? getSharedAttachedEntry(lifetime, queryKey) : null;
+        if (shareAttachedPage && sharedEntry && cursor === undefined && attempt.revision === 0 && sharedEntry.page !== undefined && !sharedEntry.stale && !sharedEntry.inFlight) {
             const warmPage = sharedEntry.page;
             setAttachments(current => current?.identity === identity && current.page === warmPage ? current : { identity, page: warmPage });
             settledRead.current = inputs;
@@ -319,6 +320,8 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
                             return current?.identity === identity && retained === previous ? current : { identity, page: retained };
                         });
                     }
+                } else if (sharedEntry) {
+                    sharedEntry.stale = false;
                 }
                 publishSessionContext(result.pullRequestLinks);
                 settledRead.current = inputs;
@@ -342,7 +345,7 @@ export function useWorkflowTriggerSets(request: WorkflowTriggerListRequestV1 | n
             }
             if (pendingRead.current === pending) pendingRead.current = null;
         };
-    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, selected, health, context, retainFocusedSettlement, shareAttachedPage, queryKey]);
+    }, [attempt, changeSignal, readDemanded, identity, readRequest, addressed, accountLifetime, lifetime, selected, health, context, retainFocusedSettlement, shareInFlight, shareAttachedPage, queryKey]);
     // A settled failure stays actionable even while realtime reconnects. Home recovery
     // still retries the read automatically without turning its failed answer into loading.
     const homeSettling = useActiveHomeSettling() && !addressed;

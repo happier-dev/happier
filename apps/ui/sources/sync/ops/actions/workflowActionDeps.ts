@@ -330,8 +330,21 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         delete: (automationId) => current(() => deleteAutomationDefinition(account.credentials, automationId, account)),
         runNow: (automationId, options) => current(() => runAutomationDefinitionNow(account.credentials, automationId, account, options)),
     };
+    const prefetchedWorkflowArtifacts = new Map<string, PromiseSettledResult<Awaited<ReturnType<typeof account.workflowArtifacts.read>>>>();
+    const workflowArtifactStore: typeof account.workflowArtifacts = {
+        ...account.workflowArtifacts,
+        read: async (artifactId, options) => {
+            const hit = prefetchedWorkflowArtifacts.get(artifactId);
+            if (hit) {
+                prefetchedWorkflowArtifacts.delete(artifactId);
+                if (hit.status === 'fulfilled') return hit.value;
+                throw hit.reason;
+            }
+            return await account.workflowArtifacts.read(artifactId, options);
+        },
+    };
     const definitions = createWorkflowDefinitionActions({
-        artifactStore: account.workflowArtifacts,
+        artifactStore: workflowArtifactStore,
         readWorkflowTriggerSummaries: (definitionIds) => triggers.readWorkflowSummaries(definitionIds),
         readWorkflowTriggerEvents: (input) => triggers.readWorkflowTriggerEvents(input),
         encodeListCursor: account.encodeArtifactListCursor,
@@ -508,6 +521,38 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             });
             if (!resolved) throw Object.assign(new Error('source_unavailable'), { code: 'source_unavailable' });
             return resolved;
+        },
+        resolveWorkflows: async (refs) => {
+            const uniqueRefs = [...new Set(refs)];
+            const artifactIds = [...new Set(uniqueRefs.flatMap(ref => {
+                const parsed = parseWorkflowDefinitionRefV1(ref);
+                return parsed?.kind === 'artifact' ? [parsed.definitionId] : [];
+            }))];
+            if (artifactIds.length > 0 && account.workflowArtifacts.readMany) {
+                const results = await account.workflowArtifacts.readMany(artifactIds);
+                for (let index = 0; index < artifactIds.length; index++) {
+                    const settled = results[index];
+                    if (settled) prefetchedWorkflowArtifacts.set(artifactIds[index]!, settled);
+                }
+            }
+            try {
+                const entries = await Promise.allSettled(uniqueRefs.map(async ref => {
+                    const resolved = await resolveWorkflowDefinitionRefV1(ref, {
+                        readPluginWorkflows: definitions.readPluginWorkflows,
+                        readArtifact: (definitionId, signal) => definitions.get({ definitionId, ...(signal ? { signal } : {}) }),
+                    });
+                    return resolved ? [ref, resolved] as const : null;
+                }));
+                const resolvedMap = new Map<string, Awaited<ReturnType<WorkflowTriggerActionsDependencies['resolveWorkflow']>>>();
+                for (const entry of entries) {
+                    if (entry.status === 'fulfilled' && entry.value !== null) {
+                        resolvedMap.set(entry.value[0], entry.value[1]);
+                    }
+                }
+                return resolvedMap;
+            } finally {
+                for (const artifactId of artifactIds) prefetchedWorkflowArtifacts.delete(artifactId);
+            }
         },
         readWorkflowChildBodyVersions: async (artifactIds, signal) => {
             const headers = await account.readArtifactHeaders(artifactIds, { signal, fresh: true });

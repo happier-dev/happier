@@ -406,7 +406,7 @@ describe('useSessionManagedWorkflowRuns', () => {
         expect(latest?.runs.map(run => run.id)).toEqual(['after-wake']);
     });
 
-    it('consumes complete summary continuations including held Runs before declaring Work membership loaded', async () => {
+    it('loads the first bounded summary page immediately and appends held Runs via loadMore on demand', async () => {
         const run = (id: string, state: 'running' | 'succeeded' | 'waiting_for_review') => createWorkflowRunSummaryFixture({
             id, state, ownerAccountId: accountId, origin: { kind: 'direct', originSessionId: 'session-1' },
         });
@@ -417,17 +417,25 @@ describe('useSessionManagedWorkflowRuns', () => {
             if (filter?.cursor === 'working-next') return { runs: [working], metadataByRunId: {}, nextCursor: 'held-next' };
             return { runs: [run('recent-finished', 'succeeded')], metadataByRunId: {}, nextCursor: 'working-next' };
         });
-        await renderHook();
+        const hook = await renderHook();
         expect(latest?.phase).toBe('loaded');
-        expect(latest?.runs.map(run => run.id)).toEqual(['recent-finished', 'older-working', 'older-held']);
+        expect(latest?.runs.map(run => run.id)).toEqual(['recent-finished']);
+        expect(latest?.hasMore).toBe(true);
+        expect(readPage).toHaveBeenCalledTimes(1);
+
+        await act(async () => { latest?.loadMore?.(); });
+        await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual(['recent-finished', 'older-working']));
+        await act(async () => { latest?.loadMore?.(); });
+        await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual(['recent-finished', 'older-working', 'older-held']));
         expect([...latest!.attentionRunIds]).toEqual(['older-held']);
+        expect(latest?.hasMore).toBe(false);
         expect(Object.keys(storage.getState().workflowRunsById).sort()).toEqual(
             ['older-held', 'older-working', 'recent-finished'].map(id => workflowRunStoreKey(id, { serverId, accountId })).sort(),
         );
         expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
-            { originSessionId: 'session-1' },
-            { originSessionId: 'session-1', cursor: 'working-next' },
-            { originSessionId: 'session-1', cursor: 'held-next' },
+            expect.objectContaining({ originSessionId: 'session-1' }),
+            expect.objectContaining({ originSessionId: 'session-1', cursor: 'working-next' }),
+            expect.objectContaining({ originSessionId: 'session-1', cursor: 'held-next' }),
         ]);
     });
 
@@ -607,9 +615,15 @@ describe('useSessionManagedWorkflowRuns', () => {
                 }
         ));
 
-        await renderHook();
+        const hook = await renderHook();
+        expect(latest?.runs.map((run) => run.id)).toEqual(['run-on-page']);
+        expect(latest?.hasMore).toBe(true);
+        expect(readPage).toHaveBeenCalledTimes(1);
 
-        // Complete summaries retain server order across continuation pages.
+        await act(async () => { latest?.loadMore?.(); });
+        await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual(['run-on-page', 'run-off-page']));
+
+        // Bounded summaries retain server order across on-demand continuation pages.
         expect(latest?.runs.map((run) => run.id)).toEqual(['run-on-page', 'run-off-page']);
         expect(latest?.attentionRunIds.has('run-off-page')).toBe(true);
         expect(latest?.metadataByRunId?.['run-off-page'])
@@ -620,8 +634,8 @@ describe('useSessionManagedWorkflowRuns', () => {
         expect(Object.keys(storage.getState().workflowRunsById).sort())
             .toEqual(['run-off-page', 'run-on-page'].map(id => workflowRunStoreKey(id, { serverId, accountId })).sort());
         expect(readPage.mock.calls.map(([request]) => request.filter)).toEqual([
-            { originSessionId: 'session-1' },
-            { originSessionId: 'session-1', cursor: 'actionable-next' },
+            expect.objectContaining({ originSessionId: 'session-1' }),
+            expect.objectContaining({ originSessionId: 'session-1', cursor: 'actionable-next' }),
         ]);
     });
 
@@ -708,5 +722,46 @@ describe('useSessionManagedWorkflowRuns', () => {
         accountB.resolve({ runs: [accountBRun], metadataByRunId: {}, nextCursor: undefined });
         await waitForTestEvent(hook.subscribe, () => expect(latest?.runs.map(run => run.id)).toEqual([accountBRun.id]));
         expect(latest?.runs.map((run) => run.id)).toEqual(['run-b']);
+    });
+
+    it('reads one bounded viewport page without draining nextCursor loops and gates reads while hidden (W7-02)', async () => {
+        const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+        const page1Run = createWorkflowRunSummaryFixture({
+            id: 'page-1-run', state: 'succeeded', ownerAccountId: accountId, origin: { kind: 'direct', originSessionId: 'session-1' },
+        });
+        const page2Run = createWorkflowRunSummaryFixture({
+            id: 'page-2-run', state: 'succeeded', ownerAccountId: accountId, origin: { kind: 'direct', originSessionId: 'session-1' },
+        });
+        readPage.mockImplementation(async ({ filter }) => {
+            if (filter?.cursor === 'page-3') return { runs: [], metadataByRunId: {}, nextCursor: undefined };
+            if (filter?.cursor === 'page-2') return { runs: [page2Run], metadataByRunId: {}, nextCursor: 'page-3' };
+            return { runs: [page1Run], metadataByRunId: {}, nextCursor: 'page-2' };
+        });
+
+        // 1) Hidden retained transcript/work pane issues 0 workflow-storage reads.
+        let setActive!: (next: boolean) => void;
+        const EligibilityWrapper = ({ children }: { children?: React.ReactNode }) => {
+            const [active, setActiveState] = React.useState(false);
+            setActive = setActiveState;
+            return (
+                <PluginSurfaceFocusEligibilityProvider active={active}>
+                    {children}
+                </PluginSurfaceFocusEligibilityProvider>
+            );
+        };
+        const hiddenHook = await renderHookState(
+            () => useSessionManagedWorkflowRuns({ sessionId: 'session-1', serverId }),
+            { wrapper: EligibilityWrapper },
+        );
+        await flushHookEffects({ cycles: 10 });
+        expect(readPage).toHaveBeenCalledTimes(0);
+
+        // 2) Becoming visible reads ONE bounded viewport page (does not drain nextCursor loops).
+        await act(async () => { setActive(true); });
+        await flushHookEffects({ cycles: 40 });
+        expect(readPage).toHaveBeenCalledTimes(1);
+        expect(readPage.mock.calls[0]?.[0].filter?.limit).toBeGreaterThan(0);
+        expect(hiddenHook.getCurrent().runs.map(run => run.id)).toEqual(['page-1-run']);
+        await hiddenHook.unmount();
     });
 });

@@ -168,4 +168,30 @@ describe('useWorkflowTriggerSets perf contracts (W2-10)', () => {
         lifetime.retire();
         expect(mocks.homeAccountChangeListeners.size).toBe(0);
     });
+
+    it('coalesces concurrent account_all mounts into 1 in-flight read instead of 2 (W7-01)', async () => {
+        const lifetime = createLifetime('home-1', 'acc-1');
+        mocks.activeLifetime = lifetime;
+        mocks.settledFocusedRead = false;
+        let resolveFetch!: (value: unknown) => void;
+        mocks.listWorkflowTriggerPage.mockImplementation(() => new Promise(resolve => { resolveFetch = resolve; }));
+
+        const hook = await renderHook(() => {
+            const column = useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true });
+            const libraryHome = useWorkflowTriggerSets({ scope: 'account_all' }, undefined, { demanded: true });
+            return { column, libraryHome };
+        });
+        await flushHookEffects({ cycles: 2 });
+
+        // Both co-mounted desktop surfaces share ONE in-flight account_all walk.
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+
+        resolveFetch({ sets: [] });
+        await flushHookEffects({ cycles: 4 });
+
+        expect(hook.getCurrent().column.status).toBe('ready');
+        expect(hook.getCurrent().libraryHome.status).toBe('ready');
+        expect(mocks.listWorkflowTriggerPage).toHaveBeenCalledTimes(1);
+        await hook.unmount();
+    });
 });

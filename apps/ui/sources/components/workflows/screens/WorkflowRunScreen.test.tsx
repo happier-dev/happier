@@ -5450,4 +5450,74 @@ describe('WorkflowRunScreen', () => {
         expect(attentionCall?.knownProgressRevisions).toMatchObject({ [heldStep.id]: '3' });
         await pagingScreen.unmount();
     });
+
+    it('does not re-fetch terminal Run Detail on primary-Home reconnect or unrelated /v2/changes while still reflecting real changes to that Run (W7-07)', async () => {
+        const runId = '11111111-1111-4111-8111-111111111111';
+        const root = createWorkflowInvocationIndexFixture({
+            id: '77777777-7777-4777-8777-777777777777', runId, parentRecordId: null, sequence: '0', lifecycle: 'completed', contentRevision: '1',
+        });
+        const step1 = createWorkflowInvocationIndexFixture({
+            id: '88888888-8888-4888-8888-888888888888', runId, parentRecordId: root.id, sequence: '1', lifecycle: 'completed', contentRevision: '1',
+        });
+        const terminalRun = createWorkflowRunSummaryFixture({
+            id: runId, state: 'succeeded', revision: 4, heldCount: 0, invocationAttentionRequired: false, origin: { kind: 'direct' },
+        });
+        const makeDetail = (index: ReturnType<typeof createWorkflowInvocationIndexFixture>, parentRevision: number) => ({
+            index,
+            parentRevision,
+            progress: WorkflowProgressEnvelopeV1Schema.parse({
+                kind: 'happier.workflow-progress.v1',
+                blockKind: 'step',
+                attempt: index.attempt,
+                logicalInvocationRecordId: index.id,
+                invocationPath: { blockId: 'analyze', scope: [] },
+                result: `rev-${index.contentRevision}`,
+            }),
+        });
+        const screen = await renderRunScreen({
+            run: terminalRun,
+            invocations: [root, step1],
+            invocationPageParentRevision: terminalRun.revision,
+            invocationDetails: [makeDetail(root, 4), makeDetail(step1, 4)],
+            wrap: content => {
+                storeState.state.upsertWorkflowRuns([workflowRunRowFromSummary(terminalRun)]);
+                return content;
+            },
+        });
+        await vi.waitFor(() => expect(readContentProps()?.run.state).toBe('succeeded'));
+        await vi.waitFor(() => expect(readContentProps()?.invocations).toHaveLength(2));
+        await act(async () => {});
+
+        detailActions.listInvocations.mockClear();
+        detailActions.listRuns.mockClear();
+        detailActions.getRun.mockClear();
+
+        // 1) Primary-Home reconnect catch-up and unrelated /v2/changes pushes must NOT re-fetch an already-loaded terminal Run.
+        await act(async () => {
+            publishHomeAccountChange('server-a', undefined, { source: 'connected', changesCatchUp: true });
+            publishHomeAccountChange('server-a', ['workflow-run:unrelated-run'], { feedPageConsumed: true, changeKinds: ['account'] });
+            publishHomeAccountChange('server-a', ['self'], { feedPageConsumed: true, changeKinds: ['account'] });
+        });
+        await act(async () => {});
+        expect(detailActions.listRuns).toHaveBeenCalledTimes(0);
+        expect(detailActions.listInvocations.mock.calls).toEqual([]);
+        expect(detailActions.getRun).toHaveBeenCalledTimes(0);
+
+        // 2) A real change naming this Run with a newer revision STILL refreshes it.
+        const updatedRun = { ...terminalRun, revision: 5 };
+        detailActions.listRuns.mockResolvedValueOnce({ runs: [updatedRun], nextCursor: undefined });
+        detailActions.listInvocations.mockResolvedValue({
+            invocations: [root, step1],
+            invocationDetails: [],
+            parentRevision: 5,
+        });
+        await act(async () => {
+            publishHomeAccountChange('server-a', [`workflow-run:${runId}`], { feedPageConsumed: true, changeKinds: ['account'] });
+        });
+        await vi.waitFor(() => expect(detailActions.listRuns).toHaveBeenCalledTimes(1));
+        expect(detailActions.listInvocations).toHaveBeenCalledTimes(1);
+        // Terminal Run never fires a speculative attention lifecycles query on refresh.
+        expect(detailActions.listInvocations.mock.calls.filter(([input]) => input.lifecycles !== undefined)).toHaveLength(0);
+        await screen.unmount();
+    });
 });
