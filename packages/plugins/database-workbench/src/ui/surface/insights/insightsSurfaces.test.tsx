@@ -24,7 +24,7 @@ import {
   DatabaseCaptureQueriesListInputV1Schema,
   type DatabaseStatsObservationV1,
 } from '@happier-dev/plugin-sdk/database';
-import type { PluginUiResourceReference } from '@happier-dev/plugin-sdk/ui';
+import type { PluginUiResourceReference, PluginUiResourceWatchReference } from '@happier-dev/plugin-sdk/ui';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
@@ -221,8 +221,8 @@ describe('Database Insights surfaces', () => {
     const cursor = { at: selected.at, id: selected.id };
     const olderCursor = { at: older.at, id: older.id };
     const resources = resourceHandlers();
-    let reference: PluginUiResourceReference | undefined;
-    let live: AbortSignal | undefined;
+    type QueriesReference = Extract<PluginUiResourceReference, { hostRead: 'telemetry.capture' }>;
+    const watch: { reference?: QueriesReference; signal?: AbortSignal } = {};
     let resourceReads = 0;
     let watchOpens = 0;
     const commits = vi.fn();
@@ -236,7 +236,7 @@ describe('Database Insights surfaces', () => {
       const text = JSON.stringify(snapshot);
       return { contentType: 'application/json', digest: `sha256:${computeSha256HexDigest(text)}`, bytes: new TextEncoder().encode(text) };
     };
-    const isQueriesResource = (resource: PluginUiResourceReference) =>
+    const isQueriesResource = (resource: PluginUiResourceWatchReference): resource is QueriesReference =>
       typeof resource !== 'string' && 'hostRead' in resource && resource.hostRead === 'telemetry.capture';
     const capture = vi.fn(async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       expect(request.input).toMatchObject({ source, databaseTarget: target });
@@ -281,8 +281,8 @@ describe('Database Insights surfaces', () => {
           if (!isQueriesResource(resource)) return resources.watchResource();
           expect(resource).toMatchObject({ input: { input: { source, databaseTarget: target } } });
           watchOpens++;
-          reference = resource;
-          live = signal;
+          watch.reference = resource;
+          watch.signal = signal;
           return { digest: content().digest };
         },
         async readResource({ resource }) {
@@ -308,11 +308,11 @@ describe('Database Insights surfaces', () => {
       const beforeNeighbor = commits.mock.calls.length;
       // The real signed collector emits nothing for this neighboring database. A distinct host
       // reference exercises the mounted store's exact subscription selection at its transport.
-      if (!reference || typeof reference === 'string' || !('hostRead' in reference) || reference.hostRead !== 'telemetry.capture') {
-        throw new Error('Expected selected Capture watch');
-      }
+      const { reference } = watch;
+      if (!reference) throw new Error('Expected selected Capture watch');
       const neighbor = { ...target, source: { kind: 'sqlite_file', path: 'neighbor.sqlite' } };
-      const queryInput = DatabaseCaptureQueriesListInputV1Schema.parse(reference.input.input);
+      const queryInput = reference.input.input;
+      if (!queryInput || typeof queryInput !== 'object' || Array.isArray(queryInput)) throw new Error('Expected selected Queries operands');
       const neighborReference = { ...reference, input: { ...reference.input,
         input: projectNativeJsonValueForTransport({ ...queryInput, databaseTarget: neighbor }),
       } };
@@ -323,14 +323,14 @@ describe('Database Insights surfaces', () => {
       expect(commits).toHaveBeenCalledTimes(beforeNeighbor);
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${pushed.shape}, `))).toBe(false);
       head = [pushed, selected];
-      await act(async () => page.invalidateResource(reference!, content().digest));
+      await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       const newest = (await page.getAllByRole('button')).find(row => row.name?.startsWith(`${pushed.shape}, `));
       expect(newest, JSON.stringify(before)).toBeTruthy();
       expect(before).toEqual({ resourceReads: 1, watchOpens: 1, listActions: 0 });
       expect(resourceReads).toBe(2);
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(0);
-      expect(live?.aborted).toBe(false);
+      expect(watch.signal?.aborted).toBe(false);
       await page.press(await page.getByRole('button', { name: 'Show older' }));
       await settle();
       expect((await page.getAllByRole('button')).some(row => row.name?.startsWith(`${older.shape}, `))).toBe(true);
@@ -358,10 +358,10 @@ describe('Database Insights surfaces', () => {
       expect(reads(DATABASE_CAPTURE_QUERIES_LIST_ACTION_ID_V1)).toBe(2);
       await page.press(await page.getByRole('tab', { name: 'Statements' }));
       await settle();
-      expect(live?.aborted).toBe(true);
+      expect(watch.signal?.aborted).toBe(true);
       const closedReads = resourceReads;
       head = [];
-      await act(async () => page.invalidateResource(reference!, content().digest));
+      await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       expect(resourceReads).toBe(closedReads);
       expect(watchOpens).toBe(1);
@@ -369,7 +369,7 @@ describe('Database Insights surfaces', () => {
       await settle();
       expect(await page.queryByText('No queries in this window')).toBeTruthy();
       refused = true;
-      await act(async () => page.invalidateResource(reference!, content().digest));
+      await act(async () => page.invalidateResource(reference, content().digest));
       await settle();
       expect(await page.queryByText('Capture could not be read')).toBeTruthy();
       await page.press(await page.getByRole('button', { name: 'Details' }));
