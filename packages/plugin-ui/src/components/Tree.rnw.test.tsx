@@ -12,6 +12,7 @@ import { Tree, type TreeItem } from './Tree.js';
 import { HappierTreeRow } from '../presentation/navigation/TreeRow.js';
 import { HAPPIER_COLLECTION_ROW_METRICS } from '../presentation/collection/CollectionRowContent.js';
 import { HappierMaterialRoleProvider } from '../presentation/layout/Surface.js';
+import { createListMultiSelectionStore } from './ListMultiSelection.js';
 
 /**
  * The public Tree draws an author's own visible projection with the shared tree row (plan 70 §5): disclosure
@@ -82,6 +83,35 @@ function mount(
 }
 
 describe('Tree', () => {
+  it('shares keyboard and pointer selection while leaving folder disclosure outside the selected set', () => {
+    const context = createSurfaceContext();
+    const selection = createListMultiSelectionStore({ scopeKey: 'files', visibleOrderedKeys: [] });
+    const activated: string[] = [];
+    const expanded: string[] = [];
+    const treeItems = [...items, { ...items[1]!, key: 'docs/second', title: 'second.md' }];
+    const view = mountThroughReactNativeWeb(<PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+      <Tree items={treeItems} accessibilityLabel="Files" testID="selected-tree"
+        multiple={{ store: selection, isItemSelectable: item => item.kind === 'leaf', retainedSelectionKeys: ['hidden'] }}
+        onActivate={key => activated.push(key)} onExpandedChange={key => expanded.push(key)}
+        expandLabel={item => `Expand ${item.title}`} collapseLabel={item => `Collapse ${item.title}`} />
+    </PluginUiProvider>);
+    const row = (key: string) => view.container.querySelector<HTMLElement>(`[data-testid="selected-tree:row:${key}"]`)!;
+    act(() => row('docs/guide').dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true, cancelable: true })));
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide']);
+    expect(activated).toEqual([]);
+    act(() => row('docs/guide').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    act(() => row('docs/guide').dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true })));
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide']);
+    act(() => row('docs/second').click());
+    expect([...selection.getSnapshot().selectedKeys]).toEqual(['docs/guide', 'docs/second']);
+    expect(activated).toEqual([]);
+    act(() => row('docs').click());
+    expect(activated).toEqual(['docs']);
+    expect(selection.getSnapshot().selectedKeys.has('docs')).toBe(false);
+    act(() => row('docs/second').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
+    expect(selection.getSnapshot().count).toBe(0);
+    view.unmount();
+  });
   it('starts a flat tree\'s rows with their marks: with no branch to disclose there is no disclosure column (owner 11-11 Artifacts 02)', () => {
     const leaf = (key: string, depth = 0, parentKey: string | null = null): TreeItem => ({
       key, parentKey, depth, kind: 'leaf', expanded: false, title: key, mark: <span data-mark={key}>m</span>,

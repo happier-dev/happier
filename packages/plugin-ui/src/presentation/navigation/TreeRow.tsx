@@ -15,7 +15,7 @@ import {
   HAPPIER_PRESS_FEEDBACK_V1,
   happierPressTransitionStyle,
 } from '../interaction/pressFeedback.js';
-import type { HappierFocusable, HappierStyleProp } from '../portableTypes.js';
+import type { HappierFocusable, HappierStyleProp, HappierGestureResponderEvent } from '../portableTypes.js';
 import { HappierText } from '../text/Text.js';
 import { resolveHappierTypeRoleStyle } from '../text/typeRole.js';
 import type { HappierTreeNode } from './treeInteraction.js';
@@ -177,7 +177,7 @@ export type HappierTreeRowProps = Readonly<{
   compact?: boolean;
   theme: HappierUiTheme;
   reducedMotion?: boolean;
-  onActivate: () => void;
+  onActivate: (event?: HappierGestureResponderEvent) => void;
   onLongPress?: () => void;
   /**
    * Touch: the long press that opens the row's actions reached its threshold (the host plays its haptic
@@ -298,8 +298,8 @@ export function HappierTreeRow(props: HappierTreeRowProps) {
         props.onContextMenu?.(event);
       } : props.onContextMenu}
       keyboardShortcuts={props.keyboardShortcuts}
-      onPress={() => {
-        if (!editing) props.onActivate();
+      onPress={(event) => {
+        if (!editing) props.onActivate(event);
       }}
       style={(state) => [
         {
