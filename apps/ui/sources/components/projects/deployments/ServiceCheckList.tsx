@@ -648,16 +648,16 @@ const CheckByline = React.memo(function CheckByline(
       </View>
     );
   }
-  // Why a check fails is the row's message: in the table it takes a second line rather than ending mid-cause
-  // ("checked fr…", PAGE-ACCEPT-176 R2-D13); what a healthy check is stays one line. A narrow list's line follows its
-  // state word on the same line, so it stays one line there.
+  // Why a check fails is the row's message: it takes a second line rather than ending mid-cause ("checked fr…",
+  // PAGE-ACCEPT-176 R2-D13; on a phone at the largest text, "limi…" before its threshold, R253); what a healthy check
+  // is stays one line.
   // A failure the Response column does not state (a 502, a timeout) speaks here, in its tone; only a Key flow's
   // measured value, which is its failure, carries the tone in its column instead (D8, as `useCheckResult` decides).
   const causeTone = failing && !(props.resultInColumn && valueIsTheFailure(facts))
     ? facts.lastTone === 'danger' ? theme.colors.state.danger.textForeground
       : facts.lastTone === 'warning' ? theme.colors.state.warning.textForeground : null : null;
   return line ? (
-    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={props.columns && (failing || (stale && observer)) ? 2 : 1}>
+    <Text style={causeTone ? { ...meta, color: causeTone } : meta} numberOfLines={failing || (stale && observer) ? 2 : 1}>
       {line}
     </Text>
   ) : null;
