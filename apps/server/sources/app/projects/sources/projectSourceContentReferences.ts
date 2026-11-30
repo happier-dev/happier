@@ -15,6 +15,7 @@ export interface ProjectSourceContentReference {
     readonly contentHeaderVersion: number;
     readonly contentBodyVersion: number;
     readonly expectedStoredKind: string;
+    readonly receiptTargetLinkId?: string;
 }
 
 const contentSelect = { contentArtifactId: true, contentHeaderVersion: true, contentBodyVersion: true } as const;
@@ -38,7 +39,7 @@ export function projectSourceContentTeamCustodyLevels(storedKind: string): Resou
 }
 
 /**
- * Existing private-content relations only, including every receipt of the Source.
+ * Existing private-content relations only. Receipt references carry their exact Link for audience projection.
  * Ordinary Source attachments keep independent Artifact access.
  */
 export async function readProjectSourceContentReferencesInTx(tx: Tx,
@@ -61,7 +62,7 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }),
             tx.deployment.findMany({ where: { ...environmentWhere, ...artifactWhere,
                 ...(receiptStates ? { state: { in: [...receiptStates] } } : {}) },
-                select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }),
+                select: { environment: { select: { projectSourceId: true } }, targetLinkId: true, ...contentSelect } }),
             tx.deploymentDomain.findMany({ where: { ...environmentWhere, ...artifactWhere },
                 select: { environment: { select: { projectSourceId: true } }, ...contentSelect } }),
         ]);
@@ -71,9 +72,12 @@ export async function readProjectSourceContentReferencesInTx(tx: Tx,
                 expectedStoredKind: PROJECT_DEPLOYMENT_DEFAULTS_ARTIFACT_STORED_KIND_V1 });
         }
         for (const row of environments) references.push({ ...row, expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 });
+        for (const { environment, targetLinkId, ...content } of receipts) if (content.contentArtifactId !== null) {
+            references.push({ ...content, contentArtifactId: content.contentArtifactId, projectSourceId: environment.projectSourceId,
+                expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, receiptTargetLinkId: targetLinkId });
+        }
         for (const [rows, expectedStoredKind] of [
             [links, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1],
-            [receipts, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1],
             [domains, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1],
         ] as const) for (const { environment, ...content } of rows) {
             if (content.contentArtifactId !== null) {

@@ -92,14 +92,19 @@ describe('current Source deployment authority', () => {
     afterAll(async () => { await harness?.close(); });
 
     it.each(['plain', 'e2ee'] as const)('admits the current installed collector for a Team reader without a Machine grant (%s)', async mode => {
-        const [owner, teammate, outsider] = await Promise.all(Array.from({ length: 3 }, () =>
+        const [owner, teammate, outsider, guest] = await Promise.all(Array.from({ length: 4 }, () =>
             db.account.create({ data: { encryptionMode: 'plain' } })));
         if (mode === 'e2ee') await db.account.update({ where: { id: teammate.id }, data: { encryptionMode: 'e2ee' } });
         const team = await db.team.create({ data: { name: 'Telemetry readers' } });
         await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
         const membership = await db.teamMembership.create({ data: { teamId: team.id, accountId: teammate.id, role: 'member' } });
+        const guestMembership = await db.teamMembership.create({ data: { teamId: team.id, accountId: guest.id, role: 'guest' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: 'Link guests' } });
+        await db.teamGroupMembership.create({ data: { teamId: team.id, teamGroupId: group.id,
+            teamMembershipId: guestMembership.id, nativeContribution: true } });
         const project = await inTx(tx => createProjectSourceInTx(tx, owner.id, { serverId, requestKey: crypto.randomUUID(),
-            name: 'Telemetry', audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' }] }));
+            name: 'Telemetry', audience: [{ principal: { kind: 'team', teamId: team.id }, level: 'view' },
+                { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' }] }));
         if (!project.ok) throw new Error(project.error);
         const collectorSigning = nacl.sign.keyPair();
         const collectorKey = collectorSigning.publicKey;
@@ -121,7 +126,7 @@ describe('current Source deployment authority', () => {
             deployerMode: 'managers', referencedSavedSecretRevisions: [], contentArtifactId: artifact.artifact.id,
             contentHeaderVersion: 1, contentBodyVersion: 1, telemetryMetricsEnabled: true } });
         const token = (accountId: string) => auth.createToken(accountId, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
-        const [ownerToken, readerToken, outsiderToken] = await Promise.all([token(owner.id), token(teammate.id), token(outsider.id)]);
+        const [ownerToken, readerToken, outsiderToken, guestToken] = await Promise.all([token(owner.id), token(teammate.id), token(outsider.id), token(guest.id)]);
         const observeSourceAdmission = () => {
             let reads = 0;
             const stop = observeSqliteRequests({ before: request => {
@@ -183,6 +188,9 @@ describe('current Source deployment authority', () => {
             });
             const admit = (bearer: string, body: object) => post(bearer, `${route}/execution-authorization`, body);
             expect((await admit(ownerToken, makeRead(owner.id, collector.id).body)).statusCode).toBe(200);
+            expect((await admit(guestToken, makeRead(guest.id, collector.id).body)).statusCode).toBe(200);
+            const guestCompare = await admit(guestToken, makeRead(guest.id, collector.id, 'regression').body);
+            expect(guestCompare.statusCode).toBe(403);
             expect((await loadDeploymentEnvironmentInTx(db, teammate.id, serverId, environment.id)).ok).toBe(true);
             const setup = await admit(readerToken, makeRead(teammate.id, collector.id, 'finding').body);
             expect(setup.statusCode).toBe(200);

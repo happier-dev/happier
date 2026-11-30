@@ -13,7 +13,8 @@ import type { ProjectReadinessActionIdV1 } from '@happier-dev/protocol/actions/p
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { createDeploymentReadScopeV1 } from '@happier-dev/protocol/actions/specs/deploymentReadScope';
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
+import { DATABASE_CAPTURE_CLEAR_ACTION_ID_V1, DATABASE_CAPTURE_STATUS_ACTION_ID_V1,
+    TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import type { Tx } from '@/storage/inTx';
@@ -28,8 +29,9 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_
     DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { hasDeploymentReceiptContentV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
+import { hasReceiptLinkGrantInTx } from '@/app/artifacts/artifactSourceReaders';
 
-type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[];
+type DeploymentTargetAuthorization = Readonly<{ ok: true; artifactIds: readonly string[]; receiptTargetLinkId?: string;
     deploymentDatabaseAccess?: ExternalActionExecutionAuthorizationBindingV1['deploymentDatabaseAccess'];
     deploymentTelemetryRead?: ExternalActionExecutionAuthorizationBindingV1['deploymentTelemetryRead'] }>
     | Readonly<{ ok: false; code: 'source_changed' | 'source_access_denied' }>
@@ -106,7 +108,7 @@ export async function readAdmittedDeploymentReadScopeInTx(tx: Tx,
     if (!environment || !receipt || !hasDeploymentReceiptContentV1(receipt)
         || admission.targetLinkId !== undefined && receipt.targetLinkId !== admission.targetLinkId) return null;
     const link = await tx.deploymentTargetLink.findFirst({ where: { id: receipt.targetLinkId, environmentId: admission.environmentId }, select });
-    return link ? { environment, artifactContents: [environment, link, receipt] } : null;
+    return link ? { environment, artifactContents: [environment, link, receipt], receiptTargetLinkId: receipt.targetLinkId } : null;
 }
 
 /** Resource reads remain Source-authorized. Native occurrence and private builder custody stay with the installed owner. */
@@ -159,7 +161,10 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                 [...new Set([...rows.values()].map(row => row.projectSourceId))], authentication, { includeDeleted: true });
             const facts = environmentIds.map(environmentId => {
                 const row = rows.get(environmentId);
-                if (!row || !sources.get(row.projectSourceId)?.ok) return null;
+                const source = row && sources.get(row.projectSourceId);
+                if (!source?.ok || !row) return null;
+                // Compare admits an Environment-wide receipt scan. Exact Link reads use receipt admission.
+                if (actionId === TELEMETRY_REGRESSIONS_COMPARE_ACTION_ID_V1 && !source.canDeployMember) return null;
                 return { environmentId, revision: row.revision, capabilities: { metrics: row.telemetryMetricsEnabled,
                     appLlmCost: row.telemetryAppLlmCostEnabled, exceptions: row.telemetryExceptionsEnabled },
                     ...(includeAssignment ? { assignmentStamped: typeof row.telemetryTokenHash === 'string' } : {}) };
@@ -190,6 +195,7 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
                     deploymentId: target.deploymentId, targetLinkId: target.targetLinkId,
                     machineId: binding.machineId, installationId: binding.installationId,
                 }, undefined, binding);
+                if (selected?.ok && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, selected.receiptTargetLinkId)) return null;
                 return selected?.ok ? { ...selected, deploymentDatabaseAccess } : selected;
             }
         }
@@ -201,7 +207,8 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
         if ('databaseEnvironment' in admission) return admission.databaseEnvironment.serverId === binding.serverIdentityId
             && admission.databaseEnvironment.projectSourceId === loaded.row.projectSourceId ? { ok: true, artifactIds: [] } : null;
         const scope = await readAdmittedDeploymentReadScopeInTx(tx, admission);
-        return scope ? { ok: true, artifactIds: scope.artifactContents.map(reference => reference.contentArtifactId),
+        return scope && await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, scope.receiptTargetLinkId)
+            ? { ok: true, artifactIds: scope.artifactContents.map(reference => reference.contentArtifactId),
             ...(deploymentDatabaseAccess ? { deploymentDatabaseAccess } : {}) } : null;
     }
     if (admission.actionId !== binding.actionId || binding.target.kind !== 'machine'
@@ -248,7 +255,14 @@ export async function readDeploymentReadAuthorizationInTx(tx: Tx, binding: Exter
     const loaded = await loadDeploymentEnvironmentInTx(tx, binding.accountId, binding.serverIdentityId,
         admission.environmentId, authentication);
     if (!loaded.ok) return null;
-    return readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
+    const target = await readDeploymentTargetAuthorizationInTx(tx, loaded.row, admission, undefined, binding);
+    return target?.ok && !await mayReadReceiptLinkInTx(tx, binding.accountId, loaded.admission.canDeployMember, target.receiptTargetLinkId)
+        ? null : target;
+}
+
+async function mayReadReceiptLinkInTx(tx: Tx, accountId: string, fullHistory: boolean, linkId?: string): Promise<boolean> {
+    if (fullHistory || linkId === undefined) return true;
+    return hasReceiptLinkGrantInTx(tx, linkId, accountId);
 }
 
 /** One metadata selector serves read roots and native member admission after Source authority is decided. */
@@ -333,7 +347,7 @@ export async function readDeploymentTargetAuthorizationInTx(tx: Tx,
     // today's builder or active head. Their native owner proves that private fact.
     if (scope.target !== 'historical_receipt' && 'expectedRevision' in admission && scope.requireEnvironmentRevision
         && admission.expectedRevision !== environment.revision) return { ok: false, code: 'source_changed' };
-    return { ok: true, artifactIds };
+    return { ok: true, artifactIds, ...(!copy ? { receiptTargetLinkId: receipt.targetLinkId } : {}) };
 }
 
 /** An admitted Project read selects current content membership without repeating Source authority. */

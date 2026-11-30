@@ -17,6 +17,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lig
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { artifactsRoutes } from '@/app/api/routes/artifacts/artifactsRoutes';
+import { registerDeploymentRoutes } from '@/app/api/routes/deployments/deploymentRoutes';
 import {
   DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
   DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1,
@@ -26,13 +27,14 @@ import {
 // The owner's Team-change wake repair drives the real owed census, key-envelope and read routes;
 // only HTTP transport is an adapter, and the owner's key opening stands in for the app's Account cipher.
 describe('Artifact keys for later Team and Group members (real SQLite)', () => {
+  const serverId = `srv_${'d'.repeat(32)}`;
   let harness: LightSqliteHarness;
   beforeAll(async () => {
     harness = await createLightSqliteHarness({
       tempDirPrefix: 'happier-artifact-later-member-',
       initEncrypt: true,
       initAuth: true,
-      env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1' },
+      env: { HAPPIER_FEATURE_TEAMS__ENABLED: '1', HAPPIER_SERVER_IDENTITY_ID: serverId },
     });
   }, 180_000);
   afterAll(async () => {
@@ -154,7 +156,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     });
   });
 
-  it('repairs deployment receipt history only for live Project Source readers', async () => {
+  it('repairs full receipt history for Team readers and only the granted Link history for Group Guests', async () => {
     const [owner, member, guest, ungrantedGuest, removedMember] = await Promise.all(Array.from({ length: 5 }, () => e2eeAccount()));
     const team = await db.team.create({ data: { name: 'Deployment readers' } });
     await db.teamMembership.createMany({ data: [
@@ -172,8 +174,12 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
         { principal: { kind: 'team', teamId: team.id }, level: 'view' },
         { principal: { kind: 'group', teamId: team.id, groupId: group.id }, level: 'view' },
       ] } });
-    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
-    await withAuthenticatedTestApp(artifactsRoutes, async app => {
+    const installationId = crypto.randomUUID();
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, installationId, metadata: '{}' } });
+    const otherMachine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: '{}' } });
+    await db.machineGrant.create({ data: { machineId: machine.id, principalKind: 'account',
+      accountId: guest.id, accessLevel: 'view', createdByAccountId: owner.id } });
+    await withAuthenticatedTestApp(app => { artifactsRoutes(app); registerDeploymentRoutes(app); }, async app => {
       const create = async (kind: string, storedKind: string) => {
         const id = crypto.randomUUID();
         const dataKey = tweetnacl.randomBytes(32);
@@ -198,15 +204,34 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       const environment = await db.deploymentEnvironment.create({ data: { projectSourceId: source.id, createdByAccountId: owner.id,
         protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers', controllerMachineId: machine.id, ...definition.ref } });
       const link = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: owner.id,
-        role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...linkContent.ref } });
+        role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed', ...linkContent.ref,
+        machines: { create: { machineId: machine.id, installationId, position: 0, state: 'active' } } } });
       const receipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
         operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
         actionOperationId: crypto.randomUUID(), ...receiptContent.ref } });
-      await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
+      const previousReceipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: link.id,
         operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
         actionOperationId: crypto.randomUUID(), ...previousReceiptContent.ref } });
       await db.deploymentTargetLink.update({ where: { id: link.id }, data: { activeDeploymentId: receipt.id } });
       await db.deploymentEnvironment.update({ where: { id: environment.id }, data: { runtimeTargetLinkId: link.id } });
+      const ungrantedReceipts = [];
+      const ungrantedDeploymentIds: string[] = [];
+      for (const targetMachine of [machine, otherMachine]) {
+        const otherLinkContent = await create(DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1);
+        const otherLink = await db.deploymentTargetLink.create({ data: { environmentId: environment.id, createdByAccountId: owner.id,
+          role: 'runtime', sourceKind: 'host', hostTargetId: 'own-server', targetKind: 'ownServer', state: 'deployed',
+          machineId: targetMachine.id, ...otherLinkContent.ref } });
+        const content = await create(DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+        const otherReceipt = await db.deployment.create({ data: { environmentId: environment.id, targetLinkId: otherLink.id,
+          operation: 'deploy', state: 'succeeded', requestKey: crypto.randomUUID(), requestedByAccountId: owner.id,
+          actionOperationId: crypto.randomUUID(), requestedAt: new Date('2100-01-01T00:00:00Z'), ...content.ref } });
+        ungrantedReceipts.push(content);
+        ungrantedDeploymentIds.push(otherReceipt.id);
+      }
+      const grant = await app.inject({ method: 'PUT', url: `/v1/artifacts/${linkContent.id}/access/grants`,
+        headers: { 'x-test-user-id': owner.id, ...protocolHeaders }, payload: { artifactId: linkContent.id,
+          principal: { kind: 'group', teamId: team.id, groupId: group.id }, accessLevel: 'view' } });
+      expect(grant.statusCode, grant.body).toBe(200);
 
       const heads = [definition, linkContent, receiptContent, previousReceiptContent];
       const read = (id: string, accountId: string) => app.inject({ method: 'GET', url: `/v1/artifacts/${id}`,
@@ -218,6 +243,11 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
           expect(denied.json()).toMatchObject({ error: 'artifact_content_unavailable' });
         }
       }
+      for (const artifact of ungrantedReceipts) {
+        const denied = await read(artifact.id, guest.id);
+        expect(denied.statusCode, denied.body).toBe(404);
+        expect(denied.json()).toEqual({ error: 'Artifact not found' });
+      }
 
       const beforeRemoval = await read(previousReceiptContent.id, removedMember.id);
       expect(beforeRemoval.statusCode).toBe(409);
@@ -225,8 +255,10 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
       await db.teamMembership.delete({ where: { teamId_accountId: { teamId: team.id, accountId: removedMember.id } } });
       await createWake(app, owner).run();
 
-      for (const artifact of heads) {
-        for (const reader of [member, guest]) {
+      for (const artifact of [...heads, ...ungrantedReceipts]) {
+        const guestAdmitted = heads.includes(artifact);
+        const readers = guestAdmitted ? [member, guest] : [member];
+        for (const reader of readers) {
           const opened = await read(artifact.id, reader.id);
           expect(opened.statusCode, artifact.document.kind).toBe(200);
           const { dataEncryptionKey, body } = opened.json();
@@ -239,10 +271,37 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
         }
         expect((await read(artifact.id, ungrantedGuest.id)).statusCode).toBe(404);
         expect((await read(artifact.id, removedMember.id)).statusCode).toBe(404);
+        if (!guestAdmitted) expect((await read(artifact.id, guest.id)).statusCode).toBe(404);
         const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id },
           select: { recipientAccountId: true }, orderBy: { recipientAccountId: 'asc' } });
-        expect(envelopes.map(row => row.recipientAccountId)).toEqual([member.id, guest.id].sort());
+        expect(envelopes.map(row => row.recipientAccountId)).toEqual(readers.map(reader => reader.id).sort());
       }
+
+      const historyPath = `/v1/deployments/environments/${environment.id}/deployments`;
+      const deploymentRead = (path: string, accountId: string) => app.inject({ method: 'GET',
+        url: `${path}?serverId=${serverId}`, headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      for (const [reader, expectedIds] of [[guest, [receipt.id, previousReceipt.id]],
+        [member, [receipt.id, previousReceipt.id, ...ungrantedDeploymentIds]]] as const) {
+        const result = await deploymentRead(historyPath, reader.id);
+        expect(result.statusCode, result.body).toBe(200);
+        expect(result.json().items.map((item: { id: string }) => item.id).sort()).toEqual([...expectedIds].sort());
+        const get = await deploymentRead(`${historyPath}/${previousReceipt.id}`, reader.id);
+        expect(get.statusCode, get.body).toBe(200);
+      }
+      for (const id of ungrantedDeploymentIds) {
+        const result = await deploymentRead(`${historyPath}/${id}`, guest.id);
+        expect(result.statusCode, result.body).toBe(404);
+        expect(result.json()).toMatchObject({ ok: false, error: 'deployment_unavailable' });
+      }
+      const listEnvironments = (accountId: string) => app.inject({ method: 'GET',
+        url: `/v1/deployments/environments?serverId=${serverId}&projectSourceId=${source.id}`,
+        headers: { 'x-test-user-id': accountId, ...protocolHeaders } });
+      const guestInventory = await listEnvironments(guest.id);
+      expect(guestInventory.statusCode, guestInventory.body).toBe(200);
+      expect(guestInventory.json()).toMatchObject({ currentDeployments: [], servingDeployments: [{ id: receipt.id }] });
+      const memberInventory = await listEnvironments(member.id);
+      expect(memberInventory.statusCode, memberInventory.body).toBe(200);
+      expect(ungrantedDeploymentIds).toContain(memberInventory.json().currentDeployments[0]?.id);
     });
   });
 

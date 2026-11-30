@@ -43,6 +43,7 @@ import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/sett
 import { readSavedSecretResourcesForAccountInTx } from '@/app/account/savedSecrets/savedSecretResourceService';
 import { DeploymentApprovalEnvironmentResultV1Schema } from '@happier-dev/protocol/deployments/deploymentApprovalScopeV1';
 import { readArtifactHeadersForCallerInTx } from '@/app/artifacts/artifactAccessService';
+import { hasReceiptLinkGrantInTx, readReceiptLinkGranteesInTx } from '@/app/artifacts/artifactSourceReaders';
 import { deploymentEnvironmentPrincipalSelect, type DeploymentEnvironmentPrincipalRow } from './deploymentEnvironmentDeployers';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 
@@ -291,11 +292,13 @@ export async function readDeploymentReceiptInTx(tx: Tx, actorAccountId: string,
 ) {
     const row = await tx.deployment.findUnique({ where: { id: input.deploymentId } });
     if (!row || (input.environmentId !== undefined && input.environmentId !== row.environmentId)) return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: row ? 'access_denied' : 'not_found' });
-    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, row.environmentId, authentication,
-        acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id));
+    const admitted = acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id);
+    const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, row.environmentId, authentication, admitted);
     if (!loaded.ok) return loaded;
-    const hasContent = hasDeploymentReceiptContentV1(row);
-    const contentFailure = !hasContent || acceptedRead?.contentCustody && acceptedEnvironmentRead(acceptedRead, row.environmentId, row.id)
+    if (!admitted && !loaded.admission.canDeployMember && !await hasReceiptLinkGrantInTx(tx, row.targetLinkId, actorAccountId)) {
+        return deploymentFailure('deployment_unavailable', { phase: 'deployment.receipt.read', causeKind: 'access_denied' });
+    }
+    const contentFailure = !hasDeploymentReceiptContentV1(row) || admitted && acceptedRead?.contentCustody
         ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, row, DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, 'read');
     if (contentFailure) return contentFailure;
     const deployment = projectDeploymentReceiptHeader(row);
@@ -488,9 +491,16 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
     const servingDeployments: ReturnType<typeof projectDeploymentReceiptHeader>[] = [];
     const liveAddressDomains: ReturnType<typeof projectDeploymentDomainHeader>[] = [];
     const runtimeTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
+    const receiptLinkGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds: selected.flatMap(row => {
+        if (sources.get(row.projectSourceId)!.canDeployMember) return [];
+        return [...row.deployments ?? [], ...(row.runtimeTargetLink?.activeDeployment ? [row.runtimeTargetLink.activeDeployment] : [])]
+            .map(receipt => receipt.targetLinkId);
+    }) }, actorAccountId);
     let coverage: 'complete' | 'partial' = 'complete';
     for (const row of selected) {
         const source = sources.get(row.projectSourceId)!;
+        const mayReadReceipt = (targetLinkId: string) => source.canDeployMember
+            || receiptLinkGrantees.get(targetLinkId)?.has(actorAccountId);
         if (row.runtimeTargetLink && row.runtimeTargetLink.environmentId !== row.id) { coverage = 'partial'; continue; }
         const environment = projectDeploymentListRow(() => projectDeploymentEnvironmentHeader(row, input.serverId, source));
         if (!environment) { coverage = 'partial'; continue; }
@@ -499,6 +509,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         // disclosed-metadata contract, not a copy in Environment metadata/storage.
         projectSources.set(row.projectSourceId, projectDeploymentSourcePresentation(source.source));
         for (const receipt of row.deployments ?? []) {
+            if (!mayReadReceipt(receipt.targetLinkId)) continue;
             const projected = projectDeploymentListRow(() => projectDeploymentReceiptHeader(receipt));
             if (projected) currentDeployments.push(projected);
             else coverage = 'partial';
@@ -513,7 +524,7 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
             const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
             if (projected) runtimeTargetLinks.push(projected);
             else coverage = 'partial';
-            if (projected && link.activeDeployment) {
+            if (projected && link.activeDeployment && mayReadReceipt(link.activeDeployment.targetLinkId)) {
                 const receipt = projectDeploymentListRow(() => projectDeploymentReceiptHeader(link.activeDeployment!));
                 if (receipt) servingDeployments.push(receipt);
                 else coverage = 'partial';
@@ -578,7 +589,12 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
         if (receipt && receipt.operation !== 'teardown') return deploymentFailure('deployment_conflict');
         return { ok: true as const, items: receipt ? [projectDeploymentReceiptHeader(receipt)] : [], nextCursor: null };
     }
+    const guestLinkIds = loaded.admission.canDeployMember || acceptedEnvironmentRead(acceptedRead, environmentId) ? undefined
+        : [...(await readReceiptLinkGranteesInTx(tx, { environmentId }, actorAccountId))]
+            .flatMap(([linkId, accounts]) => accounts.has(actorAccountId) ? [linkId] : []);
+    const linkScope = guestLinkIds === undefined ? {} : { targetLinkId: { in: guestLinkIds } };
     const filters: Prisma.DeploymentWhereInput = { environmentId: input.environmentId,
+        ...linkScope,
         ...(input.state ? { state: input.state } : {}),
         ...(input.attemptsOnly ? { NOT: { state: DEPLOYMENT_SKIPPED_STATE_V1 } } : {}),
         ...(input.actorAccountId ? { requestedByAccountId: input.actorAccountId } : {}),
@@ -596,7 +612,7 @@ export async function listDeploymentReceiptsInTx(tx: Tx, actorAccountId: string,
     }
     const limit = Math.min(input.limit ?? ARTIFACT_LIST_PAGE_MAX_ITEMS_V1, ARTIFACT_LIST_PAGE_MAX_ITEMS_V1);
     const cursor = input.cursor ? await tx.deployment.findFirst({
-        where: { id: input.cursor, environmentId: input.environmentId }, select: { id: true, requestedAt: true },
+        where: { id: input.cursor, environmentId, ...linkScope }, select: { id: true, requestedAt: true },
     }) : null;
     if (input.cursor && !cursor) return deploymentFailure('deployment_invalid');
     const rows = await tx.deployment.findMany({ where: { ...filters,

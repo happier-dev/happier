@@ -135,7 +135,7 @@ export function composeProjectSourceAdmission(input: Readonly<{
         canRead(owner: ProjectSourceOwnerV1 | undefined, audience: readonly ProjectSourceGrantV1[]) {
             return active && ((owner !== undefined && canReadPrincipal(owner)) || audience.some(({ principal }) => canReadPrincipal(principal)));
         },
-        canDeployMember(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
+        canReadAsAccountOrTeamMember(owner: ProjectSourceOwnerV1, audience: readonly ProjectSourceGrantV1[]) {
             return active && [owner, ...audience.map(grant => grant.principal)].some(principal => canReadPrincipal(principal)
                 && (principal.kind === 'account' || isTeamPrincipalRoleV1(admittedTeam(principal.teamId)?.membership?.role ?? 'guest')));
         },
@@ -189,7 +189,7 @@ async function validateAudienceInTx(tx: Tx, actorAccountId: string, audience: re
 /** One reader census, with a result for every input (including old/new versions of the same Source).
  * It equals read admission: active Accounts, non-guest Team members, members of granted Groups only.
  * Change notices and E2EE recipient wraps both consume it, so neither reaches someone reads refuse. */
-export async function resolveProjectSourceAudiencesInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<string[][]> {
+export async function resolveProjectSourceAudienceScopesInTx(tx: Tx, sources: readonly ProjectSourceV1[]) {
     const accountIds = new Set<string>();
     const teamIds = new Set<string>();
     const groups = new Map<string, Extract<ProjectSourceGrantV1['principal'], { kind: 'group' }>>();
@@ -210,17 +210,17 @@ export async function resolveProjectSourceAudiencesInTx(tx: Tx, sources: readonl
             teamAccounts.set(member.teamId, accounts);
         }
     }
-    const groupAccounts = new Map<string, Set<string>>();
+    const groupAccounts = new Map<string, Map<string, boolean>>();
     for (const principals of portableQueryChunks({ values: [...groups.values()], bindingsPerValue: 2,
         fixedBindings: 3 /* two effective-membership statuses and offset */ })) {
         const members = await tx.teamGroupMembership.findMany({ where: { ...EFFECTIVE_TEAM_GROUP_MEMBERSHIP_WHERE,
             OR: principals.map(principal => ({ teamGroupId: principal.groupId, group: { teamId: principal.teamId } })),
-        }, select: { teamGroupId: true, group: { select: { teamId: true } }, teamMembership: { select: { accountId: true } } } });
+        }, select: { teamGroupId: true, group: { select: { teamId: true } }, teamMembership: { select: { accountId: true, role: true } } } });
         for (const member of members) {
             accountIds.add(member.teamMembership.accountId);
             const key = JSON.stringify([member.group.teamId, member.teamGroupId]);
-            const accounts = groupAccounts.get(key) ?? new Set<string>();
-            accounts.add(member.teamMembership.accountId);
+            const accounts = groupAccounts.get(key) ?? new Map<string, boolean>();
+            accounts.set(member.teamMembership.accountId, isTeamPrincipalRoleV1(member.teamMembership.role));
             groupAccounts.set(key, accounts);
         }
     }
@@ -231,15 +231,24 @@ export async function resolveProjectSourceAudiencesInTx(tx: Tx, sources: readonl
     }
     const active = new Set(activeAccountIds);
     return sources.map(source => {
-        const audience = new Set<string>();
+        const audience = new Map<string, boolean>();
         for (const principal of [sourceOwner(source), ...source.audience.map(grant => grant.principal)]) {
-            const accounts = principal.kind === 'account' ? [principal.accountId]
-                : principal.kind === 'team' ? teamAccounts.get(principal.teamId) ?? []
-                    : groupAccounts.get(JSON.stringify([principal.teamId, principal.groupId])) ?? [];
-            for (const accountId of accounts) if (active.has(accountId)) audience.add(accountId);
+            if (principal.kind === 'group') {
+                const accounts = groupAccounts.get(JSON.stringify([principal.teamId, principal.groupId]));
+                for (const [accountId, fullReceiptHistory] of accounts ?? []) {
+                    if (active.has(accountId)) audience.set(accountId, audience.get(accountId) === true || fullReceiptHistory);
+                }
+                continue;
+            }
+            const accounts = principal.kind === 'account' ? [principal.accountId] : teamAccounts.get(principal.teamId) ?? [];
+            for (const accountId of accounts) if (active.has(accountId)) audience.set(accountId, true);
         }
-        return [...audience];
+        return [...audience].map(([accountId, fullReceiptHistory]) => ({ accountId, fullReceiptHistory }));
     });
+}
+
+export async function resolveProjectSourceAudiencesInTx(tx: Tx, sources: readonly ProjectSourceV1[]): Promise<string[][]> {
+    return (await resolveProjectSourceAudienceScopesInTx(tx, sources)).map(readers => readers.map(reader => reader.accountId));
 }
 
 /** Source ownership and explicit grants share one current audience census for Source-owned records. */
@@ -299,7 +308,7 @@ function admitProjectSourceEntries(entries: readonly Readonly<{ row: ProjectSour
         if (!parsed.success) { result.set(row.id, { ok: false, failure: invalid() }); continue; }
         const currentOwner = sourceOwner(parsed.data);
         result.set(row.id, { ok: true, source: projectSourceWithAudienceTeams(parsed.data, admission), owner: currentOwner, canManage: admission.canManage(currentOwner, grants),
-            canManageOwner: admission.canManageOwner(currentOwner), canDeployMember: admission.canDeployMember(currentOwner, grants),
+            canManageOwner: admission.canManageOwner(currentOwner), canDeployMember: admission.canReadAsAccountOrTeamMember(currentOwner, grants),
             effectivePrincipals: admission.effectivePrincipals(currentOwner, grants) });
     }
     return result;

@@ -6186,7 +6186,9 @@ Saved Secrets and Tasks, through the same owed loop
 (`prepareOwedResourceRecipientKeysV1`). The app asks the owner-only owed census
 (`GET /v1/artifacts/access/recipients/owed`). The server considers owned Artifacts
 with direct grants and Deployment content that can inherit Project Source readers.
-The Project Source content references cover the full Deployment receipt history for its live readers.
+Source readers admitted as Accounts or Team members can open the full Deployment receipt history.
+Group Guests can open receipts for a Link whose own Artifact grants them access.
+Both scopes include receipts created before the grant. A receipt outside the Guest’s scope returns 404.
 It uses one read snapshot per candidate page and returns the first page that owes
 envelopes. Each item is the ordinary owner census narrowed to the recipients still
 owed envelopes, using the live membership, actual Source attachment and custody,

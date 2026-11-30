@@ -1,6 +1,6 @@
 import type { ResourceAccessLevelV1 } from '@happier-dev/protocol/teams/resourceGrantAccessV1';
 import { projectResourceGrantRows } from '@/app/teams/resourceGrantAccess';
-import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
+import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol';
 import type { AccountStatus } from '@/storage/enums.generated';
 import type { Tx } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
@@ -8,7 +8,8 @@ import { isProjectSourceContentStoredKind, projectSourceContentTeamCustodyLevels
     readProjectSourceContentReferencesInTx, projectSourceSetupContentReference,
     mayPublishProjectSourceSetupArtifact } from '@/app/projects/sources/projectSourceContentReferences';
 import { PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
-import { resolveResourceGrantAccessFromFacts } from '@/app/teams/resourceGrantAccess';
+import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFacts, resourceGrantRelationsSelect } from '@/app/teams/resourceGrantAccess';
+import { artifactVisibleWhere } from './artifactClassification';
 import { artifactGrantFacts, type StoredArtifactAccessFacts, type StoredArtifactAudienceFacts } from './artifactGrantStorageAdapter';
 import type { ProjectSourceOwnerV1, ProjectSourcePublicationPatchV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { ProjectSourceContentReference } from '@/app/projects/sources/projectSourceContentReferences';
@@ -18,6 +19,35 @@ type ArtifactIdentity = StoredArtifactAccessFacts;
 export interface ArtifactSourceReader {
     readonly accountId: string;
     readonly account: Readonly<{ status: AccountStatus }>;
+}
+
+/** Only the grant on the receipt's exact Link content can extend a Source Guest's audience. */
+export async function readReceiptLinkGranteesInTx(tx: Tx,
+    input: Readonly<{ linkIds: readonly string[] } | { environmentId: string }>, actorAccountId?: string,
+) {
+    const grantees = new Map<string, ReadonlySet<string>>();
+    const scopes = 'environmentId' in input ? [input] : portableQueryChunks({ values: [...new Set(input.linkIds)],
+        bindingsPerValue: 1, fixedBindings: 6 }).map(ids => ({ id: { in: [...ids] } }));
+    for (const scope of scopes) {
+        const links = await tx.deploymentTargetLink.findMany({ where: { ...scope, contentArtifact: {
+            ...artifactVisibleWhere, kind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+        } }, select: { id: true, contentArtifact: { select: {
+            id: true, kind: true, accountId: true, ...resourceGrantRelationsSelect(actorAccountId),
+            _count: { select: { deploymentTargetLinks: true } },
+        } } } });
+        for (const { id, contentArtifact } of links) {
+            // A reused document grant cannot identify which Link was shared.
+            if (contentArtifact._count.deploymentTargetLinks !== 1) continue;
+            const audience = new Set(resolveResourceGrantAudienceFromFacts(artifactGrantFacts({ ...contentArtifact, sourceReaderAccounts: [] })));
+            audience.delete(contentArtifact.accountId);
+            grantees.set(id, audience);
+        }
+    }
+    return grantees;
+}
+
+export async function hasReceiptLinkGrantInTx(tx: Tx, linkId: string, accountId: string): Promise<boolean> {
+    return (await readReceiptLinkGranteesInTx(tx, { linkIds: [linkId] }, accountId)).get(linkId)?.has(accountId) === true;
 }
 
 /** Actual Source content references confer read access only while their owning custody holds. */
@@ -55,20 +85,28 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
     const readersByArtifact = new Map<string, ArtifactSourceReader[]>();
     let selectedReference: ProjectSourceContentReference | null = null;
     if (content.length) {
-        const { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudiencesInTx }
+        const { readProjectSourcesCustodyInTx, resolveProjectSourcesAccessInTx, resolveProjectSourceAudienceScopesInTx }
             = await import('@/app/projects/sources/projectSourceService');
         const byId = new Map(content.map(row => [row.id, row]));
         const references = (await readProjectSourceContentReferencesInTx(tx, { artifactIds: content.map(row => row.id) }))
             .filter(reference => byId.get(reference.contentArtifactId)?.kind === reference.expectedStoredKind);
         const sourceIds = [...new Set(references.map(reference => reference.projectSourceId))];
-        const sources = actorAccountId === undefined ? await readProjectSourcesCustodyInTx(tx, sourceIds)
-            : new Map([...(await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds))]
-                .flatMap(([id, admission]) => admission.ok ? [[id, { source: admission.source, owner: admission.owner }] as const] : []));
+        const admitted = actorAccountId === undefined ? undefined : await resolveProjectSourcesAccessInTx(tx, actorAccountId, sourceIds);
+        const sources = admitted === undefined ? await readProjectSourcesCustodyInTx(tx, sourceIds)
+            : new Map([...admitted].flatMap(([id, admission]) => admission.ok ? [[id, admission] as const] : []));
         const sourceValues = [...sources.values()];
         const audiences = actorAccountId === undefined
-            ? await resolveProjectSourceAudiencesInTx(tx, sourceValues.map(value => value.source))
-            : sourceValues.map(() => [actorAccountId]);
+            ? await resolveProjectSourceAudienceScopesInTx(tx, sourceValues.map(value => value.source))
+            : sourceValues.map(({ source }) => {
+                const admission = admitted?.get(source.id);
+                return [{ accountId: actorAccountId, fullReceiptHistory: admission?.ok === true && admission.canDeployMember }];
+            });
         const audienceBySource = new Map(sourceValues.map((value, index) => [value.source.id, audiences[index]!]));
+        const guestSources = new Set(sourceValues.filter((_, index) => audiences[index]!.some(reader => !reader.fullReceiptHistory))
+            .map(value => value.source.id));
+        const linkIds = references.flatMap(reference =>
+            reference.receiptTargetLinkId && guestSources.has(reference.projectSourceId) ? [reference.receiptTargetLinkId] : []);
+        const linkGrantees = await readReceiptLinkGranteesInTx(tx, { linkIds }, actorAccountId);
         const accountControlled = new Map<string, Set<string>>();
         const controlledIds = [...new Set(references.filter(reference => {
             const source = sources.get(reference.projectSourceId);
@@ -94,7 +132,9 @@ export async function withArtifactSourceReadersInTx<T extends StoredArtifactAudi
                     ...[...(accountControlled.get(artifact.id) ?? [])].map(accountId => ({ principalKind: 'account', accountId, teamId: null, teamGroupId: null,
                         accessLevel: 'admin' as const }))] },
                 reference, admittedSource: source,
-                readers: (audienceBySource.get(source.source.id) ?? []).map(accountId => ({ accountId })),
+                readers: (audienceBySource.get(source.source.id) ?? []).filter(reader =>
+                    reference.expectedStoredKind !== DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 || reader.fullReceiptHistory
+                    || reference.receiptTargetLinkId !== undefined && linkGrantees.get(reference.receiptTargetLinkId)?.has(reader.accountId)),
             });
             const accounts = accountIdsByArtifact.get(artifact.id) ?? new Set<string>();
             for (const { accountId } of readers) accounts.add(accountId);
