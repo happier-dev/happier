@@ -1,41 +1,33 @@
 ---
-title: Self-host runtime (installer vs runner)
-description: Understand the supported ways to run a self-hosted Happier Server, and what each option installs/manages.
+title: Self-host runtime
+description: Choose and operate the supported ways to run a self-hosted Happier server.
 ---
 
-> **Availability:** `happier home create` is available in the 0.3 development/preview line. Stable 0.2 supports the generic Relay runtime paths below, but not Personal Home creation.
+Choose the right way to run and update your own Happier server (also called a **relay**) on a VPS, local host, or container platform.
 
-For a personal deployment, start with the explicit Home command:
+Happier supports three operator runtime shapes:
 
-```bash
-happier home create
-happier home create --ssh user@host
-```
+1. **Managed install** (`happier relay host …`) — installs and supervises the server as an OS service with config on the host.
+2. **Docker image** (`happierdev/relay-server`) — bakes verified server-runtime and web UI artifacts into a container image.
+3. **Standalone runner** (`@happier-dev/relay-server`) — downloads and verifies release artifacts on startup under your own process supervisor.
 
-Both forms install or reuse the same managed Happier server runtime, then run the atomic Personal Home bootstrap. The local form keeps the Home on this computer; the SSH form creates it on the trusted remote host. Its HTTP listener can remain loopback-only because the server publishes an Iroh descriptor for Home reachability. Public ingress is optional.
+They are complementary, not interchangeable. For a full matrix of what updates automatically versus manually across all assets, see [Updates](/releases/updates).
 
-Personal Home data is plaintext at rest on its host. Use a computer or hosting provider you trust. When creation finishes, use `happier home pair-device` to start a new device-link session or `happier home link-account` to make the Home discoverable through your signed-in Account Service.
+## Choosing a runtime
 
-Happier also supports three **operator/runtime** self-host shapes:
+- Want a **managed OS service** and repeatable install/update commands on a host? Use **Option A (Managed install)**.
+- Want a **self-contained container image** for Docker, Compose, Nomad, or Kubernetes? Use **Option B (Docker image)**.
+- Already run a process supervisor and want artifact downloads on restart? Use **Option C (Runner)**.
 
-1) a **managed install** (service + config) driven by `happier relay host …`
-2) a **Docker image** that bakes verified server-runtime + UI-web artifacts into the image
-3) a **runner** that downloads/verifies artifacts on startup and starts the server process (`@happier-dev/relay-server`)
+If you are unsure, start with Docker and switch to a managed install later.
 
-They are complementary, but they are not the same thing.
+## Option A: Managed generic install
 
-For a complete “what updates automatically vs manually” matrix across all shipped assets (desktop/mobile/web, CLI installers, Docker images, and runners), see: [Updates](/releases/updates).
-
-## Option A: Managed generic/operator install
-
-Use `happier relay host install` when you want:
-
-- the server installed as a **managed service** (user/system mode)
-- a repeatable **install-or-update** command for your selected channel
+Use `happier relay host install` when you want the server installed as a managed OS service (user or system mode) with one repeatable install-or-update command for your channel.
 
 This command manages the generic server runtime. It does not create an account, change signup policy, enroll a device, or convert an existing runtime into a Personal Home.
 
-First, install the Happier CLI: see [CLI install](/apps/cli).
+First, install the Happier CLI (see [CLI](/apps/cli)).
 
 Install locally:
 
@@ -43,7 +35,7 @@ Install locally:
 happier relay host install --mode system
 ```
 
-Local bind options:
+Local bind options (local installs only; not used with `--ssh`):
 
 ```bash
 happier relay host install --lan
@@ -51,7 +43,7 @@ happier relay host install --expose
 happier relay host install --host 192.168.1.25
 ```
 
-Use `--lan` to bind to a private LAN address, `--expose` to bind to all interfaces, or `--host <ip>` to bind to one local address. These flags are local-install-only; they do not apply to SSH installs.
+Use `--lan` to bind to a private LAN address, `--expose` to bind to all interfaces, or `--host <ip>` to bind to one local address.
 
 Install remotely over SSH:
 
@@ -59,7 +51,7 @@ Install remotely over SSH:
 happier relay host install --ssh user@host --mode system
 ```
 
-After install, you manage it with:
+Manage the installed service:
 
 ```bash
 happier relay host status
@@ -68,35 +60,11 @@ happier relay host stop
 happier relay host restart
 ```
 
-To update, rerun `happier relay host install` (it installs or updates to the latest version in that channel).
+To update, rerun `happier relay host install` to fetch and apply the latest version in that channel.
 
-### Auth compatibility during this update
+### Connecting the CLI to a local relay
 
-Keep `HANDY_MASTER_SECRET` unchanged. Persistent auth tokens and encrypted server data are both derived from it, so rotating it is not an auth-repair procedure and can make existing data unreadable.
-
-When updating from a preview relay that used Bun 1.3.5, stop or drain every old relay process before starting the new version. Do not run old and new relay binaries behind the same endpoint during the rollout: the corrected version accepts both the canonical historical key and the Bun-retry key, but an old process may reject tokens newly issued with the canonical key. A complete restart removes that mixed-version direction while preserving existing sessions.
-
-### Account lifecycle upgrade boundary (development)
-
-The 0.3 development Account lifecycle migration makes Account status authoritative. After it activates, do not start an older server that does not enforce that status, including alongside the new server: it could admit a Disabled or Retired Account. This server boundary does not require every client to update.
-
-Before this upgrade, stop all old API and worker instances that share the database. Update the Happier installer first. The managed updater refuses automatic restoration of the previous server when the lifecycle migration is applied or its applied state cannot be determined. Keep the candidate stopped after a failed upgrade and recover forward with a status-aware server; preserve the database and the updater's recovery files.
-
-Docker, runner, and manually supervised deployments must enforce the same stop-and-upgrade procedure. An old binary cannot detect this new contract and may still start; manual old-binary startup is unsupported and unsafe. Disabling Teams does not make that rollback safe, because Account lifecycle enforcement is independent of Teams availability.
-
-### Personal Home data: uninstall, erase, backup
-
-When the managed runtime on this computer runs your Personal Home, its lifecycle commands are data-safe by design. `happier relay host uninstall` removes the service registration, the runtime binaries, and the logs — and deliberately preserves the Home's SQLite database, public and private files, master secret, configuration, and local backups. Reinstalling finds the same Home with its sessions and trusted devices intact.
-
-Deleting that data is a separate, explicit step: `happier home erase`. It shows the affected Home, exact owner-resolved paths, and a bounded size estimate while the Home still runs, then requires one explicit confirmation (`--yes` in non-interactive runs). Large or unreadable trees can have an unknown size. It rechecks the confirmed facts before stopping the Home and validating every deletion target. A failure before deletion attempts to restart a previously running Home; a partial deletion leaves it stopped. If you want a recovery copy, create and verify an external backup separately first; erase never creates one implicitly. It never runs as a side effect of uninstall, logout, or profile removal.
-
-In the 0.3 development implementation, retrying a failed Personal Home runtime update finishes the already selected candidate when its installation was recorded as complete. It does not install a different requested version or restore older Home data. If interruption happened before candidate selection was complete, the Home stays quarantined and reports that the incomplete candidate needs inspection. Preserve its data and recovery files; repeatedly requesting a different version does not resolve that ambiguity.
-
-The CLI also owns complete-Home backups: `happier home backup` creates and verifies a plaintext archive of the database, files, master secret, and Home configuration, `happier home verify-backup` re-checks any archive, and `happier home restore PATH` restores a verified archive with validation, forward-only migrations, and automatic rollback on failure. Each operation also accepts `--ssh user@host` to target the managed Personal Home on a trusted remote host; destructive approval remains bound to that host and Home's current facts. See [Personal Home data operations](/apps/cli) for the full command reference. A backup is plaintext and contains readable conversations, the Home master secret, and trusted-device state — store it somewhere you trust.
-
-Two boundaries keep this distinct from the rest of Happier: standard relay and Happier Cloud behavior is unchanged, and end-to-end-encrypted Homes are never searched server-side. The Personal Home's transcript search is a local, rebuildable plaintext index (FTS5) served by this runtime. When that Home index is still indexing or unavailable, Search can use an otherwise eligible, explicitly selected daemon-memory source; if none is eligible, it reports the Home state instead of pretending there were no matches. E2EE and non-Personal-Home paths continue to use their existing eligible search source.
-
-After installing a local Relay, you can save or activate the matching local Relay profile with:
+After installing a local relay, save or activate its matching profile:
 
 ```bash
 happier relay add --local
@@ -104,65 +72,111 @@ happier relay use --local
 happier relay set --local --use
 ```
 
-Local Relay aliases default to the current CLI release channel. Pass `--local-channel stable|preview|dev` when you need a different installed lane.
+Local relay aliases default to the current CLI release channel. Pass `--local-channel stable|preview|dev` to target a different installed channel.
 
-This managed Relay runtime is separate from this computer's Happier background service. Installing the CLI or hosting a Relay does not automatically configure the background service for sessions; use `happier setup` for first-time computer setup and `happier doctor repair` to fix drift or broken state later.
+This managed relay runtime is separate from this computer's Happier **service** for sessions. Installing the CLI or hosting a relay does not automatically configure the session service; use `happier setup` for first-time computer setup and `happier doctor repair` to fix drift later.
 
-## Option B: Docker image (recommended starting point)
+### Auth compatibility during updates
 
-The `happierdev/relay-server` image is built from the same signed server-runtime and UI-web release artifacts, but they are fetched and verified during the Docker image build. The running container starts the embedded `happier-server` binary directly.
+Keep `HANDY_MASTER_SECRET` unchanged across updates. Persistent auth tokens and server-sealed data are both derived from it, so rotating it is not an auth-repair procedure and can make existing data unreadable.
 
-This is ideal when:
+If you are upgrading from a relay that used the Bun 1.3.5 signing-key retry, stop or drain all old relay processes before bringing the replacement into service. The replacement can verify existing tokens from that runtime. An old process may reject tokens issued by the replacement if both serve the same endpoint during the upgrade.
 
-- you run the server in **Docker**, Compose, Nomad, or Kubernetes
-- you want image-pull based updates
-- you do not want the container to download new application artifacts on every restart
+## Option B: Docker image
 
-See: [Docker](/self-hosting/docker).
+The `happierdev/relay-server` image is built from signed server-runtime and web UI release artifacts fetched and verified at image build time. The container starts the embedded `happier-server` binary directly.
 
-## Option C: Runner (`@happier-dev/relay-server`)
+Use Docker when you:
 
-The relay server package is a **server runner**:
+- run on Docker, Compose, Nomad, or Kubernetes;
+- want image-pull based updates;
+- do not want the container downloading application artifacts on every restart.
 
-- it fetches the server runtime by rolling tag (`server-stable` / `server-preview` / `server-dev`)
-- verifies and extracts it into a cache
-- optionally fetches the UI web bundle (`ui-web-stable` / `ui-web-preview` / `ui-web-dev`)
-- sets `HAPPIER_SERVER_UI_DIR` (if UI is enabled)
-- then starts the extracted `happier-server` binary
+See [Docker](/self-hosting/docker) for Compose and Kubernetes setups.
 
-This is ideal when:
+## Option C: Standalone runner
 
-- you already have a process supervisor
-- you want updates to happen on **restart** (no managed install / no scheduler)
-- you do not want `hstack` installing services/timers/tasks on the host
+The `@happier-dev/relay-server` npm package is a **server runner**:
 
-Example (local runner):
+- fetches the server runtime by rolling tag (`server-stable`, `server-preview`, or `server-dev`),
+- verifies and extracts it into a local cache,
+- optionally fetches the web UI bundle (`ui-web-stable`, `ui-web-preview`, or `ui-web-dev`) and sets `HAPPIER_SERVER_UI_DIR`,
+- starts the extracted `happier-server` binary.
+
+Use the runner when you already have a process supervisor, want updates on restart, and do not want services or schedulers installed on the host:
 
 ```bash
 npx --yes --package @happier-dev/relay-server happier-server --help
 ```
 
-Important: because this is a runner, `happier relay host …` service controls do **not** apply to it.
+<Callout type="info">
+  Because this is a standalone runner, `happier relay host …` service controls
+  do not apply to it.
+</Callout>
 
-## Metrics default note
+## Metrics defaults
 
-The direct server binary defaults `METRICS_ENABLED=true`, but runtime-managed self-host surfaces currently write `METRICS_ENABLED=false` unless you override it explicitly. That keeps local multi-process and managed-service launches from colliding on the metrics port by default.
+The direct server binary defaults to `METRICS_ENABLED=true`, while runtime-managed self-host installs write `METRICS_ENABLED=false` by default so local multi-process launches do not collide on port `9090`.
 
-If you want metrics in a managed self-host/runtime launch:
+To enable metrics in a managed self-host launch:
 
 ```bash
 METRICS_ENABLED=true
 METRICS_PORT=9090
 ```
 
-If multiple local processes may run at once, prefer distinct ports or `METRICS_PORT=0` per process.
+If several local processes run at once, assign distinct ports or set `METRICS_PORT=0`. For Prometheus and Grafana setup, see [Observability](/self-hosting/observability).
 
-For a production-style self-host deployment, use Prometheus and Grafana rather than scraping `/metrics` manually. The repo ships a Docker-friendly observability pack under `apps/server/observability/`; see [Observability](/self-hosting/observability).
+## Personal Home runtime
 
-## Choosing between them
+<Callout type="info">
+  `happier home create` and Personal Home lifecycle commands are available in
+  the **0.3 development and preview** line. Stable 0.2 supports the generic
+  relay runtime options above, but not Personal Home creation.
+</Callout>
 
-- If you want a **service** and managed lifecycle → use **Option A**.
-- If you want a self-contained container image → use **Option B**.
-- If you already have a process manager and want artifact downloads on restart → use **Option C**.
+For a personal deployment, start with the explicit Home command:
 
-If you’re unsure, start with Docker and switch to a managed install later.
+```bash
+happier home create
+happier home create --ssh user@host
+```
+
+Both forms install or reuse the same managed Happier server runtime, then run Personal Home bootstrap. The local form keeps the Home on this computer; the SSH form creates it on a trusted remote host. Its HTTP listener can remain loopback-only because the server publishes an Iroh descriptor for reachability, making public ingress optional.
+
+Personal Home data is plaintext at rest on its host — use a computer or host you trust. When creation finishes, run `happier home pair-device` to pair a new device or `happier home link-account` to make the Home discoverable through your signed-in Account Service.
+
+### Uninstall, erase, and backup
+
+- **Data-safe uninstall:** `happier relay host uninstall` removes the service registration, runtime binaries, and logs, while preserving the Home's SQLite database, files, master secret, configuration, and local backups. Reinstalling reconnects to the same Home with sessions and trusted devices intact.
+- **Explicit erase:** deleting Home data is a separate step (`happier home erase`). It shows the affected Home, exact paths, and a size estimate while running, then requires explicit confirmation (`--yes` for noninteractive runs) and rechecks those facts before stopping the Home and deleting. Erase never runs as a side effect of uninstall, logout, or profile removal, and never creates an automatic backup.
+- **Backups and restore:** `happier home backup` creates and verifies a plaintext archive of the database, files, master secret, and Home configuration; `happier home verify-backup` re-checks an archive; `happier home restore PATH` restores a verified archive with forward-only migrations and automatic rollback on failure. Each command also accepts `--ssh user@host`. Store backups somewhere you trust — they contain readable conversations, the master secret, and trusted-device state. See [CLI](/apps/cli) for the full command reference.
+- **Interrupted updates:** retrying a failed Personal Home runtime update finishes the selected candidate when its installation was recorded as complete, rather than switching versions or restoring older Home data. If interrupted before candidate selection finished, the Home stays quarantined for inspection — preserve its data and recovery files.
+- **Local transcript search:** Personal Home transcript search uses a rebuildable local plaintext index (FTS5) served by this runtime. E2EE Homes are never searched server-side, and standard relay and Happier Cloud behavior is unchanged. See [Search recovery](/organize/search#when-a-group-cant-answer) for the fallback when the Home index is unavailable.
+
+### Account lifecycle upgrade boundary
+
+In **0.3 development**, the Account lifecycle migration makes Account status authoritative. After it activates, do not start an older server binary against the same database — an older server does not enforce Account status and could admit a Disabled or Retired account.
+
+Before upgrading across this boundary:
+
+1. Stop all old API and worker instances sharing the database.
+2. Update the Happier installer first.
+3. Upgrade and start the new status-aware server.
+
+The managed updater refuses automatic rollback once the lifecycle migration is applied (or if its state cannot be determined). Keep the candidate stopped after a failed upgrade and recover forward while preserving the database and recovery files. Docker, runner, and manually supervised deployments must follow the same stop-and-upgrade procedure. Disabling Teams does not make rollback safe, because Account lifecycle enforcement is independent of Teams.
+
+## When it goes wrong
+
+- **`happier relay host` commands do not control my server:** those commands only manage Option A (`happier relay host install`). Docker containers and `@happier-dev/relay-server` runners are managed through Docker or your own supervisor.
+- **Managed service fails to start due to a port conflict:** check `happier relay host status` and verify port `3005` (or your configured `PORT`) is not already in use.
+- **Local processes collide on the metrics port:** keep `METRICS_ENABLED=false` or set a distinct `METRICS_PORT` (or `METRICS_PORT=0`) per process.
+- **Personal Home update stays quarantined after interruption (0.3 development):** keep the data directory and updater recovery files intact and inspect status before retrying; requesting a different version does not clear an incomplete candidate.
+
+## Related
+
+- [Docker](/self-hosting/docker)
+- [Server quickstart](/self-hosting/quickstart)
+- [Updates](/releases/updates)
+- [Environment variables](/self-hosting/env)
+- [Observability](/self-hosting/observability)

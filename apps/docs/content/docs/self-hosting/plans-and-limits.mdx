@@ -16,9 +16,9 @@ The plans rollout adds the following settings. Use them on a server release that
 | `HAPPIER_FEATURE_PLANS__ENABLED` | Set to `0` to hide plan and limit details in the app. With no configured plan or limit, the app has no plan details to show. |
 | `HAPPIER_FEATURE_SUPPORTER__ENABLED` | Set to `0` to hide Supporter and Credits. Supporter is available by default and works with any server. |
 
-Use `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES` for the base account’s file storage limit. The Plans & Supporter rollout is in 0.3 development.
+The 0.3 development server supports Team member and per-account file storage limits. Those controls use `HAPPIER_TEAMS__MAX_MEMBERS` and `HAPPIER_ARTIFACT_ACCOUNT_LIMIT_BYTES`.
 
-To hide both Plans and Supporter through deployment configuration, set these values:
+To hide both Plans and Supporter, add these settings and restart the server:
 
 ```dotenv
 HAPPIER_FEATURE_PLANS__ENABLED=0
@@ -33,15 +33,63 @@ Self-hosted servers can leave all Polar settings unset. Set these on the server 
 
 | Setting | What it controls |
 | --- | --- |
-| `POLAR_ACCESS_TOKEN` | Enables billing and authenticates server reads of Polar purchases. |
+| `POLAR_ACCESS_TOKEN` | Enables billing and authenticates server requests to Polar. |
 | `POLAR_WEBHOOK_SECRET` | Verifies Standard Webhooks signatures at `POST /v1/billing/polar`. The webhook route requires both this secret and the access token. |
 | `POLAR_SERVER` | Set to `sandbox` to use the Polar test environment. Omit it for production. |
 
-Set the top-level `portalUrl` in `HAPPIER_PLANS__CONFIG` to your organization's public Polar customer portal. The Manage button opens that page and Polar verifies the customer's email before granting access to subscriptions and receipts.
+Set the top-level `portalUrl` in `HAPPIER_PLANS__CONFIG` to your organization's public Polar customer portal. Polar verifies the customer's email on that page. The public portal still works for older Checkout Link purchases with no Polar customer bound to the Happier Account.
+
+In 0.3 development, the billing server can create individual Checkout Sessions through `POST /v1/billing/checkout`. Set `plans[].prices[].polarProductId` for paid plans and `supporter.polarProductIds.monthly` or `supporter.polarProductIds.once` for Supporter offers. The server uses the signed-in Account ID as Polar's external customer ID. `POST /v1/billing/portal` uses that same ID to open a customer session.
 
 On a server with Polar billing configured, checkout uses the account on that server, including in the sandbox. On a server without Polar billing, the app uses a supporter code for the Supporter Pack.
 
+In 0.3 development, an active financial Supporter can get a lookup-only code from the billing server with authenticated `POST /v1/supporter/code`. Send it in the body of `POST /v1/supporter/lookup` to retrieve the Supporter number and grant facts for import. The import carries Supporter perks. Cloud Lite and Plus entitlements stay with the billing account.
+
+In 0.3 development builds, the Supporter pass shows how many months the current
+recurring subscription has run. The count starts again if the subscription ends
+and you subscribe again. A one-time supporter sees the year they first supported.
+
+In development builds with the public Supporter checkout, a self-hosted server using supporter codes falls back to Happier's monthly and one-time checkout links when you leave the Supporter offer unset. The plan response also supplies Happier's customer portal unless you configure a portal URL.
+
 Polar Checkout Links copy `reference_id` into checkout, order, and subscription metadata. Use only the opaque Happier reference. Keep full checkout URLs containing a Supporter code out of application logs, analytics, and support messages. Send the code to Happier in the body of `POST /v1/supporter/lookup`. [Polar Checkout Links](https://polar.sh/docs/features/checkout/links#store-attribution-and-reference-metadata)
+
+### Team seats
+
+For hosted Team billing, set `teams.polarProductId` in `HAPPIER_PLANS__CONFIG` to
+the Polar monthly Team product. Set the product's `happier_kind` metadata to
+`team` and configure graduated unit pricing in Polar.
+Happier Cloud's Team offer includes three free seats, then charges $10 per
+additional seat per month. Match `teams.freeSeats` and `teams.seatPrices` to your
+product. The owner can start checkout from Team settings on the web or desktop.
+iOS and Android show the seat roster and quantities.
+
+The server uses verified Polar webhooks to confirm the subscription. After a
+membership change commits, it syncs the active member count to Polar. The
+optional `HAPPIER_TEAMS__MAX_MEMBERS` cap applies even to Teams with paid seats.
+
+## Wallet passes
+
+The 0.3 development server can export Apple Wallet and Google Wallet passes for signed-in Supporters and Contributors when `HAPPIER_FEATURE_SUPPORTER__ENABLED` is enabled. Each card has its own number. The Supporter wall counts active financial grants.
+
+In Dokploy, add the settings for each Wallet provider to the Happier server service's environment and redeploy that service. Keep the signing keys in the deployment's secret store. PEM values accept actual line breaks or literal `\n` separators.
+
+| Apple Wallet setting | Value |
+| --- | --- |
+| `APPLE_WALLET_PASS_TYPE_ID` | Pass Type ID for the signing certificate |
+| `APPLE_WALLET_TEAM_ID` | Apple Developer Team ID |
+| `APPLE_WALLET_SIGNER_CERT_PEM` | Pass Type ID certificate in PEM format |
+| `APPLE_WALLET_SIGNER_KEY_PEM` | Matching unencrypted private key in PEM format |
+| `APPLE_WALLET_WWDR_CERT_PEM` | WWDR intermediate certificate that issued the signing certificate |
+
+Apple export requires all five values. For an installation outside the Happier server images, install the OpenSSL command-line tool and make it available on the server's `PATH`. [Apple's pass signing requirements](https://developer.apple.com/documentation/walletpasses/building-a-pass)
+
+| Google Wallet setting | Value |
+| --- | --- |
+| `GOOGLE_WALLET_ISSUER_ID` | Google Wallet issuer ID |
+| `GOOGLE_WALLET_SERVICE_ACCOUNT_EMAIL` | Google Cloud service account email authorized for that issuer |
+| `GOOGLE_WALLET_PRIVATE_KEY_PEM` | RSA private key from the service account key |
+
+Google export requires all three values. Google creates the generic class and object from the signed save link. The issuer needs publishing access to issue passes to users outside its test accounts. [Google Wallet save flow](https://developers.google.com/wallet/generic/overview/add-to-google-wallet-flow)
 
 ## Retention
 

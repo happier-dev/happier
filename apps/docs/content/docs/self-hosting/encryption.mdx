@@ -1,72 +1,40 @@
 ---
-title: Encryption & plaintext storage
+title: Encryption and plaintext storage
 description: Configure whether the server stores session content end-to-end encrypted or as plaintext.
 ---
 
-Happier supports explicit **end-to-end encrypted (E2EE)** and **plaintext** storage
-modes. In E2EE mode, clients encrypt content locally and the server stores ciphertext.
-In plaintext mode, the live server can read the stored value.
+Choose whether your Happier server stores session content **end-to-end encrypted (E2EE)** or as **plaintext**, and control whether individual accounts can opt out of E2EE for features such as Personal Home transcript search.
 
-For some self-hosted or enterprise deployments, you may want to **opt out of E2EE for storage** so the server can store session content as **plaintext**, including for Personal Home transcript search.
+In E2EE mode (the default), clients encrypt content locally and the server stores ciphertext. In plaintext mode, the live server can read stored session content.
 
-This page explains the **server operator** configuration and what it means for **end users**.
+<Callout type="warn" title="Rollout status">
+  Mode-aware storage and token-only credential contracts are still in rollout.
+  The complete keyless external-auth, UI, and daemon onboarding flow is not yet
+  ready for production enablement. Do not enable a production keyless rollout
+  merely because these environment variables or `/v1/features` fields exist.
+</Callout>
 
-## What changes when plaintext storage is enabled?
+## What changes when plaintext storage is enabled
 
-- **E2EE storage (default)**: the server cannot read session transcripts (it stores encrypted blobs).
-- **Plaintext storage**: the server *can* read and process new session content stored in plaintext.
+- **E2EE storage (default):** the server cannot read session transcripts (it stores encrypted blobs).
+- **Plaintext storage:** the server can read and process new session content stored in plaintext.
 
-Important: plaintext storage is a **storage mode**, not an authentication mode.
+<Callout type="info">
+  Plaintext storage is a **storage mode**, not an authentication mode.
+  Authentication and authorization still apply in both modes.
+</Callout>
 
-- Authentication and authorization still apply to both modes.
-- A genuine plaintext account can use a token-only credential with no recovery secret,
-  Account machine key, Account content key, or fabricated substitute.
-- Bearer-token, OAuth/OIDC, GitHub, or mTLS authentication can authorize a plain
-  account without creating encryption material.
-- Users can choose plaintext for new Sessions only when the server policy allows it.
+- A plaintext account can use a token-only credential with no recovery secret, account machine key, account content key, or substitute.
+- Bearer-token, OAuth/OIDC, GitHub, or mTLS authentication can authorize a plaintext account without creating encryption material.
+- Users can choose plaintext for new sessions only when the server policy allows it.
 
-:::caution Rollout status
-Mode-aware storage and token-only credential contracts are being expanded before
-activation. The complete genuine-keyless external-auth, UI, and daemon onboarding
-flow remains activation-closed until all required account-data domains and composed
-checks land. Do not enable a production keyless rollout merely because these
-environment variables or `/v1/features` fields exist.
-:::
+## Server-wide storage policy
 
-## Plaintext Personal Home search
+Configure one of three storage policies with `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY`:
 
-A plaintext Personal Home can build a local full-text index from its canonical
-plain Session messages. The index is rebuildable derived state on that Home:
-startup reconciliation and live message changes maintain it, and restore,
-explicit repair, or recognized database corruption rebuilds it. It is not a
-second transcript authority and it does not copy sharing or access-control
-records into the index.
-
-Search requests go to the Home's authenticated, feature-gated search endpoint.
-For each request, the server resolves the signed-in user's currently visible
-Sessions and filters the index query to those Session ids. This Home endpoint
-searches transcripts only; it is not an endpoint that aggregates commands,
-settings, files, commits, plugins, or every Home and machine.
-
-Each result identifies one matching message and includes text centered around
-the match. Short messages may fit in full, but callers must not assume the
-result contains the complete verbatim message.
-
-E2EE Session content is never added to the Home index. Home search readiness is
-diagnostic rather than authorization: authentication, Session visibility, the
-server's `search` feature decision, and the plaintext storage boundary all
-still have to admit the request. See [Search](/organize/search) for how this
-source composes with the app's wider Search surface.
-
-## Storage policy (server-wide)
-
-Configure one of three storage policies:
-
-- `required_e2ee` (default): encrypted-only; plaintext writes are rejected.
-- `optional`: encrypted or plaintext is allowed depending on account/session mode.
-- `plaintext_only`: plaintext-only; encrypted writes are rejected.
-
-Env var:
+- `required_e2ee` (default): encrypted only; plaintext writes are rejected.
+- `optional`: encrypted or plaintext is allowed depending on account and session mode.
+- `plaintext_only`: plaintext only; encrypted writes are rejected.
 
 ```bash
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=required_e2ee|optional|plaintext_only
@@ -87,46 +55,41 @@ HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional
 HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1
 ```
 
-Force plaintext-only (for “server-side features first” deployments):
+Force plaintext only (for deployments that prioritize server-side features):
 
 ```bash
 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=plaintext_only
 ```
 
-## Account encryption mode (end-user toggle)
+## Account encryption mode
 
-When the server policy is `optional` and account opt-out is enabled, the UI can expose an account-level toggle:
+When the server policy is `optional` and account opt-out is enabled, the UI exposes an account-level toggle:
 
-- `e2ee`: new sessions default to encrypted storage
-- `plain`: new sessions default to plaintext storage
-
-Env vars:
+- `e2ee`: new sessions default to encrypted storage.
+- `plain`: new sessions default to plaintext storage.
 
 ```bash
 HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=0|1
 HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE=e2ee|plain
 ```
 
-Notes:
+Important behavior:
+
 - Switching account mode affects **new sessions** created after the change.
-- Existing sessions are **not** migrated (no retroactive decrypt/re-encrypt).
-- Switching account mode is an **atomic migration-backed transition** (clients call `POST /v1/account/encryption/migrate`).
-- Existing account-scoped rows keep their persisted representation until that
-  transition rewrites them. Missing E2EE material is `locked` or
-  `migration_required`, never an empty/default value.
+- Existing sessions are **not** migrated (no retroactive decrypt or re-encrypt).
+- Switching account mode is an atomic migration-backed transition (`POST /v1/account/encryption/migrate`).
+- Existing account-scoped rows keep their persisted representation until that transition rewrites them. Missing E2EE material is reported as locked or migration-required, never as an empty default value.
 
 ### Plaintext accounts and account-scoped data
 
-For plaintext accounts to work across devices (including keyless login), clients must not assume “device-key ciphertext” for account-scoped blobs.
+For plaintext accounts to work across devices (including keyless login), clients do not assume device-key ciphertext for account-scoped blobs:
 
 - Plaintext accounts use **settings v2** (`GET/POST /v2/account/settings`) and store settings as a plaintext envelope.
-- The legacy settings route (`/v1/account/settings`) is **rejected for plaintext accounts** with `400 { error: "plain_account_requires_settings_v2" }`.
+- The legacy settings route (`/v1/account/settings`) rejects plaintext accounts with HTTP 400.
 
-#### Plaintext at-rest sealing (recommended)
+### Plaintext at-rest sealing
 
-Plaintext accounts are server-readable by definition, but you can still reduce disk/backups exposure by sealing sensitive account-scoped blobs at rest using the server master secret.
-
-Env vars:
+Plaintext accounts are readable by the live server by definition, but you can still reduce database-file and backup exposure by sealing sensitive account-scoped blobs at rest with the server master secret:
 
 ```bash
 # Defaults are server_sealed
@@ -135,80 +98,79 @@ HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_CREDENTIALS_AT_REST=none|server_sealed
 HAPPIER_FEATURE_ENCRYPTION__PLAIN_ACCOUNT_ARTIFACTS_AT_REST=none|server_sealed
 ```
 
-Notes:
-- These affect **DB storage only**. Wire payloads remain plaintext envelopes for plaintext accounts.
-- Connected Services v3 and plain Artifact storage keep canonical plain envelopes on
-  the wire and seal their database representations when configured.
+- These settings affect **database storage only**. Wire payloads remain plaintext envelopes for plaintext accounts.
+- Connected Services v3 and plain Artifact storage keep canonical plain envelopes on the wire and seal their database representations when configured.
 - `none` stores the canonical plaintext representation directly in the database.
-- `server_sealed` uses server-owned material derived from `HANDY_MASTER_SECRET`. It
-  reduces exposure of database files and backups that do not also contain that
-  secret; it is not E2EE and does not protect against a compromised live server with
-  access to both.
+- `server_sealed` uses server-owned material derived from `HANDY_MASTER_SECRET`. It reduces exposure of database files and backups that do not also contain that secret; it is not E2EE and does not protect against a compromised live server that has both.
 
-#### Backup, restore, and master-secret rotation
+### Backup, restore, and master-secret rotation
 
-Back up the database and the exact matching `HANDY_MASTER_SECRET` as one recovery set.
-For light flavor, also preserve the generated
-`~/.happy/server-light/handy-master-secret.txt`. Restoring sealed database values with
-a different or missing secret leaves them unavailable.
+Back up the database and the exact matching `HANDY_MASTER_SECRET` as one recovery set. For light flavor, also preserve the generated `handy-master-secret.txt` inside your light data directory (`HAPPIER_SERVER_LIGHT_DATA_DIR`). Restoring sealed database values with a different or missing secret leaves them unavailable.
 
-The current server has one active master-key tree and no built-in multi-key read or
-automatic re-seal rotation procedure. Do not replace `HANDY_MASTER_SECRET` in place.
-Keep the existing secret through a restore, or first implement and verify an
-old-key-to-new-key re-seal migration covering every server-sealed domain. A direct
-change can make settings, connected-service credentials, Artifacts, OAuth/service
-tokens, and other master-secret-derived auth material unusable.
+The server currently has one active master-key tree and no built-in multi-key read or automatic re-seal rotation procedure. Do not replace `HANDY_MASTER_SECRET` in place — keep the existing secret through a restore, or first build and verify an old-key-to-new-key re-seal migration covering every server-sealed domain. Changing it directly can make settings, connected-service credentials, Artifacts, OAuth tokens, and other master-secret-derived auth material unusable.
 
-After restore, verify both:
+After restoring from backup, verify both:
 
-1. an authorized read of representative server-sealed values; and
-2. a canonical wire response containing `{ t: "plain", v: ... }`, not the internal
-   `sealed_v1`/`server_sealed` persistence wrapper.
+1. An authorized read of representative server-sealed values succeeds.
+2. The API returns a canonical plaintext wire envelope (`{ t: "plain", v: ... }`) rather than an internal sealed persistence wrapper.
 
 ## Per-session encryption mode
 
-Each session has a stable `encryptionMode` (`e2ee` or `plain`) chosen at creation time.
+Each session has a stable `encryptionMode` (`e2ee` or `plain`) chosen at creation time. This prevents mixed-mode content inside one session and keeps behavior predictable for clients.
 
-This prevents “mixed-mode” content inside one session and makes it predictable for clients (and for future server-side features).
-
-Session metadata layout 1 is a separate privacy boundary. Its owner envelope is
-currently E2EE-only, so fresh layout-1 writes remain closed for plain Sessions. A
-future separately authorized Session/CPX vertical must add the plain owner
-representation together with the real writer, reader, and recipient projection before
-activation.
+Encrypted session metadata envelopes remain E2EE-only and are not written for plaintext sessions.
 
 ## Sharing behavior
 
-- **Encrypted (E2EE) sessions**: sharing requires distributing a session data key to recipients (still E2EE).
-- **Plaintext sessions**: sharing is purely server-side authorization (no encrypted data key is needed).
+- **Encrypted (E2EE) sessions:** sharing distributes a session data key to recipients so content remains E2EE.
+- **Plaintext sessions:** sharing uses server-side authorization only (no encrypted data key is needed).
 
-Public share links also work for plaintext sessions (the server returns plaintext envelopes).
+Public share links also work for plaintext sessions, returning plaintext envelopes.
 
 ## Client compatibility
 
-- Older clients that only support encrypted writes continue to work when:
-  - policy is `required_e2ee`, or
-  - policy is `optional` and they create encrypted sessions.
-- Under `plaintext_only`, older clients will fail because encrypted writes are rejected.
-- A token-only client that encounters retained E2EE data must show it as locked or
-  migration-required and preserve it. It must not silently show an empty Session,
-  setting, Todo list, Artifact, Automation, or Machine value.
+- Older clients that only support encrypted writes continue to work when policy is `required_e2ee`, or when policy is `optional` and they create encrypted sessions.
+- Under `plaintext_only`, older clients fail because encrypted writes are rejected.
+- A token-only client that encounters retained E2EE data preserves it and reports it as locked or migration-required, including retained sessions, settings, Todo lists, Artifacts, Automations, and Machines.
 
 ## Where clients learn the policy
 
-Clients use `GET /v1/features`:
-- gates: `features.encryption.plaintextStorage.enabled`, `features.encryption.accountOptOut.enabled`
-- details: `capabilities.encryption.storagePolicy`, `capabilities.encryption.defaultAccountMode`
+Clients read the policy from `GET /v1/features`:
 
-## Security checklist (plaintext mode)
+- Gates: `features.encryption.plaintextStorage.enabled`, `features.encryption.accountOptOut.enabled`
+- Details: `capabilities.encryption.storagePolicy`, `capabilities.encryption.defaultAccountMode`
+
+## Plaintext Personal Home search
+
+A plaintext Personal Home can build a local full-text index from its canonical plain session messages. The index is rebuildable derived state on that Home: startup reconciliation and live message changes maintain it, and restore, explicit repair, or recognized database corruption rebuilds it. It is not a second transcript authority and does not copy sharing or access-control records into the index.
+
+Search requests go to the Home's authenticated, feature-gated search endpoint. For each request, the server resolves the signed-in user's currently visible sessions and filters the index query to those session IDs. This endpoint searches transcripts only; it does not aggregate commands, settings, files, commits, plugins, or other Homes and machines.
+
+Each result identifies one matching message with text centered around the match. Short messages may fit in full, but callers should not assume the result contains the complete verbatim message.
+
+E2EE session content is never added to the Home index. Index readiness is diagnostic rather than authorization: authentication, session visibility, the server's `search` feature decision, and the plaintext storage boundary all still apply. See [Search](/organize/search) for how this source composes with the app's wider Search surface.
+
+## Security checklist for plaintext mode
 
 If you store plaintext session content on the server, treat it as sensitive application data:
 
-- Enforce HTTPS/TLS end-to-end (including between proxies and the server).
+- Enforce HTTPS/TLS end-to-end, including between proxies and the server.
 - Encrypt disks and backups at rest.
 - Restrict database access and enable audit logging where possible.
-- Define retention and deletion policies appropriate for your org.
-- Exercise backup restore with the matching master secret; do not count a database-only
-  restore as complete when `server_sealed` is enabled.
-- Keep the existing master secret until a verified domain-complete re-seal migration is
-  available.
+- Define retention and deletion policies appropriate for your organization.
+- Test backup restores together with the matching `HANDY_MASTER_SECRET`; do not count a database-only restore as complete when `server_sealed` is enabled.
+- Keep the existing master secret until a verified domain-complete re-seal migration is available.
+
+## When it goes wrong
+
+- **Restored settings, credentials, or Artifacts are unreadable:** `HANDY_MASTER_SECRET` is missing or does not match the secret used when `server_sealed` rows were written. Restore the original secret alongside the database.
+- **Older clients fail to create sessions or send messages:** the server policy is set to `plaintext_only`, which rejects encrypted writes. Switch to `optional` until all clients are updated.
+- **Account encryption toggle does not appear in the app:** verify both `HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY=optional` and `HAPPIER_FEATURE_ENCRYPTION__ALLOW_ACCOUNT_OPTOUT=1` are set on the server.
+
+## Related
+
+- [Auth](/self-hosting/auth)
+- [Encryption model](/security/encryption)
+- [Environment variables](/self-hosting/env)
+- [Retention](/self-hosting/retention)
+- [Search](/organize/search)

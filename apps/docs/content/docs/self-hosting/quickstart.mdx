@@ -3,85 +3,114 @@ title: Server quickstart
 description: Minimal production-oriented server configuration and the env vars that matter most.
 ---
 
-Configure a generic Happier Home with a stable address, persistent storage
-and HTTPS. For container deployment, start with [Docker](/self-hosting/docker).
-To run a Personal Home locally or over SSH, follow
-[Create a Personal Home](/apps/cli#create-a-personal-home). The
-[server environment reference](/self-hosting/env) lists the settings used here.
+Configure and start a generic self-hosted Happier server (also called a **relay**) with a stable address, persistent storage, and HTTPS. For container deployments, start with [Docker](/self-hosting/docker). To run a Personal Home locally or over SSH, follow [Create a Personal Home](/apps/cli#create-a-personal-home). The [server environment reference](/self-hosting/env) lists every setting used here.
 
-## 1) Set stable identity and reachable ingress
+## What you need first
+
+- A host or container runtime that can run the Happier server on port `3005` (or another port set via `PORT`).
+- An HTTPS ingress option: **Tailscale Serve** (recommended for private deployments) or a reverse proxy such as Caddy, Nginx, or Traefik that supports WebSocket upgrades.
+- Persistent storage for the database and uploaded files (local disk for single-node setups, or Postgres/MySQL plus S3 for shared deployments).
+
+## 1. Set stable identity and reachable ingress
 
 Set `HAPPIER_CANONICAL_SERVER_URL` to the stable identity and authentication audience for this server. For a normal public deployment, set `HAPPIER_PUBLIC_SERVER_URL` to the HTTPS ingress that phones, browsers, OAuth providers, and webhooks can reach. The two values are often identical, but they have different jobs.
 
 Recommended options:
 
-- **Tailscale Serve (recommended for most self-hosts):** gives you an `https://*.ts.net` URL without opening ports.
-  - Recommended:
-    - **Leave public ingress unset:** if `tailscale serve` is enabled on the *same machine/container host* as `apps/server`, the server can best-effort infer the `https://*.ts.net` ingress URL at boot. Still set a stable `HAPPIER_CANONICAL_SERVER_URL`; inference never chooses authentication identity.
-  - Otherwise:
-    - **Set both explicitly:** `HAPPIER_CANONICAL_SERVER_URL=https://<machine>.<tailnet>.ts.net` and `HAPPIER_PUBLIC_SERVER_URL=https://<machine>.<tailnet>.ts.net`
-      - You usually need this if Tailscale/Serve is managed from a different machine, or the `tailscale` CLI is not available in the server runtime environment.
-- **Your own domain (reverse proxy):** terminate TLS on Caddy/Nginx/Traefik and proxy to the server.
-  - Set: `HAPPIER_CANONICAL_SERVER_URL=https://api.example.com` and `HAPPIER_PUBLIC_SERVER_URL=https://api.example.com`
+- **Tailscale Serve (recommended for most self-hosts):** gives you an `https://*.ts.net` URL without opening inbound ports.
+  - **Leave public ingress unset** when `tailscale serve` runs on the same host as the server: the server can best-effort infer the `https://*.ts.net` ingress URL at boot. Still set a stable `HAPPIER_CANONICAL_SERVER_URL`; inference never chooses authentication identity.
+  - **Set both explicitly** (`HAPPIER_CANONICAL_SERVER_URL=https://<machine>.<tailnet>.ts.net` and `HAPPIER_PUBLIC_SERVER_URL=https://<machine>.<tailnet>.ts.net`) when Tailscale Serve is managed on another machine or the `tailscale` CLI is not available inside the server runtime.
+- **Your own domain (reverse proxy):** terminate TLS on Caddy, Nginx, or Traefik and proxy to the server.
+  - Set `HAPPIER_CANONICAL_SERVER_URL=https://api.example.com` and `HAPPIER_PUBLIC_SERVER_URL=https://api.example.com`.
 
-If you self-host the web UI (or you use OAuth providers and need a non-hosted return URL), also set:
+If you self-host the web UI (or use OAuth providers and need a non-hosted return URL), also set:
 
 - `HAPPIER_WEBAPP_URL=https://app.example.com`
 
-If you’re LAN-only, using `http://<lan-ip>:53288` (or whatever your `PORT` is) is fine, but QR/deep links will only work on the same LAN/VPN.
+If you are LAN-only, `http://<lan-ip>:3005` (or your configured `PORT`) works on that network, but QR codes and deep links will only work on the same LAN or VPN.
 
-Important: Tailscale without Serve usually gives you a `100.x` IP. Browsers do **not** treat `http://100.x...` as a secure context, so the web UI won’t work reliably over plain HTTP. Use **Tailscale Serve (HTTPS)** or a reverse proxy for web/mobile flows.
+<Callout type="warn">
+  Tailscale without Serve gives you a `100.x` IP address. Browsers do not treat
+  `http://100.x…` as a secure context, so the web UI will not work reliably over
+  plain HTTP. Use **Tailscale Serve (HTTPS)** or a reverse proxy for web and
+  mobile flows.
+</Callout>
 
-## 2) Set core secrets + storage
+## 2. Set core secrets and storage
 
-At minimum, most production deployments should set:
+At minimum, most production deployments set:
 
-- `HANDY_MASTER_SECRET` (long random, stable across restarts)
-- `HAPPIER_DB_PROVIDER` + DB configuration:
-  - `postgres`/`mysql`: set `DATABASE_URL`
-  - `pglite`/`sqlite`: typically no external DB required
+- `HANDY_MASTER_SECRET` — a long random secret kept stable across restarts.
+- `HAPPIER_DB_PROVIDER` and database settings:
+  - `postgres` or `mysql`: set `DATABASE_URL`.
+  - `pglite` or `sqlite`: no external database required; set `HAPPIER_SERVER_LIGHT_DATA_DIR` to a persistent directory.
 - `HAPPIER_FILES_BACKEND`:
-  - `local`: simplest (good for single-node)
-  - `s3`: set `S3_*` credentials + `S3_PUBLIC_URL`
+  - `local`: simplest for a single node.
+  - `s3`: set the `S3_*` credentials and `S3_PUBLIC_URL`.
 
-See the canonical template at `apps/server/.env.example`.
+See [Environment variables](/self-hosting/env) for the complete list of defaults and backend options.
 
-## 3) Reverse proxy / HTTPS (common)
+## 3. Configure your reverse proxy
 
-If you terminate TLS on a reverse proxy (Caddy/Nginx/Traefik), also set:
+If you terminate TLS on a reverse proxy (Caddy, Nginx, or Traefik), set:
 
-- `HAPPIER_SERVER_TRUST_PROXY=<your proxy's address>`, for example `127.0.0.1` when the proxy runs on the same host, or the proxy container's IP when it runs in Docker. Use a Docker subnet CIDR only when every peer on that subnet is trusted to supply forwarded headers (see [Networking / reverse proxy](/self-hosting/env#networking--reverse-proxy)).
+- `HAPPIER_SERVER_TRUST_PROXY=<your proxy's address>` — for example `127.0.0.1` when the proxy runs on the same host, or the proxy container's IP in Docker. Use a Docker subnet CIDR only when every peer on that subnet is trusted to supply forwarded headers (see [Networking and reverse proxy](/self-hosting/env#networking--reverse-proxy)).
 
-This allows correct `request.ip` and protocol detection behind `X-Forwarded-*` headers (important for rate limiting and some URL behaviors).
+This enables accurate `request.ip` and protocol detection behind `X-Forwarded-*` headers for rate limiting and URL generation.
 
-Important: your proxy must also support **WebSocket upgrades** for Socket.IO realtime:
+<Callout type="warn">
+  Your proxy must support **WebSocket upgrades** for Socket.IO realtime at
+  `/v1/updates` (polling and WebSocket upgrade). If WebSocket upgrades are
+  broken, machines can register but remain offline. See [Networking and reverse
+  proxy](/self-hosting/env#websockets-required-for-realtime--machine-online).
+</Callout>
 
-- `/v1/updates` (polling + websocket upgrade)
+## 4. Start the server and verify health
 
-If websocket upgrades are broken, machines can register but stay offline (“no online machines”, `machine.none_online`).
+Start your server using your chosen deployment method — for example [Docker](/self-hosting/docker) (`docker compose up -d`) or the [managed self-host runtime](/self-hosting/self-host-runtime) (`happier relay host install --mode system`).
 
-See: [Deployment → Environment variables → Networking / reverse proxy](/self-hosting/env#websockets-required-for-realtime--machine-online)
+Once it is running, verify both the liveness and readiness endpoints:
 
-## 4) Optional: Tailscale Serve inference
+```bash
+curl --fail http://127.0.0.1:3005/health
+curl --fail http://127.0.0.1:3005/ready
+```
 
-If you use `tailscale serve` and you did not explicitly set `HAPPIER_PUBLIC_SERVER_URL`, the server can best-effort infer the `https://*.ts.net` URL at boot.
+`/health` confirms the HTTP server is listening; `/ready` confirms database connectivity. If you are serving behind HTTPS, also test `https://<your-domain>/health` from another device to verify TLS and routing.
 
-This inferred value is public ingress metadata only. It does not replace `HAPPIER_CANONICAL_SERVER_URL`.
+## 5. Optional: Tailscale Serve inference
 
-- `HAPPIER_TAILSCALE_INFER_PUBLIC_URL=0` to disable (default is enabled)
+If you use `tailscale serve` and leave `HAPPIER_PUBLIC_SERVER_URL` unset, the server best-effort infers the `https://*.ts.net` URL at boot. This inferred value is public ingress metadata only and does not replace `HAPPIER_CANONICAL_SERVER_URL`.
 
-Minimal Tailscale Serve commands (on the server host, outside containers):
+- Set `HAPPIER_TAILSCALE_INFER_PUBLIC_URL=0` to disable inference (enabled by default).
+
+Minimal Tailscale Serve commands on the server host (outside containers):
 
 ```bash
 tailscale up
-tailscale serve --bg http://127.0.0.1:53288
+tailscale serve --bg http://127.0.0.1:3005
 tailscale serve status
 ```
 
 If you use the Happier Stack (`hstack`), prefer the guided commands in [Remote access (Tailscale)](/hstack/remote-access).
 
-## 5) Optional: auth providers
+## 6. Optional: configure auth providers
 
-If you enable GitHub/OIDC OAuth providers and you’re not using the hosted web app at `https://cloud.happier.dev`, make sure `HAPPIER_WEBAPP_URL` (or `HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE`) is set so the server can redirect back to your client.
+If you enable GitHub or OIDC sign-in and do not use the hosted web app at `https://cloud.happier.dev`, set `HAPPIER_WEBAPP_URL` (or `HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE`) so the server can redirect back to your client.
 
-See [Server → Auth](/self-hosting/auth) and the provider pages under this section.
+See [Auth](/self-hosting/auth) and the identity provider guides under this section.
+
+## When it goes wrong
+
+- **Machines register but appear offline:** WebSocket upgrades on `/v1/updates` are being blocked or dropped by your reverse proxy, or the proxy idle timeout is below `60s`. Check your proxy config against [Networking and reverse proxy](/self-hosting/env#websockets-required-for-realtime--machine-online).
+- **`/ready` returns HTTP 503:** the server cannot reach its database. Check `DATABASE_URL` (for Postgres/MySQL) or confirm `HAPPIER_SERVER_LIGHT_DATA_DIR` is writable (for SQLite/PGlite).
+- **Web UI fails to sign in over a Tailscale `100.x` IP:** plain HTTP is not a browser secure context. Expose the server over HTTPS with `tailscale serve` or a TLS reverse proxy.
+- **OAuth sign-in redirects to the wrong URL or is rejected:** set `HAPPIER_WEBAPP_URL` (or `HAPPIER_WEBAPP_OAUTH_RETURN_URL_BASE`) to match your self-hosted client origin.
+
+## Related
+
+- [Docker](/self-hosting/docker)
+- [Self-host runtime](/self-hosting/self-host-runtime)
+- [Environment variables](/self-hosting/env)
+- [Auth](/self-hosting/auth)
+- [Encryption and plaintext storage](/self-hosting/encryption)

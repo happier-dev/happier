@@ -1,11 +1,50 @@
 ---
 title: Protocol
-description: Shared contracts between server, CLI, and app.
+description: Shared wire contracts between the server, CLI, and clients.
 ---
 
-The repo includes a shared protocol package for types and runtime schemas:
+Understand how Happier's clients, daemons, and relay agree on event delivery, optimistic concurrency, capability discovery, and encryption envelopes, and where to find each detailed contract.
 
-- `packages/protocol`
+In Happier documentation, **relay** and **server** name the same sync service.
 
-Keep it as the source of truth for request/response shapes where possible.
+## Transport and event delivery
+
+The WebSocket endpoint (`/v1/updates`) is the primary bidirectional data path, not a lightweight ping channel:
+
+- **Downstream:** `new-message` carries message payloads with a monotonic `seq` number so reconnecting clients can reconcile deterministically.
+- **Upstream:** clients send `message`, `update-metadata`, and `update-state` over the same socket.
+- **Catch-up and transfers:** HTTP handles bulk catch-up after disconnects and binary transfers that do not belong on the message stream.
+
+For the full architecture overview and reverse-proxy implications, see [How Happier fits together](/self-hosting/how-it-works). For the generated agent-session runtime event schema, see [Runtime events](/development/architecture/runtime/runtime-events).
+
+## Optimistic concurrency
+
+Versioned records — including session metadata, agent state, artifact parts, access keys, and KV entries — carry an `expectedVersion`. A stale write returns `version-mismatch` with the current version attached rather than silently overwriting. Conflict resolution stays on the client so multiple devices can work on the same session without server-side locks.
+
+## Feature and authentication discovery
+
+Clients discover what a server supports instead of guessing:
+
+- Released 0.2 clients query `GET /v1/features` for enabled features, storage policy, and authentication methods.
+- In 0.3 development, clients request current sign-in actions from `POST /v1/auth/entry` and fall back to `GET /v1/features` only when that endpoint is not implemented.
+
+See [Auth](/self-hosting/auth) for the authentication policy model and [Feature environment variables](/self-hosting/feature-env) for every server feature flag.
+
+## Encryption envelopes
+
+Storage mode (`e2ee` or `plain`) is explicit per session and governed by the server's storage policy. Under the default `required_e2ee` policy, clients encrypt content locally before upload and the server stores ciphertext. Under `optional` or `plaintext_only` policies, plaintext envelopes are explicitly marked rather than inferred.
+
+See [Encryption and plaintext storage](/self-hosting/encryption) for operator configuration and [Encryption model](/security/encryption) for the client-side security boundary.
+
+## Source of truth
+
+Shared TypeScript types and runtime schemas live in the `@happier-dev/protocol` workspace package (`packages/protocol` in the repository). Contributors changing wire shapes update that package so the server, CLI, and apps validate against one contract.
+
+## Related
+
+- [How Happier fits together](/self-hosting/how-it-works)
+- [Runtime events](/development/architecture/runtime/runtime-events)
+- [Auth](/self-hosting/auth)
+- [Encryption and plaintext storage](/self-hosting/encryption)
+- [Feature environment variables](/self-hosting/feature-env)
 
