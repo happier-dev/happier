@@ -1567,7 +1567,7 @@ async function runHostedSessionRuntime(
   // runtime with neither reads the current catalog (a full built-in registry build).
   const sessionAgentCatalog = config.pluginRuntimeRegistryLease?.registry.contributes
     ?? (config.readSessionAgent ? createResolvedContributionRegistry({ agents: [config.readSessionAgent()] }) : undefined);
-  const permissionAgent = (sessionAgentCatalog ?? readAgentCatalogSnapshot())
+  const permissionAgent = (sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: policyAgentId }))
     .agentDefinitionsById.get(policyAgentId);
   const permissionModeSeed = resolvePermissionModeSeedForAgentStart({
     agentId: policyAgentId,
@@ -2827,7 +2827,7 @@ async function runHostedSessionRuntime(
   const effectiveRunnerMcpAccountSettings = runtimeAuthority.accountCredentials
     ? runnerMcpAccountSettings
     : null;
-  const agentToolCapabilities = (sessionAgentCatalog ?? readAgentCatalogSnapshot()).catalogEntriesById[policyAgentId];
+  const agentToolCapabilities = (sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: policyAgentId })).catalogEntriesById[policyAgentId];
   const mcpToolControl = agentToolCapabilities?.mcpToolControl;
   const mcpAccountLifetimeToken = sessionOpenContext.lifetimeToken;
   const mcpAccountScopeKey = sessionOpenContext.scopeKey;

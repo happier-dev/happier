@@ -83,6 +83,19 @@ export async function readCurrentBundledPluginEnablement(params?: Readonly<{
  * Installed plugins and reloads never replace this built-in authority.
  */
 let builtInResolvedContributionRegistry: ResolvedContributionRegistry | null = null;
+let builtInPluginEnablement: Readonly<Record<string, ResolvedPluginEnablement>> | undefined;
+const builtInRegistriesByPluginId = new Map<string, ResolvedContributionRegistry>();
+
+function readBuiltInPluginEnablement(): Readonly<Record<string, ResolvedPluginEnablement>> {
+  if (builtInPluginEnablement) return builtInPluginEnablement;
+  const current = readAdmittedPluginRegistryStateSync(resolvePluginStorePaths());
+  const machineEnabledById = current ? resolveBundledPluginMachineEnablement({
+    state: current.catalog, bundledPluginEnabledById: current.revision.bundledPluginEnabledById,
+  }) : undefined;
+  return builtInPluginEnablement = resolveBundledPluginEnablement({
+    pluginIds: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId), machineEnabledById,
+  });
+}
 
 /**
  * The bundled declarations are a pure function of the admitted enablement: the bundled
@@ -125,22 +138,36 @@ export function getResolvedContributionRegistry(params?: Readonly<{
 }>): ResolvedContributionRegistry {
   if (!params) {
     if (builtInResolvedContributionRegistry) return builtInResolvedContributionRegistry;
-    const current = readAdmittedPluginRegistryStateSync(resolvePluginStorePaths());
-    const machineEnabledById = current ? resolveBundledPluginMachineEnablement({
-      state: current.catalog, bundledPluginEnabledById: current.revision.bundledPluginEnabledById,
-    }) : undefined;
-    return builtInResolvedContributionRegistry = getResolvedContributionRegistry({
-      pluginEnablementById: resolveBundledPluginEnablement({
-        pluginIds: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.map(plugin => plugin.pluginId), machineEnabledById,
-      }),
-    });
+    builtInResolvedContributionRegistry = getResolvedContributionRegistry({ pluginEnablementById: readBuiltInPluginEnablement() });
+    builtInRegistriesByPluginId.clear();
+    return builtInResolvedContributionRegistry;
   }
   const declarations = resolveBuiltInDeclarations(params.pluginEnablementById);
+  return applyBuiltInRegistryAdmission(declarations, params.pluginEnablementById);
+}
+
+function applyBuiltInRegistryAdmission(
+  declarations: ResolvedContributionRegistry,
+  enablement: Readonly<Record<string, ResolvedPluginEnablement>>,
+): ResolvedContributionRegistry {
   // Machine roles need the admitted declarations, so they join the fact after admission.
-  const pluginEnablementById = applyMachineRoleAdmission({ pluginEnablementById: params.pluginEnablementById,
+  const pluginEnablementById = applyMachineRoleAdmission({ pluginEnablementById: enablement,
     machineRoles: declarations.machineRoles ?? [] });
   return Object.freeze({ ...declarations, pluginEnablementById,
-    unavailableAgentPluginsByBackendId: resolveUnavailableAgentPluginsByBackendId(params.pluginEnablementById) });
+    unavailableAgentPluginsByBackendId: resolveUnavailableAgentPluginsByBackendId(enablement) });
+}
+
+/** An exact Agent request needs only its owning plugin's admitted declarations. */
+export function getResolvedContributionRegistryForPlugin(pluginId: string): ResolvedContributionRegistry {
+  if (builtInResolvedContributionRegistry) return builtInResolvedContributionRegistry;
+  const retained = builtInRegistriesByPluginId.get(pluginId);
+  if (retained) return retained;
+  const pluginEnablementById = readBuiltInPluginEnablement();
+  const declarations = createResolvedContributionRegistry(resolveBuiltInContributions({ pluginIds: [pluginId], pluginEnablementById }));
+  const registry = applyBuiltInRegistryAdmission(declarations, pluginEnablementById);
+  // Only bundled plugin IDs can have an immutable projection to retain.
+  if (Object.hasOwn(pluginEnablementById, pluginId)) builtInRegistriesByPluginId.set(pluginId, registry);
+  return registry;
 }
 
 export function getBuiltInCatalogEntries(): Record<CatalogAgentId, AgentCatalogEntry> {

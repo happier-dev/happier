@@ -16,7 +16,7 @@ import {
 
 function resolveInactiveCapabilities(catalogId: CatalogAgentId) {
   const sessions = readAgentSessionCapabilities(
-    readAgentCatalogSnapshot().agentDefinitionsById
+    readAgentCatalogSnapshot({ agentId: catalogId }).agentDefinitionsById
       .get(catalogId)
       ?.richDefinition
       ?.definition,
@@ -65,7 +65,7 @@ export async function resolveInactiveSessionUsageLimitRecoveryControls(
   if (!catalogId) return null;
   const entry = findCatalogEntry(catalogId);
   const backoffPolicy = entry?.sessionUsageLimitRecoveryBackoffPolicy ?? null;
-  const definition = readAgentCatalogSnapshot().agentDefinitionsById.get(catalogId)?.richDefinition?.definition;
+  const definition = readAgentCatalogSnapshot({ agentId: catalogId }).agentDefinitionsById.get(catalogId)?.richDefinition?.definition;
   const declaredRuntime = definition && 'runtime' in definition ? definition.runtime : null;
   const hostBackoff = declaredRuntime?.kind === 'acp' && declaredRuntime.definition?.usageLimitDiagnostic !== undefined;
   const capabilities = resolveInactiveCapabilities(catalogId).usage;

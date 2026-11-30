@@ -889,6 +889,11 @@ there is no broad Agent-runtime contribution object or parallel catalog path.
 Bundled and installed Agents therefore enter through the same manifest and
 registration contracts.
 
+A Session host warms its runner modules during a hold. When a reader names the
+Agent, the catalog uses the current admitted registry or loads the Agent's bundled
+plugin and its referenced manifests. Readers that list Agents acquire the full
+catalog.
+
 In 0.3 development source, `catalog.acpRegistryIds` declares the ACP Registry
 identities corresponding to an Agent. The same catalog projection carries these
 discovery facts into the daemon's Agent projection and the generated cold UI

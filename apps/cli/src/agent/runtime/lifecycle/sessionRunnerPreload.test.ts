@@ -1,7 +1,11 @@
+import * as fs from 'node:fs';
 import { Session } from 'node:inspector';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import { findCatalogEntry } from '@/agent/catalog/registry';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
+import { resolveAgentSkillsCapability } from '@/agent/skills/resolveAgentSkillsCapability';
+import { resolveAgentToolsDelivery } from '@/agent/tools/happierTools/runtime/resolveAgentToolsDelivery';
 import { preloadSessionRunner } from './sessionRunnerPreload';
 
 type Coverage = { result: Array<{ functions: Array<{ functionName: string; ranges: Array<{ count: number }> }> }> };
@@ -29,11 +33,31 @@ async function countBuiltInRegistryBuilds(run: () => unknown): Promise<number> {
 }
 
 describe('session host runner preload (New Session intent hold)', () => {
-  // A new host's first Session reads the Agent catalog before Claude starts (coding prompt plan,
-  // request coverage, follow facts): building the built-in registry there cost 2.3-3.8 s of the
-  // first word (P03-ADEMARK-2 §7.6). The hold already runs during the person's think time.
-  it('builds the built-in registry during the hold, so the Session\'s first catalog read builds nothing', async () => {
-    expect(await countBuiltInRegistryBuilds(() => preloadSessionRunner())).toBe(1);
-    expect(await countBuiltInRegistryBuilds(() => readAgentCatalogSnapshot())).toBe(0);
+  it('holds without projecting manifests, then reads only the selected Agent plugin', async () => {
+    const open = vi.spyOn(fs, 'openSync');
+    try {
+      const declarations = () => open.mock.calls.flatMap(([path]) => {
+        const parts = String(path).split(/[\\/]/);
+        return parts.includes('bundled-plugin-manifests') && parts.at(-1)?.endsWith('.json')
+          ? [parts.at(-1)] : [];
+      });
+      expect.soft(await countBuiltInRegistryBuilds(() => preloadSessionRunner())).toBe(0);
+      expect.soft(declarations()).toEqual([]);
+      const codex = findCatalogEntry('codex');
+      expect(codex).toMatchObject({ id: 'codex', cliSubcommand: 'codex', skills: expect.any(Object) });
+      // Codex references the Kimi and OpenAI Connected Account services.
+      const selected = ['codex.json', 'kimi.json', 'openai.json'];
+      expect.soft(declarations()).toEqual(selected);
+      expect(findCatalogEntry('codex')).toBe(codex);
+      expect(resolveAgentToolsDelivery('codex')).toBe(codex?.toolDelivery);
+      expect(resolveAgentSkillsCapability('codex')).toEqual(codex?.skills);
+      expect.soft(declarations()).toEqual(selected);
+
+      const full = readAgentCatalogSnapshot();
+      expect(full.catalogEntriesById.codex).toMatchObject({ id: codex?.id, cliSubcommand: codex?.cliSubcommand });
+      expect(full.catalogEntriesById.claude).toMatchObject({ id: 'claude' });
+    } finally {
+      open.mockRestore();
+    }
   }, 120_000);
 });

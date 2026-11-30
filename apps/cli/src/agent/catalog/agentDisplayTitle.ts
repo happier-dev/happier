@@ -41,7 +41,7 @@ export function resolveAgentDisplayTitle(agentId: AgentId): string | null {
   // `richDefinition.definition`); only an undeclared title needs the catalog's runtime spec.
   const declared = readDeclaredAgentTitle(readCurrentAgentDefinition(agentId)?.title);
   if (declared) return declared;
-  const { agentDefinitionsById } = readAgentCatalogSnapshot();
+  const { agentDefinitionsById } = readAgentCatalogSnapshot({ agentId });
   const contribution = agentDefinitionsById.get(agentId);
   if (!contribution) return null;
   return readAgentContributionDisplayTitle(contribution, agentId);

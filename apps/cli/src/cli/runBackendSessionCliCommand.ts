@@ -510,7 +510,7 @@ Provider CLI Options:
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2'),
             import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1'), import('@/cli/commands/attach'),
           ]);
-          const contribution = readAgentCatalogSnapshot().agentDefinitionsById.get(runtimeAuthorityAgentId);
+          const contribution = readAgentCatalogSnapshot({ agentId: runtimeAuthorityAgentId }).agentDefinitionsById.get(runtimeAuthorityAgentId);
           const selectedAgentTarget = agentTarget ?? (contribution?.identity
             ? { kind: 'agent' as const, identity: contribution.identity } : undefined);
           if (!selectedAgentTarget) throw new Error('agent_contribution_unavailable');

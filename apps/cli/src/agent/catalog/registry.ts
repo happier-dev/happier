@@ -16,7 +16,7 @@ import { readHostedSessionScope } from '@/agent/runtime/lifecycle/hostedSessionS
 export function readCurrentAgentDefinition(agentId: string): PluginAgentContributionV2 | undefined {
   const admitted = readHostedSessionScope()?.runnerBootstrap?.bootstrap.descriptor;
   if (admitted?.agentDeclaration && admitted.agentId === agentId) return admitted.agentDeclaration.definition;
-  return readAgentCatalogSnapshot().agentDefinitionsById.get(agentId)?.richDefinition?.definition;
+  return readAgentCatalogSnapshot({ agentId }).agentDefinitionsById.get(agentId)?.richDefinition?.definition;
 }
 
 /** Reads only the selected current declaration, including its absence of coverage. */
@@ -56,13 +56,13 @@ export const AGENTS: Record<string, AgentCatalogEntry> = new Proxy(AGENT_PROXY_T
     if (typeof property !== 'string') {
       return Reflect.get(_target, property);
     }
-    return readAgentCatalogSnapshot().catalogEntriesById[property];
+    return findCatalogEntry(property) ?? undefined;
   },
   has(_target, property) {
     if (typeof property !== 'string') {
       return Reflect.has(_target, property);
     }
-    return Object.prototype.hasOwnProperty.call(readAgentCatalogSnapshot().catalogEntriesById, property);
+    return Object.prototype.hasOwnProperty.call(readAgentCatalogSnapshot({ agentId: property }).catalogEntriesById, property);
   },
   ownKeys() {
     return Reflect.ownKeys(readAgentCatalogSnapshot().catalogEntriesById);
@@ -71,7 +71,7 @@ export const AGENTS: Record<string, AgentCatalogEntry> = new Proxy(AGENT_PROXY_T
     if (typeof property !== 'string') {
       return Reflect.getOwnPropertyDescriptor(_target, property);
     }
-    const value = readAgentCatalogSnapshot().catalogEntriesById[property];
+    const value = findCatalogEntry(property);
     if (!value) {
       return undefined;
     }
@@ -93,7 +93,7 @@ const NO_DECLARED_CONNECTED_ACCOUNT_SERVICE_KEYS: readonly ConnectedAccountServi
  * that lease's entry directly.
  */
 export function findCatalogEntry(agentId: string): AgentCatalogEntry | null {
-  return (readAgentCatalogSnapshot().catalogEntriesById[agentId] as AgentCatalogEntry | undefined) ?? null;
+  return (readAgentCatalogSnapshot({ agentId }).catalogEntriesById[agentId] as AgentCatalogEntry | undefined) ?? null;
 }
 
 /**

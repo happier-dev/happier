@@ -6,7 +6,7 @@ import { readAgentConnectedAccountServiceKeysV1 } from '@happier-dev/protocol/te
 
 import { readAdmittedAgentCatalogSnapshotForRequest, readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { readDeclaredCatalogConnectedAccountServiceIds } from '@/agent/catalog/registry';
-import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
+import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
 import { readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import {
   indexAgentRoutingIdsByContributionIdentity,
@@ -26,7 +26,7 @@ export function projectResolvedAgentBackendTarget(agentTarget: AgentExecutionTar
 /** Canonical installed-Agent projection shared by every authored Session creator. */
 export function resolveSessionCreationAgentTarget(
   agentTarget: AgentExecutionTargetV1,
-  catalog: Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById' | 'pluginEnablementById'> = readAgentCatalogSnapshot(),
+  catalog?: Pick<ReturnType<typeof readAgentCatalogSnapshot>, 'agentDefinitionsById' | 'pluginEnablementById'>,
 ): Readonly<{
   agentId: string;
   nativeSandboxAvailable: boolean;
@@ -34,13 +34,14 @@ export function resolveSessionCreationAgentTarget(
 }> | null {
   const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
   if (!selectedTarget.success) return null;
+  const current = catalog ?? readAgentCatalogSnapshot({ pluginId: selectedTarget.data.identity.pluginId });
   const agentId = readAgentRoutingIdForContributionIdentity(
-    indexAgentRoutingIdsByContributionIdentity([...catalog.agentDefinitionsById.values()]),
+    indexAgentRoutingIdsByContributionIdentity([...current.agentDefinitionsById.values()]),
     selectedTarget.data.identity,
   );
-  const agentContribution = agentId ? catalog.agentDefinitionsById.get(agentId) : null;
+  const agentContribution = agentId ? current.agentDefinitionsById.get(agentId) : null;
   if (!agentContribution) {
-    const enablement = catalog.pluginEnablementById?.[selectedTarget.data.identity.pluginId];
+    const enablement = current.pluginEnablementById?.[selectedTarget.data.identity.pluginId];
     if (enablement?.enabled === false) {
       throw createPluginEnablementUnavailableError(enablement);
     }
@@ -77,7 +78,9 @@ export async function readSessionCreationAgentTarget(input: Readonly<{
 
   // Bundled declarations are enough to author the legacy CLI recipe. The
   // receiver still resolves the selected contribution and checks readiness.
-  const bundled = getResolvedContributionRegistry();
+  const selectedTarget = AgentExecutionTargetV1Schema.safeParse(agentTarget);
+  if (!selectedTarget.success) return null;
+  const bundled = getResolvedContributionRegistryForPlugin(selectedTarget.data.identity.pluginId);
   const bundledTarget = resolveSessionCreationAgentTarget(agentTarget, bundled);
   if (bundledTarget) return { ...bundledTarget,
     connectedAccountServiceIds: readDeclaredCatalogConnectedAccountServiceIds(bundled.catalogEntriesById[bundledTarget.agentId]) };

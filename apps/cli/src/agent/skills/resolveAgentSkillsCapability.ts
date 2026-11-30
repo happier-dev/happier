@@ -15,7 +15,7 @@ const NO_SKILLS: PluginAgentSkillsCapabilityV2 = Object.freeze({
 /** Reads the same current lazy catalog projection used for Agent tool delivery. */
 export function resolveAgentSkillsCapability(
   agentId: string,
-  catalog: SkillCatalog = readAgentCatalogSnapshot(),
+  catalog: SkillCatalog = readAgentCatalogSnapshot({ agentId }),
 ): PluginAgentSkillsCapabilityV2 {
   return catalog.catalogEntriesById[agentId]?.skills ?? NO_SKILLS;
 }
@@ -30,7 +30,7 @@ export function resolveAgentFoundSkillSources(catalog: SkillCatalog = readAgentC
 export async function resolveAgentNativeSkillDirectories(agentId: string, input: Readonly<{
   catalog?: SkillCatalog; sessionMetadata?: unknown; signal?: AbortSignal;
 }> = {}): Promise<readonly string[]> {
-  const entry = (input.catalog ?? readAgentCatalogSnapshot()).catalogEntriesById[agentId];
+  const entry = (input.catalog ?? readAgentCatalogSnapshot({ agentId })).catalogEntriesById[agentId];
   if (!entry?.resolveNativeSkillDirectories) return [];
   const pluginSettings = await entry.resolveProbePluginSettings?.({ signal: input.signal });
   if (!pluginSettings) throw new Error('Native skill launch settings are unavailable');

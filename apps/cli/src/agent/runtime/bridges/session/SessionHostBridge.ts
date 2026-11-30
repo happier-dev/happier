@@ -107,7 +107,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     agentId: string,
   ): Promise<CurrentCatalogAgentExecutionSurfaces | null> {
     const { resolveEngineBackendIdForCatalogAgent } = await import('@/agent/runtime/registry/engineRegistry');
-    const initialSnapshot = readAgentCatalogSnapshot();
+    const initialSnapshot = readAgentCatalogSnapshot({ agentId });
     const backendId = resolveEngineBackendIdForCatalogAgent(initialSnapshot, agentId);
     const agentTarget = AgentExecutionTargetV1Schema.safeParse({
       kind: 'agent',
@@ -116,7 +116,7 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     if (!backendId || !agentTarget.success) return null;
 
     const executionSurfaces = await this.resolveExecutionSurfaces(backendId);
-    const currentSnapshot = readAgentCatalogSnapshot();
+    const currentSnapshot = readAgentCatalogSnapshot({ agentId });
     const currentBackendId = resolveEngineBackendIdForCatalogAgent(currentSnapshot, agentId);
     const currentAgentTarget = AgentExecutionTargetV1Schema.safeParse({
       kind: 'agent',

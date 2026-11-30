@@ -1738,7 +1738,7 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
       }, { assertPreparedPlanCurrent: resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent }),
       readSessionPromptPlanDeliveryState: () => {
         const startup = resolveFreshSessionSystemPrompt.readStartupInstructions?.();
-        const capabilities = readAgentSessionCapabilities((params.sessionAgentCatalog ?? readAgentCatalogSnapshot())
+        const capabilities = readAgentSessionCapabilities((params.sessionAgentCatalog ?? readAgentCatalogSnapshot({ agentId: params.policyAgentId }))
           .agentDefinitionsById.get(params.policyAgentId)?.richDefinition?.definition);
         return {
           ...(startup ? { marker: { v: startup.v, id: startup.id, revision: startup.revision } } : {}),
