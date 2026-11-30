@@ -181,21 +181,42 @@ export function selectMachineCollectionMembership(
         count: currentEnrolled.length + standaloneManaged.length };
 }
 
+type MachinePresetCollectionInput = Readonly<{
+    groups: readonly Pick<ActiveSelectionMachineGroup, 'serverId' | 'serverName' | 'status'>[];
+    groupedByHome: boolean;
+    presetsByServerId?: Readonly<Record<string, readonly ManagedMachinePresetListEntryV1[]>>;
+    teamNamesByServerId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
+}>;
+
+/** Project a Home's preset inventory independently of its Machine membership. */
+export function buildMachinePresetCollectionSections(input: MachinePresetCollectionInput): readonly MachinePresetCollectionSection[] {
+    return input.groups.map((group): MachinePresetCollectionSection => {
+        const rows = (input.presetsByServerId?.[group.serverId] ?? [])
+            .map((preset): MachinePresetCollectionRow => ({ kind: 'preset', presetId: preset.id,
+                serverId: group.serverId, title: preset.name ?? t('common.machine'), preset,
+                audience: preset.owner.kind === 'account' ? t('machinePresets.ownerPersonal')
+                    : input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] ?? t('common.loading'),
+                ...(preset.owner.kind === 'team' ? { teamName: input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] } : {}) }))
+            .sort((a, b) => a.title.localeCompare(b.title) || machinePresetCollectionRowKey(a).localeCompare(machinePresetCollectionRowKey(b)));
+        return { key: JSON.stringify([group.serverId, 'presets']), serverId: group.serverId,
+            title: input.groupedByHome ? group.serverName : null, status: group.status,
+            rows: rows.filter(row => row.preset.archivedAt === undefined),
+            archivedRows: rows.filter(row => row.preset.archivedAt !== undefined) };
+    });
+}
+
 /**
  * The machines of the Homes the app shows, as the collection lists them: one list for a single
  * Home, one section per Home otherwise (a Home without machines keeps its section and its status),
  * each sorted by the name the user sees.
  */
-export function buildMachineCollection(input: Readonly<{
+export function buildMachineCollection(input: Omit<MachinePresetCollectionInput, 'groups'> & Readonly<{
     groups: readonly ActiveSelectionMachineGroup[];
-    groupedByHome: boolean;
     query?: string;
     nowMs?: number;
     managedByServerId?: Readonly<Record<string, readonly ManagedMachineV1[]>>;
     /** The managed inventory has not answered with the membership needed to partition enrolled rows. */
     managedFirstAnswerPending?: boolean;
-    presetsByServerId?: Readonly<Record<string, readonly ManagedMachinePresetListEntryV1[]>>;
-    teamNamesByServerId?: Readonly<Record<string, Readonly<Record<string, string>>>>;
     /** Managed creations whose installer is waiting on the user's consent, as `managedMachineConsentKey`. */
     awaitingConsent?: ReadonlySet<string>;
     /**
@@ -210,7 +231,6 @@ export function buildMachineCollection(input: Readonly<{
     if (input.managedFirstAnswerPending) {
         return { count: 0, machineCount: 0, firstAnswerPending: true, sections: [], presetSections: [] };
     }
-    const query = normalizeMachineCollectionQuery(input.query);
     const nowMs = input.nowMs ?? Date.now();
     let count = 0;
     let machineCount = 0;
@@ -291,7 +311,6 @@ export function buildMachineCollection(input: Readonly<{
                         { machineId: machine.id, installationId: machine.installationId }) } : {}),
                 };
                 })
-                .filter((row) => matchesMachineCollectionQuery(query, row.title, row.host))
                 .sort(compareMachineCollectionRows);
             if (ownershipGroup.key === 'managed' || ownershipGroup.key === 'managedArchived') {
                 const managedRows = (ownershipGroup.key === 'managed' ? standaloneManaged : archivedManaged)
@@ -307,8 +326,7 @@ export function buildMachineCollection(input: Readonly<{
                         presence: awaitingConsent ? t('approvals.waitingForYou') : creation.word ?? creation.line,
                         ...(!awaitingConsent && creation.word ? { presenceWord: creation.word } : {}), reason: null, ownership: null, ownerName: null,
                         ...(enrolledMachineId ? { enrolledMachineId } : {}) };
-                    })
-                    .filter(row => matchesMachineCollectionQuery(query, row.title));
+                    });
                 rows.push(...managedRows);
                 rows.sort(compareMachineCollectionRows);
             }
@@ -333,29 +351,38 @@ export function buildMachineCollection(input: Readonly<{
             };
         });
     });
-    const presetSections = input.groups.map((group): MachinePresetCollectionSection => {
-        const rows = (input.presetsByServerId?.[group.serverId] ?? [])
-            .filter(preset => matchesMachineCollectionQuery(query, preset.name ?? t('common.machine')))
-            .map((preset): MachinePresetCollectionRow => ({ kind: 'preset', presetId: preset.id,
-                serverId: group.serverId, title: preset.name ?? t('common.machine'), preset,
-                audience: preset.owner.kind === 'account' ? t('machinePresets.ownerPersonal')
-                    : input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] ?? t('common.loading'),
-                ...(preset.owner.kind === 'team' ? { teamName: input.teamNamesByServerId?.[group.serverId]?.[preset.owner.teamId] } : {}) }))
-            .sort((a, b) => a.title.localeCompare(b.title) || machinePresetCollectionRowKey(a).localeCompare(machinePresetCollectionRowKey(b)));
+    const presetSections = buildMachinePresetCollectionSections(input);
+    for (const section of presetSections) count += section.rows.length + section.archivedRows.length;
+    return filterMachineCollection({ count, machineCount, firstAnswerPending: hasOnlyHydratingRows(sections, machineCount),
+        sections, presetSections }, input.query);
+}
+
+function hasOnlyHydratingRows(sections: readonly MachineCollectionSection[], machineCount: number): boolean {
+    return machineCount > 0 && sections.some(section => section.rows.length > 0)
+        && sections.every(section => section.rows.every(row => row.hydrating));
+}
+
+/** Search the already ordered rows. Membership and the unfiltered fleet total belong to the input. */
+export function filterMachineCollection(collection: MachineCollection, rawQuery: string | undefined): MachineCollection {
+    const query = normalizeMachineCollectionQuery(rawQuery);
+    if (!query || collection.count === 0) return collection;
+    let count = 0;
+    const sections = collection.sections.map(section => {
+        const rows = section.rows.filter(row => matchesMachineCollectionQuery(query, row.title, row.host));
         count += rows.length;
-        return { key: JSON.stringify([group.serverId, 'presets']), serverId: group.serverId,
-            title: input.groupedByHome ? group.serverName : null, status: group.status,
-            rows: rows.filter(row => row.preset.archivedAt === undefined),
-            archivedRows: rows.filter(row => row.preset.archivedAt !== undefined) };
+        return rows.length === section.rows.length ? section : { ...section, rows };
     });
-    // A typed query lists what matched: a group it left empty has nothing to say (its empty line is for a Home with no
-    // machines). With no match anywhere the groups stay, so the list can say "No matches".
-    const shownSections = query && count > 0 ? sections.filter(section => section.rows.length > 0) : sections;
-    // Pending only while there are machine rows and none can be read yet: a search that matched only presets (or nothing)
-    // has its answer, never a reserved first read (TH MB-1).
-    const shownRows = shownSections.flatMap(section => section.rows);
-    const firstAnswerPending = machineCount > 0 && shownRows.length > 0 && shownRows.every(row => row.hydrating);
-    return { count, machineCount, firstAnswerPending, sections: shownSections, presetSections };
+    const presetSections = collection.presetSections.map(section => {
+        const matches = (row: MachinePresetCollectionRow) => matchesMachineCollectionQuery(query, row.title);
+        const rows = section.rows.filter(matches);
+        const archivedRows = section.archivedRows.filter(matches);
+        count += rows.length + archivedRows.length;
+        return rows.length === section.rows.length && archivedRows.length === section.archivedRows.length
+            ? section : { ...section, rows, archivedRows };
+    });
+    return { ...collection, count, presetSections,
+        sections: count > 0 ? sections.filter(section => section.rows.length > 0) : sections,
+        firstAnswerPending: hasOnlyHydratingRows(sections, collection.machineCount) };
 }
 
 /**

@@ -33,7 +33,7 @@ import { useCollectionDraftTitle } from '@/components/ui/lists/collection/Collec
 import {
     MACHINES_ADD_ROUTE,
     MACHINES_THIS_COMPUTER_ROUTE,
-    buildMachineCollection,
+    filterMachineCollection,
     isMachineCollectionRowSelected,
     machineCollectionHref,
     machineCollectionRowKey,
@@ -42,15 +42,15 @@ import {
     resolveSelectedMachineCollectionKey,
     type MachineCollectionRow,
     type MachineCollectionSection,
-    type MachineCollectionTarget,
 } from './machineCollectionModel';
 import { recordMachineCollectionVisit, readLastVisitedMachine } from './machineCollectionVisit';
 import { useMachineAddOptions, type MachineAddOption } from './useMachineAddOptions';
 import { useMachineAddDraftRow } from '@/components/machines/add/useMachineAddFlow';
-import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionRowOrder, CollectionRows, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
+import { COLLECTION_LIST_SEARCH_THRESHOLD, CollectionDraftRow, CollectionList, CollectionListGroupLabel, CollectionRowOrder, CollectionSkeletonRows, collectionListStyles } from '@/components/ui/lists/collection/CollectionList';
 import { CollectionIndexRow } from '@/components/ui/lists/collection/CollectionIndexRow';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
-import { HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_COLLECTION_LIST_METRICS, HappierCollectionListMark } from '@happier-dev/plugin-ui/presentation';
+import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { InlineStatus } from '@/components/ui/status/InlineStatus';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -338,29 +338,22 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     const selectedKey = rail ? resolveSelectedMachineCollectionKey(pathname, { serverId: readParam(params.serverId) }) : null;
 
     const [query, setQuery] = React.useState(() => readLastVisitedMachine()?.query ?? '');
-    const unfiltered = React.useMemo(() => props.collection ?? buildMachineCollection({
-        groups: viewModel.visibleMachineGroups,
-        groupedByHome: viewModel.showMachinesGroupedByServer,
-        managedByServerId: viewModel.managedByServerId,
-        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
-    }), [props.collection, viewModel.visibleMachineGroups, viewModel.showMachinesGroupedByServer, viewModel.managedByServerId,
-        viewModel.managedFirstAnswerPending]);
-    const total = unfiltered.count;
-    const searchable = total > SEARCH_THRESHOLD;
     const ownCollection = useMachineCollection(props.collection ? {
         groups: EMPTY_COLLECTION_GROUPS,
         groupedByHome: false,
-        managedFirstAnswerPending: false,
-        query: '',
         managedByServerId: EMPTY_MANAGED_BY_SERVER,
+        managedFirstAnswerPending: false,
     } : {
         groups: viewModel.visibleMachineGroups,
         groupedByHome: viewModel.showMachinesGroupedByServer,
-        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
-        query: searchable ? query : '',
         managedByServerId: viewModel.managedByServerId,
+        managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
     });
-    const collection = props.collection ?? ownCollection;
+    const unfiltered = props.collection ?? ownCollection;
+    const total = unfiltered.count;
+    const searchable = total > SEARCH_THRESHOLD;
+    const activeQuery = searchable ? query : '';
+    const collection = React.useMemo(() => filterMachineCollection(unfiltered, activeQuery), [unfiltered, activeQuery]);
 
     React.useEffect(() => {
         const selected = collection.sections.flatMap(section => section.rows).find(row => isMachineCollectionRowSelected(selectedKey, row));
@@ -374,7 +367,7 @@ export const MachineCollectionList = React.memo(function MachineCollectionList(p
     }, [door, onDetailRoute, query, rail, router]);
 
     // A long fleet opens on its selected machine, not at the top of the column.
-    const selectedPresent = rail && collection.sections.some(section => section.rows.some(row => isMachineCollectionRowSelected(selectedKey, row)));
+    const selectedPresent = rail && collection.sections.some(section => section.rows.some(row => !row.hydrating && isMachineCollectionRowSelected(selectedKey, row)));
     const selectedRowRef = useRevealSelectedRow<React.ComponentRef<typeof Pressable>>(selectedKey, selectedPresent);
 
     const renderMachineRow = (row: MachineCollectionRow) => {
@@ -745,11 +738,33 @@ function RailSectionRows(props: Readonly<{
             Machines table counts: the Offline fold below says its own count. */}
         {props.section.title ? <CollectionListGroupLabel level="subgroup" title={props.section.title}
             count={props.counted ? inline.length : undefined} /> : null}
-        {inline.map(props.renderRow)}
+        {/* The Home's machines in drawn order: the one list-row rule runs between them. */}
+        <WindowedMachineRailRows rows={inline} selectedKey={props.selectedKey} renderRow={props.renderRow} />
         {offline.length > 0 ? <MachineRowsFold testID={`settings.machines.offline.${props.section.key}`}
             title={t('machineDetailPage.offline')} rows={offline} rail selectedKey={props.selectedKey}
-            query={props.query} renderRow={props.renderRow} /> : null}
+            precedingRows={inline.length} query={props.query} renderRow={props.renderRow} /> : null}
     </>;
+}
+
+function WindowedMachineRailRows({ rows, selectedKey, renderRow, precedingRows = 0 }: Readonly<{
+    rows: readonly MachineCollectionRow[];
+    selectedKey: string | null;
+    renderRow: (row: MachineCollectionRow) => React.ReactElement;
+    precedingRows?: number;
+}>) {
+    // Offline rows can render as one line. Use the column's lower bound until the window measures them.
+    const rowHeight = HAPPIER_COLLECTION_LIST_METRICS.rowMinHeight;
+    return rows.map((row, index) => {
+        const key = machineCollectionRowKey(row);
+        const next = rows[index + 1];
+        return <NearViewportWindow key={key} id={key} testID={`settings.machines.rail.row-window.${key}`}
+            pinned={isMachineCollectionRowSelected(selectedKey, row)}
+            estimatedTop={(precedingRows + index) * rowHeight} estimatedHeight={rowHeight}>
+            <CollectionRowOrder followed={next !== undefined} precedesSelected={next !== undefined && isMachineCollectionRowSelected(selectedKey, next)}>
+                {renderRow(row)}
+            </CollectionRowOrder>
+        </NearViewportWindow>;
+    });
 }
 
 function MachineRowsFoldCaret(props: Readonly<{ expanded: boolean }>) {
@@ -758,17 +773,17 @@ function MachineRowsFoldCaret(props: Readonly<{ expanded: boolean }>) {
 }
 
 /**
- * Rows kept under one fold, with their count; it opens while one of them is selected or a search is typed. Machines
- * and presets share it: offline machines, retired creations and archived presets fold the same way (TH D-G).
+ * Offline or archived Machine rows with their count. The fold opens for a selection or search.
  */
-function MachineRowsFold<Row extends MachineCollectionTarget>(props: Readonly<{
+function MachineRowsFold(props: Readonly<{
     testID: string;
     title: string;
-    rows: readonly Row[];
+    rows: readonly MachineCollectionRow[];
     rail: boolean;
     selectedKey: string | null;
     query: string;
-    renderRow: (row: Row) => React.ReactElement;
+    renderRow: (row: MachineCollectionRow) => React.ReactElement;
+    precedingRows?: number;
 }>) {
     const [expanded, setExpanded] = React.useState(false);
     const selected = props.rows.some(row => isMachineCollectionRowSelected(props.selectedKey, row));
@@ -786,7 +801,8 @@ function MachineRowsFold<Row extends MachineCollectionTarget>(props: Readonly<{
             // Off the rail the Item draws the canonical disclosure caret itself.
             density={props.rail ? 'compact' : undefined} {...(props.rail ? { showChevron: false } : {})} /> }>
         {/* In the rail the folded rows are a run of the column's rows: they state their order for the one list-row rule. */}
-        {props.rail ? <CollectionRows>{props.rows.map(props.renderRow)}</CollectionRows> : props.rows.map(props.renderRow)}
+        {props.rail ? <WindowedMachineRailRows rows={props.rows} selectedKey={props.selectedKey}
+            precedingRows={props.precedingRows} renderRow={props.renderRow} /> : props.rows.map(props.renderRow)}
     </ExpandableItem>;
 }
 

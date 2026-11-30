@@ -43,13 +43,21 @@ describe('always-on Machine resource attention', () => {
         const collect = vi.spyOn(collectors, 'collectMachineAttention');
         const parse = vi.spyOn(sentences, 'readMachinePublishedResources');
         const names = vi.spyOn(machineNames, 'resolveMachineDisplayNames');
+        const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+        const reachable = vi.spyOn(reachability, 'isMachineReachable');
         const hook = await renderHook(() => useMachineResourceFleetAttention());
         let rootPublications = 0;
         const stop = storage.subscribe(() => { rootPublications += 1; });
         try {
             expect(hook.getCurrent().needsYou).toEqual([{ serverId, machineId: fixture[0]!.id }]);
             const snapshot = hook.getCurrent();
-            collect.mockClear(); parse.mockClear(); names.mockClear();
+            collect.mockClear(); parse.mockClear(); names.mockClear(); reachable.mockClear();
+            const quiet = storage.getState().machineListByServerId[serverId]!.find(row => row.id === fixture[1]!.id)!;
+            await act(async () => storage.getState().applyMachineActivityUpdates(
+                [{ id: quiet.id, active: true, activeAt: Date.now() + 1 }], { sourceServerId: serverId, sourceAccountId: 'resource-account' }));
+            expect(reachable.mock.calls.map(([, machine]) => machine?.id)).toEqual([quiet.id]);
+            expect(parse).not.toHaveBeenCalled();
+            expect(hook.getCurrent()).toBe(snapshot);
             for (let index = 1; index <= 20; index += 1) await act(async () => {
                 const machine = storage.getState().machineListByServerId[serverId]!.find(row => row.id === fixture[0]!.id)!;
                 storage.getState().applyMachineActivityUpdates([{ id: machine.id, active: true, activeAt: Date.now() + index }], { sourceServerId: serverId });
@@ -70,11 +78,15 @@ describe('always-on Machine resource attention', () => {
             expect(hook.getCurrent().needsYou).toEqual([]);
             expect(names).not.toHaveBeenCalled();
             collect.mockClear();
-            const { recordMachineRequestFailed } = await import('@/sync/domains/machines/reachability/machineReachability');
-            await act(async () => recordMachineRequestFailed({ serverId, accountId: 'resource-account', machineId: fixture[1]!.id }));
-            expect(collect).toHaveBeenCalledTimes(1);
-            expect(hook.getCurrent().reportingMachineKeys).not.toContain(JSON.stringify([serverId, fixture[1]!.id]));
-        } finally { stop(); await hook.unmount(); collect.mockRestore(); parse.mockRestore(); names.mockRestore(); }
+            const key = JSON.stringify([serverId, quiet.id]);
+            const target = { serverId, accountId: 'resource-account', machineId: quiet.id };
+            reachable.mockClear();
+            await act(async () => reachability.recordMachineRequestFailed(target));
+            expect(new Set(reachable.mock.calls.map(([, machine]) => machine?.id))).toEqual(new Set([quiet.id]));
+            expect(hook.getCurrent().reportingMachineKeys).not.toContain(key);
+            await act(async () => reachability.recordMachineRequestSucceeded(target));
+            expect(hook.getCurrent().reportingMachineKeys).toContain(key);
+        } finally { stop(); await hook.unmount(); collect.mockRestore(); parse.mockRestore(); names.mockRestore(); reachable.mockRestore(); }
     });
 
     it('keeps named attention quiet while preserving renamed Machines and action details', async () => {

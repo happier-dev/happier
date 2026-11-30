@@ -70,17 +70,24 @@ export function useMachinesSettingsGroups() {
     };
 }
 
-export function useMachinesSettingsViewModel(): MachinesSettingsViewModel {
-    const activeSelectionMachineGroups = useMachinesSettingsGroups();
-    const { activeServerId, activeMachineListStatus, allMachines, visibleMachineGroups } = activeSelectionMachineGroups;
+export function useMachinesSettingsInventory() {
+    const groups = useMachinesSettingsGroups();
+    const { visibleMachineGroups } = groups;
     const visibleServerIds = React.useMemo(() => visibleMachineGroups.map(group => group.serverId), [visibleMachineGroups]);
     const managedInventory = useManagedMachineInventory(visibleServerIds, undefined, undefined, true);
+    return { ...groups, visibleServerIds, managedInventory, managedByServerId: managedInventory.machinesByServerId };
+}
+
+export function useMachinesSettingsViewModel(): MachinesSettingsViewModel {
+    const inventory = useMachinesSettingsInventory();
+    const { activeServerId, activeMachineListStatus, allMachines, visibleMachineGroups,
+        showMachinesGroupedByServer, managedInventory, managedByServerId, visibleServerIds } = inventory;
     const isLoadingMachines = allMachines.length === 0 && (activeMachineListStatus === 'loading' || managedInventory.loading);
 
     const managedFirstAnswerPending = managedInventory.firstAnswerPending;
 
     const machineRows = React.useMemo(() => {
-        return activeSelectionMachineGroups.visibleMachineGroups.flatMap((group) =>
+        return visibleMachineGroups.flatMap((group) =>
             group.machines.map((machine) => ({
                 id: machine.id,
                 title: getMachineDisplayName(machine) ?? machine.id,
@@ -88,18 +95,18 @@ export function useMachinesSettingsViewModel(): MachinesSettingsViewModel {
                 serverId: group.serverId,
             })),
         );
-    }, [activeSelectionMachineGroups.visibleMachineGroups]);
+    }, [visibleMachineGroups]);
 
     return {
         activeServerId,
         allMachines,
-        hasMachines: activeSelectionMachineGroups.hasAnyVisibleMachines || Object.values(managedInventory.machinesByServerId).some(rows => rows.length > 0),
+        hasMachines: inventory.hasAnyVisibleMachines || Object.values(managedByServerId).some(rows => rows.length > 0),
         isLoadingMachines,
         managedFirstAnswerPending,
         machineRows,
-        showMachinesGroupedByServer: activeSelectionMachineGroups.showMachinesGroupedByServer,
-        visibleMachineGroups: activeSelectionMachineGroups.visibleMachineGroups,
-        managedByServerId: managedInventory.machinesByServerId,
+        showMachinesGroupedByServer,
+        visibleMachineGroups,
+        managedByServerId,
         managedInventory,
         visibleServerIds,
     };

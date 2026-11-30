@@ -130,7 +130,7 @@ export function useMachinePresenceSummaries(
 }
 
 type PresenceMachine = Parameters<typeof isMachineOnline>[0];
-type ChangedActivityRows = ReadonlySet<PresenceMachine>;
+type ChangedActivityRows<Row extends PresenceMachine = PresenceMachine> = ReadonlySet<Row>;
 
 function createFleetPresenceRowReader(scope: ReturnType<typeof useMachinePresenceScope>) {
     type Row = Parameters<typeof resolveMachineFleetPresence>[1] & Parameters<typeof isMachineSelectableForFleet>[1];
@@ -468,12 +468,12 @@ function samePresenceInputs(left: readonly unknown[], right: readonly unknown[])
 }
 
 /** One pushed presence source for React and imperative mounted Resource owners. */
-export function createMachinePresenceSnapshotSource<T>(
-    readMachines: () => readonly (PresenceMachine | null)[],
-    readSnapshot: (nowMs: number, changedActivity?: ChangedActivityRows) => T,
+export function createMachinePresenceSnapshotSource<T, Row extends PresenceMachine, Inputs extends readonly unknown[]>(
+    readMachines: () => readonly (Row | null)[],
+    readSnapshot: (nowMs: number, changedActivity?: ChangedActivityRows<Row>, demandedInputs?: Inputs) => T,
     targets: readonly MachinePresenceTarget[],
     areEqual?: (left: T, right: T) => boolean,
-    readDemandedInputs?: (nowMs: number) => readonly unknown[],
+    readDemandedInputs?: (nowMs: number, changedActivity: ChangedActivityRows<Row> | undefined, previous: Inputs | undefined) => Inputs,
     previous?: Readonly<{ value: T }> | null,
     subscribeToMembership?: (listener: () => void) => () => void,
 ) {
@@ -487,9 +487,9 @@ export function createMachinePresenceSnapshotSource<T>(
     let activeServerId = getActiveServerSnapshot().serverId;
     let readInputs = createPresenceInputReader(observedTargets, activeServerId);
     let revision = 0;
-    let cached: Readonly<{ inputs: readonly unknown[]; revision: number; value: T; demandedInputs?: readonly unknown[] }> | undefined;
-    let pendingActivity: Set<PresenceMachine> | undefined;
-    const invalidate = (changedActivity?: ChangedActivityRows) => {
+    let cached: Readonly<{ inputs: readonly unknown[]; revision: number; value: T; demandedInputs?: Inputs }> | undefined;
+    let pendingActivity: Set<Row> | undefined;
+    const invalidate = (changedActivity?: ChangedActivityRows<Row>) => {
         if (!changedActivity) pendingActivity = undefined;
         else if (cached?.revision === revision) pendingActivity = new Set(changedActivity);
         else if (pendingActivity) for (const row of changedActivity) pendingActivity.add(row);
@@ -503,9 +503,9 @@ export function createMachinePresenceSnapshotSource<T>(
         pendingActivity = undefined;
         // Sample wall time only at an observed input/request transition.
         const nowMs = Date.now();
-        const demandedInputs = readDemandedInputs?.(nowMs);
+        const demandedInputs = readDemandedInputs?.(nowMs, changedActivity, cached?.demandedInputs);
         const nextValue = cached && demandedInputs && cached.demandedInputs && samePresenceInputs(cached.demandedInputs, demandedInputs)
-            ? cached.value : readSnapshot(nowMs, changedActivity);
+            ? cached.value : readSnapshot(nowMs, changedActivity, demandedInputs);
         const previous = cached ?? published;
         const value = previous && areEqual?.(previous.value, nextValue) ? previous.value : nextValue;
         cached = { inputs, revision, value, demandedInputs };
@@ -539,26 +539,30 @@ export function createMachinePresenceSnapshotSource<T>(
     const attach = (listener: () => void) => {
         const token = {};
         let inputs = readInputs(store.getState());
-        const subscriptions = new Map<PresenceMachine, () => void>();
-        const changed = new Set<PresenceMachine>();
-        const deadlines = new Map<PresenceMachine, number>();
-        const refresh = () => {
-            if (changed.size) {
+        const subscriptions = new Map<Row, () => void>();
+        const changed = new Set<Row>();
+        const deadlines = new Map<Row, number>();
+        const refresh = (exact = false, clockWoke = false) => {
+            if (changed.size || clockWoke) {
                 const nowMs = Date.now();
                 for (const machine of changed) {
                     const deadline = subscriptions.has(machine) ? readMachineStatusNextRefreshAtMs(machine, nowMs) : null;
                     if (deadline === null) deadlines.delete(machine);
                     else deadlines.set(machine, deadline);
                 }
-                changed.clear();
                 scheduleDeadline(nowMs);
             }
+            invalidate(exact ? changed : undefined);
+            changed.clear();
             listener();
         };
         const scheduleDeadline = (nowMs: number) => {
             let nextDeadline = Number.POSITIVE_INFINITY;
             for (const [machine, deadline] of deadlines) {
-                if (deadline <= nowMs) deadlines.delete(machine);
+                if (deadline <= nowMs) {
+                    deadlines.delete(machine);
+                    changed.add(machine);
+                }
                 else nextDeadline = Math.min(nextDeadline, deadline);
             }
             if (nextDeadline === Number.POSITIVE_INFINITY) sessionListRuntimeClock.clearWake(token);
@@ -568,11 +572,10 @@ export function createMachinePresenceSnapshotSource<T>(
             // A structural publication in the same arrival may already have
             // consumed these clocks. The batch still wakes each source once.
             if (changed.size === 0) return;
-            invalidate(changed);
-            refresh();
+            refresh(true);
         };
         const reconcileActivity = () => {
-            const current = new Set(readMachines().filter((machine): machine is PresenceMachine => machine !== null));
+            const current = new Set(readMachines().filter((machine): machine is Row => machine !== null));
             for (const [machine, stop] of subscriptions) {
                 if (current.has(machine)) continue;
                 stop();
@@ -590,7 +593,6 @@ export function createMachinePresenceSnapshotSource<T>(
             const next = readInputs(state);
             if (samePresenceInputs(inputs, next)) return;
             inputs = next;
-            invalidate();
             reconcileActivity();
         }, { machines: true, machineListByServerId: true, machineRecordsByServerId: true, machineListStatusByServerId: true,
             machinePresenceByServerId: true, machinePresenceById: true });
@@ -598,30 +600,26 @@ export function createMachinePresenceSnapshotSource<T>(
             if (change && !observedTargets.some(target => target.machineIds?.length !== 0
                 && areServerProfileIdentifiersEquivalent(target.serverId?.trim() || activeServerId, change.scope.serverId)
                 && (!target.machineIds || !change.machineIds || target.machineIds.some(id => change.machineIds!.includes(id))))) return;
-            invalidate();
-            refresh();
+            // An exact request observation identifies its affected rows. Readers without IDs still receive the broad wake.
+            if (!change?.machineIds || !readDemandedInputs) { refresh(); return; }
+            for (const machine of subscriptions.keys()) {
+                if (!('id' in machine) || typeof machine.id !== 'string') { refresh(); return; }
+                if (change.machineIds.includes(machine.id)) changed.add(machine);
+            }
+            refresh(true);
         });
-        const stopClock = sessionListRuntimeClock.subscribeWake(token, () => {
-            invalidate();
-            scheduleDeadline(Date.now());
-            refresh();
-        });
+        const stopClock = sessionListRuntimeClock.subscribeWake(token, () => refresh(true, true));
         const rebind = () => {
             activeServerId = getActiveServerSnapshot().serverId;
             readInputs = createPresenceInputReader(observedTargets, activeServerId);
             inputs = readInputs(store.getState());
-            invalidate();
             reconcileActivity();
         };
         const stopHome = subscribeActiveServer(rebind);
         const stopProfiles = subscribeServerProfiles(rebind);
-        const stopMembership = subscribeToMembership?.(() => {
-            invalidate();
-            reconcileActivity();
-        });
+        const stopMembership = subscribeToMembership?.(reconcileActivity);
         // A request or activity may move after React's render read but before
         // subscription (or while unsubscribed). Re-sample once after attaching.
-        invalidate();
         reconcileActivity();
         return () => {
             stopMembership?.();
@@ -638,13 +636,13 @@ export function createMachinePresenceSnapshotSource<T>(
 }
 
 /** React reads one immutable projection until one of its subscribed sources moves. */
-export function useMachinePresenceSnapshot<T>(
-    readMachines: () => readonly (PresenceMachine | null)[],
-    readSnapshot: (nowMs: number, changedActivity?: ChangedActivityRows) => T,
+export function useMachinePresenceSnapshot<T, Row extends PresenceMachine, Inputs extends readonly unknown[]>(
+    readMachines: () => readonly (Row | null)[],
+    readSnapshot: (nowMs: number, changedActivity?: ChangedActivityRows<Row>, demandedInputs?: Inputs) => T,
     targets: readonly MachinePresenceTarget[],
     areEqual?: (left: T, right: T) => boolean,
     /** Select demanded source facts before running a more expensive projection. */
-    readDemandedInputs?: (nowMs: number) => readonly unknown[],
+    readDemandedInputs?: (nowMs: number, changedActivity: ChangedActivityRows<Row> | undefined, previous: Inputs | undefined) => Inputs,
     subscribeToMembership?: (listener: () => void) => () => void,
 ): T {
     const store = getStorage();

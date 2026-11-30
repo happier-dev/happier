@@ -20,6 +20,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useReconciledStableRows } from '@/hooks/session/reconcileStableRows';
 import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { t } from '@/text';
+import { usePreferredLanguage } from '@/text/usePreferredLanguage';
 import { runGuardedNavigation } from '@/utils/navigation/runGuardedNavigation';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import type {
@@ -27,11 +28,11 @@ import type {
   MachinePresetCollectionSection,
 } from '../collection/machineCollectionModel';
 import {
+  buildMachinePresetCollectionSections,
   machinePresetCollectionHref,
   machinePresetCollectionRowKey,
 } from '../collection/machineCollectionModel';
-import { useMachineCollection } from '../collection/useMachineCollection';
-import { useMachinesSettingsViewModel } from '../machinesSettingsViewModel';
+import { useMachinesSettingsInventory } from '../machinesSettingsViewModel';
 import { useMachinePresets, useMachinePresetRowCommands, type MachinePresetQueryState } from '../managed/useMachinePresets';
 import { buildManagedMachineConfigurationRoute } from '../managed/managedMachineConfigurationRoute';
 import { hasOpenedManagedMachinePresetCreationV1, isOpenedManagedMachinePresetV1, type ManagedMachinePresetListEntryV1, type OpenedManagedMachinePresetV1 } from '@/sync/ops/machines/machinePresetCollectionClient';
@@ -49,28 +50,27 @@ const NO_MANAGED: readonly ManagedMachineV1[] = Object.freeze([]);
  * page; the only button a row carries is its image's next step (lab review 4–5).
  */
 export function MachinePresetsIndex() {
-  const viewModel = useMachinesSettingsViewModel();
-  const presetInventory = useMachinePresets(viewModel.visibleServerIds);
+  const { visibleMachineGroups, showMachinesGroupedByServer, visibleServerIds, activeServerId,
+    managedInventory, managedByServerId } = useMachinesSettingsInventory();
+  const presetInventory = useMachinePresets(visibleServerIds);
   const teamNamesByServerId = useMachinePresetTeamNames(
     presetInventory.presetsByServerId,
   );
-  const collection = useMachineCollection({
-    groups: viewModel.visibleMachineGroups,
-    groupedByHome: viewModel.showMachinesGroupedByServer,
-    managedFirstAnswerPending: viewModel.managedFirstAnswerPending,
-    query: '',
-    managedByServerId: viewModel.managedByServerId,
+  const language = usePreferredLanguage();
+  const sections = React.useMemo(() => buildMachinePresetCollectionSections({
+    groups: visibleMachineGroups,
+    groupedByHome: showMachinesGroupedByServer,
     presetsByServerId: presetInventory.presetsByServerId,
     teamNamesByServerId,
-  });
+  }), [language, visibleMachineGroups, showMachinesGroupedByServer, presetInventory.presetsByServerId, teamNamesByServerId]);
   // In use (MACH-PRESETS-DATA-1119): machines Happier created from a cloud preset, plus the hosts whose Isolation added
   // a sandbox preset, each from its Home's existing inventory in one pass. Zero is said only from a settled, complete read.
-  const managedEntries = viewModel.managedInventory?.entries;
+  const managedEntries = managedInventory?.entries;
   const inUseByKey = React.useMemo(() => {
     const result = new Map<string, number>();
-    for (const group of viewModel.visibleMachineGroups) {
+    for (const group of visibleMachineGroups) {
       const managedSettled = managedEntries?.[group.serverId]?.status === 'ready';
-      const cloud = projectManagedPresetAllocationCounts(viewModel.managedByServerId?.[group.serverId] ?? NO_MANAGED);
+      const cloud = projectManagedPresetAllocationCounts(managedByServerId?.[group.serverId] ?? NO_MANAGED);
       const sandboxes = projectSandboxPresetHostCounts(group.machines);
       for (const preset of presetInventory.presetsByServerId?.[group.serverId] ?? []) {
         const count = (cloud.get(preset.id)?.allocated ?? 0) + (sandboxes.counts.get(preset.id) ?? 0);
@@ -78,14 +78,14 @@ export function MachinePresetsIndex() {
       }
     }
     return result;
-  }, [managedEntries, viewModel.managedByServerId, presetInventory.presetsByServerId, viewModel.visibleMachineGroups]);
+  }, [managedEntries, managedByServerId, presetInventory.presetsByServerId, visibleMachineGroups]);
   return (
     <MachinePresetsPage
       inUseByKey={inUseByKey}
-      sections={collection.presetSections}
+      sections={sections}
       states={presetInventory.statesByServerId}
-      grouped={viewModel.showMachinesGroupedByServer}
-      activeServerId={viewModel.activeServerId}
+      grouped={showMachinesGroupedByServer}
+      activeServerId={activeServerId}
       refresh={presetInventory.refresh}
     />
   );

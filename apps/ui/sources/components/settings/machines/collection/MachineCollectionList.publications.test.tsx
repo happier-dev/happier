@@ -102,3 +102,27 @@ it('shows and clears enrollment recovery for an offline Machine in the Machines 
     }], false, { sourceServerId: profileId, sourceAccountId: 'account-a' }));
     expect(screen.getTextContent()).not.toContain(warning);
 });
+
+it('projects a 200-Machine rail once for one structural arrival', async () => {
+    const model = await import('./machineCollectionModel');
+    const build = vi.spyOn(model, 'buildMachineCollection');
+    const { screen, profileId, busy } = await mountRail();
+    try {
+        const activeAt = Date.now();
+        const target = { ...busy, id: 'census-000', active: true, activeAt,
+            metadata: { ...busy.metadata!, displayName: 'A census' } };
+        const fleet = Array.from({ length: 197 }, (_, index) => createMachineFixture({
+            id: `census-${index + 1}`, active: true, activeAt,
+        }));
+        await act(async () => storage.getState().applyMachines([target, ...fleet], false, { sourceServerId: profileId }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A census'));
+        build.mockClear();
+        await act(async () => storage.getState().applyMachines([{ ...target, metadataVersion: target.metadataVersion + 1,
+            metadata: { ...target.metadata!, displayName: 'A census change' } }], false, { sourceServerId: profileId }));
+        await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain('A census change'));
+        expect(build).toHaveBeenCalledTimes(1);
+    } finally {
+        build.mockRestore();
+        await screen.unmount();
+    }
+});

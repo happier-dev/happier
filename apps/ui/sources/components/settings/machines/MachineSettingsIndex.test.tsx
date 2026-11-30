@@ -8,6 +8,7 @@ import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/m
 import { installMachinesSettingsCommonModuleMocks } from './machinesSettingsTestHelpers';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { MACHINE_PRESETS_ACCOUNT_CHANGE_ENTITY_ID_V1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
+import { machineIsolationMetadataFieldV1 } from '@happier-dev/protocol/machines/machineIsolationPolicyV1';
 import { MachinePublishedResourceSummaryV1Schema } from '@happier-dev/protocol/machines/resources/machineResourceSummaryV1';
 import { MachineReadBatchRequestV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { WidgetAreaPresetV1 } from '@happier-dev/protocol/widgets';
@@ -92,8 +93,9 @@ vi.mock('@/components/ui/icons/Icon', () => ({
 }));
 // The page's physical scroller is a boundary here. Like the real ItemList it supplies the page's scroll
 // tracker; its viewport holds the whole page unless a test narrows it.
-const pageViewport = vi.hoisted(() => ({ current: { top: 0, bottom: 1_000_000 } }));
-vi.mock('@/components/ui/lists/ItemList', async () => {
+const pageViewport = vi.hoisted(() => ({ current: { top: 0, bottom: 1_000_000 }, useRealScroller: false }));
+vi.mock('@/components/ui/lists/ItemList', async (importOriginal) => {
+  const { ItemList: RealItemList } = await importOriginal<typeof import('@/components/ui/lists/ItemList')>();
   const { PluginUiScrollActivityProvider } = await import('@happier-dev/plugin-ui/advanced');
   const tracker = {
     onScroll() {}, onLayout() {}, onContentSizeChange() {}, invalidateLayout() {},
@@ -103,8 +105,9 @@ vi.mock('@/components/ui/lists/ItemList', async () => {
     scrollToOffset() {},
   };
   return {
-    ItemList: ({ children }: { children?: React.ReactNode }) =>
-      React.createElement(PluginUiScrollActivityProvider, { tracker }, React.createElement('ItemList', null, children)),
+    ItemList: (props: React.ComponentProps<typeof RealItemList>) => pageViewport.useRealScroller
+      ? <RealItemList {...props} />
+      : React.createElement(PluginUiScrollActivityProvider, { tracker }, React.createElement('ItemList', null, props.children)),
   };
 });
 vi.mock('@/components/ui/lists/ItemGroup', () => ({
@@ -122,8 +125,8 @@ vi.mock('@/components/ui/lists/ItemGroup', () => ({
 }));
 vi.mock('@/components/ui/lists/Item', () => ({
   // The native row's subtitle contains the real summary reader and live demand.
-  Item: (props: Record<string, unknown> & { subtitle?: React.ReactNode }) =>
-    React.createElement('Item', props, props.subtitle),
+  Item: (props: Record<string, unknown> & { subtitle?: React.ReactNode; pressableRef?: React.Ref<unknown> }) =>
+    React.createElement('Item', { ...props, ref: props.pressableRef }, props.subtitle),
 }));
 vi.mock('@/components/ui/forms/SelectionTiles', () => ({
   SelectionTiles: (props: Record<string, unknown>) =>
@@ -1457,15 +1460,89 @@ describe('Presets in the Machines collection', () => {
     await screen.unmount();
   });
 
+  it('windows an expanded offline rail and reveals a far selected Machine', async () => {
+    const { MachineCollectionRail } = await import('./collection/MachineCollectionList');
+    const fleet = Array.from({ length: 200 }, (_, index) => {
+      const id = `fleet-${String(index).padStart(3, '0')}`;
+      return { ...machine(id, id, `${id}.local`), active: false };
+    });
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: fleet }]);
+    routeState.pathname = '/settings/machines/fleet-199';
+    pageViewport.useRealScroller = true;
+    onTestFinished(() => { pageViewport.useRealScroller = false; });
+    const reveal = vi.fn();
+    const content = { getBoundingClientRect: () => ({ top: 0, left: 0, width: 360, height: fleet.length * 48 }) };
+    const screen = await renderScreen(<MachineCollectionRail />, {
+      createNodeMock: element => {
+        if (element.type === 'ScrollView') return { getInnerViewRef: () => content };
+        const testID: unknown = element.props.testID;
+        if (testID === 'settings.machines.row.srv_a.fleet-199') return { scrollIntoView: reveal };
+        if (typeof testID === 'string' && testID.startsWith('settings.machines.rail.row-window.')) {
+          const index = Number(testID.slice(-3));
+          return { getBoundingClientRect: () => ({ top: index * 48, left: 0, width: 360, height: 48 }) };
+        }
+        return null;
+      },
+    });
+    try {
+      const rows = () => new Set(screen.tree.findAll(node => typeof node.type === 'string'
+        && typeof node.props.testID === 'string' && node.props.testID.startsWith('settings.machines.row.srv_a.fleet-'))
+        .map(node => node.props.testID));
+      await waitForHomeGovernance(() => expect(rows()).toContain('settings.machines.row.srv_a.fleet-199'));
+      const rail = screen.tree.findAll(node => node.props.testID === 'settings.machines.rail')[0]!;
+      const scroller = rail.findAll(node => typeof node.type === 'string'
+        && typeof node.props.onContentSizeChange === 'function' && typeof node.props.onScroll === 'function')[0]!;
+      await act(async () => scroller.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 360, height: 400 } } }));
+      expect(rows()).toContain('settings.machines.row.srv_a.fleet-000');
+      expect(rows().size).toBeLessThan(fleet.length / 3);
+      expect(reveal).toHaveBeenCalledWith({ block: 'nearest' });
+      const scroll = (y: number) => act(async () => scroller.props.onScroll({ nativeEvent: {
+        contentOffset: { x: 0, y }, contentSize: { width: 360, height: fleet.length * 48 },
+        layoutMeasurement: { width: 360, height: 400 },
+      } }));
+      await scroll(4800);
+      expect(rows()).toContain('settings.machines.row.srv_a.fleet-100');
+      expect(rows()).not.toContain('settings.machines.row.srv_a.fleet-000');
+      expect(rows().size).toBeLessThan(fleet.length / 3);
+      await scroll(0);
+
+      const search = () => screen.tree.findAll(node => node.props.testID === 'settings.machines.rail.search'
+        && typeof node.props.onChangeText === 'function')[0];
+      if (!search()) await screen.pressByTestIdAsync('settings.machines.rail.search:toggle');
+      await act(async () => search()!.props.onChangeText('fleet-001'));
+      expect(rows()).toEqual(new Set(['settings.machines.row.srv_a.fleet-001']));
+      expect(search()).toBeDefined();
+    } finally {
+      await screen.unmount();
+    }
+  });
+
   it('the Presets page lists each preset once read, says its image, and keeps its rows while the list is read again', async () => {
-    const { MachinePresetsIndex } = await import('./presets/MachinePresetsIndex');
-    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [machine('machine-a1', 'Machine A1', 'a.local')] }]);
+    const { MachinePresetsIndex, MachinePresetsPage } = await import('./presets/MachinePresetsIndex');
+    const collectionModel = await import('./collection/machineCollectionModel');
+    const operations = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const buildCollection = vi.spyOn(collectionModel, 'buildMachineCollection');
+    const subscribeToOperations = vi.spyOn(operations.actionOperationStore, 'subscribe');
+    onTestFinished(() => { buildCollection.mockRestore(); subscribeToOperations.mockRestore(); });
+    const host = machine('machine-a1', 'Machine A1', 'a.local');
+    const policy = machineIsolationMetadataFieldV1.defaultValue();
+    const sandbox = { provisioner: { pluginId: 'custom.provisioner', localId: 'native' }, presetId: 'build' };
+    const census = Array.from({ length: 119 }, (_, index) => machine(`preset-host-${index}`, `Host ${index}`, `host-${index}.local`));
+    await setMachines([{ serverId: 'srv_a', serverName: 'Home A', status: 'idle', machines: [
+      { ...host, active: false, metadata: { ...host.metadata!, isolationPolicyV1: {
+        ...policy, configuredSandboxes: { first: sandbox, second: sandbox },
+      } } }, ...census,
+    ] }]);
     const profileId = homeProfiles.get('srv_a')!;
     const listed = { body: { kind: 'listed', presets: [createPlainManagedMachinePresetFixture({
       id: 'build', homeId: 'srv_a', revision: 1, owner: { kind: 'account', accountId: 'account-a' },
       controller: { machineId: 'machine-a1', installationId: 'machine-a1-installation' },
       name: 'Build recipe', preparation: { enabled: true },
       launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Build box', choices: {} },
+    }), createPlainManagedMachinePresetFixture({
+      id: 'archived-build', homeId: 'srv_a', revision: 2, owner: { kind: 'account', accountId: 'account-a' },
+      name: 'Old build recipe', archivedAt: 10,
+      launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Old build box', choices: {} },
     })] } };
     const firstReply = createDeferred<void>();
     home.answer(profileId, '/v1/machines/presets/list', { ...listed, respondAfter: firstReply.promise });
@@ -1476,6 +1553,12 @@ describe('Presets in the Machines collection', () => {
     expect(row()).toBeUndefined();
     await act(async () => firstReply.resolve());
     await waitForHomeGovernance(() => expect(row()).toBeDefined());
+    const page = screen.tree.findByType(MachinePresetsPage);
+    expect(page.props.inUseByKey.get('preset:srv_a:build')).toBe(1);
+    const archive = screen.tree.findAll(node => node.props.testID === 'machine-presets.archived.header' && node.props.detail === '1')[0];
+    expect(archive).toBeDefined();
+    expect({ machineProjections: buildCollection.mock.calls.length, creationSubscriptions: subscribeToOperations.mock.calls.length })
+      .toEqual({ machineProjections: 0, creationSubscriptions: 0 });
     // Kept ready but not built yet: the page's own word, and no button on the row (its Build stays on the preset page).
     expect(image()).toBeDefined();
     expect(screen.tree.findAll(node => node.props?.testID === 'preset-table.next.preset:srv_a:build')).toHaveLength(0);

@@ -34,48 +34,63 @@ function readMachineFailingServices(daemonState: unknown): number {
 }
 
 function canPublishAttention(machine: Machine): boolean {
+    // An unreadable name joins when its Machine metadata finishes hydrating.
     return isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked'
-        && (!machine.access || machine.access.accessState === 'ready');
+        && (!machine.access || machine.access.accessState === 'ready') && !isMachineDisplayHydrating(machine);
 }
 
 function inputObject(value: unknown): Readonly<Record<string, unknown>> | null {
     return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Readonly<Record<string, unknown>> : null;
 }
 
-/** Select admitted resource facts, not unrelated Machine content or heartbeat timestamps. */
-export function readMachineAttentionInputs(groups: readonly ActiveSelectionMachineGroup[], nowMs: number, named = true): readonly unknown[] {
+function appendMachineAttentionRowInputs(
+    inputs: unknown[], machine: Machine, scope: ActiveSelectionMachineGroup['accountScope'], nowMs: number, named: boolean,
+): void {
+    if (named) inputs.push(machine.metadata === null, machine.availability?.kind,
+        machine.metadata?.displayName, machine.metadata?.host);
+    const eligible = canPublishAttention(machine);
+    const online = eligible && isMachineReachable(scope, machine, nowMs);
+    inputs.push(eligible, online);
+    if (!online) return;
+    // Machine content admission owns the published schema. This selects
+    // its known fields; it does not re-validate or walk the whole blob.
+    const daemon = inputObject(machine.daemonState);
+    const resources = inputObject(daemon?.resources);
+    const vitals = inputObject(resources?.vitals);
+    const attention = inputObject(resources?.attention);
+    inputs.push(resources !== null, resources?.v, vitals?.state, attention?.level);
+    const reasons = Array.isArray(attention?.reasons) ? attention.reasons : [];
+    inputs.push(reasons.length);
+    for (const value of reasons) {
+        const reason = inputObject(value);
+        inputs.push(reason?.key, reason?.level, reason?.since, reason?.metric, reason?.nextStep, reason?.kind,
+            reason?.pressure, reason?.swapping, reason?.volumeId, reason?.volumeLabel,
+            reason?.limit, reason?.used, reason?.max);
+    }
+    // The row's Work cell shows this count; the fleet sentence reads the same fact (TH D-H).
+    inputs.push(inputObject(daemon?.managedServices)?.failing);
+    const action = inputObject(resources?.lastAutomaticAction);
+    const facts = inputObject(action?.facts);
+    inputs.push(action !== null, action?.at, action?.kind, action?.entryId, action?.undoable,
+        facts?.rule, facts?.freedBytes, facts?.inTrashBytes, facts?.count);
+}
+
+/** Select admitted resource facts, without reading another Machine or resolving its name. */
+export function readMachineAttentionRowInputs(
+    machine: Machine, scope: ActiveSelectionMachineGroup['accountScope'], nowMs: number,
+): readonly unknown[] {
+    const inputs: unknown[] = [];
+    appendMachineAttentionRowInputs(inputs, machine, scope, nowMs, false);
+    return inputs;
+}
+
+export function readMachineAttentionInputs(groups: readonly ActiveSelectionMachineGroup[], nowMs: number): readonly unknown[] {
     const inputs: unknown[] = [];
     for (const group of groups) {
         inputs.push(group.serverId, group.accountScope?.serverId, group.accountScope?.accountId);
         for (const machine of group.machines) {
             inputs.push(machine.id);
-            if (named) inputs.push(machine.metadata === null, machine.availability?.kind,
-                machine.metadata?.displayName, machine.metadata?.host);
-            const eligible = canPublishAttention(machine);
-            const online = eligible && isMachineReachable(group.accountScope, machine, nowMs);
-            inputs.push(eligible, online);
-            if (!online) continue;
-            // Machine content admission owns the published schema. This selects
-            // its known fields; it does not re-validate or walk the whole blob.
-            const daemon = inputObject(machine.daemonState);
-            const resources = inputObject(daemon?.resources);
-            const vitals = inputObject(resources?.vitals);
-            const attention = inputObject(resources?.attention);
-            inputs.push(resources !== null, resources?.v, vitals?.state, attention?.level);
-            const reasons = Array.isArray(attention?.reasons) ? attention.reasons : [];
-            inputs.push(reasons.length);
-            for (const value of reasons) {
-                const reason = inputObject(value);
-                inputs.push(reason?.key, reason?.level, reason?.since, reason?.metric, reason?.nextStep, reason?.kind,
-                    reason?.pressure, reason?.swapping, reason?.volumeId, reason?.volumeLabel,
-                    reason?.limit, reason?.used, reason?.max);
-            }
-            // The row's Work cell shows this count; the fleet sentence reads the same fact (TH D-H).
-            inputs.push(inputObject(daemon?.managedServices)?.failing);
-            const action = inputObject(resources?.lastAutomaticAction);
-            const facts = inputObject(action?.facts);
-            inputs.push(action !== null, action?.at, action?.kind, action?.entryId, action?.undoable,
-                facts?.rule, facts?.freedBytes, facts?.inTrashBytes, facts?.count);
+            appendMachineAttentionRowInputs(inputs, machine, group.accountScope, nowMs, true);
         }
     }
     return inputs;
@@ -96,8 +111,6 @@ export function collectMachineAttention(groups: readonly ActiveSelectionMachineG
         const names = presentation === 'facts' ? null : resolveMachineDisplayNames(group.machines);
         for (const machine of group.machines) {
             if (!canPublishAttention(machine)) continue;
-            // A Machine whose name is still being read joins once it is known, so no row prints a placeholder name and reorders.
-            if (isMachineDisplayHydrating(machine)) continue;
             const online = isMachineReachable(group.accountScope, machine, nowMs);
             if (online) onlineCount += 1;
             const published = online ? readMachinePublishedResources(machine.daemonState) : null;
