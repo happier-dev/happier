@@ -20359,7 +20359,7 @@ settingsSession: {
         createFailedTitle: "Nie udało się zapisać tego środowiska",
         createDenied: "Nie możesz dodawać środowisk do tego projektu.",
         whereTitle: "Gdzie działa",
-        whereDescription: "Jedna z twoich maszyn uruchamia je przez Docker Compose.",
+        whereDescription: "Działa na komputerze, który kontrolujesz",
         noMachineTitle: "Żadna maszyna nie może go jeszcze obsłużyć",
         noMachineBody: "Najpierw połącz maszynę z tym Home.",
         machine: "Maszyna",

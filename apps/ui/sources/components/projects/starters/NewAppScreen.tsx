@@ -706,6 +706,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : null :
     (deployStep === 'where' || deployStep === 'configure') && deployFrame?.waitingFor ? deployFrame.waitingFor :
     deployStep === 'where' ? t('newApp.deploy.nothingCreated') :
+    deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying' ? t('newApp.keepsGoing') : null :
     // Setup: the named press is the answer, so the footer says nothing changes before it; after a refusal, that nothing
     // was created; once something exists, its own notice says what (lab dt8).
     deployStep === 'configure' && deployFrame?.refused ? t('newApp.deploy.plan.nothingWasCreated') :
@@ -723,7 +724,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const showBack = !machineOwnsExit && (
     addingMachine ||
     (step === 'auto' && (autoKind === 'describe' || autoKind === 'nothing' || autoKind === 'failed')) ||
-    step === 'deploy' ||
+    (step === 'deploy' && deployStep !== 'deploying') ||
     step === 'describe' ||
     (step === 'create' && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown'))
   );
@@ -751,6 +752,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         { title: t('newApp.auto.chooseStarter'), testID: 'newApp.auto.chooseStarter', onPress: () => backRef.current() },
       ]
     : null;
+  const deploySecondary = step === 'deploy' ? deployFrame?.secondary ?? null : null;
+  const deploySecondaryRef = React.useRef(deploySecondary);
+  deploySecondaryRef.current = deploySecondary;
   const primaryRef = React.useRef(primary);
   primaryRef.current = primary;
   const backRef = React.useRef(back);
@@ -935,12 +939,17 @@ export const NewAppScreen = React.memo(function NewAppScreen(
       : repositoryName && props.projectSourceId && props.projectSourceId !== deploySource.projectSourceId
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
     const heroDescription = [description, repositoryProject].filter(Boolean).join(' ');
+    // After the press the deploy card is the step: the band names the app once it is live (lab dt10 "storefront is
+    // live"), and the folded route line under it says what went where, so no heading repeats it.
+    const handoff = deployStep === 'deploying' ? deployFrame?.handoff ?? null : null;
+    const bandTitle = handoff?.phase === 'live' && name ? t('newApp.deploy.isLive', { name }) : t('newApp.title');
     body = (
       <View testID="newApp.deploy">
         {dialog ? <>
-          {header(t('newApp.title'), '')}
-          <NewAppStepHeading testID="newApp.deploy.hero" title={title} description={heroDescription || null} />
-        </> : header(title, heroDescription)}
+          {header(bandTitle, '')}
+          {deployStep === 'deploying' ? null
+            : <NewAppStepHeading testID="newApp.deploy.hero" title={title} description={heroDescription || null} />}
+        </> : header(deployStep === 'deploying' ? bandTitle : title, deployStep === 'deploying' ? '' : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
           <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
             projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} onLeave={stepAside} />
@@ -1170,7 +1179,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
             scrollHost: fitsContent ? 'bounded' as const : 'body' as const,
             title: headingTitle,
             subtitle: headingDescription,
-            actions: <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
+            // The deploy card has no step of the flow left to count (lab dt10).
+            actions: deployStep === 'deploying' ? null : <WizardStepDots currentStepIndex={stepIndex} stepCount={stepCount} />,
             footer: (
               <ModalCardFooterActions note={footerNote}>
                 {step === 'start' && !addingMachine ? (
@@ -1186,6 +1196,10 @@ export const NewAppScreen = React.memo(function NewAppScreen(
                   <RoundButton key={action.testID} testID={action.testID} size="small" display="inverted"
                     title={action.title} loading={action.loading ?? false} disabled={action.disabled ?? false} onPress={action.onPress} />
                 ))}
+                {deploySecondary ? (
+                  <RoundButton testID={deploySecondary.testID} size="small" display="inverted" title={deploySecondary.title}
+                    onPress={() => deploySecondaryRef.current?.press()} />
+                ) : null}
                 {showBack ? (
                   <RoundButton
                     testID="newApp.back"
@@ -1211,6 +1225,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : null,
     [
       dialog,
+      deploySecondary?.title,
+      deploySecondary?.testID,
+      deployStep,
       footerNote,
       primary?.disabled,
       primary && 'loading' in primary ? primary.loading : false,

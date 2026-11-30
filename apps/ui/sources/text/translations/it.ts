@@ -20536,7 +20536,7 @@ settingsSession: {
         createFailedTitle: "Impossibile salvare questo ambiente",
         createDenied: "Non puoi aggiungere ambienti a questo progetto.",
         whereTitle: "Dove gira",
-        whereDescription: "Una delle tue macchine lo esegue con Docker Compose.",
+        whereDescription: "Gira su un computer che controlli",
         noMachineTitle: "Nessuna macchina può ancora ospitarlo",
         noMachineBody: "Collega prima una macchina a questo Home.",
         machine: "Macchina",

@@ -20488,7 +20488,7 @@ settingsSession: {
         createFailedTitle: "Не удалось сохранить окружение",
         createDenied: "Вы не можете добавлять окружения в этот проект.",
         whereTitle: "Где работает",
-        whereDescription: "Одна из ваших машин запускает его через Docker Compose.",
+        whereDescription: "Работает на компьютере, которым вы управляете",
         noMachineTitle: "Пока ни одна машина не может его разместить",
         noMachineBody: "Сначала подключите машину к этому Home.",
         machine: "Машина",

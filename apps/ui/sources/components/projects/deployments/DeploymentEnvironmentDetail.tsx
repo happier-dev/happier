@@ -105,7 +105,7 @@ import {
   deploymentReadIssue,
   keptForRollbackValue,
   readDeploymentRefusalRecovery,
-  deploymentHistorySubject,
+  deploymentCardRunWords,
 } from './deploymentPresentation';
 import {
   useDeploymentPress,
@@ -1089,8 +1089,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       const runId = attention.deploymentId;
       const failure = latest?.failure ?? null;
       // Running, the commit subject it deploys (the title already names its revision); failed, the cause in words.
-      const lead = attention.kind === 'deploying' ? (latest ? deploymentHistorySubject(latest) : null)
-        : latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null;
+      const words = deploymentCardRunWords(latest, attention.kind === 'deploying' ? 'running' : 'failed', failure);
+      const lead = words.lead;
       const openRun = { label: t('projects.deployments.overviewStatus.openReceipt'), testID: 'project-deployments.environment.run.receipt',
         onPress: () => props.onOpenReceipt(runId) };
       const running = attention.kind === 'deploying';
@@ -1103,8 +1103,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         return {
           kind: 'running', band, lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: latest?.startedAtMs ?? null,
           // What runs, to which version ("Rolling back to 5a2b720", "Deploying d3cccd4"): History's own title for it.
-          title: latest?.source ? deploymentReceiptTitle(latest, deploymentRevisionLabel(latest.source))
-            : t('projects.deployments.overviewStatus.deployingTitle'),
+          title: words.title,
           action: openRun,
           secondaryAction: deployWhenFinished ? { label: t('projects.deployments.overviewStatus.deployWhenFinished'),
             testID: 'project-deployments.environment.run.deployWhenFinished', onPress: deployWhenFinished } : null,
@@ -1117,9 +1116,7 @@ export const DeploymentEnvironmentDetail = React.memo(
         && cause.nextAction.destination !== 'deploy' ? cause.nextAction : null;
       return {
         kind: 'failed', band, lead: railpackFix?.text ?? lead, steps: latest?.steps ?? NO_RUN_STEPS, startedAtMs: null,
-        title: latest?.operation === 'rollback' ? t('projects.deployments.rollbackFailedTitle')
-          : latest?.operation === 'deploy' ? t('projects.deployments.deployFailedTitle')
-            : t('projects.deployments.overviewStatus.latestFailedTitle'),
+        title: words.title,
         action: railpackFix?.action ?? (fix ? { label: fix.label, testID: 'project-deployments.environment.run.fix', onPress: () => banner.openRecovery?.(fix.destination,
           fix.openProject ? { openProject: fix.openProject } : { deploymentId: runId, statefulService: fix.statefulService }) } : openRun),
         secondaryAction: railpackFix?.action || fix ? openRun : null,

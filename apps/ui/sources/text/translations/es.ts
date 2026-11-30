@@ -20534,7 +20534,7 @@ settingsSession: {
         createFailedTitle: "No se pudo guardar este entorno",
         createDenied: "No puedes añadir entornos a este proyecto.",
         whereTitle: "Dónde se ejecuta",
-        whereDescription: "Una de tus máquinas lo ejecuta con Docker Compose.",
+        whereDescription: "Se ejecuta en un ordenador que controlas",
         noMachineTitle: "Ninguna máquina puede alojarlo todavía",
         noMachineBody: "Conecta primero una máquina a este Home.",
         machine: "Máquina",

@@ -38,6 +38,7 @@ import { getActiveServerId } from '@/sync/domains/server/serverProfiles';
 import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { showDeploymentRestoreSheet } from '@/components/projects/deployments/DeploymentRestoreSheet';
 import { deploymentBackupCaptureChoices } from '@/components/projects/deployments/deploymentRestore';
+import { DeploymentFirstDeployCardView } from '@/components/projects/deployments/DeploymentFirstDeployCard';
 import { createDeploymentMysqlRestoreFixture } from '@/dev/testkit/fixtures/deploymentMysqlRestoreFixture';
 
 /**
@@ -69,6 +70,7 @@ const SPECIMEN_COLLECTOR_ID = 'machine-collector';
 const HOUR = 3_600_000;
 const SPECIMEN_NOW = Date.now();
 const SHOWN = Object.freeze({ mounted: true, visible: true, focused: true });
+const NO_OP = () => {};
 const RAILPACK_BUILD: DeploymentRailpackBuildV1 = {
   service: 'web', platform: 'linux/amd64', root: 'apps/web', framework: 'node', start: 'npm start', port: 3000,
   railpackVersion: '0.44.0', frontend: 'ghcr.io/railwayapp/railpack-frontend:v0.44.0',
@@ -1070,6 +1072,13 @@ export function DeploymentsSpecimen(
     </ListPresentationProvider>;
   }
   if (props.state.startsWith('prepare-railpack')) return <RailpackPrepareSpecimen state={props.state} />;
+  // `?state=handoff&receipt=running|succeeded|failed`: Deploy an app's hand-off card over the same fixture reads.
+  if (props.state === 'handoff') return <ListPresentationProvider value="page" pageInsets="contained">
+    <ItemGroup>
+      <DeploymentFirstDeployCardView serverId="home" environmentId="environment-production" accountId={ACCOUNT} phone={false}
+        platformTitle={null} controller={controller} demand={SHOWN} readLogs={null} onOpenEnvironment={NO_OP} onPhase={NO_OP} />
+    </ItemGroup>
+  </ListPresentationProvider>;
   const view = (
     <ProjectDeploymentsView
       controller={controller}

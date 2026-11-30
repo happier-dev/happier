@@ -264,19 +264,24 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
         await screen.unmount();
         return;
       }
-      await settle(() => expect(saved).toHaveLength(1));
+      // The same press deployed the Environment it created, on the target link Create returned, through Deploy.
+      await settle(() => expect(deployed).toHaveLength(1));
       expect(authored).toHaveLength(1);
       expect(authored[0]).toMatchObject({
         newProject: { name: 'Operations' },
         definition: { from: 'compose' },
       });
       expect(committed).toHaveLength(1);
-      // The same press deployed the Environment it created, on the target link Create returned, through Deploy.
       expect(deployed).toEqual([expect.objectContaining({ environmentId: 'created-environment', targetLinkId: 'runtime-link' })]);
-      expect(saved).toEqual([
-        ['created-environment', { projectSourceId: 'created-project' }],
-      ]);
-      expect(frame().step).toBe('configure');
+      // Then the dialog hands off in place to the Environment's own deploy card; it never jumps to the page.
+      await settle(() => expect(frame().step).toBe('deploying'));
+      const { DeploymentFirstDeployCard } = await import('./DeploymentFirstDeployCard');
+      expect(screen.findAllByType(DeploymentFirstDeployCard).map(node => node.props.environmentId)).toEqual(['created-environment']);
+      expect(frame().handoff?.phase).toBe('deploying');
+      expect(saved).toEqual([]);
+      // The Environment page is one press away from the card.
+      await act(async () => screen.findAllByType(DeploymentFirstDeployCard)[0]!.props.onOpenEnvironment());
+      expect(saved).toEqual([['created-environment', { projectSourceId: 'created-project' }]]);
 
       // Back from Where leaves the draft for the host's previous step.
       expect(onExit).not.toHaveBeenCalled();
@@ -337,10 +342,9 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await settle(() => expect(frame().primary.disabled).toBe(false));
       await act(async () => frame().press());
       await settle(() => expect(frame().step).toBe('configure'));
-      // The summary names the app; What runs holds only its addresses, and is absent without any (DESIGN-ACCEPT C6).
+      // Setup is the map: the app's addresses stand in its "Your code" card, which holds nothing else for a catalog app.
       expect(screen.findByTestId('project-deployments.draft.catalogApp')).toBeNull();
-      const { t } = await import('@/text');
-      expect(screen.getTextContent().includes(t('projects.deployments.whatRunsTitle'))).toBe(domains.length > 0);
+      expect(screen.findByTestId('project-deployments.draft.map.code')).not.toBeNull();
       const domainTestId = `project-deployments.draft.domain.${domains[0]?.key ?? 'web'}`;
       if (domains.length) {
         expect(screen.findByTestId(domainTestId)).not.toBeNull();
@@ -567,6 +571,91 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       await waitForHomeGovernance(async () => { await act(async () => {}); expect(frames[frames.length - 1]?.primary.disabled).toBe(false); });
       expect(tiles()?.props.value).toBe(OWN_SERVER_DEPLOYMENT_TARGET_V1.id);
       expect(frames[frames.length - 1]!.runsOn).toMatchObject({ kind: 'machine' });
+      await screen.unmount();
+    } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
+  });
+
+  it.each([
+    { label: 'carries facts of its own', preview: { kind: 'deployment-cost', facts: ['Provider billing may apply'] } },
+    { label: 'carries no facts', preview: undefined },
+  ])('the controller confirmation that $label: the Setup press answers it (lab dt8, no Confirm step)', async ({ preview }) => {
+    const serverId = await homes.addHome({ name: 'Deploy confirm', serverUrl: `https://draft-steps-confirm-${preview ? 'facts' : 'plain'}.test`,
+      accountId: 'alice', serverIdentityId: `srv_${(preview ? 'c' : 'e').repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const committed: unknown[] = [];
+    const deployed: unknown[] = [];
+    const asked: unknown[] = [];
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      await answerExternalActionAccountForHome(homes, serverId, { machineId: 'runtime', installationId: 'runtime-installation',
+        actionId: 'deployments.environments.create', tokenEpoch: 0, execute: (input) => {
+          if (typeof input === 'object' && input !== null && 'mode' in input) {
+            const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+              DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+            return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+              contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+              review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+                sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+          }
+          committed.push(DeploymentEnvironmentCreateInputV1Schema.parse(input));
+          return { ok: true, environmentId: 'created-environment', projectSourceId: 'created-project', revision: 1, runtimeTargetLinkId: 'runtime-link' };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const real = createDeploymentActions(account.accountLifetime);
+      // The receiving executor's confirmation for Create, carried back to the step (its preview is the controller's own
+      // facts, such as cost); the Home harness runs everything else, and Deploy is recorded at the Action seam.
+      const actions = { ...real,
+        prepareCreate: async (...[input, operation, confirmation]: Parameters<typeof real.prepareCreate>) => {
+          asked.push(preview ?? null);
+          const confirmed = await confirmation!({ actionId: 'deployments.environments.create', input, preview,
+            context: {} as Parameters<NonNullable<typeof confirmation>>[0]['context'] });
+          if (!confirmed) throw Object.assign(new Error('approval_rejected'), { code: 'approval_rejected' });
+          return real.prepareCreate(input, operation);
+        },
+        deploy: async (input: Parameters<typeof real.deploy>[0]) => { deployed.push(input); return { ok: true as const, deploymentId: 'first-deploy' }; },
+      };
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      function SteppedDraft() {
+        const projectChoice = useDeploymentProjectChoice({ lifetime: account.accountLifetime, initiallyNew: true });
+        return <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} projectChoice={projectChoice}
+          definitionKind="compose" phone={false} actions={actions} steps={steps}
+          onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />;
+      }
+      const screen = await renderScreen(<SteppedDraft />);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      await act(async () => frame().press());
+      await settle(() => expect(frame().step).toBe('configure'));
+      await act(async () => field(screen, 'project-deployments.draft.project.newName').props.onChangeText('Operations'));
+      await act(async () => field(screen, 'project-deployments.draft.composeDocument').props.onChangeText('services:\n  web:\n    image: nginx\n'));
+      await settle(() => expect(frame().primary.disabled).toBe(false));
+      const { ActionConfirmationReviewFacts } = await import('@/components/approvals/ActionConfirmationReview');
+      await act(async () => { void frame().press(); });
+      if (preview) {
+        // The controller's own facts open under the result on Setup; the press has not counted yet.
+        await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(1));
+        expect(frame().step).toBe('configure');
+        expect(frame().primary.disabled).toBe(false);
+        expect(committed).toEqual([]);
+        expect(deployed).toEqual([]);
+        // Back declines them: nothing is created, and Setup stays as it was.
+        await act(async () => frame().back());
+        await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0));
+        expect(frame().step).toBe('configure');
+        expect(committed).toEqual([]);
+        // The next press asks again; pressing once more answers the facts it shows, and then it creates and deploys.
+        await act(async () => { void frame().press(); });
+        await settle(() => expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(1));
+        await act(async () => frame().press());
+      }
+      await settle(() => expect(deployed).toHaveLength(1));
+      expect(committed).toHaveLength(1);
+      expect(asked).toHaveLength(preview ? 2 : 1);
+      expect(screen.findAllByType(ActionConfirmationReviewFacts)).toHaveLength(0);
       await screen.unmount();
     } finally { standardCleanup(); account.dispose(); storage.setState(previous); }
   });

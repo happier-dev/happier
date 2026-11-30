@@ -20623,7 +20623,7 @@ settingsSession: {
             createFailedTitle: "Umgebung konnte nicht gespeichert werden",
             createDenied: "Du kannst diesem Projekt keine Umgebungen hinzufügen.",
             whereTitle: "Wo sie läuft",
-            whereDescription: "Einer deiner Rechner führt sie mit Docker Compose aus.",
+            whereDescription: "Läuft auf einem Rechner, den du kontrollierst",
             noMachineTitle: "Noch kein Rechner kann sie ausführen",
             noMachineBody: "Verbinde zuerst einen Rechner mit diesem Home.",
             machine: "Rechner",

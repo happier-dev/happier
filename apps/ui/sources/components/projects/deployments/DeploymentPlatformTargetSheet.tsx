@@ -230,6 +230,12 @@ export function DeploymentPlatformTargetEditor(
     /** Drafts review the same provider result in place; the creating page commits the association. */
     /** Inside the new-Environment draft: the chosen existing resource or reviewed create intent, linked after Create. */
     onPrepared?: (prepared: PreparedPlatformTargetLink | null) => void;
+    /**
+     * Embedded only. `section` (default): the platform names its own section ("On Cloudflare Workers") with its Check.
+     * `card`: the host's card already names the platform in its header (Deploy an app's Setup map, lab dt9–dt12), so
+     * the rows stand bare inside it and Check closes them.
+     */
+    presentation?: 'section' | 'card';
     onWaitingForChange?: (waitingFor: string | null) => void;
   }>,
 ) {
@@ -842,7 +848,7 @@ export function DeploymentPlatformTargetEditor(
           />
         ) : (
           <>
-            <ItemGroup {...(embedded ? {
+            <PlatformRowsSection card={embedded && props.presentation === 'card'} group={embedded ? {
               title: t('projects.deployments.platformLink.onPlatformTitle', { platform: target.title }),
               // Create new says its consequence once, as the section's sentence, not as a bold row among the account rows
               // (PAGE-ACCEPT-176 R7-D2).
@@ -850,7 +856,7 @@ export function DeploymentPlatformTargetEditor(
               // The section's Check stands only once it can run (an account and its choices made); a disabled
               // header action that cannot succeed yet is not drawn (DESIGN-ACCEPT C1 follow-up).
               ...(primary && (!primary.disabled || primary.loading) ? { action: <SectionActionButton {...primary} /> } : {}),
-            } : { header: 'none' as const })}>
+            } : { header: 'none' as const }}>
               {connectionPending ? (
                 <SurfaceStateCard testID="project-deployments.platform.connectionPending" size="line" kind="loading"
                   title={t('common.loading')} />
@@ -1004,7 +1010,10 @@ export function DeploymentPlatformTargetEditor(
                   } : { label: t('common.retry'), onPress: () => options.retry() }}
                 />
               ) : null}
-            </ItemGroup>
+              {/* In a card the platform's Check closes its rows, as the section title's action would. */}
+              {embedded && props.presentation === 'card' && primary && (!primary.disabled || primary.loading)
+                ? <View style={styles.cardAction}><SectionActionButton {...primary} /></View> : null}
+            </PlatformRowsSection>
             {props.onPrepared && create && draft && !connectionNeeded && reviewMissing && !drawn.failure ? (
               <SurfaceStateCard testID="project-deployments.platform.reviewMissing" size="line" kind="unavailable"
                 title={reviewMissing} />
@@ -1069,6 +1078,14 @@ export function DeploymentPlatformTargetEditor(
   );
 }
 
+/**
+ * The platform's rows: its own section in a page or sheet, or bare rows inside a host card that already names the
+ * platform (Deploy an app's Setup map), where they take that card's row insets.
+ */
+function PlatformRowsSection(props: Readonly<{ card: boolean; group: Omit<React.ComponentProps<typeof ItemGroup>, 'children'>; children: React.ReactNode }>) {
+  return props.card ? <>{props.children}</> : <ItemGroup {...props.group}>{props.children}</ItemGroup>;
+}
+
 export function showDeploymentPlatformTargetSheet(
   input: DeploymentPlatformTargetSheetInput,
 ): void {
@@ -1082,6 +1099,7 @@ export function showDeploymentPlatformTargetSheet(
 
 const styles = StyleSheet.create((theme) => ({
   embedded: { gap: theme.space.s16 },
+  cardAction: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
   paging: {
     flexDirection: 'row',
     alignItems: 'center',

@@ -324,6 +324,29 @@ export function deploymentRemovalTitle(
     ? t('projects.deployments.removedOutcomeTitle', { name: subject }) : null;
 }
 
+/**
+ * The deploy card's words for the attempt it carries (lab siaR3 Q8, owner 11-28): History's own title for it ("Deploying
+ * 7f3e2b1") with the commit subject while it runs; once it failed, the operation's failure title with its cause. One
+ * owner for the Environment page's card and Deploy an app's card (lab deploy-target-step-1129 dt8 hand-off).
+ */
+export function deploymentCardRunWords(
+  latest: (Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'> & Parameters<typeof deploymentHistorySubject>[0]) | null,
+  kind: 'running' | 'failed',
+  failure: DeploymentReceiptFailureV1 | null | undefined,
+): Readonly<{ title: string; lead: string | null }> {
+  if (kind === 'running') return {
+    title: latest?.source ? deploymentReceiptTitle(latest, deploymentRevisionLabel(latest.source))
+      : t('projects.deployments.overviewStatus.deployingTitle'),
+    lead: latest ? deploymentHistorySubject(latest) : null,
+  };
+  return {
+    title: latest?.operation === 'rollback' ? t('projects.deployments.rollbackFailedTitle')
+      : latest?.operation === 'deploy' ? t('projects.deployments.deployFailedTitle')
+        : t('projects.deployments.overviewStatus.latestFailedTitle'),
+    lead: latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null,
+  };
+}
+
 export function deploymentReceiptTitle(
   receipt: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>,
   revisionLabel: string | null,

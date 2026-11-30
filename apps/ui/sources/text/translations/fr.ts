@@ -20408,7 +20408,7 @@ settingsSession: {
         createFailedTitle: "Impossible d’enregistrer cet environnement",
         createDenied: "Vous ne pouvez pas ajouter d’environnements à ce projet.",
         whereTitle: "Où il s’exécute",
-        whereDescription: "L’une de vos machines l’exécute avec Docker Compose.",
+        whereDescription: "Tourne sur un ordinateur que vous contrôlez",
         noMachineTitle: "Aucune machine ne peut encore l’héberger",
         noMachineBody: "Connectez d’abord une machine à ce Home.",
         machine: "Machine",

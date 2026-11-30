@@ -72,6 +72,23 @@ export function DeploymentTargetPlansForAccount(props: Omit<DeploymentTargetPlan
   return <DeploymentTargetPlans {...plans} accountPlanLabel={quota.snapshot?.planLabel ?? null} />;
 }
 
+/**
+ * Setup's result line cost (lab deploy-target-step-1129 dt11 "· $0 on your Free plan"): the declared price of the plan the
+ * connected account reports, through the same quota owner read as Review's plans. Nothing when the account reports no
+ * plan or no declared plan matches it: the line never guesses a price.
+ */
+export function DeploymentAccountPlanCost(props: Readonly<{ account: QualifiedConnectedAccountRef; plans: Plans; testID: string }>) {
+  const { theme } = useUnistyles();
+  const quota = useQualifiedConnectedAccountQuota(props.account);
+  const plan = matchAccountPlan(props.plans, quota.snapshot?.planLabel ?? null);
+  if (!plan?.price) return null;
+  return (
+    <Text testID={props.testID} variant="body" style={{ color: theme.colors.text.secondary }}>
+      {` · ${t('newApp.deploy.resultPlanCost', { price: formatDeclaredPlanPrice(plan.price), plan: plan.title })}`}
+    </Text>
+  );
+}
+
 export function DeploymentTargetPlans(props: DeploymentTargetPlansProps) {
   const { theme } = useUnistyles();
   const [comparing, setComparing] = React.useState(false);

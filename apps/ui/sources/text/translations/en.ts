@@ -23893,7 +23893,7 @@ const enProjects = {
       createOutcomeCheck: "Check Services",
       createDenied: "You can’t add environments to this project.",
       whereTitle: "Where it runs",
-      whereDescription: "One of your Machines runs it with Docker Compose.",
+      whereDescription: "Runs on a computer you control",
       noMachineTitle: "No Machine can host it yet",
       noMachineBody: "Connect a Machine to this Home first.",
       machine: "Machine",

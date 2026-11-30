@@ -20640,7 +20640,7 @@ settingsSession: {
         createFailedTitle: "Não foi possível salvar este ambiente",
         createDenied: "Você não pode adicionar ambientes a este projeto.",
         whereTitle: "Onde roda",
-        whereDescription: "Uma das suas máquinas o executa com Docker Compose.",
+        whereDescription: "Roda em um computador que você controla",
         noMachineTitle: "Nenhuma máquina pode hospedá-lo ainda",
         noMachineBody: "Conecte primeiro uma máquina a este Home.",
         machine: "Máquina",

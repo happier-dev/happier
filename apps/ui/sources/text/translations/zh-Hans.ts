@@ -20154,7 +20154,7 @@ settingsSession: {
         createFailedTitle: "无法保存此环境",
         createDenied: "你无法向此项目添加环境。",
         whereTitle: "运行位置",
-        whereDescription: "由你的某台机器通过 Docker Compose 运行。",
+        whereDescription: "在你掌控的电脑上运行",
         noMachineTitle: "还没有可以托管它的机器",
         noMachineBody: "请先将一台机器连接到此 Home。",
         machine: "机器",

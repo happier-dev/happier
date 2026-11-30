@@ -20448,7 +20448,7 @@ settingsSession: {
         createFailedTitle: "この環境を保存できませんでした",
         createDenied: "このプロジェクトに環境を追加する権限がありません。",
         whereTitle: "実行場所",
-        whereDescription: "あなたのマシンの 1 台が Docker Compose で実行します。",
+        whereDescription: "あなたが管理するコンピューターで動きます",
         noMachineTitle: "まだホストできるマシンがありません",
         noMachineBody: "まずこの Home にマシンを接続してください。",
         machine: "マシン",
