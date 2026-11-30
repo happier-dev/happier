@@ -171,8 +171,8 @@ enum ActivityItemGlyph: String {
     self = glyph
   }
 
-  /// The glyphs each kind has in the app (Workflow's tree, Review's eye, Triage's pull request). Not the Workflows
-  /// tab's dotted symbol: WidgetKit returned an empty view for every widget entry that drew it (LA-ITEMS-RENDER-1130).
+  /// The glyphs the desktop notch draws for each kind (Workflow's tree, Review's eye, Triage's pull request), so an
+  /// item reads the same on every surface.
   var symbol: String {
     switch self {
     case .workflow: return "flowchart"
