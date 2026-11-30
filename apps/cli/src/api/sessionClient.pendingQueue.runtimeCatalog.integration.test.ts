@@ -17,6 +17,8 @@ import { createSessionFollowSourceMaterialResolver } from '@/agent/runtime/sessi
 import { SessionFollowInputV1Schema, deriveSessionFollowInputLocalIdV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { SessionInputRequestV1Schema, SessionInputAdmissionReceiptV1Schema } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionPendingAdmissionSettlementRequestV1Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingAdmissionSettlementV1';
+import { SessionPendingExecutionRunAcceptedRequestV2Schema } from '@happier-dev/protocol/sessions/messages/sessionPendingExecutionRunMachineAdmissionV2';
+import type { SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { SessionFollowSourceProjectionResponseV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowSourceProjectionV1';
 import { buildAcpAgentMessageEnvelope } from '@/api/session/acpMessageEnvelope';
 import { readFile } from 'node:fs/promises';
@@ -296,7 +298,15 @@ describe('ApiSessionClient pending queue materialization', () => {
             id: null, seq: null, localId: 'target-input', content, createdAt: 1, updatedAt: 1,
             requestedAction: { v: 1, kind: 'enqueue' }, providerAction: 'send', inputAdmissionReceipt: null,
         };
-        const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event) => {
+        const committedMessage = { id: 'committed-a', seq: 5, localId: 'target-input', content, createdAt: 1, updatedAt: 1 };
+        let deliveryResolution: SessionMessageDeliveryResolutionV1 | undefined;
+        installAxiosGetBoundaryMock(async (url) => {
+            if (url.endsWith(`/v2/sessions/${session.id}/messages/by-local-id/target-input`) && deliveryResolution) {
+                return { status: 200, data: { message: { ...committedMessage, sidechainId: 'chain-a', deliveryResolution } } };
+            }
+            return { status: 200, data: {} };
+        });
+        const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event, payload) => {
             if (event === 'session-pending-admission-settlement-v1') return {
                 v: 1, result: { status: 'accepted', localId: 'target-input' },
             };
@@ -304,12 +314,14 @@ describe('ApiSessionClient pending queue materialization', () => {
                 v: 2, ok: true, didMaterialize: true, didWrite: false, recipient, sidechainId: 'chain-a', authorAccountId: 'author-a',
                 message, deliveryState: { mode: 'provider', unresolved: true }, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 8,
             };
-            if (event === 'session-pending-execution-run-delivery-accepted-v2') return {
-                v: 2, recipient, sidechainId: 'chain-a', result: {
+            if (event === 'session-pending-execution-run-delivery-accepted-v2') {
+                const { acceptedDelivery } = SessionPendingExecutionRunAcceptedRequestV2Schema.parse(payload);
+                if (acceptedDelivery) deliveryResolution = { v: 1, kind: 'provider_accepted', content: acceptedDelivery };
+                return { v: 2, recipient, sidechainId: 'chain-a', result: {
                     ok: true, didResolve: true, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 9,
-                    message: { id: 'committed-a', seq: 5, localId: 'target-input', content, createdAt: 1, updatedAt: 1 },
-                },
-            };
+                    message: { ...committedMessage, ...(deliveryResolution ? { deliveryResolution } : {}) },
+                } };
+            }
             return { ok: true };
         } });
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket: createApiSessionSocketStub() });
@@ -341,7 +353,12 @@ describe('ApiSessionClient pending queue materialization', () => {
         expect(client.hasPendingProviderInput('target-input')).toBe(true);
         await target.materializeNextPendingMessageSafely!();
         expect(received).toHaveLength(1);
-        await target.observeProviderInputSettlement({ kind: 'accepted', localId: 'target-input', userMessageSeq: null });
+        await target.observeProviderInputSettlement({ kind: 'accepted', localId: 'target-input', userMessageSeq: null,
+            acceptedAtMs: 2, providerDeliveryKind: 'newTurn', providerTurnId: 'native-turn-a' });
+        expect(sessionSocket.emitWithAck.mock.calls.filter(([event]) => event === 'session-pending-execution-run-delivery-accepted-v2'))
+            .toMatchObject([['session-pending-execution-run-delivery-accepted-v2', { sessionId: session.id,
+                sidechainId: 'chain-a', recipient, localId: 'target-input', acceptedDelivery: { t: encryptionMode === 'plain' ? 'plain' : 'encrypted' },
+                acceptedTurn: { kind: 'newTurn', turnId: 'native-turn-a' } }]]);
         expect(client.getCommittedUserMessageSeq('target-input')).toBe(5);
         await expect(target.readDurableProviderInputAcceptanceV1('target-input')).resolves.toBe('accepted');
         expect(client.hasPendingProviderInput('target-input')).toBe(false);
@@ -599,12 +616,7 @@ describe('ApiSessionClient pending queue materialization', () => {
     it('publishes socket-fed Pending live work without refreshing until a connection gap', async () => {
         const sessionSocket = createApiSessionSocketStub({ disconnectReason: 'transport close' });
         const userSocket = createApiSessionSocketStub();
-        Object.assign(userSocket, {
-            onAny: (listener: (event: string, ...args: unknown[]) => void) =>
-                userSocket.on('update', (...args) => listener('update', ...args)),
-        });
-        mockIo.mockImplementation((_url: string, options: { auth: { clientType: string } }) =>
-            options.auth.clientType === 'session-scoped' ? sessionSocket : userSocket);
+        bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
         sessionSnapshotHttpResponse = createSessionSnapshotHttpResponse({ pendingCount: 0, pendingVersion: 4 });
         const client = createClient(createMockSession({ pendingCount: 0, pendingVersion: 4 }));
         await waitForPendingInputContract(client);
@@ -893,10 +905,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         expect(client.getCommittedUserMessageSeq('local-p1')).toBe(2);
         expect(client.hasPendingQueueMaterializedLocalId('local-p1')).toBe(true);
 
-        const sessionUpdateHandler = sessionSocket.getHandler('update');
-        const userUpdateHandler = userSocket.getHandler('update');
-        expect(typeof sessionUpdateHandler).toBe('function');
-        expect(typeof userUpdateHandler).toBe('function');
+        await vi.waitFor(() => expect(userSocket.connected).toBe(true));
 
         const update = {
             id: 'update-1',
@@ -914,8 +923,8 @@ describe('ApiSessionClient pending queue materialization', () => {
             },
         } as any;
 
-        userUpdateHandler?.(update);
-        sessionUpdateHandler?.(update);
+        userSocket.trigger('update', update);
+        sessionSocket.trigger('update', update);
         expect(onUserMessage).toHaveBeenCalledTimes(1);
     });
 
@@ -1134,6 +1143,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         const acceptanceEvent = recipient ? 'session-pending-execution-run-delivery-accepted-v2' : 'pending-delivery-accepted-v1';
         let settlementAttempts = 0;
         const sessionSocket = createApiSessionSocketStub({ emitWithAck: async (event) => {
+            if (event === 'session-pending-admission-settlement-v1') return { v: 1, result: { status: 'accepted', localId } };
             if (event === materializeEvent) return {
                 ok: true, didMaterialize: true, didWrite: false,
                 ...(recipient ? { v: 2, recipient, sidechainId: 'chain-a', authorAccountId: 'author-a' } : {}),
@@ -1563,10 +1573,7 @@ describe('ApiSessionClient pending queue materialization', () => {
         client.onUserMessage(onUserMessage);
         expect(onUserMessage.mock.calls.map((call) => call[0]?.localId)).toEqual(['local-p1', 'local-p2']);
 
-        const sessionUpdateHandler = sessionSocket.getHandler('update');
-        const userUpdateHandler = userSocket.getHandler('update');
-        expect(typeof sessionUpdateHandler).toBe('function');
-        expect(typeof userUpdateHandler).toBe('function');
+        await vi.waitFor(() => expect(userSocket.connected).toBe(true));
 
         const updates = [
             {
@@ -1602,9 +1609,9 @@ describe('ApiSessionClient pending queue materialization', () => {
         ] as any[];
 
         for (const update of updates) {
-            userUpdateHandler?.(update);
-            sessionUpdateHandler?.(update);
-            userUpdateHandler?.(update);
+            userSocket.trigger('update', update);
+            sessionSocket.trigger('update', update);
+            userSocket.trigger('update', update);
         }
 
         expect(onUserMessage.mock.calls.map((call) => call[0]?.localId)).toEqual(['local-p1', 'local-p2']);
@@ -2235,12 +2242,11 @@ describe('ApiSessionClient pending queue materialization', () => {
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket });
 
         const client = createClient(mockSession);
+        await waitForPendingInputContract(client);
         const waitPromise = client.waitForMetadataUpdate();
+        await vi.waitFor(() => expect(userSocket.connected).toBe(true));
 
-        const updateHandler = userSocket.getHandler('update');
-        expect(typeof updateHandler).toBe('function');
-
-        updateHandler?.({
+        userSocket.trigger('update', {
             id: 'update-1',
             seq: 1,
             createdAt: Date.now(),
@@ -2251,16 +2257,17 @@ describe('ApiSessionClient pending queue materialization', () => {
     });
 
     it('publishes pending-changed once without owning a recursive materialization retry timer', async () => {
-        vi.useFakeTimers();
-        vi.setSystemTime(10_000);
         const sessionSocket = createApiSessionSocketStub({ connected: true });
         const userSocket = createApiSessionSocketStub();
         bindApiSessionSocketPairMock(mockIo, { sessionSocket, userSocket, fallbackSocket: sessionSocket });
         const client = createClient(createMockSession({ pendingCount: 0, pendingVersion: 0 }));
 
         try {
+            await waitForPendingInputContract(client);
+            client.onUserMessage(vi.fn());
+            await vi.waitFor(() => expect(userSocket.connected).toBe(true));
             const firstWake = client.waitForMetadataUpdate();
-            userSocket.getHandler('update')?.({
+            userSocket.trigger('update', {
                 id: 'pending-changed-retry',
                 seq: 1,
                 createdAt: Date.now(),
@@ -2275,6 +2282,7 @@ describe('ApiSessionClient pending queue materialization', () => {
 
             await expect(firstWake).resolves.toBe(true);
 
+            vi.useFakeTimers({ now: Date.now() });
             const abortController = new AbortController();
             let secondWakeResult: boolean | null = null;
             void client.waitForMetadataUpdate(abortController.signal).then((result) => {

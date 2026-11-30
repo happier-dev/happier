@@ -21,6 +21,7 @@ import {
 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 
 type SocketEventHandler = (...args: unknown[]) => void;
+type SocketAnyEventHandler = (event: string, ...args: unknown[]) => void;
 
 /** Socket.IO Manager boundary: its public timeout setter is chainable and accepts false. */
 class SocketIoManagerStub extends EventEmitter {
@@ -293,6 +294,8 @@ export type ApiSessionSocketStub = {
     connected: boolean;
     on: ReturnType<typeof vi.fn>;
     off: ReturnType<typeof vi.fn>;
+    onAny: ReturnType<typeof vi.fn>;
+    offAny: ReturnType<typeof vi.fn>;
     connect: ReturnType<typeof vi.fn>;
     disconnect: ReturnType<typeof vi.fn>;
     close: ReturnType<typeof vi.fn>;
@@ -338,6 +341,7 @@ export function createApiSessionSocketStub(options: {
     ) => Promise<unknown> | unknown;
 } = {}): ApiSessionSocketStub {
     const handlers = new Map<string, Set<SocketEventHandler>>();
+    const anyHandlers = new Set<SocketAnyEventHandler>();
 
     const socket = {
         io: createSocketIoManagerStub(),
@@ -359,6 +363,15 @@ export function createApiSessionSocketStub(options: {
             if (listeners && listeners.size === 0) {
                 handlers.delete(event);
             }
+            return socket;
+        }),
+        onAny: vi.fn((handler: SocketAnyEventHandler) => {
+            anyHandlers.add(handler);
+            return socket;
+        }),
+        offAny: vi.fn((handler?: SocketAnyEventHandler) => {
+            if (handler) anyHandlers.delete(handler);
+            else anyHandlers.clear();
             return socket;
         }),
         connect: vi.fn(() => {
@@ -397,6 +410,9 @@ export function createApiSessionSocketStub(options: {
             emit: vi.fn(),
         },
         trigger(event: string, ...args: unknown[]) {
+            if (event !== 'connect' && event !== 'disconnect' && event !== 'connect_error') {
+                for (const handler of anyHandlers) handler(event, ...args);
+            }
             for (const handler of handlers.get(event) ?? []) {
                 handler(...args);
             }
@@ -429,13 +445,18 @@ export function bindApiSessionSocketPairMock(
     }>,
 ): void {
     mockIo.mockReset();
-    mockIo
-        .mockImplementationOnce(() => params.userSocket)
-        .mockImplementationOnce(() => params.sessionSocket);
-
-    if (params.fallbackSocket) {
-        mockIo.mockImplementation(() => params.fallbackSocket);
-    }
+    let createdSessionSocket = false;
+    mockIo.mockImplementation((_url: string, options?: { auth?: { clientType?: string } }) => {
+        switch (options?.auth?.clientType) {
+            case 'user-scoped': return params.userSocket;
+            case 'session-scoped': {
+                const socket = createdSessionSocket ? params.fallbackSocket ?? params.sessionSocket : params.sessionSocket;
+                createdSessionSocket = true;
+                return socket;
+            }
+            default: throw new Error('Expected a Session or Account Socket.IO connection');
+        }
+    });
 }
 
 export function bindApiSessionSocketSequenceMock(
