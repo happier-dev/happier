@@ -9,6 +9,7 @@ import {
 import { projectCodexRolloutActions } from '../../../rollout/projection/messages.js';
 import { normalizeCodexRolloutToolInput } from '../../../rollout/projection/toolInvocation.js';
 import {
+  readCodexTerminalOutcome,
   readProviderEventItemRecord,
   readNormalizedProviderEventItemType,
   trimStringValue,
@@ -385,8 +386,10 @@ type ScriptCell = {
   output: unknown[];
   result?: ToolResult;
   childCount: number;
+  nativeCommandChildId?: string;
+  settledNativeCommand?: true;
   deferred: CodexAppServerProjectedToolEvent[];
-  passThrough: boolean;
+  passThrough: 'bare' | 'command-output-relay' | null;
   published: boolean;
   finished?: boolean;
 };
@@ -404,13 +407,22 @@ function hasScriptOutput(result: ToolResult): boolean {
   return typeof result.output !== 'string' || result.output.trim() !== 'Script completed';
 }
 
-// Only elide a bare call with literal arguments. Unrecognized JavaScript keeps
-// its Script card so computation, errors and script-authored output stay visible.
+// Match only literal calls and the direct native command output relay.
+// Unrecognized JavaScript keeps its Script card.
 const SCRIPT_LITERAL = String.raw`(?:"(?:[^"\\\r\n]|\\.)*"|'(?:[^'\\\r\n]|\\.)*'|-?\d+(?:\.\d+)?|true|false|null)`;
 const SCRIPT_PROPERTY = String.raw`(?:[\w$]+|"[^"]+"|'[^']+')\s*:\s*${SCRIPT_LITERAL}`;
+const SCRIPT_LITERAL_ARGS = String.raw`\(\s*(?:\{\s*(?:${SCRIPT_PROPERTY}(?:\s*,\s*${SCRIPT_PROPERTY})*\s*,?)?\s*\})?\s*\)`;
 const SINGLE_LITERAL_TOOL_CALL = new RegExp(
-  String.raw`^\s*(?:await\s+)?tools(?:\.[\w$]+)+\(\s*(?:\{\s*(?:${SCRIPT_PROPERTY}(?:\s*,\s*${SCRIPT_PROPERTY})*\s*,?)?\s*\})?\s*\)\s*;?\s*$`,
+  String.raw`^\s*(?:await\s+)?tools(?:\.[\w$]+)+${SCRIPT_LITERAL_ARGS}\s*;?\s*$`,
 );
+const COMMAND_OUTPUT_RELAY = new RegExp(
+  String.raw`^\s*const\s+([A-Za-z_$][\w$]*)\s*=\s*await\s+tools\.exec_command${SCRIPT_LITERAL_ARGS}\s*;\s*text\(\s*\1\.output\s*\)\s*;?\s*$`,
+);
+
+function readScriptPassThrough(code: string, codeModeOnly: boolean): ScriptCell['passThrough'] {
+  if (COMMAND_OUTPUT_RELAY.test(code)) return 'command-output-relay';
+  return codeModeOnly && SINGLE_LITERAL_TOOL_CALL.test(code) ? 'bare' : null;
+}
 
 /** One admitted turn's typed and raw views describe the same native tools. */
 export function createCodexAppServerToolEventProjector(options?: Readonly<{
@@ -482,11 +494,16 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
     }, ...script.deferred.map(event => ({ ...event, sidechainId: script.call.callId })));
     script.deferred.length = 0;
   };
-  const finishScript = (script: ScriptCell, events: CodexAppServerProjectedToolEvent[]) => {
+  const finishScript = (script: ScriptCell, events: CodexAppServerProjectedToolEvent[], turnCompleted = false) => {
     if (script.finished) return;
     script.finished = true;
-    if (script.passThrough && script.childCount === 1 && script.result && !hasScriptOutput(script.result)
-      && script.output.length === 1 && !script.published) {
+    const completedWithoutOutput = script.result && !hasScriptOutput(script.result) && script.output.length === 1;
+    // A successful turn can end after the native result and a header-only yield.
+    // The yielded relay has reported no output beyond the native command.
+    const yieldedRelayWithNativeResult = turnCompleted && script.passThrough === 'command-output-relay'
+      && script.settledNativeCommand && script.cellId && script.output.length === 0;
+    if ((script.passThrough === 'bare' || script.nativeCommandChildId) && script.childCount === 1 && !script.published
+      && (completedWithoutOutput || yieldedRelayWithNativeResult)) {
       events.push(...script.deferred);
       script.deferred.length = 0;
       return;
@@ -516,9 +533,10 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       if (params.method === 'turn/completed' || params.method === 'turn/interrupted') {
         if (scope) {
           const scopePublished = publishedByScope.get(scopeId);
-          for (const script of scope.scripts.values()) finishScript(script, projected);
+          const turnCompleted = readCodexTerminalOutcome(params.method, params.notificationParams) === 'completed';
+          for (const script of scope.scripts.values()) finishScript(script, projected, turnCompleted);
           for (const [callId, script] of scope.children) {
-            if (script.published && !scopePublished?.has(localKey('tool-result', callId))) {
+            if (script.published && callId !== script.nativeCommandChildId && !scopePublished?.has(localKey('tool-result', callId))) {
               publishedChildParents.set(childParentKey(scopeId, callId), script.call.callId);
             }
           }
@@ -553,7 +571,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
             const script: ScriptCell = {
               call: { type: 'tool-call', callId: id, name: 'exec', input: item.input, sidechainId: null },
               output: [], childCount: 0, deferred: [], published: false,
-              passThrough: params.codeModeOnly === true && SINGLE_LITERAL_TOOL_CALL.test(item.input),
+              passThrough: readScriptPassThrough(item.input, params.codeModeOnly === true),
             };
             active.scripts.set(id, script);
             active.open.add(script);
@@ -613,13 +631,22 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
             if (script) {
               scope.children.set(event.callId, script);
               script.childCount += 1;
+              if (script.passThrough === 'command-output-relay' && script.childCount === 1 && !script.published
+                && !raw && readNormalizedProviderEventItemType(params.notificationParams) === 'commandexecution') {
+                script.nativeCommandChildId = event.callId;
+              }
             }
           }
         }
         if (!script) {
           const parent = publishedChildParents.get(childParentKey(scopeId, event.callId));
           projected.push(parent ? { ...event, sidechainId: parent } : event);
-        } else if (script.passThrough && !script.published && script.childCount === 1 && scopes.has(scopeId)) {
+        } else if (script.nativeCommandChildId === event.callId) {
+          if (event.type === 'tool-result' && params.method === 'item/completed') {
+            script.settledNativeCommand = true;
+          }
+          projected.push(event);
+        } else if (script.passThrough === 'bare' && !script.published && script.childCount === 1 && scopes.has(scopeId)) {
           projected.push(event);
         } else {
           publishScript(script, projected);

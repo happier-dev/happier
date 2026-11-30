@@ -1912,11 +1912,15 @@ describe('native Codex attachment preparation', () => {
         expect(
           events.filter((event) => event.kind === 'tool-call'),
         ).toHaveLength(2);
+        expect(events.filter((event) => event.kind === 'tool-call').at(-1)).toMatchObject({
+          toolCallId: 'call-code',
+          toolName: 'Script',
+        });
         expect(
           events.filter((event) => event.kind === 'tool-result').at(-1),
         ).toMatchObject({
           toolCallId: 'call-code',
-          output: 'Sandbox startup failed before a typed command existed',
+          output: { output: 'Sandbox startup failed before a typed command existed' },
         });
       } finally {
         await native.dispose();
