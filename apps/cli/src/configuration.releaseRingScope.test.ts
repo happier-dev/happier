@@ -40,19 +40,19 @@ describe('first-run release ring endpoints', () => {
       vi.stubEnv('HAPPIER_PUBLIC_RELEASE_CHANNEL', channel);
       process.argv = ['node', join(homeDir, invoker), 'status'];
 
-      const { configuration, reloadConfiguration } = await import('./configuration');
-      expect(configuration).toMatchObject({ serverUrl, apiServerUrl: serverUrl, webappUrl });
+      const cliConfiguration = await import('./configuration');
+      expect(cliConfiguration.configuration).toMatchObject({ serverUrl, apiServerUrl: serverUrl, webappUrl });
       const { readSettings, writeSettings } = await import('./persistence');
       const settings = await readSettings();
       expect(settings.servers?.[settings.activeServerId ?? '']).toMatchObject({ serverUrl, webappUrl });
       await writeSettings(settings);
-      reloadConfiguration();
-      expect(configuration).toMatchObject({ serverUrl, webappUrl });
+      cliConfiguration.reloadConfiguration();
+      expect(cliConfiguration.configuration).toMatchObject({ serverUrl, webappUrl });
       if (serverUrl === alpha) {
         vi.stubEnv('HAPPIER_SERVER_URL', 'https://another-home.example.test');
         vi.stubEnv('HAPPIER_WEBAPP_URL', 'https://another-app.example.test');
-        reloadConfiguration();
-        expect(configuration).toMatchObject({
+        cliConfiguration.reloadConfiguration();
+        expect(cliConfiguration.configuration).toMatchObject({
           serverUrl: 'https://another-home.example.test',
           webappUrl: 'https://another-app.example.test',
         });
