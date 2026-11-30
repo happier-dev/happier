@@ -68,12 +68,18 @@ export function createCliProfileActionExecuteV1(params: Readonly<{
     const refreshCatalog = () => refreshActiveProfileCatalog({ credentials: params.credentials, signal: context.signal,
       ...(params.operationContext ? { operationContext: params.operationContext } : {}) });
     const refreshPrivateSettings = async () => {
-      if (!params.operationContext) return;
-      const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
-      const snapshot = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
-        publication: 'invocation', honorAccountSettingsModeEnv: false });
-      if (snapshot.source !== 'network' || !await params.operationContext.replaceAccountSettings(snapshot)) {
-        throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+      const operation = params.operationContext;
+      if (!operation) return;
+      try {
+        const { bootstrapAccountSettingsContext } = await import("@/settings/accountSettings/bootstrapAccountSettingsContext");
+        const snapshot = await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
+          publication: 'invocation', honorAccountSettingsModeEnv: false, signal: context.signal });
+        if (snapshot.source !== 'network' || !await operation.replaceAccountSettings(snapshot, context.signal)) {
+          throw createActionExecuteFailureError({ ok: false, errorCode: 'scope-retired', error: 'scope-retired' });
+        }
+      } catch (error) {
+        // Cancellation can retire the refresh after Home has acknowledged the write.
+        if (!context.signal?.aborted) throw error;
       }
     };
     const requestLegacyRpc = async <TSchema extends z.ZodMiniType>(schema: TSchema, operation: 'read' | 'mutation',
