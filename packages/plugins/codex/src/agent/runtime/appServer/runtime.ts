@@ -3183,7 +3183,7 @@ export function createCodexAppServerRuntime(
         // A terminal receipt alone cannot claim the turn.
         const started = await Promise.race([
           response,
-          activeTurn.agentTurnIdObservation.promise.then(agentTurnId => agentTurnId ? { agentTurnId } : response),
+          activeTurn.agentTurnIdObservation.promise.then(async (agentTurnId) => agentTurnId ? { agentTurnId } : await response),
         ]);
         if (!('value' in started)) responseWait.abort();
         return started;
