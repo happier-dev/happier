@@ -2,6 +2,10 @@ import type { IncomingMessage } from 'node:http';
 import type { ExceptionApplicationOrigin } from '../exceptions/contracts.js';
 import type { DatabaseCaptureCostMetadataV1 } from '@happier-dev/database-protocol';
 
+/** OTLP 1.11.1 HTTP Request mandates wire and decompressed bounds and recommends 64 MiB.
+ * https://opentelemetry.io/docs/specs/otlp/#otlphttp-request */
+export const OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES = 64 * 1024 * 1024;
+
 export type TelemetryValue = null | boolean | number | string | TelemetryValue[] | { [key: string]: TelemetryValue };
 export type OtlpSignal = 'traces' | 'logs' | 'metrics';
 

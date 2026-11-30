@@ -8,6 +8,33 @@ import { DATABASE_CAPTURE_PLUGIN } from './manifest.js';
 import { createCaptureSqliteFixture } from './testing/sqlite.js';
 
 describe('local capture background lifecycle', () => {
+ it('drains the final live handle through a buffered SQLite write before releasing it', async () => {
+  const { createCaptureBackgroundOwner } = await import('./background.js');
+  const owner = createCaptureBackgroundOwner();
+  const fixture = createCaptureSqliteFixture();
+  for (const migration of (await import('./store/capture.js')).captureMigrations) await migration.up(fixture.db);
+  const signal = new AbortController().signal;
+  const lease = await owner.acquireRuntime({ signal, services: { storage: { daemon: {
+   async database() { return fixture.db; },
+  } } } });
+  const held = fixture.holdNextCommit();
+  const row = { id: 'first', worktree: 'selected', kind: 'query', source: 'wire', at: 1 } as const;
+  try {
+   lease.runtime.ingest.offer([row]);
+   await held.entered;
+   lease.runtime.ingest.offer([{ ...row, id: 'buffered' }]);
+   const release = lease.release();
+   held.release();
+   await release;
+   const reopened = await owner.acquireRuntime({ signal, services: { storage: { daemon: {
+    async database() { return fixture.db; },
+   } } } });
+   try {
+    expect((await reopened.runtime.store.list({ worktree: 'selected', kind: 'query', limit: 10 })).map(row => row.id).sort())
+     .toEqual(['buffered', 'first']);
+   } finally { await reopened.release(); }
+  } finally { held.release(); await lease.release(); fixture.close(); }
+ });
  it('binds local OTLP while an earlier capture write is held and indexes subsequent records for removal', async () => {
   const { createCaptureBackgroundOwner } = await import('./background.js');
   const owner = createCaptureBackgroundOwner();

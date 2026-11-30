@@ -19,7 +19,7 @@ function body(index: number) { return { resourceSpans: [{ scopeSpans: [{ spans: 
 async function fixture() {
     const f = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(f.db);
-    const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+    const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
     const assignments = createTelemetryAssignments();
     assignments.replace([{ environmentId: 'production', tokenHash: createHash('sha256').update(token).digest('hex') }]);
     return { ...f, runtime, assignments };

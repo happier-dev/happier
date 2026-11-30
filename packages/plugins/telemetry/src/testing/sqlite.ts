@@ -8,8 +8,8 @@ function deferred() {
 }
 
 /** The genuine persistent-database boundary, with an optional barrier on a real open write transaction. */
-export function createCaptureSqliteFixture() {
-    const sqlite = new DatabaseSync(':memory:');
+export function createCaptureSqliteFixture(path = ':memory:') {
+    const sqlite = new DatabaseSync(path);
     const statements: string[] = [];
     const queryRows: number[] = [];
     let writeFailureCode: string | null = null;

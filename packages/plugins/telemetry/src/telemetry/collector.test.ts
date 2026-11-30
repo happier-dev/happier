@@ -1,3 +1,4 @@
+import type { DaemonDatabaseRow, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { startTelemetryCollector } from './collector.js';
@@ -10,7 +11,7 @@ const hash = (token: string) => createHash('sha256').update(token).digest('hex')
 async function fixture() {
     const database = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(database.db);
-    const runtime = createCaptureRuntime({ database: database.db, publish: () => {},
+    const runtime = await createCaptureRuntime({ database: database.db, publish: () => {},
         normalizeStatement: () => { throw new Error('No SQL in fixture'); } });
     return { ...database, runtime };
 }
@@ -19,9 +20,14 @@ describe('production collector assignment lifecycle', () => {
     it('reports an unavailable inventory instead of silently retaining offline-removed data', async () => {
         const database = await fixture();
         let reads = 0;
-        const unavailable = createCaptureRuntime({ database: { ...database.db, async query() { throw new Error('storage_unavailable'); } },
+        let failReads = false;
+        const unavailable = await createCaptureRuntime({ database: { ...database.db, async query<T extends DaemonDatabaseRow>(statement: string, params?: readonly DaemonDatabaseValue[]) {
+            if (failReads) throw new Error('storage_unavailable');
+            return database.db.query<T>(statement, params);
+        } },
             publish: () => {}, normalizeStatement: () => { throw new Error('No SQL in fixture'); } });
         try {
+            failReads = true;
             await expect(startTelemetryCollector({ port: 0, runtime: unavailable,
                 readAssignments: async () => { reads++; return []; }, subscribeAssignmentsChanged: () => () => {},
             })).rejects.toThrow('storage_unavailable');

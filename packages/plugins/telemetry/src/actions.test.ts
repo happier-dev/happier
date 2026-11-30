@@ -54,7 +54,7 @@ describe('capture Action producer bindings', () => {
         try {
             for (const migration of captureMigrations) await migration.up(fixture.db);
             let calls = 0;
-            const runtime = createCaptureRuntime({ database: { ...fixture.db, async query<T extends DaemonDatabaseRow>(...args: Parameters<typeof fixture.db.query>) {
+            const runtime = await createCaptureRuntime({ database: { ...fixture.db, async query<T extends DaemonDatabaseRow>(...args: Parameters<typeof fixture.db.query>) {
                 calls++;
                 const rows = await fixture.db.query<T>(...args);
                 // Scalar-only worker result rows are encoded as JSON, excluding the array delimiters.
@@ -85,7 +85,7 @@ describe('capture Action producer bindings', () => {
         const fixture = createCaptureSqliteFixture();
         try {
             for (const migration of captureMigrations) await migration.up(fixture.db);
-            const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
             const source = { kind: 'worktree' as const, ...project, workspaceId: 'workspace' };
             await runtime.store.write([{ id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 1,
                 shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
@@ -138,7 +138,7 @@ describe('capture Action producer bindings', () => {
         const fixture = createCaptureSqliteFixture();
         try {
             for (const migration of captureMigrations) await migration.up(fixture.db);
-            const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+            const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
             const producers = createCaptureActionProducers({ runtime, stopProjectCapture: scope => createCaptureBackgroundOwner().stopProjectCapture(scope, 'account') });
             await runtime.store.write([
                 { id: 'query', worktree: 'selected', kind: 'query', source: 'wire', at: 3, shape: 'select ?', detail: { sql: 'select ?', parameters: ['masked'] } },
@@ -167,10 +167,10 @@ describe('capture Action producer bindings', () => {
         } finally { fixture.close(); }
     });
 
-    it('keeps actual writer I/O failure through ordinary configuration and resumes real HTTP writes only after explicit Retry', async () => {
+    it('keeps the I/O gap visible and resumes real HTTP writes at the next batch', async () => {
         const fixture = createCaptureSqliteFixture(), account = accountStorageFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
-        const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
+        const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish() {} });
         const producers = createCaptureActionProducers({ runtime, accountStorage: account.storage, stopProjectCapture: scope => createCaptureBackgroundOwner().stopProjectCapture(scope, 'account') });
         const receiver = await runtime.acquireReceiver({ port: 0, context: { partition: 'selected' } });
         const send = (index: number) => fetch(`${receiver.endpoint}/v1/logs`, { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -186,12 +186,12 @@ describe('capture Action producer bindings', () => {
             fixture.failWrites(null);
             expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
             await producers.configure({ project, enabled: true });
-            expect(await (await send(3)).json()).toMatchObject({ partialSuccess: { rejectedLogRecords: '1' } });
+            expect(await (await send(3)).json()).toEqual({});
             expect(runtime.ingest.coverage('selected').reason).toBe('SQLITE_IOERR');
             await producers.configure({ project, enabled: true, retry: true });
             expect(await (await send(4)).json()).toEqual({});
             await runtime.ingest.settled();
-            expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(2);
+            expect(await runtime.store.list({ worktree: 'selected', kind: 'log', limit: 10 })).toHaveLength(3);
         } finally { fixture.failWrites(null); await receiver.release(); await runtime.ingest.settled(); fixture.close(); account.close(); }
     });
 

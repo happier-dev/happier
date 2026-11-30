@@ -45,7 +45,7 @@ async function fixture() {
     const sqlite = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(sqlite.db);
     const publications: string[][] = [];
-    const runtime = createCaptureRuntime({ database: sqlite.db, publish: keys => publications.push([...keys]),
+    const runtime = await createCaptureRuntime({ database: sqlite.db, publish: keys => publications.push([...keys]),
         normalizeStatement: createPostgresqlObservationNormalizer(),
     });
     return { ...sqlite, runtime, publications };

@@ -29,13 +29,13 @@ function exceptionEvent(input: Readonly<{ id: string; context: CapturePartition;
 }
 
 /** One runner-owned store/writer, shared by local capture and the production collector. */
-export function createCaptureRuntime(input: {
+export async function createCaptureRuntime(input: {
  database: DaemonDatabase;
  normalizeStatement: NormalizeDatabaseStatement;
  publish: CapturePublish;
 }) {
  const store = createCaptureStore(input.database, input.publish);
- const ingest = createCaptureIngest(store.write, (_coverage, partitions) => input.publish(partitions));
+ const ingest = createCaptureIngest(store.write, input.publish, await store.readCoverage());
  const normalizeBatch = (batch: NormalizedTelemetryBatch, context: CapturePartition, deployed: boolean): CaptureEvent[] => [
   ...(batch.metrics ?? []).map(metric => ({ worktree: context.partition, kind: 'metric' as const, metric })),
   ...batch.spans.map(span => ({
@@ -160,8 +160,7 @@ export function createCaptureRuntime(input: {
    const before = ingest.coverage(partition).lostObservations;
    await store.clear(partition);
    ingest.clearCoverage(partition, before);
-   ingest.retry();
   }); },
  };
 }
-export type CaptureRuntime = ReturnType<typeof createCaptureRuntime>;
+export type CaptureRuntime = Awaited<ReturnType<typeof createCaptureRuntime>>;

@@ -1,3 +1,4 @@
+import { DatabaseCaptureCoverageV1Schema } from '@happier-dev/database-protocol';
 import type { DaemonDatabase, DaemonDatabaseMigration, DaemonDatabaseRow, DaemonDatabaseTransaction, DaemonDatabaseValue } from '@happier-dev/plugin-sdk/storage';
 import { createCanonicalJsonSigningInput } from '@happier-dev/plugin-sdk';
 import type { DatabaseWorktreeTargetV1 } from '@happier-dev/plugin-sdk/database';
@@ -233,6 +234,28 @@ SELECT ${summaryFields.join(',')},hasOlder,bodyPrefix,
   ...createProductionFindingStore(db, queryPage),
   ...createCaptureWorktrees(db, queryPage),
   ...createCostStore(queryPage),
+  async readCoverage() {
+   const markers = [];
+   let after = '';
+   while (true) {
+    const { rows, pageSize } = await queryPage<{ worktree: string; physicalRoot: string | null; body: string; at: number }>(`
+     SELECT summary.worktree, worktree.physicalRoot, detail.body, detail.at
+     FROM captureSummaries AS summary
+     JOIN captureDetails AS detail ON detail.worktree = summary.worktree AND detail.id = summary.id
+     LEFT JOIN captureWorktrees AS worktree ON worktree.worktree = summary.worktree
+     WHERE summary.kind = 'coverage' AND summary.id = 'coverage' AND summary.worktree > ?
+     ORDER BY summary.worktree LIMIT ?`, [after], limits.maximumResultRows);
+    for (const row of rows) {
+     markers.push({ partition: row.worktree, at: row.at, physicalRootIdentity: row.physicalRoot ?? undefined,
+      coverage: DatabaseCaptureCoverageV1Schema.parse(JSON.parse(row.body)) });
+    }
+    if (rows.length < pageSize) {
+     return markers.sort((left, right) => left.at - right.at).map(({ partition, physicalRootIdentity, coverage }) =>
+      ({ partition, physicalRootIdentity, coverage }));
+    }
+    after = rows[rows.length - 1]!.worktree;
+   }
+  },
   async environmentStatus(partition: string) {
    // Keep only the newest stored time for each signal. The loss marker is not evidence.
    const [row] = await db.query<{

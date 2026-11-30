@@ -37,8 +37,12 @@ type RunningCapture = {
 /** Role demands share one writer; the local runner alone admits local listeners. */
 export function createCaptureBackgroundOwner() {
  let running: RunningCapture | null = null;
- type Binding = { database: DaemonDatabase; signal: AbortSignal };
- let shared: { runtime: CaptureRuntime; bindings: Set<Binding> } | null = null;
+ type Binding = {
+  daemon: CaptureRuntimeContext['services']['storage']['daemon'];
+  signal: AbortSignal;
+  database?: Promise<DaemonDatabase>;
+ };
+ let shared: { opening: Promise<CaptureRuntime>; runtime?: CaptureRuntime; bindings: Set<Binding> } | null = null;
  const listeners = new Map<string, Map<PartitionListener, CaptureListenerSelection | undefined>>();
  const publish: CapturePublish = (partitions, changes) => {
   const affected = new Set<PartitionListener>();
@@ -57,32 +61,45 @@ export function createCaptureBackgroundOwner() {
  };
  const databaseDefinition = { ...captureDatabaseDefinition, onRetention(change: DaemonDatabaseRetentionChange) { publish(change.keys); } };
  async function acquireRuntime(context: CaptureRuntimeContext): Promise<{ runtime: CaptureRuntime; release(): Promise<void> }> {
-  const binding = { database: await context.services.storage.daemon.database('capture', { ...databaseDefinition, signal: context.signal }), signal: context.signal };
+  const binding: Binding = { daemon: context.services.storage.daemon, signal: context.signal };
   if (!shared) {
-   const bindings = new Set<Binding>();
+   const bindings = new Set([binding]);
    const active = () => {
-    for (const selected of bindings) if (!selected.signal.aborted) return selected.database;
+    for (const selected of bindings) {
+     const { signal, daemon } = selected;
+     if (!signal.aborted) {
+      return selected.database ??= daemon.database('capture', { ...databaseDefinition, signal }).catch(error => {
+       selected.database = undefined;
+       throw error;
+      });
+     }
+    }
     throw new PluginError({ code: 'plugin_service_unavailable', message: 'Capture storage has no active role' });
    };
-   // SDK handles belong to their invocation. One writer delegates through an active role's
-   // handle; the daemon database owner still owns the one underlying database connection.
+   // Handles are invocation-bound. Open the selected handle on use and retain
+   // standby bindings so another live invocation can take over at release.
    const database: DaemonDatabase = {
-    query: (...args) => active().query(...args),
-    execute: (...args) => active().execute(...args),
-    transaction: (...args) => active().transaction(...args),
+    query: async (...args) => (await active()).query(...args),
+    execute: async (...args) => (await active()).execute(...args),
+    transaction: async (...args) => (await active()).transaction(...args),
    };
-   shared = { runtime: createCaptureRuntime({ database, normalizeStatement: createPostgresqlObservationNormalizer(), publish }), bindings };
+   shared = { opening: createCaptureRuntime({ database, normalizeStatement: createPostgresqlObservationNormalizer(), publish }), bindings };
   }
   const state = shared;
   state.bindings.add(binding);
+  function detach() {
+   state.bindings.delete(binding);
+   if (!state.bindings.size && shared === state) shared = null;
+  }
+  let runtime: CaptureRuntime;
+  try { runtime = state.runtime = await state.opening; }
+  catch (error) { detach(); throw error; }
   let released: Promise<void> | undefined;
-  return { runtime: state.runtime, release() {
-   if (!released) {
-    state.bindings.delete(binding);
-    if (!state.bindings.size && shared === state) shared = null;
-    released = state.bindings.size ? Promise.resolve() : state.runtime.ingest.settled();
-   }
-   return released;
+  return { runtime, release() {
+   return released ??= (async () => {
+    if (state.bindings.size === 1) await runtime.ingest.settled();
+    detach();
+   })();
   } };
  }
  const run = async (context: CaptureRuntimeContext & { services: {

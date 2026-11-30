@@ -40,7 +40,8 @@ describe('local capture SDK launch contribution', () => {
  });
  it('groups credential-distinct URLs by upstream, binds B assignments, preserves authored OTLP and releases real sockets', async () => {
   const f = createCaptureSqliteFixture();
-  const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const upstream = await listener(), slot = await listener(); await slot.close();
   const first = `postgres://u:p%40ss@127.0.0.1:${upstream.port}/db?sslmode=prefer#fragment`;
   const second = `postgres://other:encoded%2F@127.0.0.1:${upstream.port}/other`;
@@ -63,7 +64,8 @@ describe('local capture SDK launch contribution', () => {
  });
  it('preserves original values on bind and port-owner failures with their native reason', async () => {
   const f = createCaptureSqliteFixture();
-  const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const occupied = await listener();
   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const original = input({ DATABASE_URL: 'postgres://localhost/db', OTEL_EXPORTER_OTLP_ENDPOINT: 'https://collector' });
@@ -78,7 +80,8 @@ describe('local capture SDK launch contribution', () => {
  });
  it('keeps PostgreSQL forwarding with a typed warning when the OTLP listener cannot bind', async () => {
   const f = createCaptureSqliteFixture();
-  const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const upstream = await listener();
   const slot = await listener();
   const occupied = await listener();
@@ -118,7 +121,8 @@ describe('local capture SDK launch contribution', () => {
  });
  it.each(['declared', 'authored'] as const)('opens the Worktree OTLP listener with a %s service name', async nameSource => {
   const f = createCaptureSqliteFixture();
-  const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  for (const migration of captureMigrations) await migration.up(f.db);
+  const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const slot = await listener(); await slot.close();
   const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true, acquireLocalCapture: options => bindLocalCapture({ ...options, runtime }) });
   const supplied = { ...input({ OTEL_RESOURCE_ATTRIBUTES: 'team=local', ...(nameSource === 'authored' ? { OTEL_SERVICE_NAME: 'custom' } : {}) }), serviceName: 'web' };
@@ -139,7 +143,7 @@ describe('local capture SDK launch contribution', () => {
   let release: (() => Promise<void>) | undefined;
   try {
    for (const migration of captureMigrations) await migration.up(f.db);
-   const runtime = createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+   const runtime = await createCaptureRuntime({ database: f.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
    const contribution = createLocalCaptureContribution({ environmentNames: ['DATABASE_URL'], readEnabled: () => true,
     acquireLocalCapture: options => bindLocalCapture({ ...options, runtime, onWorktreeTracesCommitted(traceIds) {
      published.push(...traceIds);

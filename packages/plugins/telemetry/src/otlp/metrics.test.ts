@@ -28,7 +28,7 @@ describe('OTLP metrics through the shared HTTP receiver and real SQLite', () => 
  it('preserves distinct emitter streams when only non-retained dimensions differ', async () => {
   const sqlite=createCaptureSqliteFixture();
   for(const migration of captureMigrations)await migration.up(sqlite.db);
-  const runtime=createCaptureRuntime({database:sqlite.db,publish:()=>{},normalizeStatement:()=>{throw new Error('No SQL');}});
+  const runtime=await createCaptureRuntime({database:sqlite.db,publish:()=>{},normalizeStatement:()=>{throw new Error('No SQL');}});
   const receiver=await runtime.acquireReceiver({port:0,context:{partition:'selected',capabilities:{metrics:true}}});
   try {
    const payload={resourceMetrics:[{resource:request.resourceMetrics[0]!.resource,scopeMetrics:[{metrics:[{
@@ -52,7 +52,7 @@ describe('OTLP metrics through the shared HTTP receiver and real SQLite', () => 
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
   const publications: string[][] = [];
-  const runtime = createCaptureRuntime({ database: sqlite.db, publish: keys => publications.push([...keys]),
+  const runtime = await createCaptureRuntime({ database: sqlite.db, publish: keys => publications.push([...keys]),
    normalizeStatement: () => { throw new Error('No SQL in metric fixture'); } });
   let metricsEnabled = true;
   let selectedPartition = 'selected';

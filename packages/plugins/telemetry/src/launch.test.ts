@@ -15,7 +15,7 @@ describe('contribution-time local bindings',()=>{
  it('keeps PostgreSQL traffic addressed to a neighboring database out of the admitted Worktree database', async () => {
   const fixture = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(fixture.db);
-  const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+  const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
   const upstream = createServer(socket => {
    let buffered = Buffer.alloc(0);
    socket.on('data', chunk => {
@@ -84,7 +84,7 @@ describe('contribution-time local bindings',()=>{
  });
  it('shares one B-assigned listener across concurrent service leases and releases it only at actual last stop',async()=>{
   const f=createCaptureSqliteFixture();for(const migration of captureMigrations)await migration.up(f.db);
-  const runtime=createCaptureRuntime({database:f.db,normalizeStatement:createPostgresqlObservationNormalizer(),publish:()=>{}});
+  const runtime=await createCaptureRuntime({database:f.db,normalizeStatement:createPostgresqlObservationNormalizer(),publish:()=>{}});
   const upstream=await listener(),slot=await listener();await slot.close();
   const controller=new AbortController();
   const original=`postgres://user:p%40ss@127.0.0.1:${upstream.port}/db?sslmode=prefer`;
@@ -100,7 +100,8 @@ describe('contribution-time local bindings',()=>{
   }finally{await first.release();await second.release();await runtime.ingest.settled();await upstream.close();f.close();}
  });
  it('returns an unavailable bind without changing the original input and disabled capture binds nothing',async()=>{
-  const f=createCaptureSqliteFixture();const runtime=createCaptureRuntime({database:f.db,normalizeStatement:createPostgresqlObservationNormalizer(),publish:()=>{}});
+  const f=createCaptureSqliteFixture();for(const migration of captureMigrations)await migration.up(f.db);
+  const runtime=await createCaptureRuntime({database:f.db,normalizeStatement:createPostgresqlObservationNormalizer(),publish:()=>{}});
   const occupied=await listener();const signal=new AbortController().signal;
   const offer={name:'DATABASE_URL',original:'postgres://localhost/db',hostSpan:{start:11,end:20},upstream:{host:'localhost',port:5432},assignedPort:occupied.port};
   try{

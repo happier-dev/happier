@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { createCanonicalJsonSigningInput, definePlugin, PluginError, type PluginServices } from '@happier-dev/plugin-sdk';
@@ -442,6 +445,74 @@ describe('capture demanded Resource through real public Actions', () => {
             await lease.runtime.store.write([row('closed')]);
             expect(notify).toHaveBeenCalledTimes(2);
         } finally { lifetime.abort(); await host.dispose(); await lease.release(); fixture.close(); }
+    });
+
+    it('keeps the retained Worktree gap in Queries and the Capture Status Action after reopening SQLite', async () => {
+        const directory = mkdtempSync(join(tmpdir(), 'capture-coverage-'));
+        const path = join(directory, 'capture.sqlite');
+        const partition = captureSourcePartition(source, 'requester');
+        const selected = { databaseTarget: {
+            kind: 'worktree', accountId: 'requester', installationId: 'installation', projectKey: source.projectId,
+            workspace: { serverId: source.serverId, workspaceId: source.workspaceId, machineId: source.machineId, rootPath: '/project' },
+            source: { kind: 'service', serviceId: 'api', variable: 'DATABASE_URL' },
+        } } as const;
+        const gap = { lostObservations: 2, reason: 'unknown_message' };
+        const first = createCaptureSqliteFixture(path);
+        let reopened: ReturnType<typeof createCaptureSqliteFixture> | undefined;
+        const lifetime = new AbortController();
+        const host = await createPluginTestkit({ manifest: DATABASE_CAPTURE_PLUGIN.manifest, module: DATABASE_CAPTURE_PLUGIN });
+        async function verify(fixture: typeof first, seed: boolean) {
+            const storage = { daemon: { database: async () => fixture.db } } as unknown as PluginServices['storage'];
+            const lease = await localCaptureBackground.acquireRuntime({ signal: lifetime.signal, services: { storage } });
+            try {
+                if (seed) {
+                    lease.runtime.ingest.recordLoss(partition, gap.reason, gap.lostObservations, '/project');
+                    lease.runtime.ingest.offer([{ id: 'retained', kind: 'query', source: 'wire', worktree: partition,
+                        at: 1, databaseMemberKey: createCanonicalJsonSigningInput(selected.databaseTarget) }]);
+                    await lease.runtime.ingest.settled();
+                }
+                expect(await lease.runtime.store.detail(partition, 'coverage')).toEqual(gap);
+                const options = createTestResourceInvocationContext({
+                    signal: lifetime.signal, requesterAccount: { accountId: 'requester' },
+                    chosenMachine: { machineId: source.machineId, installationId: 'installation' },
+                    daemonStorage: storage.daemon,
+                    readAction: async () => ({ ok: true, result: { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } } }),
+                    context: { kind: 'surface', mountInstanceKey: 'coverage-reopen', launchInput: {
+                        view: 'queries', input: { source, ...selected, page: { limit: 10 } },
+                    } },
+                });
+                const resource = host.registration('resources', database.DATABASE_CAPTURE_RESOURCE_ID_V1);
+                if (!resource?.createProducer) throw new Error('Capture Resource is missing');
+                const producer = await resource.createProducer(options);
+                try {
+                    const readers = createCaptureSelectedSourceReaders({ source, partition, runtime: lease.runtime });
+                    const plugin = definePlugin({ id: 'happier.telemetry', version: '0.0.0', displayName: 'Capture Status',
+                        actions: createCaptureActions(readers) });
+                    const actions = await createPluginTestkit({ manifest: plugin.manifest, module: plugin });
+                    try {
+                        const status = await actions.invokeAction(databaseActionLocalIdV1(database.DATABASE_CAPTURE_STATUS_ACTION_ID_V1), { source });
+                        const queries = database.DatabaseCaptureResourceSnapshotV1Schema.parse(JSON.parse(String(await producer.read(options))));
+                        expect({ status, queries }).toMatchObject({
+                            status: { ok: true, coverage: gap },
+                            queries: { view: 'queries', coverage: gap, result: { ok: true, items: [{ id: 'retained' }] } },
+                        });
+                    } finally { await actions.dispose(); }
+                } finally { await producer.dispose(); }
+            } finally { await lease.release(); }
+        }
+        try {
+            for (const migration of captureMigrations) await migration.up(first.db);
+            await verify(first, true);
+            first.close();
+            reopened = createCaptureSqliteFixture(path);
+            await verify(reopened, false);
+        } finally {
+            lifetime.abort();
+            await host.dispose();
+            if (reopened) reopened.close();
+            else first.close();
+            rmSync(directory, { recursive: true, force: true });
+        }
     });
 
     it('reads actual selected bytes, observes only after a successful baseline, and stops on typed transport refusal and disposal', async () => {

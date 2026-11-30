@@ -23,7 +23,7 @@ it('F18b app-owned reference captures actual throws and rejections outside spans
     const { browser: snippet, route } = JSON.parse(brief.evidence.items[0]!.text).browserSetup as { browser: string; route: string };
     const sqlite = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(sqlite.db);
-    const runtime = createCaptureRuntime({ database: sqlite.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+    const runtime = await createCaptureRuntime({ database: sqlite.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
     // Account persistence is the sole substituted boundary; writer/lifecycle stay real.
     const account = createInMemoryAccountCollection({ definition: TELEMETRY_EXCEPTION_ISSUES_COLLECTION_V1, pluginId: 'happier.telemetry' });
     const transitions: string[] = [];

@@ -119,7 +119,7 @@ const logs = {
 async function fixture(exceptions: boolean) {
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
-  const runtime = createCaptureRuntime({
+  const runtime = await createCaptureRuntime({
     database: sqlite.db,
     normalizeStatement: createPostgresqlObservationNormalizer(),
     publish: () => {},

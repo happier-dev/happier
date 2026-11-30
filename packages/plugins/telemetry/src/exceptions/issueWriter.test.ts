@@ -78,7 +78,7 @@ function failure(spanId: string, version: string, atMs: number) {
 async function fixture(share?: (row: { rowId: string; revision: number }) => Promise<void>) {
   const sqlite = createCaptureSqliteFixture();
   for (const migration of captureMigrations) await migration.up(sqlite.db);
-  const runtime = createCaptureRuntime({
+  const runtime = await createCaptureRuntime({
     database: sqlite.db,
     normalizeStatement: createPostgresqlObservationNormalizer(),
     publish: () => {},

@@ -2,7 +2,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { createGunzip } from 'node:zlib';
 import { decodeOtlpRequest, encodeOtlpError, encodeOtlpResponse } from './codec.js';
 import { normalizeOtlpEnvelope, OtlpDecodeError } from './normalization.js';
-import type { OtlpReceiverOptions } from './types.js';
+import { OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES, type OtlpReceiverOptions } from './types.js';
 
 function failure(response: ServerResponse, status: number, message: string, json: boolean): void {
     response.statusCode = status;
@@ -10,9 +10,6 @@ function failure(response: ServerResponse, status: number, message: string, json
     response.end(encodeOtlpError(status, message, json));
 }
 
-/** OTLP 1.11.1 HTTP Request mandates wire and decompressed bounds and recommends 64 MiB.
- * https://opentelemetry.io/docs/specs/otlp/#otlphttp-request */
-export const OTLP_HTTP_DEFAULT_MAXIMUM_REQUEST_BYTES = 64 * 1024 * 1024;
 class OtlpPayloadTooLargeError extends OtlpDecodeError {}
 
 function readBody(request: IncomingMessage, compressed: boolean, maximumBytes: number): Promise<Uint8Array> {

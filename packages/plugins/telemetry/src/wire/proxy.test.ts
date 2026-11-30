@@ -34,7 +34,7 @@ describe('loopback Postgres proxy', () => {
             }
             await migration.up(fixture.db);
         }
-        const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
+        const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(), publish: () => {} });
         const upstream = createServer();
         upstream.listen(0, '127.0.0.1');
         await once(upstream, 'listening');
@@ -121,7 +121,7 @@ describe('loopback Postgres proxy', () => {
         const fixture = createCaptureSqliteFixture();
         for (const migration of captureMigrations) await migration.up(fixture.db);
         const published: string[][] = [];
-        const runtime = createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(),
+        const runtime = await createCaptureRuntime({ database: fixture.db, normalizeStatement: createPostgresqlObservationNormalizer(),
             publish: partitions => published.push([...partitions]) });
         const context = { partition: 'selected', physicalRootIdentity: '/selected' };
         const receiver = await runtime.acquireReceiver({ port: 0, context });

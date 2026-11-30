@@ -25,7 +25,7 @@ const catalog: UsageModelPriceCatalog = { v: 1, models: { reference: { inputUsdP
 async function fixture() {
     const sqlite = createCaptureSqliteFixture();
     for (const migration of captureMigrations) await migration.up(sqlite.db);
-    const runtime = createCaptureRuntime({ database: sqlite.db, publish() {}, normalizeStatement: createPostgresqlObservationNormalizer() });
+    const runtime = await createCaptureRuntime({ database: sqlite.db, publish() {}, normalizeStatement: createPostgresqlObservationNormalizer() });
     return { ...sqlite, runtime };
 }
 
