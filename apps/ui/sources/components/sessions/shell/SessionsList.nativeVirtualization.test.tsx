@@ -14,7 +14,7 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import { findGestureByKind } from '@/dev/testkit/mocks/gestureHandler';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
-import { createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionListRenderableSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { SessionListRenderableSession } from '@/sync/domains/session/listing/sessionListRenderable';
 import { applyProjectAccountRowsFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { buildSessionOrganizationSessionKey } from '@/sync/domains/session/organization/keys';
@@ -549,6 +549,7 @@ describe('SessionsList (native virtualization)', () => {
         // These host rows represent the focused Account's restored native cache.
         // Credential observers must be able to prove its Account before retaining them.
         setWarmCacheAccountScope('account-a');
+        home.answer(homeA, '/v1/account/profile?includeDeploymentArrival=1', { body: { id: 'account-a' } });
         home.answer(homeA, pinPath, { body: { pin: { sessionId: 'sess_a', sortKey: null, pinnedAt: 1, listPinned: true, railPinned: false } } });
         home.answer(homeA, tagsPath, { body: { sessionId: 'sess_a', tagIds: ['fixture-tag-2'] } });
         const ordinaryFeatures = createRootLayoutFeaturesResponse({
@@ -766,6 +767,14 @@ describe('SessionsList (native virtualization)', () => {
             });
             expect(batches[0]?.slice().sort()).toEqual(ids.slice().sort());
             expect(decrypt).toHaveBeenCalledTimes(20);
+            vi.useFakeTimers();
+            try {
+                await act(async () => list.onScrollBeginDrag());
+                expect(findSessionItem(screen, ids[0]!)?.props.rowViewModel.latestMessage).toContain('Assistant completed the check');
+                await act(async () => list.onScrollEndDrag());
+                await act(async () => vi.advanceTimersByTimeAsync(1_000));
+                expect(batches).toHaveLength(1);
+            } finally { vi.useRealTimers(); }
             const decryptWallMs = Math.max(...times.map(time => time.end)) - Math.min(...times.map(time => time.start));
             const beforeListCommits = virtualizedListCommits.count;
             const inlineDrag = await import('./useSessionInlineDrag');
@@ -2037,6 +2046,66 @@ describe('SessionsList (native virtualization)', () => {
         }
     });
 
+    it('hydrates only the final native viewport after a fling and drops an unsettled viewport on blur', async () => {
+        nativeBoundary.platformOs = 'android';
+        for (const row of [sessionA, sessionB]) {
+            const record = createPlainSessionCurrentProjectionRecordFixture({
+                id: row.id, seq: 2, createdAt: row.createdAt, active: row.active, activeAt: row.activeAt,
+                metadata: { ...row.metadata, name: `Refreshed ${row.id}` }, metadataVersion: row.metadataVersion + 1,
+            });
+            home.answer(homeA, `/v2/sessions/${row.id}?accessProjectionVersion=1`, { body: { session: record } });
+        }
+        const screen = await renderSessionsList();
+        const readBatches = () => home.requests.filter(({ path }) => path === '/v2/sessions/read-batch');
+        const beforeSessions = realStorage.getState().sessions;
+        const list = expectPresent(virtualizedListState.current?.props, 'expected list props');
+        const nodeFor = (sessionId: string) => expectPresent(list.data.find((item: { id: string }) => (
+            item.id === buildSessionListIndexNodeId({ type: 'session', serverId: 'srv_server_a', sessionId })
+        )), `expected ${sessionId} node`);
+        const publish = async (sessionIds: string[]) => act(async () => {
+            list.onViewableItemsChanged({
+                changed: [], viewableItems: sessionIds.map((id, index) => {
+                    const item = nodeFor(id);
+                    return { item, key: item.id, index, isViewable: true };
+                }),
+            });
+        });
+        vi.useFakeTimers();
+        try {
+            await act(async () => list.onScrollBeginDrag());
+            await publish(['sess_a']);
+            await publish(['sess_b']);
+            await publish(['sess_a', 'sess_b']);
+            expect(hydrateSessionListRowsMock).toHaveBeenCalledTimes(0);
+            expect(readBatches()).toHaveLength(0);
+            await act(async () => {
+                list.onScrollEndDrag();
+                list.onMomentumScrollBegin();
+                list.onMomentumScrollEnd();
+            });
+            await act(async () => vi.advanceTimersByTimeAsync(1_000));
+            expect(hydrateSessionListRowsMock.mock.calls.map(([addresses]) => addresses.map(({ sessionId }) => sessionId)))
+                .toEqual([['sess_a', 'sess_b']]);
+            expect(hydrateSessionListRowsMock.mock.calls[0]?.[1]).toEqual({ contentDemand: 'list-display' });
+            await act(async () => { await hydrateSessionListRowsMock.mock.results[0]?.value; });
+            expect(readBatches()).toHaveLength(1);
+            expect(realStorage.getState().sessions).toBe(beforeSessions);
+            expect(realStorage.getState().sessionListRowsByServerId.srv_server_a?.sess_a?.metadata?.name).toBe('Refreshed sess_a');
+            expect(realStorage.getState().sessionListRowsByServerId.srv_server_a?.sess_b?.metadata?.name).toBe('Refreshed sess_b');
+
+            await act(async () => list.onScrollBeginDrag());
+            await publish(['sess_b']);
+            await publish(['sess_a']);
+            await screen.update(<SessionsList surfaceOwnership={{ visible: false }} />);
+            await act(async () => vi.advanceTimersByTimeAsync(1_000));
+            expect(hydrateSessionListRowsMock).toHaveBeenCalledTimes(1);
+            expect(readBatches()).toHaveLength(1);
+        } finally {
+            vi.useRealTimers();
+            await screen.unmount();
+        }
+    });
+
     it('demands hydration only for actual visible rows and retires demand on blur and unmount', async () => {
         const { getVisibleSessionListSurfaces, getVisibleSessionSurfaces } = await import('@/sync/domains/session/sessionSurfaceVisibility');
         const screen = await renderSessionsList();
@@ -2055,27 +2124,28 @@ describe('SessionsList (native virtualization)', () => {
             }));
         };
         await publish();
+        const rowDemand = { contentDemand: 'list-display' };
         const addresses = [{ serverId: 'srv_server_a', sessionId: 'sess_a' }];
         expect(getVisibleSessionListSurfaces()).toEqual(addresses);
         expect(getVisibleSessionSurfaces()).toEqual([]);
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand]]);
         await publish();
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand]]);
         const secondAddress = { serverId: 'srv_server_a', sessionId: 'sess_b' };
         await publish([node, secondNode]);
         expect(getVisibleSessionListSurfaces()).toEqual([...addresses, secondAddress]);
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses], [[secondAddress]]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand], [[secondAddress], rowDemand]]);
         await publish([secondNode]);
         expect(getVisibleSessionListSurfaces()).toEqual([secondAddress]);
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses], [[secondAddress]]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand], [[secondAddress], rowDemand]]);
         await screen.update(<SessionsList surfaceOwnership={{ visible: true, interactive: false, dataActive: false }} />);
         expect(getVisibleSessionListSurfaces()).toEqual([]);
         await publish();
         expect(getVisibleSessionListSurfaces()).toEqual([]);
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses], [[secondAddress]]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand], [[secondAddress], rowDemand]]);
         await screen.update(<SessionsList surfaceOwnership={{ visible: true, interactive: true, dataActive: true }} />);
         expect(getVisibleSessionListSurfaces()).toEqual([secondAddress]);
-        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses], [[secondAddress]], [[secondAddress]]]);
+        expect(hydrateSessionListRowsMock.mock.calls).toEqual([[addresses, rowDemand], [[secondAddress], rowDemand], [[secondAddress], rowDemand]]);
         await screen.unmount();
         expect(getVisibleSessionListSurfaces()).toEqual([]);
     });
@@ -2561,13 +2631,14 @@ describe('SessionsList (native virtualization)', () => {
         expect(reactivatedData.some((item: any) => item.id === hiddenRefreshNodeId)).toBe(true);
     });
 
-    it('unmounts native virtualization while the surface is hidden', async () => {
+    it('retains native virtualization and node identity when the surface is hidden and shown', async () => {
         const screen = await renderSessionsListWithSurfaceOwnership({
             visible: true,
             interactive: true,
             dataActive: true,
         });
-        expect(screen.root.findAllByType('LegendList' as any)).toHaveLength(1);
+        const originalList = screen.root.findByType('LegendList' as any);
+        const originalData = originalList.props.data;
 
         await screen.update(
             <SessionsList
@@ -2579,7 +2650,12 @@ describe('SessionsList (native virtualization)', () => {
             />,
         );
 
-        expect(screen.root.findAllByType('LegendList' as any)).toHaveLength(0);
+        expect(screen.root.findByType('LegendList' as any)).toBe(originalList);
+        expect(originalList.props.data).toBe(originalData);
+
+        await screen.update(<SessionsList surfaceOwnership={{ visible: true, interactive: true, dataActive: true }} />);
+        expect(screen.root.findByType('LegendList' as any)).toBe(originalList);
+        expect(originalList.props.data).toBe(originalData);
     });
 
     it('does not expose load-more work while the surface is not data-active', async () => {

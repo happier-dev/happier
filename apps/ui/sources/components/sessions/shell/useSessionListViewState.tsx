@@ -18,6 +18,7 @@ import { Platform, useWindowDimensions, type ViewToken } from 'react-native';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1 } from '@happier-dev/protocol/sessions/external/statusDemandV1';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { getSessionListScrollActive, subscribeSessionListScrollActivity } from '@/sync/domains/session/listing/sessionListScrollActivity';
 import { resolveWorkflowRunParentSessionId } from '@/sync/domains/session/listing/nestSessionListReports';
 import { useWorkspaceRefs, useSetting, useSettingMutable, useProfile, useLocalSetting, useSessionListRowRenderablesForItems, useSessionOrganizationProjections } from '@/sync/domains/state/storage';
 import { getStorage } from '@/sync/domains/state/storageStore';
@@ -1592,7 +1593,7 @@ export function useSessionListViewStateFromPaneState(
         };
     }, [olderRowCandidates, olderRowRenderables, selectedSessionId, selectedSessionServerId,
         sessionListSelectionSnapshot.selectedKeys, unscopedSelectionIsUnique, sessionMruOrder]);
-    const olderRows = useSessionListOlderRows(attentionInteraction, olderRowsInput);
+    const olderRows = useSessionListOlderRows(attentionInteraction, olderRowsInput, surfaceOwnership.dataActive);
     const [expandedOlderGroups, setExpandedOlderGroups] = React.useState<ReadonlySet<string>>(() => new Set());
     const toggleOlderGroup = React.useCallback((key: string) => {
         setExpandedOlderGroups(current => {
@@ -2700,6 +2701,8 @@ export function useSessionListViewStateFromPaneState(
 }
 
 const selectViewableKeys = (viewableKeys: ReadonlySet<string> | null) => viewableKeys;
+const subscribeIdleScroll = () => () => {};
+const readIdleScroll = () => false;
 
 /**
  * Publishes what the visible rows demand: the rows' own row-store subscriptions, content hydration,
@@ -2750,22 +2753,32 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
         visibleAddressesRef.current = addresses;
         return addresses;
     }, [props.itemsBySelectionKey, visibleRowKeys]);
+    const nativeViewport = Platform.OS === 'ios' || Platform.OS === 'android';
+    const followScroll = props.dataActive && nativeViewport;
+    const scrolling = React.useSyncExternalStore(
+        followScroll ? subscribeSessionListScrollActivity : subscribeIdleScroll,
+        followScroll ? getSessionListScrollActive : readIdleScroll,
+        readIdleScroll,
+    );
     const rowHydration = useSessionContentDemand(visibleAddresses, {
         tag: 'sessionsList.hydrateVisibleRows',
         hydrate: 'viewport',
+        contentDemand: nativeViewport ? 'list-display' : undefined,
         active: props.dataActive,
+        pauseHydration: scrolling,
         resetVersion: visibilityResetVersion,
     });
     React.useEffect(() => {
         const entered = replaceSessionListLatestMessageViewport(props.viewportId,
-            props.dataActive && props.latestMessageEnabled ? visibleAddresses : []);
+            props.dataActive && props.latestMessageEnabled ? visibleAddresses : [], !scrolling);
         if (entered.length > 0) fireAndForget(sync.readSessionListLatestMessages(entered, rowHydration.current),
             { tag: 'sessionsList.latestMessages' });
-    }, [props.viewportId, props.dataActive, props.latestMessageEnabled, visibleAddresses, visibilityResetVersion, rowHydration]);
+    }, [props.viewportId, props.dataActive, props.latestMessageEnabled, scrolling, visibleAddresses, visibilityResetVersion, rowHydration]);
     React.useEffect(() => () => {
         replaceSessionListLatestMessageViewport(props.viewportId, []);
     }, [props.viewportId]);
     const statusDemandItems = React.useMemo(() => {
+        if (!props.dataActive) return null;
         const visibleItems: Array<Extract<SessionListIndexItem, { type: 'session' }>> = [];
         for (const rowKey of visibleRowKeys ?? []) {
             const item = props.itemsBySelectionKey.get(rowKey) ?? null;
@@ -2774,15 +2787,15 @@ export const SessionListViewportDemandPublisher = React.memo(function SessionLis
             if (visibleItems.length >= EXTERNAL_SESSION_STATUS_DEMAND_MAX_ENTRIES_V1) break;
         }
         return visibleItems;
-    }, [props.itemsBySelectionKey, visibleRowKeys]);
+    }, [props.dataActive, props.itemsBySelectionKey, visibleRowKeys]);
     const rowRenderableByKey = useSessionListRowRenderablesForItems(statusDemandItems);
     React.useEffect(() => {
-        const entries = collectExternalSessionStatusDemandViewportEntries({
+        const entries = statusDemandItems ? collectExternalSessionStatusDemandViewportEntries({
             activeServerId: getActiveServerSnapshot().serverId,
             renderedListItems: statusDemandItems,
             resolveRowRenderable: (rowKey) => rowRenderableByKey.get(rowKey) ?? null,
             visibleRowKeys,
-        });
+        }) : [];
         replaceExternalSessionStatusDemandViewport(props.viewportId, entries);
     }, [statusDemandItems, props.viewportId, visibleRowKeys, rowRenderableByKey]);
     React.useEffect(() => () => {

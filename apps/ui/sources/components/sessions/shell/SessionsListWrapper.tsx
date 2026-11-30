@@ -3,6 +3,7 @@ import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { usePathname } from '@/components/appShell/workspace/destinationRoute';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { HomeBotFaces } from '@/components/hub/HomeBotFaces';
 import { SessionsListPaneContent } from '@/components/sessions/shell/SessionsListPaneContent';
 import {
@@ -25,6 +26,7 @@ export function SessionsListWrapper(props: Readonly<{
     pathname?: string;
 }> = {}) {
     const isFocused = useIsFocused();
+    const presented = useLayoutPresentationActive();
     const routePathname = usePathname();
     const anchorPathname = useSurfaceAnchorPathname(routePathname);
     const overlayRouteActive = isOverlaySurfaceRoutePathname(routePathname);
@@ -35,8 +37,8 @@ export function SessionsListWrapper(props: Readonly<{
     const surfaceOwnership = resolveSessionListSurfaceOwnership({
         ownerKey: SESSION_LIST_SURFACE_OWNER_PHONE_ROOT,
         interactiveOwnerKey: SESSION_LIST_SURFACE_OWNER_PHONE_ROOT,
-        visible: isFocused || (anchoredToPhoneRoot && overlayRouteActive),
-        dataActive: isFocused && anchoredToPhoneRoot && !overlayRouteActive,
+        visible: presented && (isFocused || (anchoredToPhoneRoot && overlayRouteActive)),
+        dataActive: presented && isFocused && anchoredToPhoneRoot && !overlayRouteActive,
     });
     const styles = stylesheet;
     // The phone's Sessions tab opens on the Bots rail under My work (lab session-orchestration L1 phone).

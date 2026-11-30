@@ -109,13 +109,21 @@ export function useSessionListAttentionInteractionHeld(controller: SessionListAt
 export function useSessionListOlderRows(
     controller: SessionListAttentionInteraction | null,
     input: (Omit<Parameters<typeof projectOlderSessionRows>[0], 'frozen' | 'nowMs'> & { nowMs?: number }) | null,
+    dataActive = true,
 ) {
-    const held = useSessionListAttentionInteractionHeld(input ? controller : null);
-    const previous = React.useRef<ReturnType<typeof projectOlderSessionRows> | undefined>(undefined);
-    const rows = React.useMemo(() => input
-        ? projectOlderSessionRows({ ...input, nowMs: input.nowMs ?? Date.now(), ...(held && previous.current ? { frozen: previous.current } : {}) })
-        : null, [input, held]);
-    React.useLayoutEffect(() => { previous.current = rows ?? undefined; }, [rows]);
+    const held = useSessionListAttentionInteractionHeld(dataActive && input ? controller : null);
+    const previous = React.useRef<ReturnType<typeof projectOlderSessionRows> | null>(null);
+    const rows = React.useMemo(() => {
+        if (!dataActive) return previous.current;
+        if (!input) return null;
+        return projectOlderSessionRows({
+            ...input, nowMs: input.nowMs ?? Date.now(),
+            ...(held && previous.current ? { frozen: previous.current } : {}),
+        });
+    }, [dataActive, input, held]);
+    React.useLayoutEffect(() => {
+        if (dataActive) previous.current = rows;
+    }, [dataActive, rows]);
     return rows;
 }
 

@@ -31,12 +31,15 @@ function readDemand(address: SessionAddress): Demand | undefined {
 }
 
 /** Publishes only the viewport entrants. Departing rows release their opened text. */
-export function replaceSessionListLatestMessageViewport(viewportId: string, addresses: readonly SessionAddress[]): readonly Demand[] {
+export function replaceSessionListLatestMessageViewport(
+    viewportId: string, addresses: readonly SessionAddress[], admitNewRows = true,
+): readonly Demand[] {
     const previous = viewports.get(viewportId);
     const next = new Map<string, Demand>();
     const entered: Demand[] = [];
     for (const address of addresses) {
         const key = sessionAddressKey(address);
+        if (!admitNewRows && !previous?.has(key)) continue;
         let demand = demands.get(key);
         if (!demand) {
             demand = { address, viewports: new Set() };

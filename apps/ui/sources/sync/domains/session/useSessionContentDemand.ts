@@ -40,6 +40,8 @@ export function useSessionContentDemand(
         contentDemand?: SessionListContentDemand;
         /** The surface is not showing its Sessions (inactive pane): nothing is demanded. */
         active?: boolean;
+        /** Defer new reads during a scroll while keeping currently visible rows registered. */
+        pauseHydration?: boolean;
         /** A server-scope reset releases every retained row; re-entry then hydrates again. */
         resetVersion?: number;
         /** Reports completion of this entry's acquisition, including a settled refusal. */
@@ -49,19 +51,29 @@ export function useSessionContentDemand(
     }>,
 ): React.RefObject<Promise<void> | null> {
     const pending = React.useRef<Promise<void> | null>(null);
-    const { tag, hydrate, active = true, resetVersion = 0, onSettled, resultTurnId } = options;
+    const { tag, hydrate, active = true, pauseHydration = false, resetVersion = 0, onSettled, resultTurnId } = options;
     const contentDemand = resultTurnId ? 'session' : options.contentDemand ?? 'session';
     const previous = React.useRef<Readonly<{ keys: ReadonlySet<string>; resetVersion: number }>>({ keys: new Set(), resetVersion });
     // Callers rebuild their arrays freely; the demand follows the Sessions, not the array identity.
     const demandKey = (address: SessionAddress) => JSON.stringify([sessionAddressKey(address), resultTurnId, contentDemand]);
     const identity = addresses.map(demandKey).join('\u0000');
     React.useEffect(() => {
+        if (!active || addresses.length === 0) return;
+        return retainVisibleSessionListSurfaces(addresses, contentDemand);
+        // The addresses are fully described by their identity key.
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [identity, active, resetVersion, contentDemand]);
+    React.useEffect(() => {
         const demanded = active ? addresses : [];
         const earlier = previous.current.resetVersion === resetVersion ? previous.current.keys : new Set<string>();
-        previous.current = { keys: new Set(demanded.map(demandKey)), resetVersion };
-        if (demanded.length === 0) return;
+        const keys = new Set(demanded.map(demandKey));
+        if (pauseHydration) {
+            // Retire keys that left the viewport, but leave pending entries eligible at settle.
+            for (const key of keys) if (!earlier.has(key)) keys.delete(key);
+        }
+        previous.current = { keys, resetVersion };
+        if (pauseHydration || demanded.length === 0) return;
         const entered = demanded.filter(address => !earlier.has(demandKey(address)));
-        const release = retainVisibleSessionListSurfaces(demanded, contentDemand);
         const toHydrate = hydrate === 'unsettled' && !resultTurnId ? entered.filter(address => isSessionContentUnsettled(address, contentDemand)) : entered;
         let current = true;
         const settled = () => { if (current) onSettled?.(); };
@@ -74,9 +86,9 @@ export function useSessionContentDemand(
             pending.current = acquisition;
             fireAndForget(acquisition, { tag });
         } else settled();
-        return () => { current = false; release(); };
+        return () => { current = false; };
         // The addresses are fully described by their identity key.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [identity, active, resetVersion, hydrate, contentDemand, tag, onSettled]);
+    }, [identity, active, pauseHydration, resetVersion, hydrate, contentDemand, tag, onSettled]);
     return pending;
 }

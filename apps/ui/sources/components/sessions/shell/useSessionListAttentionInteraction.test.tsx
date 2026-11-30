@@ -26,18 +26,21 @@ describe('mounted Session list attention interaction', () => {
         const items: SessionListIndexItem[] = ['first', 'second', 'old', 'also-old', 'recent', 'also-recent'].map(sessionId => ({
             type: 'session', sessionId, serverId: 'home', groupKey: 'project',
         }));
-        const initialProps: { nowMs: number; selected: string | null } = { nowMs: day + 1, selected: null };
-        const hook = await renderHook(({ nowMs, selected }) => {
+        const initialProps: { nowMs: number; selected: string | null; covered?: boolean } = { nowMs: day + 1, selected: null };
+        const hook = await renderHook(({ nowMs, selected, covered }) => {
             const controller = useSessionListAttentionInteractionOwner();
-            const older = useSessionListOlderRows(controller, { items, nowMs, readFacts: item => ({
+            const older = useSessionListOlderRows(controller, covered ? null : { items, nowMs, readFacts: item => ({
                 settledAt: 1,
                 lastFocusedAt: item.sessionId.endsWith('recent') ? 2 : null,
                 active: item.sessionId === 'first', needsYou: item.sessionId === 'second',
                 selected: selected === item.sessionId,
-            }) });
+            }) }, !covered);
             return { controller, ids: older?.get('project')?.rows.map(row => row.sessionId) ?? [] };
         }, { initialProps });
         expect(hook.getCurrent().ids).toEqual(['old', 'also-old']);
+        await hook.rerender({ nowMs: day + 2, selected: 'old', covered: true });
+        expect(hook.getCurrent().ids).toEqual(['old', 'also-old']);
+        await hook.rerender(initialProps);
         const { zoneProps } = hook.getCurrent().controller;
         act(() => zoneProps.onPointerEnter({ pointerType: 'mouse' }));
         await hook.rerender({ nowMs: day + 2, selected: 'old' });

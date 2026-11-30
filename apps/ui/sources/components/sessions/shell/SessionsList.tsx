@@ -504,6 +504,7 @@ function VisibleSessionsListViewContent(
         viewState.onViewableItemsChanged(info);
     }, [scrollRetention, viewState.onViewableItemsChanged]);
     const handleNativeListScrollInteractionStart = React.useCallback(() => {
+        if (Platform.OS !== 'web' && surfaceDataActiveRef.current) sync.markSessionListScrollActivity();
         scrollRetention.handleScrollInteractionStart();
         viewState.onNativeListScrollInteractionStart();
     }, [scrollRetention, viewState.onNativeListScrollInteractionStart]);

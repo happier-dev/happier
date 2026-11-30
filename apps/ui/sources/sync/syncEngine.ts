@@ -373,6 +373,7 @@ import {
     isSessionListRowVisible,
     isSessionSurfaceVisible,
 } from './domains/session/sessionSurfaceVisibility';
+import { getSessionListScrollActive, publishSessionListScrollActivity } from './domains/session/listing/sessionListScrollActivity';
 import { clearMountedSessionRealtimeScmConsumerScopes } from './runtime/sessionRealtimeScmConsumers';
 import { resolveSessionLiveConsumption, resolveSessionScmMutationSignal } from './runtime/sessionLiveConsumption';
 import { resolveAgentIdFromFlavor } from '@/agents/catalog/catalog';
@@ -1475,7 +1476,6 @@ class Sync {
     private sessionListAttentionNextCursor: string | null = null;
     private sessionListAttentionHasMore = false;
     private sessionListMetadataUpgradeRequiredCount = 0;
-    private sessionListScrollActive = false;
     private sessionListScrollActiveUntilMs = 0;
     private sessionListScrollSettleTimer: ReturnType<typeof setTimeout> | null = null;
     private sessionListScrollIdleResolvers: Array<() => void> = [];
@@ -2055,7 +2055,7 @@ class Sync {
               clearTimeout(this.sessionListScrollSettleTimer);
               this.sessionListScrollSettleTimer = null;
           }
-          this.sessionListScrollActive = false;
+          publishSessionListScrollActivity(false);
           this.sessionListScrollActiveUntilMs = 0;
           this.resolveSessionListScrollIdleWaiters();
       }
@@ -2070,19 +2070,19 @@ class Sync {
                   this.scheduleSessionListScrollSettleTimer(remainingMs);
                   return;
               }
-              this.sessionListScrollActive = false;
+              publishSessionListScrollActivity(false);
               this.resolveSessionListScrollIdleWaiters();
           }, safeDelayMs);
       }
 
       public markSessionListScrollActivity(): void {
-          this.sessionListScrollActive = true;
+          publishSessionListScrollActivity(true);
           this.sessionListScrollActiveUntilMs = Date.now() + SESSION_LIST_BACKGROUND_HYDRATION_SCROLL_SETTLE_MS;
           this.scheduleSessionListScrollSettleTimer(SESSION_LIST_BACKGROUND_HYDRATION_SCROLL_SETTLE_MS);
       }
 
       private waitForSessionListScrollIdle = async (): Promise<void> => {
-          if (!this.sessionListScrollActive) return;
+          if (!getSessionListScrollActive()) return;
           await new Promise<void>((resolve) => {
               this.sessionListScrollIdleResolvers.push(resolve);
           });

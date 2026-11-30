@@ -5,6 +5,7 @@ import { renderScreen as renderScreenWithProviders, standardCleanup } from '@/de
 import { NavigationContext, useNavigation } from '@react-navigation/native';
 import type { VisibleSessionListPaneStateOptions } from '@/hooks/session/useVisibleSessionListPaneState';
 import { SessionsListWrapper } from './SessionsListWrapper';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 import { installSessionShellCommonModuleMocks } from './sessionShellTestHelpers';
 import { readActiveRetainedSessionListQueryStates, resetSessionListPaneRetentionForTests } from './sessionListPaneRetention';
@@ -372,6 +373,23 @@ describe('SessionsListWrapper (empty state)', () => {
             sessionListSurfaceDataActive: true,
         });
 
+        await screen.unmount();
+    });
+
+    it('suspends Home projection when the layout covers a retained focused route', async () => {
+        const retainedIndex = [{ type: 'session', sessionId: 'done', serverId: 'server-1' }];
+        sessionListState.data = retainedIndex;
+        const surface = (presented: boolean) => (
+            <PluginSurfaceFocusEligibilityProvider active={presented} presentationActive={presented}>
+                <SessionsListWrapper pathname="/" />
+            </PluginSurfaceFocusEligibilityProvider>
+        );
+        const screen = await renderScreen(surface(true));
+        expect(sessionListState.paneCalls).toHaveLength(1);
+        await screen.update(surface(false));
+        expect(screen.findByType('SessionsListView' as any).props.surfaceOwnership.dataActive).toBe(false);
+        await screen.update(surface(true));
+        expect(screen.findByType('SessionsListView' as any).props.paneState.visibleSessionListIndex).toBe(retainedIndex);
         await screen.unmount();
     });
 
