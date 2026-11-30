@@ -36,3 +36,7 @@ export function printDaemonHelp(): void {
   ].join('\n'));
 }
 
+
+export function shouldPrintDaemonHelp(args: readonly string[]): boolean {
+  return args.slice(1).some(value => value === '--help' || value === '-h');
+}

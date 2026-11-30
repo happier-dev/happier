@@ -223,7 +223,7 @@ describe('readDaemonStatusSnapshot', () => {
         expect(snapshot.service).toMatchObject({ installed: false, running: false });
     });
 
-    it('reports a daemon that completed machine-control registration as healthy', async () => {
+    it('checks authenticated daemon health while the platform service probe is pending', async () => {
         readDaemonStateMock.mockResolvedValueOnce({
             pid: process.pid,
             httpPort: 53288,
@@ -233,15 +233,23 @@ describe('readDaemonStatusSnapshot', () => {
             lastHeartbeatAt: Date.now(),
             machineControlReady: true,
         });
-        vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ status: 'ok' }))));
+        const service = Promise.withResolvers<Awaited<ReturnType<typeof resolveDaemonServiceInstallationSnapshotFromEnvMock>>>();
+        resolveDaemonServiceInstallationSnapshotFromEnvMock.mockImplementationOnce(() => service.promise);
+        const ping = vi.fn(async () => Response.json({ status: 'ok' }));
+        vi.stubGlobal('fetch', ping);
 
         const { readDaemonStatusSnapshot } = await import('./statusSnapshot');
-
-        const snapshot = await readDaemonStatusSnapshot();
-
-        expect(snapshot.daemon.running).toBe(true);
-        expect(snapshot.daemon.healthy).toBe(true);
-    });
+        const status = readDaemonStatusSnapshot();
+        try {
+            await vi.waitFor(() => expect(resolveDaemonServiceInstallationSnapshotFromEnvMock).toHaveBeenCalledOnce());
+            await vi.waitFor(() => expect(ping).toHaveBeenCalledOnce());
+        } finally {
+            service.resolve({ platform: 'darwin', installed: false,
+                installedPath: '/tmp/com.happier.cli.daemon.default.plist', label: 'com.happier.cli.daemon.default' });
+            await status;
+        }
+        expect((await status).daemon).toMatchObject({ running: true, healthy: true });
+    }, 120_000);
 
     // The inconclusive case must stay inconclusive. Two lanes in this program found the
     // opposite anti-pattern — an unknown observation acted on as a definite negative — so a

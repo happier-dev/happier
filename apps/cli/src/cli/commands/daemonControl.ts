@@ -1,6 +1,4 @@
-import { recordDesktopDaemonServiceUse } from '@/daemon/service/cli';
-import { printDaemonHelp } from './daemonHelp';
-import { createServerUrlComparableKey } from '@happier-dev/protocol/server/urls/serverUrlComparableKey';
+import { printDaemonHelp, shouldPrintDaemonHelp } from './daemonHelp';
 import type { RestartSessionRunnerResultV1 } from '@happier-dev/protocol';
 
 import {
@@ -15,7 +13,7 @@ import {
 import type { DaemonSessionRunnerRestartMode, RestartAllDaemonSessionRunnersResult } from '@/daemon/controlClient';
 import { runDaemonServiceCliCommand } from '@/daemon/service/cli';
 import { getLatestDaemonLog } from '@/ui/logger';
-import { listDaemonStatusesForAllKnownServers, stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
+import { stopAllDaemonsBestEffort } from '@/daemon/multiDaemon';
 import { spawnDetachedDaemonStartSync } from '@/daemon/runtime/spawnDetachedDaemonStartSync';
 import { readSettings, readStoredCredentials, updateSettings } from '@/persistence';
 import { configuration } from '@/configuration';
@@ -27,7 +25,6 @@ import {
   waitForDaemonRunningWithinBudget,
 } from '@/daemon/waitForDaemonRunningWithinBudget';
 import { readDaemonStartWaitPollMs, readDaemonStartWaitTimeoutMs } from '@/daemon/startupWaitDefaults';
-import { readDaemonStatusSnapshot } from '@/daemon/statusSnapshot';
 import { describeDaemonRestartFailure } from '@/daemon/describeDaemonRestartFailure';
 import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
 import type { RestartDaemonAndWaitFailure } from '@/daemon/restartDaemonAndWait';
@@ -61,14 +58,6 @@ async function printDaemonJson(payload: unknown): Promise<void> {
 
 function flattenDaemonMessage(title: string, lines: readonly string[]): string {
   return [title, ...lines].join(' ').trim();
-}
-
-function isHelpFlag(value: unknown): boolean {
-  return value === '--help' || value === '-h';
-}
-
-function shouldPrintDaemonHelp(args: readonly string[]): boolean {
-  return args.slice(1).some(isHelpFlag);
 }
 
 type DaemonSessionIdOption =
@@ -703,80 +692,6 @@ export async function handleDaemonControlCliCommand(context: CommandContext): Pr
       }
     }
     process.exit(1);
-  }
-
-  if (daemonSubcommand === 'status') {
-    const desktopBundleFlag = args.findIndex((arg) => arg === '--desktop-bundle-id');
-    if (desktopBundleFlag !== -1) await recordDesktopDaemonServiceUse(args[desktopBundleFlag + 1] ?? '');
-      if (args.includes('--json')) {
-      if (args.includes('--all')) {
-        const statuses = await listDaemonStatusesForAllKnownServers();
-        const activeRelayUrl = configuration.publicServerUrl || configuration.serverUrl;
-        const activeComparableKey = (() => {
-          try {
-            return createServerUrlComparableKey(activeRelayUrl);
-          } catch {
-            return null;
-          }
-        })();
-        // `listDaemonStatusesForAllKnownServers` owns which service serves each server.
-        const entries = statuses.map((entry) => {
-          return {
-            serverId: entry.serverId,
-            name: entry.name,
-            serverUrl: entry.serverUrl,
-            daemonStatePath: entry.daemonStatePath,
-            comparableKey: entry.comparableKey,
-            ...(entry.auth ? { auth: entry.auth } : {}),
-            ...(entry.drift ? { drift: { ...entry.drift, activeRelayUrl: activeRelayUrl } } : {}),
-            service: {
-              installed: entry.service.installed,
-              running: typeof entry.service.running === 'boolean'
-                ? entry.service.running
-                : entry.service.installed && entry.daemon.running,
-              platform: entry.service.platform ?? null,
-              installedPath: entry.service.installedPath ?? null,
-            },
-            daemon: {
-              installed: entry.service.installed,
-              running: entry.daemon.running,
-              presence: entry.daemon.presence,
-              pid: entry.daemon.pid,
-              httpPort: entry.daemon.httpPort ?? null,
-              staleStateFile: Boolean(entry.daemon.staleStateFile),
-            },
-          };
-        });
-        await writeJsonStdout({
-          active: {
-            serverId: configuration.activeServerId,
-            relayUrl: activeRelayUrl,
-            comparableKey: activeComparableKey,
-          },
-          entries,
-        });
-        process.exit(0);
-      }
-      const snapshot = await readDaemonStatusSnapshot();
-      await writeJsonStdout(snapshot);
-      process.exit(0);
-    }
-
-    if (args.includes('--all')) {
-      const statuses = await listDaemonStatusesForAllKnownServers();
-      for (const entry of statuses) {
-        const state = entry.daemon.presence === 'unverified' ? 'unverified (authenticated control unavailable)' : entry.daemon.running ? `running (pid ${entry.daemon.pid ?? '—'})` : 'not running';
-        console.log(sectionTitle(`${entry.name} (${entry.serverId})`));
-        if (entry.serverUrl) console.log(`  ${kv('Relay:', entry.serverUrl)}`);
-        console.log(`  ${kv('Daemon:', state)}`);
-        if (entry.daemon.staleStateFile) console.log(`  ${kv('Note:', `stale state file: ${entry.daemonStatePath}`)}`);
-        console.log('');
-      }
-      process.exit(0);
-    }
-    const { runDoctorCommand } = await import('@/ui/doctor');
-    await runDoctorCommand('daemon');
-    process.exit(0);
   }
 
   if (daemonSubcommand === 'logs') {

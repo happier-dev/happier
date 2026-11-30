@@ -45,6 +45,12 @@ export async function handleDaemonCliCommand(context: CommandContext): Promise<v
     process.exit(0);
   }
 
+  if (daemonSubcommand === 'status') {
+    const { handleDaemonStatusCommand } = await import('./daemonStatus');
+    await handleDaemonStatusCommand(args);
+    return;
+  }
+
   const { handleDaemonControlCliCommand } = await import('./daemonControl');
   await handleDaemonControlCliCommand(context);
 }

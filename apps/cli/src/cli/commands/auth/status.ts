@@ -2,9 +2,9 @@ import os from 'node:os';
 
 import { formatRelayAccountIdentity } from '@/auth/formatRelayAccountIdentity';
 import { resolveActiveServerAuthReadiness } from '@/auth/resolveActiveServerAuthReadiness';
+import { validateStoredAuthTokenAgainstActiveServer } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
-import { checkIfDaemonRunningAndCleanupStaleState } from '@/daemon/controlClient';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { cmd, definitionList, fail, gray, neutral, ok, sectionTitle, warn } from '@happier-dev/cli-common/output';
@@ -13,8 +13,18 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   signal?.throwIfAborted();
   const resolvedArgv = await applyServerSelectionFromArgs(argv);
   const json = wantsJson(resolvedArgv);
-  const readiness = await resolveActiveServerAuthReadiness({ ...(signal ? { signal } : {}) });
+  let daemonStatus: Promise<boolean> | undefined;
+  const readiness = await resolveActiveServerAuthReadiness({
+    ...(signal ? { signal } : {}),
+    validateTokenFn: (token, validationSignal) => {
+      daemonStatus = import('@/daemon/controlClient')
+        .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())
+        .catch(() => false);
+      return validateStoredAuthTokenAgainstActiveServer(token, validationSignal);
+    },
+  });
   const credentials = readiness.credentials;
+  const daemonRunning = await (daemonStatus ?? false);
 
   if (json && !credentials) {
     // credentialState separates a fresh Machine (`missing`) from rejected credentials (`invalid`).
@@ -71,13 +81,6 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
 
   const machineId = readiness.machineId;
   const machineRegistered = readiness.machineRegistered;
-
-  let daemonRunning = false;
-  try {
-    daemonRunning = await checkIfDaemonRunningAndCleanupStaleState();
-  } catch {
-    daemonRunning = false;
-  }
 
   if (json) {
     await printJsonEnvelope({

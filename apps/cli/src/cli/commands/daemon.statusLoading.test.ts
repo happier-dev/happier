@@ -16,7 +16,7 @@ it('reads daemon status from a cold CLI without loading the daemon startup runti
       import { registerHooks } from 'node:module';
       let daemonStartupLoads = 0;
       registerHooks({ load(url, context, next) {
-        if (url.endsWith('/daemon/startDaemon.ts')) daemonStartupLoads++;
+        if (url.endsWith('/daemon/startDaemon.ts') || url.endsWith('/cli/commands/daemonControl.ts')) daemonStartupLoads++;
         return next(url, context);
       }});
       process.on('exit', () => writeSync(2, 'daemonStartupLoads=' + daemonStartupLoads + '\\n'));

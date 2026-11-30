@@ -10,6 +10,7 @@ import { AuthStatusEnvelopeSchema, deriveBoxPublicKeyFromSeed } from '@happier-d
 import { configuration, reloadConfiguration } from '@/configuration';
 import {
   updateSettings,
+  writeDaemonState,
   writeCredentialsDataKey,
   writeCredentialsTokenOnly,
 } from '@/persistence';
@@ -78,10 +79,17 @@ describe('happier auth status --json', () => {
         try {
           envScope.patch({ HAPPIER_HOME_DIR: home });
           reloadConfiguration();
-          vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ id: 'account-1' }), {
-            status: 200,
-            headers: { 'content-type': 'application/json' },
-          })));
+          const accountResponse = Promise.withResolvers<Response>();
+          const homeRequested = vi.fn();
+          const daemonRequested = vi.fn();
+          vi.stubGlobal('fetch', vi.fn(async (url: string | URL | Request) => {
+            if ((url instanceof Request ? url.url : String(url)).endsWith('/ping')) {
+              daemonRequested();
+              return Response.json({ status: 'ok' });
+            }
+            homeRequested();
+            return accountResponse.promise;
+          }));
 
           const machineKey = new Uint8Array(32).fill(8);
           const token = `header.${Buffer.from(JSON.stringify({
@@ -99,19 +107,36 @@ describe('happier auth status --json', () => {
             confirmedByServer: true,
           }));
 
-          await handleAuthCommand(['status', '--json']);
+          writeDaemonState({
+            pid: process.pid,
+            httpPort: 31234,
+            startedAt: Date.now(),
+            startedWithCliVersion: 'test',
+            controlToken: 'status-fixture-daemon',
+          }, 120_000);
+
+          await import('@/daemon/controlClient');
+          const command = handleAuthCommand(['status', '--json']);
+          try {
+            await vi.waitFor(() => expect(homeRequested).toHaveBeenCalledOnce(), { timeout: 45_000 });
+            await vi.waitFor(() => expect(daemonRequested).toHaveBeenCalledOnce(), { timeout: 4_000 });
+          } finally {
+            accountResponse.resolve(Response.json({ id: 'account-1' }));
+            await command;
+          }
 
           const raw = output.text().trim();
           const parsed = JSON.parse(raw) as {
             ok: boolean;
             kind: string;
-            data?: { authenticated?: boolean; accountId?: string | null; machineId?: string; token?: string; serverId?: string };
+            data?: { authenticated?: boolean; accountId?: string | null; machineId?: string; daemonRunning?: boolean; token?: string; serverId?: string };
           };
           expect(parsed.ok).toBe(true);
           expect(parsed.kind).toBe('auth_status');
           expect(parsed.data?.authenticated).toBe(true);
           expect(parsed.data?.accountId).toBe('account-1');
           expect(parsed.data?.machineId).toBe('mid_123');
+          expect(parsed.data?.daemonRunning).toBe(true);
           expect(parsed.data?.serverId).toBe(configuration.activeServerId);
           expect(parsed.data?.token).toBeUndefined();
           expect(raw).not.toContain(token);
@@ -126,7 +151,7 @@ describe('happier auth status --json', () => {
       reloadConfiguration();
       process.exitCode = prevExitCode;
     }
-  });
+  }, 120_000);
 
   it('reports token-only credentials as authenticated without fabricating encryption material', async () => {
     const prevExitCode = process.exitCode;
