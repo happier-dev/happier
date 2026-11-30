@@ -142,7 +142,9 @@ describe('shared Team defaults through New Session', () => {
                 ?.collapsedOptionsPopover?.label).toBe(sourceProfile.name));
             const menu = simple().agentInputExtraActionChips?.find(chip => chip.controlId === 'approvalProfile')?.collapsedOptionsPopover;
             if (menu?.presentation !== 'list') throw new Error('Expected the approval profile choice list');
-            const machineChoice = menu.rootStep.sections.flatMap(section => 'options' in section ? section.options : [])
+            const rootStep = menu.buildRootStep?.() ?? menu.rootStep;
+            if (!rootStep) throw new Error('Expected choices when the approval profile control opens');
+            const machineChoice = rootStep.sections.flatMap(section => 'options' in section ? section.options : [])
                 .find(option => option.id === machineProfile.id);
             expect(machineChoice?.label).toContain(machineProfile.name);
             expect(readNewSessionDraftFromRepository({ scope, draftId: opened.draftId })).not.toHaveProperty('approvalProfileId');
