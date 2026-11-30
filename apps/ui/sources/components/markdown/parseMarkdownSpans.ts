@@ -2,15 +2,10 @@ import type { MarkdownSpan } from "./parseMarkdown";
 import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
 
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
-const linkPattern = /\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?/;
-const codePattern = /`(?<code>[^`]+)`/;
-const pattern = new RegExp([
-    /\*\*(?<bold>.+?)\*\*/,
-    /\*(?<italic>[^\s*](?:[^*]*[^\s*])?)\*/,
-    linkPattern,
-    codePattern,
-].map((token) => token.source).join('|'), 'g');
-const boldContentPattern = new RegExp(`${codePattern.source}|${linkPattern.source}`, 'g');
+// Whole literals only: on native, Babel rewrites named groups and drops the names from `.source`,
+// so a RegExp rebuilt from sources matches with `groups` undefined.
+const pattern = /\*\*(?<bold>.+?)\*\*|\*(?<italic>[^\s*](?:[^*]*[^\s*])?)\*|\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?|`(?<code>[^`]+)`/g;
+const boldContentPattern = /`(?<code>[^`]+)`|\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?/g;
 
 const autoLinkPattern = /\b((?:https?:\/\/|www\.)[^\s<]+)/g;
 const trailingPunctuationPattern = /[.,)\]}]+$/;
