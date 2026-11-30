@@ -113,10 +113,8 @@ const handlePluginsHelp = lazyCommandHandler(async () => async (context) => {
     await (await import('./commands/pluginSettingsHelp')).printPluginSettingsHelp(context.args);
     return;
   }
-  const [{ renderPluginHelp }, { BUNDLED_CLI_HELP_FACTS }] = await Promise.all([
-    import('./commands/pluginsHelp'), import('@/plugins/projection/registry/sources/generatedBundledCliHelpFacts'),
-  ]);
-  console.log(renderPluginHelp(BUNDLED_CLI_HELP_FACTS.scaffoldUiModes));
+  const { renderPluginHelp } = await import('./commands/pluginsHelp');
+  console.log(renderPluginHelp());
 });
 const handleHomeHelp = lazyCommandHandler(async () => async () => (await import('./commands/home/help')).showHomeHelp());
 const handleMachinesHelp = lazyCommandHandler(async () => async () => (await import('./commands/machinesHelp')).showHelp());

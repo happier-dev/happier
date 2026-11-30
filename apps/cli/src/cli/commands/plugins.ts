@@ -1,4 +1,3 @@
-import { renderPluginHelp } from './pluginsHelp';
 import { readFile, realpath } from 'node:fs/promises';
 import { basename, resolve } from 'node:path';
 
@@ -115,7 +114,10 @@ const defaultPluginsCommandDeps: PluginsCommandDeps = {
   runPackedPluginTest: runPackedPluginTestOwner,
 };
 
-function usage(): string { return renderPluginHelp(PluginScaffoldUiModeSchema.options); }
+async function printUsage(): Promise<void> {
+  const { renderPluginHelp } = await import('./pluginsHelp');
+  console.log(renderPluginHelp());
+}
 
 function readContributionIdentityDisplayValue(
   contribution: PluginCatalogEntryIntrospectionSnapshot['contributions']['contributions'][number]['contribution'],
@@ -262,7 +264,7 @@ async function runPluginsListCommand(args: readonly string[]): Promise<void> {
 async function runPluginsShowCommand(args: readonly string[]): Promise<void> {
   const pluginId = String(args[1] ?? '').trim();
   if (!pluginId || pluginId === 'help' || pluginId === '--help' || pluginId === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -312,7 +314,7 @@ async function printPluginCatalogUnavailable(
 async function runPluginsActionsCommand(args: readonly string[]): Promise<void> {
   const pluginId = String(args[1] ?? '').trim();
   if (!pluginId || pluginId === 'help' || pluginId === '--help' || pluginId === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -442,7 +444,7 @@ async function reportUnknownPluginsSubcommand(
     return;
   }
   console.error(errorFrame('Error:', [message]));
-  console.log(usage());
+  await printUsage();
   process.exitCode = 1;
 }
 
@@ -453,7 +455,7 @@ async function runPluginsChangeCommand(
 ): Promise<void> {
   const changeSubcommand = String(args[1] ?? '').trim();
   if (!changeSubcommand || changeSubcommand === 'help' || changeSubcommand === '--help' || changeSubcommand === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
   if (changeSubcommand !== 'status') {
@@ -466,7 +468,7 @@ async function runPluginsChangeCommand(
   }
   const pendingChangeId = readCommandPositionals(args, { startIndex: 2 })[0] ?? null;
   if (!pendingChangeId || pendingChangeId === 'help' || pendingChangeId === '--help' || pendingChangeId === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
   const status = await (deps.readPluginChangeStatus ?? readUserPluginChangeStatus)({
@@ -613,7 +615,7 @@ async function runPluginsLogsCommand(
 ): Promise<void> {
   const request = readPluginLogsRequest(args);
   if (!request) {
-    console.log(usage());
+    await printUsage();
     return;
   }
   if (runtime.signal?.aborted) return;
@@ -743,10 +745,10 @@ async function runPluginsCreateCommand(args: readonly string[]): Promise<void> {
     valueFlags: ['--id', '--name', '--ui', '--template', '--themes-file'],
   })[0] ?? null;
   if (!targetDir || targetDir === 'help' || targetDir === '--help' || targetDir === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
-  const { PluginScaffoldTemplateSchema, PluginScaffoldUiModeSchema } = await import('@happier-dev/protocol/actions/actionSpecs');
+  const { PluginScaffoldTemplateSchema, PluginScaffoldUiModeSchema } = await import('@happier-dev/protocol/actions/specs/pluginDevelopment');
   const { slug, displayName } = normalizePluginCreateName(targetDir);
   const uiValue = readFlagValue(args, '--ui');
   const ui = uiValue?.startsWith('--') ? null : uiValue;
@@ -955,7 +957,7 @@ async function runPluginsDevCommand(
 ): Promise<void> {
   const operation = String(args[1] ?? '').trim();
   if (operation === 'help' || args.includes('--help') || args.includes('-h')) {
-    console.log(usage());
+    await printUsage();
     return;
   }
   if (operation === 'unregister') {
@@ -1013,7 +1015,7 @@ async function runPluginsDevCommand(
     valueFlags: ['--sdk-registry'],
   })[0] ?? '.';
   if (requestedPath === 'help' || requestedPath === '--help' || requestedPath === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -1090,7 +1092,7 @@ async function runPluginsDevToolchainCommand(
     valueFlags: ['--sdk-registry'],
   })[0] ?? null;
   if (!projectRoot) {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -1165,7 +1167,7 @@ async function runPluginsTestCommand(
     valueFlags: ['--sdk-registry', '--with-plugin'],
   })[0] ?? '.';
   if (projectRoot === 'help' || args.includes('--help') || args.includes('-h')) {
-    console.log(usage());
+    await printUsage();
     return;
   }
   if (hasFlagValue(args, '--with-plugin') && !args.includes('--packed')) {
@@ -1335,7 +1337,7 @@ async function runPluginsPackCommand(args: readonly string[]): Promise<void> {
     valueFlags: ['--out', '--sdk-registry'],
   })[0] ?? null;
   if (!locator || locator === 'help' || locator === '--help' || locator === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -1590,7 +1592,7 @@ async function resolveDevelopmentPluginReloadTarget(
 async function runPluginsReloadCommand(args: readonly string[], deps: PluginsCommandDeps): Promise<void> {
   const explicitPluginId = readCommandPositionals(args, { startIndex: 1 })[0] ?? null;
   if (explicitPluginId === 'help' || explicitPluginId === '--help' || explicitPluginId === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -1652,7 +1654,7 @@ export async function handlePluginsCommand(
   }
   const subcommand = String(args[0] ?? '').trim();
   if (!subcommand || subcommand === 'help' || subcommand === '--help' || subcommand === '-h') {
-    console.log(usage());
+    await printUsage();
     return;
   }
 
@@ -1756,7 +1758,7 @@ export async function handlePluginsCommand(
   if (subcommand === 'marketplace') {
     const marketplaceSubcommand = String(args[1] ?? '').trim();
     if (!marketplaceSubcommand || marketplaceSubcommand === 'help' || marketplaceSubcommand === '--help' || marketplaceSubcommand === '-h') {
-      console.log(usage());
+      await printUsage();
       return;
     }
 
@@ -1799,7 +1801,7 @@ export async function handlePluginsCliCommand(context: CommandContext): Promise<
     }
     console.error(errorFrame('Error:', [error instanceof Error ? error.message : 'Unknown error']));
     if (process.env.DEBUG) console.error(error);
-    console.log(usage());
+    await printUsage();
     process.exitCode = typeof process.exitCode === 'number' && process.exitCode > 1 ? process.exitCode : 1;
   }
 }
