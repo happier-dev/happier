@@ -1879,12 +1879,35 @@ describe('SessionView (sendMessage resumeInactive pendingQueue)', () => {
             expect(labels).toEqual(['common.continue', 'approvals.technicalDetails', 'common.ok']);
             await act(async () => { buttons.find(button => button.text === 'approvals.technicalDetails')?.onPress?.(); });
             expect(readActionFailureDetails((modalMockState.current!.spies.alert.mock.calls.at(-1)?.[1])))
-                .toMatchObject({ code: 'SPAWN_FAILED', phase: 'session.open', reasonCode: 'codex_continuation_unreachable' });
+                .toMatchObject({ code, phase: 'session.open', reasonCode: code });
             await act(async () => { buttons.find(button => button.text === 'common.continue')?.onPress?.(); });
             await vi.waitFor(() => expect(routerPushSpy).toHaveBeenCalledWith(expect.objectContaining({
                 pathname: '/new', params: expect.objectContaining({ continuation: '1', dataId: expect.any(String) }),
             })));
             expect(resumeCalls()).toHaveLength(1);
+        } finally { await screen.unmount(); }
+    });
+
+    it.each(['resource_unavailable', 'retained_reauthorization'] as const)(
+        'shows the retained Resume explanation and exact Technical details for %s', async code => {
+        await stoppedSession();
+        const message = 'Retained managed Provider authority could not be reauthorized';
+        const actionCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+            errorCode: code, httpStatus: null };
+        resumeResponse = async () => ({ type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: message,
+            errorDetail: { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message,
+                failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause } } });
+        const screen = await renderSessionView({ routeServerId: runtime.serverId });
+        try {
+            await act(async () => { await emitSessionResumeRequest('s1'); });
+            await vi.waitFor(() => expect(resumeCalls()).toHaveLength(1));
+            const alert = modalMockState.current?.spies.alert.mock.calls.at(-1);
+            expect(alert?.[1]).toBe(code === 'resource_unavailable' ? 'errors.errorWithCode' : message);
+            const details = alert?.[2]?.find(button => button.text === 'approvals.technicalDetails');
+            expect(details?.onPress).toBeTypeOf('function');
+            await act(async () => { details?.onPress?.(); });
+            expect(readActionFailureDetails(modalMockState.current?.spies.alert.mock.calls.at(-1)?.[1]))
+                .toMatchObject({ code, causeCode: code, phase: actionCause.phase });
         } finally { await screen.unmount(); }
     });
 

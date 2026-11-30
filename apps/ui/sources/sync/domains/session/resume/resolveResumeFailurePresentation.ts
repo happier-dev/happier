@@ -1,8 +1,9 @@
-import { normalizeSpawnSessionErrorDetail, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
+import { normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import { CONNECTED_SERVICE_UX_DIAGNOSTIC_CODES, readConnectedServiceUxDiagnosticFromError } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import { writePersistedBackendTargetRefV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { isSessionNativeConversationUnreachable, presentSessionStartupFailureCause, presentSessionStartupFailureRecovery } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { resolveSessionSpawnNewConnectedAccountFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
+import { redactBugReportSensitiveText } from '@happier-dev/protocol/bugs/reports/redaction';
 import { t } from '@/text';
 
 export type ResumeFailurePresentation = Readonly<
@@ -21,8 +22,7 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     const errorCode = typeof result.errorCode === 'string' ? result.errorCode.trim() : '';
     const detail = normalizeSpawnSessionErrorDetail(result.errorDetail ?? (result.details && typeof result.details === 'object'
         ? Reflect.get(result.details, 'errorDetail') : undefined));
-    const cause = detail?.kind === 'connected_service_ux_diagnostic' ? detail.uxDiagnostic.code
-        : detail?.kind === 'launch_error' ? detail.code : undefined;
+    const cause = readSpawnSessionRefusalCode(detail);
     // The Agent can no longer reopen this conversation: Resume cannot recover it, Continue from its transcript can.
     if (isSessionNativeConversationUnreachable(detail ?? cause)) return { kind: 'alert', message: t('session.resumeConversationUnavailable'),
         errorCode: errorCode || cause,
@@ -61,9 +61,15 @@ export function resolveResumeFailurePresentation(result: Readonly<{
     if (diagnostic) return { kind: 'alert', errorCode: diagnostic.code,
         message: resolveSessionSpawnNewResultFailureMessage({ type: 'error', code: 'spawn_failed', retryable: diagnostic.retryable,
             launchError: { kind: 'launch_error', code: diagnostic.code, uxDiagnostic: diagnostic, message: fallbackMessage } }) };
-    const causeMessage = presentSessionStartupFailureCause(cause);
-    if (cause && causeMessage) return { kind: 'alert', errorCode: cause,
-        message: t('errors.errorWithCode', { message: causeMessage, code: cause }) };
+    const ownerCode = cause ?? errorCode;
+    const runtimeCause = detail?.kind === 'launch_error' ? detail.failureCause : undefined;
+    const causeMessage = presentSessionStartupFailureCause(ownerCode, undefined, runtimeCause);
+    if (ownerCode && causeMessage) return { kind: 'alert', errorCode: ownerCode,
+        message: t('errors.errorWithCode', { message: causeMessage, code: ownerCode }) };
+    if (detail?.kind === 'launch_error') {
+        return { kind: 'alert', errorCode: ownerCode,
+            message: redactBugReportSensitiveText(detail.message).trim() || fallbackMessage };
+    }
     if (errorCode === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED) {
         return { kind: 'alert', message: fallbackMessage, errorCode };
     }

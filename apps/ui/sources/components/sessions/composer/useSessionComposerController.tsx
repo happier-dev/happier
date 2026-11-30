@@ -4575,7 +4575,8 @@ export function useSessionComposerController({
     // Explicit Resume and accepted input wake failures share the same recovery projection.
     const presentResumeFailureRecovery = React.useCallback((presentation: ReturnType<typeof resolveResumeFailurePresentation>,
         silent = false, targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId),
-        agentTitle = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation): boolean => {
+        agentTitle = currentAgentLabel, invocation?: CurrentUiContextCommandInvocation,
+        diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>): boolean => {
         if (presentation.kind === 'directory_missing') {
             setDirectoryRecovery({ scopeKey: sessionAccountScopeKey, busy: false, failure: presentation, targetHome,
                 ...(invocation ? { invocation } : {}) });
@@ -4590,7 +4591,7 @@ export function useSessionComposerController({
         // Continue is offered under the person's replay-resume preference, as a stopped Session's Resume offers it.
         const canContinue = presentation.recovery === 'continue_from_transcript'
             && resolveHappierReplayConfig(storage.getState().settings).enabled;
-        if (!silent) alertActionFailure({ reason: presentation.message, code: presentation.errorCode ?? null,
+        if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode ?? null,
             ...(presentation.recovery === 'continue_from_transcript' ? { title: t('session.resumeFailed') } : {}),
             context: { phase: 'session.open', targetHome, reasonCode: presentation.reasonCode ?? null },
             ...(presentation.recovery === 'connected_accounts' ? {
@@ -4626,10 +4627,11 @@ export function useSessionComposerController({
         // Capture the attempted Home before asynchronous admission can change the selected profile.
         const targetHome = resolvePortableServerIdentityForRoutingId(sessionRouteServerId);
 
-        const maybeAlert = (message: string, code: string | null = null) => {
+        const maybeAlert = (message: string, code: string | null = null,
+            diagnostic?: Pick<Parameters<typeof alertActionFailure>[0], 'failureCause' | 'requestId'>) => {
             if (silent) return;
             // An unconfirmed Resume says it is the Resume that is unconfirmed, not a generic outcome.
-            alertActionFailure({ reason: message, code, context: { phase: 'session.open', targetHome },
+            alertActionFailure({ ...diagnostic, reason: message, code, context: { phase: 'session.open', targetHome },
                 ...(code === RPC_ERROR_CODES.OUTCOME_UNKNOWN ? { title: t('session.resumeOutcomeUnknown') } : {}) });
         };
 
@@ -4707,10 +4709,11 @@ export function useSessionComposerController({
             if (!result.ok) {
                 const presentation = resolveResumeFailurePresentation({ errorCode: result.errorCode, errorMessage: result.error, details: result.details },
                     t('session.resumeFailed'), resolveSessionActionDefaultTarget(sessionActionDefaultBackend));
-                if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation)) return false;
+                const diagnostic = { failureCause: result.failureCause, requestId: result.requestId };
+                if (presentResumeFailureRecovery(presentation, silent, targetHome, undefined, opts?.invocation, diagnostic)) return false;
                 if (presentation.kind === 'plugin_disabled' && presentation.pluginId) {
                     const pluginId = presentation.pluginId;
-                    if (!silent) alertActionFailure({ reason: presentation.message, code: presentation.errorCode,
+                    if (!silent) alertActionFailure({ ...diagnostic, reason: presentation.message, code: presentation.errorCode,
                         context: { phase: 'session.open', targetHome },
                         recovery: { label: t('settingsPlugins.managePlugin'),
                             onPress: () => {
@@ -4723,7 +4726,7 @@ export function useSessionComposerController({
                 } else if (presentation.kind !== 'directory_missing' && presentation.kind !== 'agent_setup') {
                     if (!silent && !presentSessionCredentialReconnectFailure(presentation,
                         () => router.push('/(app)/settings/connected-services'), Modal.alert)) {
-                        maybeAlert(presentation.message, presentation.errorCode ?? null);
+                        maybeAlert(presentation.message, presentation.errorCode ?? null, diagnostic);
                     }
                 }
                 return false;

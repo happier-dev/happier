@@ -303,7 +303,7 @@ describe('session resume and fork routing through the Home and Account boundary'
             : ops.resumeSession(resumeOptions({ machineId }));
         const unavailable = await resume();
         expect(unavailable).toEqual(surface === 'pending' ? { type: 'pending' } : {
-            type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
+            type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED, rpcErrorCode: brokerDetail.code,
             errorMessage: brokerDetail.message, errorDetail: brokerDetail,
         });
         expect(opened).toBe(false);

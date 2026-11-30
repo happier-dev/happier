@@ -703,8 +703,13 @@ it.each([
 it.each([
   { description: 'unclaimed input', settlementReply: null },
   { description: 'runner-owned input', settlementReply: { status: 409, error: 'delivery-settlement-conflict' } },
-])('returns the wake refusal and accepted receipt for $description', async ({ settlementReply }) => {
-  const machineResumeTransport = vi.fn(async () => ({ errorCode: 'RPC_FORBIDDEN', error: 'Forbidden' }));
+  { description: 'withdrawn Machine authorization', settlementReply: null, typed: true },
+])('returns the wake refusal and accepted receipt for $description', async ({ settlementReply, typed }) => {
+  const failureCause = { phase: 'execution_authorization', errorClass: 'Error',
+    errorCode: 'access_removed', httpStatus: 403 };
+  const machineResumeTransport = vi.fn(async () => typed
+    ? { ok: false, errorCode: 'authority_unavailable', error: 'Forbidden', failureCause }
+    : { errorCode: 'RPC_FORBIDDEN', error: 'Forbidden' });
   http.post.mockImplementation(async (url: string) => {
     if (url.endsWith('/pending')) return { status: 200, data: { didWrite: true, terminal: false, suppressed: false } };
     if (url.endsWith('/delivery/block')) {
@@ -715,7 +720,8 @@ it.each([
   });
   expect(await sendSessionMessage({ credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
     message: 'continue', localId: 'wake-refused', wait: false, timeoutMs: 1000, machineResumeTransport,
-  })).toMatchObject({ ok: false, code: 'authority_unavailable', admissionResult: { status: 'accepted', localId: 'wake-refused' } });
+  })).toMatchObject({ ok: false, code: typed ? 'access_removed' : 'authority_unavailable',
+    ...(typed ? { failureCause } : {}), admissionResult: { status: 'accepted', localId: 'wake-refused' } });
   expect(http.post.mock.calls).toContainEqual([
     `https://home.example/v2/sessions/${sessionId}/pending/wake-refused/delivery/block`,
     { reason: 'session_input_target_unavailable' }, expect.anything(),
@@ -741,7 +747,7 @@ it.each(['SESSION_DIRECTORY_MISSING', 'SPAWN_FAILED'])('settles the carried inpu
     message: 'continue', localId: 'resume-refusal-input', wait: false, timeoutMs: 1000,
     machineResumeTransport,
   })).resolves.toMatchObject({
-    ok: false, code: 'resume_failed', message: 'Machine could not resume',
+    ok: false, code: errorCode,
     admissionResult: { status: 'accepted', localId: 'resume-refusal-input' },
     settlementResult: { status: 'failed', code: 'resume_failed', localId: 'resume-refusal-input',
       ...(errorDetail ? { errorDetail } : {}) },
@@ -758,7 +764,7 @@ it('retains the typed Machine refusal through ordinary Send after accepting Pend
   await expect(sendSessionMessage({
     credentials: { token: 'account-token', encryption: null }, idOrPrefix: sessionId,
     message: 'continue', localId: 'typed-resume-refusal', wait: false, timeoutMs: 1000, machineResumeTransport,
-  })).resolves.toMatchObject({ ok: false, code: 'resume_failed',
+  })).resolves.toMatchObject({ ok: false, code: errorDetail.code,
     spawnErrorCode: 'SPAWN_VALIDATION_FAILED', runtimeFailureReason: 'runner_authority_unavailable', errorDetail,
     admissionResult: { status: 'accepted', localId: 'typed-resume-refusal' },
   });
@@ -833,6 +839,8 @@ it.each([
   let admittedSpawnNonce: string | undefined;
   const machineResumeTransport = vi.fn(async (method: string, request: unknown) => {
     if (method === RPC_METHODS.SPAWN_HAPPY_SESSION) {
+      // The Action admits first and observes the reply separately. Only the service asks Spawn to await readiness.
+      if (entry !== 'service') return { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'Resume refused', errorDetail };
       const nonce = request && typeof request === 'object' ? Reflect.get(request, 'spawnNonce') : undefined;
       admittedSpawnNonce = typeof nonce === 'string' ? nonce : undefined;
       return { type: 'success', sessionId, ...(admittedSpawnNonce ? { spawnNonce: admittedSpawnNonce } : {}) };
@@ -851,11 +859,15 @@ it.each([
       message: 'Keep this prompt for recovery', localId, wait: true, timeoutMs: 1000, machineResumeTransport,
     });
     if ('propagateFailure' in row) await expect(send).rejects.toBe(settlementFailure);
-    else await expect(send).resolves.toMatchObject({ ok: false, code: 'resume_failed', errorDetail,
+    else await expect(send).resolves.toMatchObject({ ok: false, code: 'agent_startup_model_reconciliation_failed', errorDetail,
       admissionResult: { status: 'accepted', localId }, settlementResult: expectedFailure });
   } else {
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'daemon-global',
-      mode: 'plain', ctx: null, machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: machineResumeTransport } });
+      mode: 'plain', ctx: null, machineActionDirectTargetTransport: { machineId: 'machine-1', invoke: machineResumeTransport },
+      machineAdmissionTransport: async request => {
+        retainedInput = request;
+        return { status: 'accepted', localId: request.localId };
+      } });
     const outcome = await createActionExecutor(deps).execute('session.message.send', {
       sessionId, message: 'Keep this prompt for recovery', localId, reply: 'wait', timeoutSeconds: 1,
       requestedAction: { v: 1, kind: 'enqueue' },

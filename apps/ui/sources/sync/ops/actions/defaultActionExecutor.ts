@@ -3109,7 +3109,8 @@ type VoiceActionExecutorBinding = Readonly<{
           actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context });
         if (!resumed) return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action:session.open' };
         if (resumed.type === 'error') return { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
-          ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}) };
+          ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}),
+          ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
         if (intent === 'resume') return { ok: true, status: 'opened', sessionId, serverId, address: { serverId, sessionId } };
         // Resume has settled; caller retirement cannot rewrite its receipt.
         // A remaining open/navigation effect still requires the current caller.
@@ -3357,7 +3358,8 @@ type VoiceActionExecutorBinding = Readonly<{
       if (resumed.type === 'error') {
         const detail = resumed.errorDetail;
         return { ok: false, errorCode: readSessionAutoResumeRefusalV1(detail) ?? resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage,
-          ...(detail ? { details: { errorDetail: detail } } : {}) };
+          ...(detail ? { details: { errorDetail: detail } } : {}),
+          ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}) };
       }
       return { type: 'retry_scheduled' };
     }) : undefined,

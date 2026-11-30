@@ -61,6 +61,24 @@ describe('session resume failure presentation', () => {
             ...(source === 'action' ? { details: { errorDetail } } : { errorDetail }),
         }, 'Resume failed')).toMatchObject({ kind: 'agent_setup', errorCode: 'agent_signed_out' });
     });
+    it('reuses the existing Team credential copy for a stale selection', () => {
+        const code = 'team_credential_provider_selection_not_current';
+        const presentation = resolveResumeFailurePresentation({ errorCode: code,
+            details: { errorDetail: { kind: 'launch_error', code, message: 'Stale selection' } },
+        }, 'Resume failed');
+        expect(presentation).toMatchObject({ kind: 'alert', errorCode: code,
+            message: t('errors.errorWithCode', { message: t('session.startFailure.cause.team_credential_provider_selection_not_current'), code }),
+        });
+    });
+
+    it('uses the owner message for a typed retained refusal with no dedicated copy', () => {
+        const code = 'retained_reauthorization';
+        const message = 'Retained managed Provider authority could not be reauthorized';
+        expect(resolveResumeFailurePresentation({ errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Private native diagnostic',
+            errorDetail: { kind: 'launch_error', code, message },
+        }, 'Resume failed')).toEqual({ kind: 'alert', errorCode: code, message });
+    });
+
     it.each(['action', 'wake'] as const)('preserves the pool refusal and recovery through the %s result', source => {
         const errorDetail = { kind: 'launch_error', code: 'no_eligible_member', message: 'Private launch diagnostic',
             connectedAccountPool: { serviceId: 'happier.agent.codex/openai-codex', excluded: [

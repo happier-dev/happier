@@ -1,7 +1,7 @@
 import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/selection/v2';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
-import { SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema, normalizeSpawnSessionErrorDetail, SpawnSessionErrorCodeSchema, type SpawnSessionErrorDetail, type SpawnSessionErrorCode } from '@happier-dev/protocol/spawnSession';
+import { SPAWN_SESSION_ERROR_CODES, SpawnSessionExecutionAuthorizationSchema, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode, SpawnSessionErrorCodeSchema, type SpawnSessionErrorDetail, type SpawnSessionErrorCode } from '@happier-dev/protocol/spawnSession';
 import { PendingActivationRuntimeFailureReasonV1Schema } from '@happier-dev/protocol/sessions/pending/pendingActivationAuthorizationV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { isRpcMethodNotAvailableError, isRpcMethodNotFoundError, readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -46,9 +46,11 @@ export type InactiveSessionResumeResult =
   | Readonly<{ ok: true }>
   | Readonly<{
       ok: false;
-      code: 'session_archived' | 'held_by_person' | 'authority_unavailable' | 'takeover_required' | 'unsupported' | 'resume_failed' | 'timeout' | 'SESSION_DIRECTORY_MISSING' | 'machine_target_not_current' | 'plugin_disabled';
+      code: string;
       message: string;
       failureCause?: ActionFailureCauseV1;
+      details?: unknown;
+      effectAttempted?: boolean;
       requestDisposition?: RpcRequestDisposition;
       errorDetail?: SpawnSessionErrorDetail;
       spawnErrorCode?: SpawnSessionErrorCode;
@@ -62,7 +64,7 @@ function readNonEmptyString(value: unknown): string | null {
 
 /** Preserve the spawn owner's closed refusal facts at the transport boundary. */
 function readResumeSpawnFailureFacts(response: unknown, requestId: string): Pick<
-  Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'spawnErrorCode' | 'spawnRefusalReason' | 'runtimeFailureReason'
+  Extract<InactiveSessionResumeResult, { ok: false }>, 'errorDetail' | 'spawnErrorCode' | 'spawnRefusalReason' | 'runtimeFailureReason' | 'failureCause'
 > {
   if (!response || typeof response !== 'object') return {};
   const code = Reflect.get(response, 'errorCode');
@@ -81,10 +83,7 @@ function readResumeSpawnFailureFacts(response: unknown, requestId: string): Pick
     ? readRequesterSessionCustodyRefusalCode(errorDetail.failureCause?.code) : undefined;
   let validationRefusal: string | undefined;
   if (code === SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED) {
-    if (errorDetail?.kind === 'provider_error') validationRefusal = errorDetail.providerError.code;
-    else if (errorDetail?.kind === 'connected_service_resume_unreachable') validationRefusal = errorDetail.continuityErrorCode;
-    else if (errorDetail?.kind === 'connected_service_ux_diagnostic') validationRefusal = errorDetail.uxDiagnostic.code;
-    else if (errorDetail) validationRefusal = 'code' in errorDetail ? errorDetail.code : errorDetail.kind;
+    if (errorDetail) validationRefusal = readSpawnSessionRefusalCode(errorDetail) ?? errorDetail.kind;
     else {
       // Older daemons put these closed codes in the message.
       const message = Reflect.get(response, 'errorMessage');
@@ -99,8 +98,10 @@ function readResumeSpawnFailureFacts(response: unknown, requestId: string): Pick
     ?? (code === SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE
       ? readSessionRuntimeIssueCode(errorDetail?.kind === 'launch_error' ? errorDetail.code : errorDetail?.kind)
       : null);
+  const failureCause = errorDetail?.kind === 'launch_error' ? errorDetail.failureCause?.actionCause : undefined;
   return {
     ...(errorDetail ? { errorDetail } : {}),
+    ...(failureCause ? { failureCause } : {}),
     ...(spawnRefusalReason ? { spawnRefusalReason } : {}),
     ...(spawnErrorCode.success ? { spawnErrorCode: spawnErrorCode.data } : {}),
     ...(runtimeFailureReason.success ? { runtimeFailureReason: runtimeFailureReason.data } : {}),
@@ -189,10 +190,18 @@ function resolveThrownResumeFailureCode(
   return 'resume_failed';
 }
 
-function projectResumeExecutionAuthorizationFailure(value: unknown): Extract<InactiveSessionResumeResult, { ok: false }> | null {
+function projectResumeActionFailure(value: unknown): Extract<InactiveSessionResumeResult, { ok: false }> | null {
   const failure = parseActionExecuteFailure(value);
-  if (failure?.failureCause?.phase !== 'execution_authorization') return null;
-  return { ok: false, code: 'authority_unavailable', message: failure.error, failureCause: failure.failureCause };
+  if (!failure) return null;
+  return {
+    ok: false,
+    code: failure.failureCause?.phase === 'execution_authorization'
+      ? failure.failureCause.errorCode ?? failure.errorCode : failure.errorCode,
+    message: failure.error,
+    ...(failure.failureCause ? { failureCause: failure.failureCause } : {}),
+    ...(failure.details === undefined ? {} : { details: failure.details }),
+    ...(failure.effectAttempted === undefined ? {} : { effectAttempted: failure.effectAttempted }),
+  };
 }
 
 /** Canonical inactive resume; automatic delivery retains explicit Stop custody. */
@@ -312,8 +321,20 @@ export async function requestInactiveSessionResume(params: Readonly<{
     });
     if (failure.code !== 'timeout') return failure;
     const requestDisposition = readRpcRequestDisposition(error);
-    return { ...failure, failureCause: projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`),
+    return { ...failure, failureCause: failure.failureCause
+      ?? projectActionFailureCauseV1(error ?? { code: cause }, `session.resume.${phase}`),
       ...(requestDisposition ? { requestDisposition } : {}) };
+  };
+  const refuseSpawn = (response: unknown, fallbackMessage: string, error?: unknown) => {
+    const rawCode = response && typeof response === 'object' ? Reflect.get(response, 'errorCode') : undefined;
+    const facts = readResumeSpawnFailureFacts(response, requestId);
+    const detail = facts.errorDetail;
+    const code = readSpawnSessionRefusalCode(detail) ?? (detail ? undefined : facts.spawnRefusalReason)
+      ?? (rawCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT ? 'timeout' : facts.spawnErrorCode)
+      ?? resolveThrownResumeFailureCode(error, rawCode);
+    const message = detail?.kind === 'launch_error' ? detail.message
+      : response && typeof response === 'object' ? readNonEmptyString(Reflect.get(response, 'errorMessage')) : null;
+    return refuse({ ok: false, code, message: message ?? fallbackMessage, ...facts }, rawCode, error);
   };
 
   try {
@@ -344,8 +365,8 @@ export async function requestInactiveSessionResume(params: Readonly<{
           ...(params.signal ? { signal: params.signal } : {}),
           ...(params.externalAction ? { externalAction: params.externalAction } : {}),
         });
-    const authorizationFailure = projectResumeExecutionAuthorizationFailure(response);
-    if (authorizationFailure) return refuse(authorizationFailure, undefined);
+    const actionFailure = projectResumeActionFailure(response);
+    if (actionFailure) return refuse(actionFailure, undefined);
     const responseSessionId = response && typeof response === 'object'
       ? readNonEmptyString((response as { sessionId?: unknown }).sessionId)
       : null;
@@ -361,24 +382,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       || typeof response !== 'object'
       || (response as { type?: unknown }).type !== 'success'
     ) {
-      // The machine received the request and answered that it did not start the
-      // Session. Whatever it names — a filesystem error, a busy resource, a
-      // spawn that died — is this attempt failing, never a capability this
-      // Session lacks.
-      const message = response && typeof response === 'object' && typeof (response as { errorMessage?: unknown }).errorMessage === 'string'
-        ? (response as { errorMessage: string }).errorMessage
-        : 'Inactive session resume was rejected; pending custody was retained';
-      const facts = readResumeSpawnFailureFacts(response, requestId);
-      const detail = facts.errorDetail;
-      const code = response && typeof response === 'object'
-        && Reflect.get(response, 'errorCode') === RPC_ERROR_CODES.FORBIDDEN ? 'authority_unavailable'
-        : detail?.kind === 'launch_error' && (detail.code === 'plugin_disabled' || detail.code === 'held_by_person'
-          || detail.code === 'authority_unavailable') ? detail.code
-        : response && typeof response === 'object'
-        && (response as { errorCode?: unknown }).errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING
-        ? SPAWN_SESSION_ERROR_CODES.SESSION_DIRECTORY_MISSING : 'resume_failed';
-      return refuse({ ok: false, code, message, ...facts }, response && typeof response === 'object'
-        ? Reflect.get(response, 'errorCode') : undefined);
+      return refuseSpawn(response, 'Inactive session resume was rejected; pending custody was retained');
     }
     // The daemon reuses an existing runner without admitting this request's
     // launch nonce. Only a nonce-bearing accepted launch needs the existing
@@ -425,38 +429,22 @@ export async function requestInactiveSessionResume(params: Readonly<{
       ...(typeof remainingTimeoutMs === 'number' ? { timeoutMs: remainingTimeoutMs } : {}),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (ready.type !== 'success' || ready.sessionId !== params.sessionId) {
-      return refuse({
-        ok: false,
-        code: ready.type === 'error'
-          && ready.errorCode === SPAWN_SESSION_ERROR_CODES.SESSION_WEBHOOK_TIMEOUT
-          ? 'timeout'
-          // Readiness is resolved only after the machine accepted the spawn, so
-          // anything short of it is the started attempt failing.
-          : 'resume_failed',
-        message: ready.type === 'error'
-          ? ready.errorMessage
-          : 'Inactive session readiness resolved to a different session',
-        ...(ready.type === 'error' ? readResumeSpawnFailureFacts(ready, requestId) : {}),
-      }, ready.type === 'error' ? ready.errorCode : 'session_identity_mismatch');
+    if (ready.type === 'error') return refuseSpawn(ready, ready.errorMessage);
+    if (ready.sessionId !== params.sessionId) {
+      return refuse({ ok: false, code: 'resume_failed',
+        message: 'Inactive session readiness resolved to a different session' }, 'session_identity_mismatch');
     }
     return { ok: true };
   } catch (error) {
-    const authorizationFailure = projectResumeExecutionAuthorizationFailure(error);
-    if (authorizationFailure) return refuse(authorizationFailure, undefined);
+    const actionFailure = projectResumeActionFailure(error);
+    if (actionFailure) return refuse(actionFailure, undefined);
     const code = readRpcErrorCode(error) ?? (error && typeof error === 'object' ? Reflect.get(error, 'code') : null);
     const details = error && typeof error === 'object' ? Reflect.get(error, 'details') : undefined;
-    const facts = readResumeSpawnFailureFacts({ errorCode: code,
+    return refuseSpawn({ errorCode: code,
       errorMessage: error instanceof Error ? error.message : undefined,
       ...(details && typeof details === 'object' ? {
         errorDetail: Reflect.get(details, 'errorDetail'), runtimeFailureReason: Reflect.get(details, 'runtimeFailureReason'),
       } : {}),
-    }, requestId);
-    return refuse({
-      ok: false,
-      code: resolveThrownResumeFailureCode(error, code),
-      message: error instanceof Error ? error.message : 'Inactive session resume failed; pending custody was retained',
-      ...facts,
-    }, code, error);
+    }, 'Inactive session resume failed; pending custody was retained', error);
   }
 }

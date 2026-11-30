@@ -462,16 +462,24 @@ describe('daemon Account Action Session caller context', () => {
     } finally { resumeNetwork.io.mockReset(); fixture.cleanup(); }
   });
 
-  it.each(['accepted', 'wrong_session', 'archived'] as const)('uses canonical exact inactive custody for session.open resume (%s)', async outcome => {
+  it.each(['accepted', 'wrong_session', 'archived', 'retained_refusal'] as const)('uses canonical exact inactive custody for session.open resume (%s)', async outcome => {
     const fixture = callerSessionFixture('/repo', 0, false, { machineId: 'caller-machine', seq: 17,
       ...(outcome === 'archived' ? { archivedAt: 10 } : {}),
       metadata: JSON.stringify({ path: '/repo', machineId: 'caller-machine', flavor: 'claude',
         runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} }, claudeSessionId: 'provider-session-one' }),
     });
+    const code = 'resource_unavailable';
+    const message = 'Retained managed Provider authority could not be reauthorized';
+    const failureCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+      errorCode: code, httpStatus: null } as const;
+    const errorDetail = { kind: 'launch_error', code, message,
+      failureCause: { phase: 'authentication', failureReason: 'unknown', code, actionCause: failureCause } } as const;
     const issued: unknown[] = [];
     const deps = createCliActionDeps({ ...fixture.params, serverId: configuration.activeServerId, serverHttpBaseUrl: resolveServerHttpBaseUrl(),
       machineActionDirectTargetTransport: { machineId: 'caller-machine', invoke: async (method, request) => {
         issued.push({ method, request });
+        if (outcome === 'retained_refusal') return { type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED',
+          errorMessage: message, errorDetail };
         return { type: 'success', sessionId: outcome === 'wrong_session' ? 'different-session' : fixture.sessionId };
       } },
     });
@@ -487,6 +495,8 @@ describe('daemon Account Action Session caller context', () => {
         expect(issued).toMatchObject([{ method: 'spawn-happy-session', request: {
           sessionId: fixture.sessionId, directory: '/repo', initialTranscriptAfterSeq: 17,
         } }]);
+      } else if (outcome === 'retained_refusal') {
+        expect(result).toMatchObject({ ok: false, errorCode: code, error: message, failureCause, details: { errorDetail } });
       } else {
         expect(result).toMatchObject({ ok: false, errorCode: outcome === 'archived' ? 'session_archived' : 'unsupported' });
         if (outcome === 'archived') expect(issued).toEqual([]);

@@ -53,7 +53,7 @@ it('retains native sign-in recovery and request identity when inactive resume is
     machineRpcTransport: async () => ({ type: 'error', errorCode: 'agent_signed_out',
       agentId: 'claude', errorMessage: 'Sign in before starting a session.' }),
   });
-  expect(result).toMatchObject({ ok: false, code: 'resume_failed', errorDetail: {
+  expect(result).toMatchObject({ ok: false, code: 'agent_signed_out', errorDetail: {
     kind: 'launch_error', code: 'agent_signed_out',
     failureCause: { phase: 'authentication', failureReason: 'authentication_required', requestId: 'resume-auth-request' },
   } });
@@ -395,7 +395,7 @@ describe('requestInactiveSessionResume', () => {
     }));
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'refused-requester',
       rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
-      ok: false, code: 'resume_failed', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+      ok: false, code: 'requester_session_custody_unavailable', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
       runtimeFailureReason: 'runner_authority_unavailable', errorDetail,
     });
     expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
@@ -414,6 +414,33 @@ describe('requestInactiveSessionResume', () => {
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private-path-or-credential');
   });
 
+  it.each([
+    ['spawn', 'team_credential_provider_selection_not_current'],
+    ['spawn', 'resource_forbidden'],
+    ['readiness', 'resource_unavailable'],
+    ['thrown', 'resource_unavailable'],
+  ] as const)('carries the exact %s Resume refusal', async (transport, code) => {
+    const actionCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+      errorCode: code, httpStatus: null } as const;
+    const message = 'The retained Provider authority could not be reauthorized';
+    const wrapped = transport === 'readiness';
+    const errorDetail = { kind: 'launch_error', code: wrapped ? 'CHILD_EXITED_BEFORE_WEBHOOK' : code, message,
+      failureCause: { phase: 'authentication', failureReason: 'unknown', actionCause } } as const;
+    const refusal = { type: 'error', errorCode: wrapped ? 'CHILD_EXITED_BEFORE_WEBHOOK' : 'SPAWN_VALIDATION_FAILED',
+      errorMessage: message, errorDetail } as const;
+    if (transport === 'spawn') callMachineRpc.mockResolvedValueOnce(refusal);
+    else if (transport === 'thrown') callMachineRpc.mockRejectedValueOnce(Object.assign(
+      new RpcError(message, refusal.errorCode), { details: { errorDetail } }));
+    else callMachineRpc
+      .mockResolvedValueOnce({ type: 'success', sessionId: 'session-1', spawnNonce: 'accepted' })
+      .mockResolvedValueOnce({ ...refusal, status: 'error' });
+
+    await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', requestId: 'retained-resume',
+      rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
+      ok: false, code, message, errorDetail, failureCause: actionCause,
+    });
+  });
+
   it('preserves plugin_disabled from a launch refusal without polling readiness', async () => {
     callMachineRpc.mockResolvedValue({ type: 'error', errorCode: 'SPAWN_FAILED',
       errorMessage: 'Plugin disabled',
@@ -425,7 +452,7 @@ describe('requestInactiveSessionResume', () => {
 
   it.each(['returned', 'thrown'] as const)('retains the credential refusal and remedy from a %s spawn without waiting for readiness', async transport => {
     const refusal = buildConnectedServiceCredentialSpawnErrorResult({ agentId: 'codex', error: {
-      name: 'ConnectedServiceCredentialResolutionError', kind: 'missing_credential',
+      name: 'ConnectedServiceCredentialResolutionError', kind: 'present_but_unusable',
       serviceId: 'happier.agent.codex/openai-codex', profileId: 'codex3',
     } });
     expect(refusal?.errorDetail).toBeDefined();
@@ -435,7 +462,7 @@ describe('requestInactiveSessionResume', () => {
     }));
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'reconnect-agent',
       rawSession: rawSession(), metadata, waitForReady: true })).resolves.toMatchObject({
-      ok: false, code: 'resume_failed', errorDetail: refusal?.errorDetail,
+      ok: false, code: 'connected_service_credential_reconnect_required', errorDetail: refusal?.errorDetail,
     });
     expect(callMachineRpc).toHaveBeenCalledTimes(1);
   });
@@ -755,9 +782,9 @@ describe('requestInactiveSessionResume', () => {
     if (transport === 'returned') callMachineRpc.mockResolvedValueOnce(failure);
     else callMachineRpc.mockRejectedValueOnce(createExternalActionHeaderRefusalError(refusal));
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
-      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: 'authority_unavailable', failureCause: failure.failureCause });
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: refusal.reason, failureCause: failure.failureCause });
     expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
-      phase: 'spawn_rpc', cause: refusal.reason, outcomeCode: 'authority_unavailable',
+      phase: 'spawn_rpc', cause: refusal.reason, outcomeCode: refusal.reason,
     }));
   });
 
@@ -813,9 +840,9 @@ describe('requestInactiveSessionResume', () => {
       diagnostic.mockClear();
       callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage });
       await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
-        rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: 'resume_failed' });
+        rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: spawnRefusalReason ?? 'SPAWN_VALIDATION_FAILED' });
       const fields = diagnostic.mock.calls.find(([label]) => label === '[SessionResume] Readiness refused')?.[1];
-      expect(fields).toMatchObject({ phase: 'spawn_rpc', cause: 'SPAWN_VALIDATION_FAILED', outcomeCode: 'resume_failed' });
+      expect(fields).toMatchObject({ phase: 'spawn_rpc', cause: 'SPAWN_VALIDATION_FAILED', outcomeCode: spawnRefusalReason ?? 'SPAWN_VALIDATION_FAILED' });
       if (spawnRefusalReason) expect(fields).toHaveProperty('spawnRefusalReason', spawnRefusalReason);
       else expect(fields).not.toHaveProperty('spawnRefusalReason');
       expect(JSON.stringify(diagnostic.mock.calls)).not.toMatch(/private_native_refusal|private credential detail|account-token/);
@@ -838,10 +865,10 @@ describe('requestInactiveSessionResume', () => {
       errorMessage: 'private native detail', errorDetail });
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
       rawSession: rawSession(), metadata })).resolves.toMatchObject({
-      ok: false, code: 'resume_failed', errorDetail, spawnRefusalReason: code,
+      ok: false, code, errorDetail, spawnRefusalReason: code,
     });
     expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
-      phase: 'spawn_rpc', cause: errorCode, outcomeCode: 'resume_failed',
+      phase: 'spawn_rpc', cause: errorCode, outcomeCode: code,
       spawnRefusalReason: code,
     }));
     expect(JSON.stringify(diagnostic.mock.calls)).not.toContain('private native detail');
@@ -856,7 +883,7 @@ describe('requestInactiveSessionResume', () => {
       rawSession: rawSession(), metadata, localId: 'resume-validation',
       machineRpcTransport: async () => mapExistingSessionAttachFailureToSpawnError({ ok: false, reason }),
     });
-    expect(result).toMatchObject({ ok: false, code: 'resume_failed',
+    expect(result).toMatchObject({ ok: false, code,
       spawnErrorCode: 'SPAWN_VALIDATION_FAILED', spawnRefusalReason: code });
     expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
       cause: 'SPAWN_VALIDATION_FAILED', spawnRefusalReason: code,
@@ -873,7 +900,7 @@ describe('requestInactiveSessionResume', () => {
       message: 'Requester Session custody unavailable', failureCause: { phase: 'client_start', failureReason: 'unknown', code: cause } };
     callMachineRpc.mockResolvedValueOnce({ type: 'error', errorCode, errorMessage: 'private file error', errorDetail });
     await expect(requestInactiveSessionResume({ credentials, sessionId: 'session-1', localId: 'local-1',
-      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: 'resume_failed',
+      rawSession: rawSession(), metadata })).resolves.toMatchObject({ ok: false, code: errorDetail.code,
         spawnErrorCode: errorCode, spawnRefusalReason: cause, errorDetail });
     expect(diagnostic).toHaveBeenCalledWith('[SessionResume] Readiness refused', expect.objectContaining({
       cause: errorCode, spawnRefusalReason: cause,

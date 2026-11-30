@@ -129,7 +129,7 @@ export type SendSessionMessageResult =
        * from `unsupported`, which claims this Session or daemon cannot do it at
        * all — see `InactiveSessionResumeResult`.
        */
-      code: 'session_not_found' | 'session_id_ambiguous' | 'session_lookup_timeout' | 'session_archived' | 'session_inactive' | 'held_by_person' | 'authority_unavailable' | 'machine_target_not_current' | 'takeover_required' | 'unsupported' | 'resume_failed' | 'plugin_disabled' | 'encryption_material_unavailable' | 'timeout' | 'wait_failed' | 'provider_switch_unsupported' | 'admission_rejected' | 'cancelled' | 'machine_admission_transport_unavailable' | 'credential_scope_denied';
+      code: Extract<InactiveSessionResumeResult, { ok: false }>['code'];
       candidates?: string[];
       message?: string;
       providerError?: ProviderErrorV1;
@@ -1939,7 +1939,8 @@ export async function sendSessionMessage(
     && (crossesStopHold || enqueueResult.managedActivationLocalId === undefined)) {
     const resumeResult: InactiveSessionResumeResult = resumeOnRequesterMachine
       ? await resumeOnRequesterMachine.deliver().then(result => result.ok ? { ok: true } : {
-        ok: false, code: 'resume_failed', message: result.error,
+        ok: false, code: result.errorCode, message: result.error,
+        ...(result.failureCause ? { failureCause: result.failureCause } : {}),
       })
       : await requestInactiveSessionResume({
         credentials: params.credentials,
@@ -1968,10 +1969,14 @@ export async function sendSessionMessage(
         && resumeResult.requestDisposition === 'outcomeUnknown') {
         return { ok: true, sessionId, localId, waited: false, admissionResult };
       }
-      const refusedResume = !informationDelivery
-        && (resumeResult.code === 'resume_failed' || resumeResult.code === 'SESSION_DIRECTORY_MISSING')
-        && resumeResult.spawnErrorCode !== undefined;
-      if (refusedResume || resumeResult.code === 'authority_unavailable') {
+      // A settled launch failure closes the Pending delivery using its existing failure reason.
+      // Keep holds, access refusals and timeouts on their own lifecycle paths.
+      const authorityRefused = resumeResult.code === 'authority_unavailable'
+        || resumeResult.failureCause?.phase === 'execution_authorization';
+      const spawnRefused = resumeResult.spawnErrorCode !== undefined && !authorityRefused
+        && resumeResult.code !== 'held_by_person' && resumeResult.code !== 'plugin_disabled' && resumeResult.code !== 'timeout';
+      const refusedResume = !informationDelivery && spawnRefused;
+      if (refusedResume || authorityRefused) {
         await settlePendingQueueV2ResumeFailure({
           token: params.credentials.token, sessionId, localId, ...(params.signal ? { signal: params.signal } : {}),
           ...(refusedResume ? {
@@ -1990,10 +1995,9 @@ export async function sendSessionMessage(
       }
       return {
         ...resumeResult,
-        code: resumeResult.code === 'SESSION_DIRECTORY_MISSING' ? 'resume_failed' : resumeResult.code,
         ...(admissionResult ? { admissionResult } : {}),
         ...((params.wait === true || refusedResume)
-          && (resumeResult.code === 'resume_failed' || resumeResult.code === 'SESSION_DIRECTORY_MISSING')
+          && (spawnRefused || resumeResult.code === 'resume_failed')
           && admissionResult && (admissionResult.status === 'accepted' || admissionResult.status === 'alreadyAccepted')
           ? { settlementResult: { status: 'failed' as const, code: 'resume_failed' as const, localId, admissionResult,
             ...(resumeResult.errorDetail ? { errorDetail: resumeResult.errorDetail } : {}) } }

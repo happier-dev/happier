@@ -153,7 +153,10 @@ export function createCliSessionLifecycleActionDeps(
             address: { serverId: exactServerId, sessionId: transport.sessionId },
           }
         : { ok: false, errorCode: resumed.code, error: resumed.message,
-            ...(resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}) };
+            ...(resumed.failureCause ? { failureCause: resumed.failureCause } : {}),
+            ...(resumed.effectAttempted === undefined ? {} : { effectAttempted: resumed.effectAttempted }),
+            ...(resumed.details !== undefined ? { details: resumed.details }
+              : resumed.errorDetail ? { details: { errorDetail: resumed.errorDetail } } : {}) };
     },
     sessionFork: async ({
       sessionId,

@@ -39,7 +39,7 @@ describe('Resume settlement through the real Action executor and Home transport'
             || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE);
     }
 
-    it.each(['acknowledged', 'refused', 'cancelled-before-admission', 'open-before-navigation', 'caller-retired-before-ack'] as const)(
+    it.each(['acknowledged', 'refused', 'retained-refusal', 'cancelled-before-admission', 'open-before-navigation', 'caller-retired-before-ack'] as const)(
         'keeps the %s Resume result across caller cancellation through the real Action executor', async disposition => {
         const { loadSyncSingletonForTests } = await import('@/dev/testkit/harness/syncSingletonLoader');
         const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
@@ -55,6 +55,12 @@ describe('Resume settlement through the real Action executor and Home transport'
                     runtimeDescriptorV1: { v: 1, agentId: DEFAULT_AGENT_ID, agent: {} },
                 }) }) } });
             const caller = new AbortController();
+            const failureCause = { phase: 'plugin_services.retained_reauthorization', errorClass: 'Error',
+                errorCode: 'resource_unavailable', httpStatus: null };
+            const message = 'Retained managed Provider authority could not be reauthorized';
+            const errorDetail = { kind: 'launch_error', code: 'CHILD_EXITED_BEFORE_WEBHOOK', message,
+                failureCause: { phase: 'client_start', failureReason: 'unknown', actionCause: failureCause } };
+            const retainedRefusal = { type: 'error', errorCode: 'CHILD_EXITED_BEFORE_WEBHOOK', errorMessage: message, errorDetail };
             boundary.setRpcAckResponder(async request => {
                 if (request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION
                     && request.method !== RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
@@ -63,7 +69,7 @@ describe('Resume settlement through the real Action executor and Home transport'
                 if (disposition === 'caller-retired-before-ack') caller.abort();
                 return { ok: true, result: disposition === 'refused'
                     ? { type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING', errorMessage: 'Missing folder' }
-                    : { type: 'success', sessionId } };
+                    : disposition === 'retained-refusal' ? retainedRefusal : { type: 'success', sessionId } };
             });
             const resumeSession = ops.resumeSession;
             // Observe settlement without replacing any owner logic or its result:
@@ -72,7 +78,7 @@ describe('Resume settlement through the real Action executor and Home transport'
                 const result = await resumeSession(options);
                 expect(result).toMatchObject(disposition === 'refused'
                     ? { type: 'error', errorCode: 'SESSION_DIRECTORY_MISSING' }
-                    : { type: 'success', sessionId });
+                    : disposition === 'retained-refusal' ? retainedRefusal : { type: 'success', sessionId });
                 caller.abort();
                 return result;
             });
@@ -98,7 +104,9 @@ describe('Resume settlement through the real Action executor and Home transport'
                     ? { ok: false, errorCode: 'cancelled' }
                     : disposition === 'refused'
                         ? { ok: false, errorCode: 'SESSION_DIRECTORY_MISSING' }
-                        : { ok: true, result: { status: 'opened', sessionId } });
+                        : disposition === 'retained-refusal'
+                            ? { ok: false, errorCode: failureCause.errorCode, error: message, failureCause, details: { errorDetail } }
+                            : { ok: true, result: { status: 'opened', sessionId } });
             }
             expect(openSession).not.toHaveBeenCalled();
         } finally { syncBridge.dispose(); }

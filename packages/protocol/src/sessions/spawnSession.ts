@@ -557,6 +557,21 @@ export function normalizeSpawnSessionErrorDetail(value: unknown): SpawnSessionEr
     ?? SessionCreationTerminalSpawnErrorDetailSchema.safeParse(detail).data;
 }
 
+/**
+ * The semantic refusal carried by a normalized spawn detail. A pre-webhook
+ * child exit can carry a more specific refusal from the runner.
+ */
+export function readSpawnSessionRefusalCode(detail: SpawnSessionErrorDetail | undefined): string | undefined {
+  if (!detail) return undefined;
+  if (detail.kind === 'provider_error') return detail.providerError.code;
+  if (detail.kind === 'connected_service_resume_unreachable') return detail.continuityErrorCode;
+  if (detail.kind === 'connected_service_ux_diagnostic') return detail.uxDiagnostic.code;
+  if (detail.kind === 'launch_error' && detail.code === SPAWN_SESSION_ERROR_CODES.CHILD_EXITED_BEFORE_WEBHOOK) {
+    return detail.failureCause?.actionCause?.errorCode ?? detail.failureCause?.code ?? detail.code;
+  }
+  return 'code' in detail ? detail.code : undefined;
+}
+
 export type SpawnSessionResult =
   | {
       type: 'success';

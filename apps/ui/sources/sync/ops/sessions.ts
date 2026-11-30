@@ -75,7 +75,7 @@ import { SPAWN_SESSION_ERROR_CODES } from '@happier-dev/protocol/spawnSession';
 import type { StructuredQuestionAnswersV1 } from '@happier-dev/protocol/tools/structuredQuestionAnswersV1';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { normalizeSpawnSessionResult } from './_shared';
-import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail } from '@happier-dev/protocol/spawnSession';
+import { isSessionSpawnBrokerUnavailable, normalizeSpawnSessionErrorDetail, readSpawnSessionRefusalCode } from '@happier-dev/protocol/spawnSession';
 import { isAccountSettingsScopeChangedDuringSpawnPreparationError } from '@/sync/engine/settings/accountSettingsSpawnPreparationError';
 import { isSocketIoAckTimeoutError, readRpcRequestDisposition } from '@happier-dev/sync-client';
 import { readRpcFailureCode } from './actions/rpcFailureCode';
@@ -226,6 +226,7 @@ export type ResumeSessionResult = Exclude<SpawnSessionResult, { type: 'error' }>
     | (Omit<Extract<SpawnSessionResult, { type: 'error' }>, 'errorCode'> & Readonly<{
         errorCode: Extract<SpawnSessionResult, { type: 'error' }>['errorCode'] | 'plugin_disabled';
         rpcErrorCode?: string;
+        failureCause?: ActionExecuteFailure['failureCause'];
     }>);
 /** Local pending-input projection, not a daemon spawn acknowledgement. */
 export type PendingInputRuntimeEnsureResult = ResumeSessionResult | Readonly<{ type: 'pending' }>;
@@ -473,7 +474,7 @@ async function runResumeSession(
         const retirementSubscription = exactAccountLifetime?.onRetire(() => retirementAbort?.abort());
         const cancellation = mergeAbortSignals([retirementAbort?.signal, options.signal]);
         let result: unknown;
-        let actionErrorCode: string | undefined;
+        let actionFailure: ActionExecuteFailure | undefined;
         try {
             const execution = await (async () => {
                 const account = await captureLazyActionAccountContext(serverId ?? getActiveServerSnapshot().serverId, cancellation.signal);
@@ -489,7 +490,7 @@ async function runResumeSession(
                     });
                 } finally { account.dispose(); }
             })();
-            if (execution && !execution.ok) actionErrorCode = execution.errorCode;
+            if (execution && !execution.ok) actionFailure = execution;
             // session.open owns the Action's opened outcome; its result is not
             // a raw spawn RPC response with a type discriminator.
             result = execution ? execution.ok ? { type: 'success', sessionId } : {
@@ -572,10 +573,15 @@ async function runResumeSession(
         if (normalizedResult.errorDetail?.kind === 'launch_error' && normalizedResult.errorDetail.code === 'plugin_disabled') {
             return { ...normalizedResult, errorCode: 'plugin_disabled' };
         }
-        // Preserve the Action cause while retaining the normalized spawn code for lifecycle decisions.
-        return actionErrorCode && actionErrorCode !== normalizedResult.errorCode
-            ? { ...normalizedResult, rpcErrorCode: actionErrorCode }
-            : normalizedResult;
+        // Lifecycle decisions consume the spawn envelope. Action callers consume the owner's refusal.
+        const detail = normalizedResult.errorDetail;
+        const failureCause = actionFailure?.failureCause ?? (detail?.kind === 'launch_error' ? detail.failureCause?.actionCause : undefined);
+        const detailCode = readSpawnSessionRefusalCode(detail);
+        const actionErrorCode = actionFailure?.errorCode;
+        const refusalCode = actionErrorCode && actionErrorCode !== 'resume_failed' ? actionErrorCode : detailCode ?? actionErrorCode;
+        return { ...normalizedResult,
+            ...(refusalCode && refusalCode !== normalizedResult.errorCode ? { rpcErrorCode: refusalCode } : {}),
+            ...(failureCause ? { failureCause } : {}) };
     } catch (error) {
         if (shouldPresentAsResuming && canProjectResumePresentation()) {
             storage.getState().clearSessionResuming(options.sessionId);
