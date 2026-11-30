@@ -943,15 +943,19 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     const target = deployFrame?.runsOn?.title ?? null;
     // Each deploy step asks its question as the step's own heading under the dialog's title band (lab deploy-target-step-1129
     // dt8–dt12: "Where should storefront run?", then Setup names what it makes); Back is the way to an earlier answer.
+    const newResource = deployFrame?.runsOn?.newResource ?? null;
     const [title, description] = deployStep === 'configure'
-      ? [name && target ? t('newApp.deploy.setupTitle', { name, target: keepNewAppFactsTogether(target) }) : t('newApp.deploy.setupTitleUnnamed'), '']
+      // Setup names what its press makes: a new resource in the platform's word for it (lab dt12 "A new Worker for storefront").
+      ? [name && newResource ? t('newApp.deploy.setupTitleNew', { resource: newResource, name })
+        : name && target ? t('newApp.deploy.setupTitle', { name, target: keepNewAppFactsTogether(target) }) : t('newApp.deploy.setupTitleUnnamed'), '']
       : [name ? t('newApp.deploy.whereTitle', { name }) : t('newApp.deploy.whereTitleUnnamed'), t('newApp.deploy.whereSub')];
     const repositoryName = deploySource.kind === 'repository' ? named ?? deploySource.projectName ?? null : null;
     const repositoryProject = deploySource.kind !== 'repository' ? null : deploySource.createdProjectName
       ? t('newApp.deploy.repositoryCreatedProject', { project: deploySource.createdProjectName })
       : repositoryName && props.projectSourceId && props.projectSourceId !== deploySource.projectSourceId
         ? t('newApp.deploy.repositoryProject', { project: repositoryName }) : null;
-    const heroDescription = [description, repositoryProject].filter(Boolean).join(' ');
+    // Where says which Project it lands in; Setup carries no sub (lab dt12): its cards say what goes where.
+    const heroDescription = deployStep === 'configure' ? '' : [description, repositoryProject].filter(Boolean).join(' ');
     // After the press the deploy card is the step: the band names the app once it is live (lab dt10 "storefront is
     // live"), and the folded route line under it says what went where, so no heading repeats it.
     const handoff = deployStep === 'deploying' ? deployFrame?.handoff ?? null : null;
@@ -1174,11 +1178,13 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }
 
   const settledHeading = heading as Readonly<{ title: string; description: string }> | null;
-  // Each step, and each settled phase of Describe your app, is its own screen. The source step and the deploy and starter
-  // steps hold the card's full bound from their first frame, so their sections settle inside it (PAGE-ACCEPT-176 R3-D3,
-  // R8-D8). Describe your app's answers and Making fit their content instead: a short answer never sits above an empty
+  // Each step, and each settled phase of Describe your app, is its own screen. The source and starter steps hold the
+  // card's full bound from their first frame, so their sections settle inside it (PAGE-ACCEPT-176 R3-D3, R8-D8).
+  // Describe your app's answers and Making fit their content instead: a short answer never sits above an empty
   // dialog, and a screen keeps its height while the person acts in it (DESIGN-ACCEPT-4 K1).
-  const fitsContent = !addingMachine && (step === 'auto' || step === 'create');
+  // The deploy steps hug their content too (lab deploy-target-step-1129 dt12; DESIGN-REVIEW-WIZARD-1130 D5): Where's
+  // tiles and Setup's map keep their places while their reads settle, so the card never sits over an empty band.
+  const fitsContent = !addingMachine && (step === 'auto' || step === 'create' || step === 'deploy');
   const screenKey = step === 'auto' ? `auto:${adjustingNow ? 'adjust' : autoKind}`
     : step === 'create' ? `create:${making ? 'making' : create?.kind ?? 'making'}` : deployStep ? `deploy:${deployStep}` : step;
   const headingTitle = settledHeading?.title ?? t('newApp.title');

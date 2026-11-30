@@ -92,6 +92,13 @@ export const MenuSectionRowsContext = React.createContext(false);
 export const BareSectionRowsContext = React.createContext(false);
 
 /**
+ * Rows of a form card (Deploy an app's Setup map, lab deploy-target-step-1129 dt12): every field row reads as one
+ * stacked anatomy, its label quiet above a field that spans the card, rows close together and no hairlines between
+ * them. A switch or other inline control keeps its line.
+ */
+export const FieldCardRowsContext = React.createContext(false);
+
+/**
  * Rows of a page directory laid out by core rows (Store Installed's sections, described or title-only): each row stands
  * on its section's edges by the one catalog-directory rule the Collection directory's rows take
  * (`resolveHappierCatalogDirectoryRowEdges`): mark on the section title's edge, trailing end on the section action's.

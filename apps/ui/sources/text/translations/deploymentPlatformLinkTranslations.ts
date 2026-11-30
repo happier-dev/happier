@@ -102,6 +102,8 @@ export type DeploymentPlatformLinkCopy = Readonly<{
   choicesFailed: (params: { platform: string }) => string;
   choicesFailedBody: string;
   connection: string;
+  account: string;
+  connectAnother: string;
   hostNeedsSetup: string;
   hostSetupBody: string;
   hostSetupAction: (params: { machine: string }) => string;
@@ -138,7 +140,7 @@ export const deploymentPlatformLinkTranslations = {
     createConsequences: `Creates a resource. Provider charges may apply.`,
     gitCreateProductionPush: ({ resourceName, repository, productionBranch }) => `Create service ${resourceName} from ${repository} on branch ${productionBranch}. Pushes to the production branch deploy Production.`,
     gitCreateFollowsBranch: ({ resourceName, repository, productionBranch, platform }) => `Create service ${resourceName} from ${repository} on branch ${productionBranch}. ${platform} builds the latest commit on that branch and redeploys when it changes.`,
-    reviewMissing: ({ field }) => `Complete ${field} to review.`,
+    reviewMissing: ({ field }) => `${field} is still needed.`,
     provisioned: "Resource created; linking is incomplete",
     created: "Project created and linked",
     branchSet: ({ branch }) => `Production branch: ${branch}.`,
@@ -169,7 +171,7 @@ export const deploymentPlatformLinkTranslations = {
     gitIntegration: "Git integration",
     upload: "Upload",
     gitIntegrationBody: "The platform reads the reviewed commit from its connected repository.",
-    uploadBody: "Happier sends the reviewed commit through the controller, without provider Git access.",
+    uploadBody: "Happier sends the reviewed commit from your Machine, without provider Git access.",
     title: ({ name }) => `Deploy ${name} to a platform`,
     lead: 'Link a project you already have on a hosting platform. Linking changes nothing there; the next Deploy does.',
     leadCreate: ({ platform }) => `Create a new resource on ${platform} and link it here. It is created as soon as you confirm.`,
@@ -206,10 +208,12 @@ export const deploymentPlatformLinkTranslations = {
     deployNoPlatform: 'This environment has no platform project to deploy to yet.',
     connectTitle: ({ platform }) => `Connect ${platform} to deploy here`,
     connectBody: ({ platform }) => `Happier links this environment to a ${platform} project, and checks what your token can do before it links and tells you what’s missing.`,
-    connectAction: ({ platform }) => `Add a ${platform} token`,
+    connectAction: ({ platform }) => `Connect ${platform}`,
     choicesFailed: ({ platform }) => `Couldn’t read your ${platform} choices`,
     choicesFailedBody: "Check that the connection can see your projects, then retry.",
     connection: "Connection",
+    account: "Account",
+    connectAnother: "Connect another account…",
     hostNeedsSetup: 'This Machine isn’t set up to host deploys yet',
     hostSetupBody: "You review every change before anything runs. Saving this environment can wait until then.",
     hostSetupAction: ({ machine }) => `Set up ${machine}`,

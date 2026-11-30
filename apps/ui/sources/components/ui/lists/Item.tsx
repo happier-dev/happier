@@ -31,7 +31,7 @@ import { useItemDensityInputs, useSectionRowRole } from '@/components/ui/lists/u
 import { SafeIonicons } from '@/components/ui/icons/SafeIonicons';
 import { CopiedPill } from '@/components/ui/copy/CopiedPill';
 import { RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
-import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierPageTextMetrics, resolveHappierFocusRingVisible, resolveHappierRowEndFadeStyle, useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { focusRingStyle } from '@/components/ui/interactions/interactionFeedback';
 import {
     ITEM_CHEVRON_SIZE,
@@ -57,7 +57,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { DisclosureCaret } from './DisclosureCaret';
 import { ICON_LABEL_OPTICAL_NUDGE_STYLE } from '@/components/ui/icons/iconOpticalAlignment';
 import { SectionRowBleedContext, useSectionRowBleedStyle } from './bareRowBleed';
-import { BareSectionRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
+import { BareSectionRowsContext, FieldCardRowsContext, MenuSectionRowsContext, PageDirectoryRowsContext, PageFrameWidthsContext, useFloatingListSurface, useListPresentation, usePageListInsets, useSidePaneTextEdge, useWidgetBodyRowEdge } from './listPresentation';
 import { PANE_TEXT_INSET_PX } from '@/components/ui/layout/headerBand';
 import { GROUPED_SURFACE_RADIUS_PX, PAGE_LIST_METRICS } from './pageListMetrics';
 import { HAPPIER_RADIUS_V1 } from '@happier-dev/plugin-ui/environment';
@@ -825,6 +825,25 @@ const stylesheet = StyleSheet.create((theme, runtime) => ({
         alignItems: 'stretch',
         gap: theme.space.s10,
     },
+    // A form card's field row (FieldCardRowsContext): the label above its field, the rows a short step apart.
+    fieldCardRow: {
+        flexDirection: 'column',
+        alignItems: 'stretch',
+        gap: theme.space.s6,
+        minHeight: 0,
+        paddingTop: theme.space.s6,
+        paddingBottom: theme.space.s6,
+    },
+    fieldCardInlineRow: {
+        minHeight: 0,
+        paddingTop: theme.space.s6,
+        paddingBottom: theme.space.s6,
+    },
+    // The field's label: the quiet line a read-only fact's label is (FieldLayout), above the field.
+    fieldCardLabel: {
+        ...happierPageTextMetrics('rowDescription'),
+        color: theme.colors.text.tertiary,
+    },
     accessoryMeasure: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -981,7 +1000,9 @@ function ItemRow(props: ItemProps & Readonly<{
     // no hairline between rows, unless it says otherwise.
     const menuSectionRow = React.useContext(MenuSectionRowsContext);
     const rowRole = rowRoleProp ?? (menuSectionRow ? 'menu' : undefined);
-    const showDivider = showDividerProp ?? !menuSectionRow;
+    // A form card's rows stand close together on the card, with no hairline between them.
+    const fieldCardRows = React.useContext(FieldCardRowsContext);
+    const showDivider = fieldCardRows ? false : showDividerProp ?? !menuSectionRow;
     // Leading media is a sized identity mark: it takes the media box in every row style, and the
     // row's leading column (titles, dividers, stacked controls) follows the box's width.
     const leadingMediaBox = leadingMedia != null ? PAGE_LIST_METRICS.rowLeadingMediaPx : null;
@@ -1252,7 +1273,10 @@ function ItemRow(props: ItemProps & Readonly<{
     const factRow = pageRowMetrics?.valueLeads === true && !destructive;
     const factKeyColumnPx = factRow ? pageRowMetrics?.factKeyColumnPx ?? null : null;
     const dimmedInk = dimmed || explainsDisabled;
-    const titleColor = dimmedInk && !destructive ? styles.titleDimmed : factRow ? styles.titleFact : titleColorBase;
+    // In a form card a field row is one stacked anatomy: its title is the field's quiet label, the field spans the card.
+    const fieldCardField = fieldCardRows && rightElement != null && (accessoryLayout !== 'inline' || fieldAccessory);
+    const titleColor = fieldCardField ? styles.fieldCardLabel
+        : dimmedInk && !destructive ? styles.titleDimmed : factRow ? styles.titleFact : titleColorBase;
     // Subtitle and meta step down with the title, so a dimmed row keeps its title over its quiet line.
     const subtitleInkStyle = dimmedInk ? styles.subtitleDimmed : null;
     const [measuredRowWidthPx, setMeasuredRowWidthPx] = React.useState<number | null>(null);
@@ -1392,7 +1416,7 @@ function ItemRow(props: ItemProps & Readonly<{
     const stackAccessory = rightElement != null
         // A field held beside its label at its content width is capped below half the row, so neither
         // narrow-row rule applies to it.
-        && (accessoryLayout === 'stacked' || (adaptiveAccessory && !isCatalogRow && fieldMaxWidthPx === null && (
+        && (fieldCardField || accessoryLayout === 'stacked' || (adaptiveAccessory && !isCatalogRow && fieldMaxWidthPx === null && (
             isHappierPageRowAccessoryStacked({
                 kind: pageOperation ? 'operation' : 'adaptive',
                 rowWidthPx,
@@ -1453,7 +1477,8 @@ function ItemRow(props: ItemProps & Readonly<{
     const pageContainerStyle = pageRowStyles || pageSheetInsetStyle
         ? [pageRowStyles ? styles.pageContainer : null, pageRowStyles?.box ?? null, pageSheetInsetStyle]
         : null;
-    const stackedContainerStyle = stackAccessory ? styles.pageContainerStacked : null;
+    const stackedContainerStyle = fieldCardField ? styles.fieldCardRow : fieldCardRows ? styles.fieldCardInlineRow
+        : stackAccessory ? styles.pageContainerStacked : null;
     const containerPadding = pageRowStyles
         ? pageRowStyles.padding
         : isMenuRow
@@ -1544,7 +1569,8 @@ function ItemRow(props: ItemProps & Readonly<{
             // A list row's leading element wider than the glyph box (a tree row's disclosure + glyph) takes its
             // width instead of overhanging the title; the density box stays its minimum, so glyph rows align.
             : { width: 'auto', minWidth: resolvedIconBoxSize } as const;
-    const titleSizeStyle = pageRowStyles
+    const titleSizeStyle = fieldCardField ? styles.fieldCardLabel
+        : pageRowStyles
         ? pageRowStyles.title
         : catalogGeometry ? styles.titleCatalog
         : isTight ? styles.titleTight : isCompact ? styles.titleCompact : isCozy ? styles.titleCozy : null;

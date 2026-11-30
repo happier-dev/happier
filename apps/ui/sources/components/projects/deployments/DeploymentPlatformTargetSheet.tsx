@@ -840,6 +840,10 @@ export function DeploymentPlatformTargetEditor(
   React.useEffect(() => () => setChrome?.(null), [setChrome]);
 
   const showFields = draft !== null && !connectionNeeded;
+  // Deploy an app's Setup card (lab deploy-target-step-1129 dt12): one stacked field anatomy in the order the person
+  // reads the place, the resource, its environment, then the account it acts as. What it runs on and what the account
+  // means are Details' facts and the outcome line's, never rows at rest.
+  const card = embedded && props.presentation === 'card';
   const primaryFields = props.renderSetup
     ? visibleFields.filter(field => field.visibleWhenContextSlot !== 'moreSettings') : visibleFields;
   const moreSettings = props.renderSetup && showFields
@@ -872,8 +876,8 @@ export function DeploymentPlatformTargetEditor(
           showChevron={false}
           accessoryLayout="adaptive"
           rightElement={newName ? (
-            <View style={styles.createName}>
-              {input}
+            <View style={card ? styles.createNameField : styles.createName}>
+              {card ? <View style={styles.createNameInput}>{input}</View> : input}
               {getValueAtPath(values, field.path) ? <StatusPill
                 variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
               /> : null}
@@ -905,6 +909,38 @@ export function DeploymentPlatformTargetEditor(
       </React.Fragment>
     );
   }
+  const accountChooser = connectionNeeded || !target ? null : (
+    <ConnectedAccountPurposeTargetChooser
+      key={target.key}
+      testID="project-deployments.platform.account"
+      localizedTextPluginId={form!.service.pluginId}
+      declaration={{
+        purpose: form!.purpose,
+        service: form!.service,
+        // The credential this link uses; the provider's own account or team is a choice below it.
+        title: t(card ? 'projects.deployments.platformLink.account' : 'projects.deployments.platformLink.connection'),
+        required: true,
+      }}
+      value={account ? { kind: 'account', account } : null}
+      // Create new says once what the connection means for deploys, as this row's description, instead of a
+      // "Deploys use this connection" row restating the same account (PAGE-ACCEPT-176 R8-D4).
+      {...(create && draft && !disclosedProvider && !card ? { description: t(draft.credentialPrincipal.kind === 'team'
+        ? 'projects.deployments.platformLink.connectionTeamNote'
+        : 'projects.deployments.platformLink.connectionPersonalNote') } : {})}
+      accountsOnly
+      addAccount={{ label: card ? t('projects.deployments.platformLink.connectAnother')
+        : t('projects.deployments.platformLink.connectAction', { platform: target.title }), onPress: connect }}
+      disabled={busy !== null || reviewingCreate}
+      onChange={(next) => {
+        setAccount(next?.kind === 'account' ? next.account : null);
+        resetValues();
+        setCursors({});
+        resetFrom();
+      }}
+      // The only eligible connection is chosen for the person, as Add domain does (PAGE-ACCEPT-176 R7-D2).
+      onSelectSingleEligible={selectSoleConnection}
+    />
+  );
   const content = (
     <ListPresentationProvider value={embedded ? hostPresentation : 'page'} pageInsets={embedded ? hostInsets : 'contained'}>
       <View testID="project-deployments.platform" style={embedded ? styles.embedded : deploymentSheetStyles.body}>
@@ -1004,37 +1040,9 @@ export function DeploymentPlatformTargetEditor(
                 }}
               />
               }
-              {create && !outcomeUnknown && props.environment.controllerMachineId ? <Item mode="info" testID="project-deployments.platform.controller"
+              {create && !outcomeUnknown && props.environment.controllerMachineId && !card ? <Item mode="info" testID="project-deployments.platform.controller"
                 title={t(provisioned ? 'projects.deployments.platformLink.finishLinkingOnMachine' : 'projects.deployments.platformLink.createOnMachine')} detail={controllerLabel ?? props.environment.controllerMachineId} /> : null}
-              {connectionNeeded ? null : <ConnectedAccountPurposeTargetChooser
-                key={target.key}
-                testID="project-deployments.platform.account"
-                localizedTextPluginId={form!.service.pluginId}
-                declaration={{
-                  purpose: form!.purpose,
-                  service: form!.service,
-                  // The credential this link uses; the provider's own account or team is a choice below it.
-                  title: t('projects.deployments.platformLink.connection'),
-                  required: true,
-                }}
-                value={account ? { kind: 'account', account } : null}
-                // Create new says once what the connection means for deploys, as this row's description, instead of a
-                // "Deploys use this connection" row restating the same account (PAGE-ACCEPT-176 R8-D4).
-                {...(create && draft && !disclosedProvider ? { description: t(draft.credentialPrincipal.kind === 'team'
-                  ? 'projects.deployments.platformLink.connectionTeamNote'
-                  : 'projects.deployments.platformLink.connectionPersonalNote') } : {})}
-                accountsOnly
-                addAccount={{ label: t('projects.deployments.platformLink.connectAction', { platform: target.title }), onPress: connect }}
-                disabled={busy !== null || reviewingCreate}
-                onChange={(next) => {
-                  setAccount(next?.kind === 'account' ? next.account : null);
-                  resetValues();
-                  setCursors({});
-                  resetFrom();
-                }}
-                // The only eligible connection is chosen for the person, as Add domain does (PAGE-ACCEPT-176 R7-D2).
-                onSelectSingleEligible={selectSoleConnection}
-              />}
+              {card ? null : accountChooser}
               {!create && !hostMethod && sourceMethod && !connectionNeeded ? <DeploymentSourceMethodChoice
                 methods={target.sourceMethods}
                 value={sourceMethod}
@@ -1043,6 +1051,7 @@ export function DeploymentPlatformTargetEditor(
                 onChange={(method) => { setSourceMethod(method); resetFrom(); }}
               /> : null}
               {showFields ? primaryFields.map(renderField) : null}
+              {card ? accountChooser : null}
               {draft && optionRefusal ? (
                 <SurfaceStateCard testID="project-deployments.platform.choicesFailed"
                   size="line" kind="error"
@@ -1152,6 +1161,9 @@ const styles = StyleSheet.create((theme) => ({
   embedded: { gap: theme.space.s16 },
   cardAction: { alignItems: 'flex-start', paddingTop: theme.space.s8 },
   createName: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.space.s8 },
+  // In Setup's card the new name is the field itself, its New mark beside it on the field's line (lab dt12).
+  createNameField: { flexDirection: 'row', alignItems: 'center', gap: theme.space.s8 },
+  createNameInput: { flex: 1, minWidth: 0 },
   paging: {
     flexDirection: 'row',
     alignItems: 'center',
