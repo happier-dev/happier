@@ -5,6 +5,8 @@ import { DatabaseRowsContinuationV1Schema, DatabaseReadStatementDemandV1Schema,
     DatabaseCellReadOperandV1Schema } from './databaseOperands.js';
 
 const name = z.string().check(z.minLength(1));
+export const relationCatalogueCursorSchema = z.strictObject({ schema: name, name });
+export const relationCatalogueFilters = { schema: z.optional(name), search: z.optional(z.string()), exactName: z.optional(name) };
 const nonnegativeInteger = z.number().check(z.int(), z.nonnegative());
 
 export const DatabaseContinuationV1Schema = z.union([
@@ -14,8 +16,10 @@ export const DatabaseContinuationV1Schema = z.union([
     // into a reply can itself exceed the smaller response envelope.
     z.strictObject({ kind: z.literal('rerun'), snapshot: z.literal(false), input: z.literal('original'), demand: DatabaseReadStatementDemandV1Schema }),
     z.strictObject({ kind: z.literal('cell'), input: DatabaseCellReadOperandV1Schema, range: DatabaseValueRangeV1Schema }),
-    z.strictObject({ kind: z.literal('catalog'), operation: z.enum(['schemas.list', 'relations.list']),
-        target: DatabaseTargetV1Schema, database: z.optional(name), schema: z.optional(name), search: z.optional(z.string()), after: name }),
+    z.strictObject({ kind: z.literal('catalog'), operation: z.literal('schemas.list'),
+        target: DatabaseTargetV1Schema, database: z.optional(name), search: z.optional(z.string()), after: name }),
+    z.strictObject({ kind: z.literal('catalog'), operation: z.literal('relations.list'),
+        target: DatabaseTargetV1Schema, database: z.optional(name), ...relationCatalogueFilters, after: relationCatalogueCursorSchema }),
 ]);
 export type DatabaseContinuationV1 = z.infer<typeof DatabaseContinuationV1Schema>;
 export const DatabaseCompletenessV1Schema = z.discriminatedUnion('complete', [

@@ -10,7 +10,7 @@ import {
 } from '@happier-dev/plugin-ui';
 import { CollectionConditionTokens } from '@happier-dev/plugin-ui/components';
 import {
-  useDatabaseSchemaRelations,
+  useRelationSummary,
   useWorkbenchInstance,
   useWorkbenchLocation,
 } from '../hooks.js';
@@ -35,15 +35,7 @@ export function RelationHeader(
   const location = useWorkbenchLocation();
   const relation = location.relation!;
   const previous = location.fkTrail.at(-1);
-  // The relation's own facts from the schema page the rail already reads: its estimate and its size (lab grid).
-  const summary = useDatabaseSchemaRelations(
-    props.targetKey,
-    relation.schema,
-  ).relations.find((candidate) => candidate.name === relation.name) as
-    | (ReturnType<typeof useDatabaseSchemaRelations>['relations'][number] & {
-        size?: { bytes: string };
-      })
-    | undefined;
+  const summary = useRelationSummary(props.targetKey, relation);
   const rows = formatCount(summary?.approxRows, { approximate: true, full: true });
   const size = bytesLabel(summary?.size?.bytes);
   // A view's structure is its query, so its second mode reads Definition (lab p7AddNow/viewDef).

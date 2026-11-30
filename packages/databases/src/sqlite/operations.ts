@@ -19,7 +19,7 @@ import type {
 } from '@happier-dev/plugin-sdk/database';
 import { admitSqliteWorkbenchStatement, scanSqliteStatements, sqliteStatementBindings } from './statement.js';
 import { quoteSqliteIdentifier } from './identifiers.js';
-import { fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { compileSqliteStatsV1, type SqliteStatsCompilationV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
@@ -353,9 +353,19 @@ export function executeSqliteOperation(input: DatabaseOperationInputV1, query: S
             return { ok: true, operation: input.operation, schemas: rows.map(row => ({ name: text(row, 0) })), completeness: names.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, ...(input.search ? { search: input.search } : {}), after: text(rows.at(-1)!, 0) } } : { complete: true } };
         }
         case 'relations.list': {
-            const native = catalog(query, `SELECT name,type FROM ${quoteSqliteIdentifier(input.schema)}.sqlite_schema WHERE type IN ('table','view') AND name NOT GLOB 'sqlite_*' AND (? IS NULL OR instr(name,?)>0) AND (? IS NULL OR name>?) ORDER BY name LIMIT ?`, [input.search ?? null, input.search ?? null, input.page.after ?? null, input.page.after ?? null, input.page.rows + 1]);
-            const rows = native.slice(0, input.page.rows);
-            return { ok: true, operation: input.operation, relations: rows.map(row => ({ relation: { schema: input.schema, name: text(row, 0) }, kind: row[1] === 'view' ? 'view' : 'table' })), completeness: native.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.search ? { search: input.search } : {}), after: text(rows.at(-1)!, 0) } } : { complete: true } };
+            const { schema = null, search = null, exactName = null, page } = input;
+            const native = catalog(query, `SELECT name,type,schema FROM pragma_table_list(?)
+                WHERE name NOT GLOB 'sqlite_*' AND (? IS NULL OR schema=?)
+                AND (? IS NULL OR instr(lower(name),lower(?))>0) AND (? IS NULL OR name=?)
+                AND (? IS NULL OR (schema,name)>(?,?)) ORDER BY schema,name LIMIT ?`,
+                [exactName, schema, schema, search, search, exactName, exactName, page.after?.schema ?? null,
+                    page.after?.schema ?? null, page.after?.name ?? null, page.rows + 1]);
+            const relations = native.slice(0, page.rows).map(row => ({
+                relation: { schema: text(row, 2), name: text(row, 0) }, kind: row[1] === 'view' ? 'view' as const : 'table' as const,
+            }));
+            return { ok: true, operation: input.operation, relations, completeness: native.length > relations.length
+                ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
+                : { complete: true } };
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: structure(query, input.relation, true) };
         case 'rows.read': return readRows(query, input);

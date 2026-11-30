@@ -5,6 +5,7 @@ import type {
     DatabaseNamedCellV1,
     DatabaseRowsResultV1,
     DatabaseOperationResultV1,
+    DatabaseRelationsListInputV1,
     DatabaseRelationV1,
     DatabaseTargetV1,
     DatabaseTargetsListInputV1,
@@ -88,6 +89,15 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
     const draftOff = drafts.subscribeDirty(dirty => { void client.setUnsavedChanges(dirty); });
     function structure(targetKey: string, relation: DatabaseRelationV1) {
         return resource(key(['structure', targetKey, relation]), async () => success(await client.operation({ operation: 'relation.structure', target: target(targetKey).target, relation }, reads.signal), 'relation.structure').structure, targetKey, relation);
+    }
+    type RelationFilters = Pick<DatabaseRelationsListInputV1, 'schema' | 'search' | 'exactName'>;
+    type RelationCursor = DatabaseRelationsListInputV1['page']['after'];
+    async function readRelationCatalogue(targetKey: string, filters: RelationFilters, rows: number, after?: RelationCursor) {
+        const result = success(await client.operation({ ...filters, operation: 'relations.list', target: target(targetKey).target,
+            page: { rows, ...(after ? { after } : {}) } }, reads.signal), 'relations.list');
+        return { relations: result.relations.map(item => ({ schema: item.relation.schema, name: item.relation.name,
+            kind: item.kind === 'materialized_view' ? 'matview' as const : item.kind, approxRows: item.estimatedRows ?? null,
+            ...(item.size ? { size: item.size } : {}) })), completeness: result.completeness };
     }
     function consoleState(targetKey: string) {
         let held = consoleStores.get(targetKey);
@@ -231,14 +241,18 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 return { schemas: result.schemas.map(schema => ({ name: schema.name, relations: [] })), completeness: result.completeness };
             }, targetKey);
         },
-        schemaRelations(targetKey: string, schema: string, after?: string) {
-            return resource(key(['relations', targetKey, schema, after]), async () => {
-                const result = success(await client.operation({ operation: 'relations.list', target: target(targetKey).target, schema,
-                    page: { rows: options.cataloguePageRows, ...(after ? { after } : {}) } }, reads.signal), 'relations.list');
-                return { relations: result.relations.map(item => ({ name: item.relation.name,
-                    kind: item.kind === 'materialized_view' ? 'matview' as const : item.kind, approxRows: item.estimatedRows ?? null, ...(item.size ? { size: item.size } : {}) })),
-                    completeness: result.completeness };
-            }, targetKey);
+        schemaRelations(targetKey: string, schema: string, after?: RelationCursor) {
+            return resource(key(['relations', targetKey, schema, after]), () =>
+                readRelationCatalogue(targetKey, { schema }, options.cataloguePageRows, after), targetKey);
+        },
+        searchRelations(targetKey: string, search: string, after?: RelationCursor) {
+            // The mounted search owns this page. Typing does not retain every query in the Workbench's resource map.
+            return createResource(() => readRelationCatalogue(targetKey, { search }, options.cataloguePageRows, after));
+        },
+        relationSummary(targetKey: string, relation: DatabaseRelationV1) {
+            return resource(key(['relationSummary', targetKey, relation]), async () =>
+                (await readRelationCatalogue(targetKey, { schema: relation.schema, exactName: relation.name }, 1)).relations[0],
+                targetKey, relation);
         },
         structure,
         page(location: WorkbenchLocation) {

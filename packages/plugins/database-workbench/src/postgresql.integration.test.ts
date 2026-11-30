@@ -157,6 +157,30 @@ $guard$`;
         expect(analyze.ok).toBe(true);
     });
 
+    it('pages cross-schema search by schema and exact relation name', async () => {
+        const setup = await connection.execute({ operation: 'statement.run', target, mode: 'write', executionMode: 'transaction', statements: [
+            { sql: 'CREATE SCHEMA w9_catalog', parameters: [] },
+            { sql: 'CREATE TABLE w9_catalog.items (id bigint)', parameters: [] },
+            { sql: 'CREATE TABLE w9_catalog.items_archive (id bigint)', parameters: [] },
+        ] });
+        expect(setup.ok).toBe(true);
+        const search = { operation: 'relations.list', target, search: 'ITEMS' } as const;
+        const first = await connection.execute({ ...search, page: { rows: 1 } });
+        expect(first).toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'items' } }],
+            completeness: { complete: false, continuation: { operation: 'relations.list', search: 'ITEMS', after: { schema: 'public', name: 'items' } } } });
+        if (!first.ok || first.operation !== 'relations.list' || first.completeness.complete ||
+            first.completeness.continuation?.kind !== 'catalog' || first.completeness.continuation.operation !== 'relations.list') {
+            throw new Error('Expected a relation cursor');
+        }
+        const next = DatabaseOperationInputV1Schema.parse({ ...search, page: { rows: 2, after: first.completeness.continuation.after } });
+        expect(await connection.execute(next)).toMatchObject({ ok: true, completeness: { complete: true }, relations: [
+            { relation: { schema: 'w9_catalog', name: 'items' } }, { relation: { schema: 'w9_catalog', name: 'items_archive' } },
+        ] });
+        expect(await connection.execute({ operation: 'relations.list', target, schema: 'w9_catalog', exactName: 'items', page: { rows: 1 } }))
+            .toMatchObject({ ok: true, relations: [{ relation: { schema: 'w9_catalog', name: 'items' }, size: { measurement: 'database_bytes' } }],
+                completeness: { complete: true } });
+    });
+
     it('loads selected relation structure, typed filters and keyset pages without losing NULL or empty values', async () => {
         expect(await connection.execute({ operation: 'schemas.list', target, page: { rows: 10 } })).toMatchObject({ ok: true, schemas: expect.arrayContaining([{ name: 'public' }]) });
         expect(await connection.execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 10 } })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'items' }, kind: 'table' }] });

@@ -1,6 +1,7 @@
 import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from 'react';
 import type {
     DatabaseCompletenessV1,
+    DatabaseRelationsListInputV1,
     DatabaseRelationV1,
     DatabaseStatsReadV1,
     DatabaseTargetsListInputV1,
@@ -49,18 +50,18 @@ export function useWorkbenchInstance(): WorkbenchInstance {
     return instance;
 }
 /** Page intent stays local; acquisition and revisits use the instance's existing resources. */
-function useCatalogueCursor(identity: object, firstAfter?: string) {
+function useCatalogueCursor<T>(identity: object, firstAfter?: T) {
     const initial = useMemo(() => ({ identity, cursors: [firstAfter] }), [identity, firstAfter]);
     const [held, setHeld] = useState(initial);
     const history = held.identity === identity ? held : initial;
-    const next = useCallback((after: string) => setHeld({ identity, cursors: [...history.cursors, after] }), [identity, history]);
+    const next = useCallback((after: T) => setHeld({ identity, cursors: [...history.cursors, after] }), [identity, history]);
     const previous = useCallback(() => setHeld({ identity, cursors: history.cursors.slice(0, -1) }), [identity, history]);
     return { after: history.cursors[history.cursors.length - 1], next,
         previousPage: history.cursors.length > 1 ? previous : undefined };
 }
-function catalogueAfter(completeness: DatabaseCompletenessV1 | undefined) {
+function catalogueContinuation(completeness: DatabaseCompletenessV1 | undefined) {
     return completeness && !completeness.complete && completeness.continuation?.kind === 'catalog'
-        ? completeness.continuation.after : undefined;
+        ? completeness.continuation : undefined;
 }
 function useLocationValue<T>(instance: WorkbenchInstance, select: (location: WorkbenchLocation) => T): T {
     const subscribe = useCallback((listener: () => void) => instance.local.subscribe('location', listener), [instance]);
@@ -82,7 +83,8 @@ export function useDatabaseRelations(targetKey: string, after?: string) {
     const snapshot = useResource(resource);
     return useMemo(() => {
         const completeness = snapshot.data?.completeness;
-        const nextPageAfter = catalogueAfter(completeness);
+        const continuation = catalogueContinuation(completeness);
+        const nextPageAfter = continuation?.operation === 'schemas.list' ? continuation.after : undefined;
         return { schemas: snapshot.data?.schemas ?? emptySchemas, completeness, nextPageAfter,
             nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter), previousPage: cursor.previousPage,
             status: projectWorkbenchStatus(snapshot, snapshot.data?.schemas.length === 0),
@@ -90,20 +92,41 @@ export function useDatabaseRelations(targetKey: string, after?: string) {
     }, [snapshot, resource, cursor.next, cursor.previousPage]);
 }
 /** Mount in an expanded group. Unopened schemas perform zero relation reads. */
-export function useDatabaseSchemaRelations(targetKey: string, schema: string, after?: string) {
+type RelationCursor = NonNullable<DatabaseRelationsListInputV1['page']['after']>;
+export function useDatabaseSchemaRelations(targetKey: string, schema: string, after?: RelationCursor) {
     const instance = useWorkbenchInstance();
     const cursor = useCatalogueCursor(instance.schemaRelations(targetKey, schema, after), after);
-    const resource = instance.schemaRelations(targetKey, schema, cursor.after);
+    return useRelationCataloguePage(instance.schemaRelations(targetKey, schema, cursor.after), cursor);
+}
+export function useDatabaseRelationSearch(targetKey: string, search: string) {
+    const instance = useWorkbenchInstance();
+    const identity = useMemo(() => ({ targetKey, search }), [targetKey, search]);
+    const cursor = useCatalogueCursor<RelationCursor>(identity);
+    const resource = useMemo(() => instance.searchRelations(targetKey, search, cursor.after), [instance, targetKey, search, cursor.after]);
+    return useRelationCataloguePage(resource, cursor);
+}
+function useRelationCataloguePage(
+    resource: ReturnType<WorkbenchInstance['schemaRelations']>,
+    cursor: ReturnType<typeof useCatalogueCursor<RelationCursor>>,
+) {
     const snapshot = useResource(resource);
     return useMemo(() => {
         const completeness = snapshot.data?.completeness;
-        const nextPageAfter = catalogueAfter(completeness);
+        const continuation = catalogueContinuation(completeness);
+        const nextPageAfter = continuation?.operation === 'relations.list' ? continuation.after : undefined;
         return { relations: snapshot.data?.relations ?? emptyRows, completeness,
             nextPageAfter, nextPage: nextPageAfter === undefined ? undefined : () => cursor.next(nextPageAfter),
             previousPage: cursor.previousPage,
             status: projectWorkbenchStatus(snapshot, snapshot.data?.relations.length === 0), error: snapshot.error,
             refresh: () => resource.invalidate() };
     }, [snapshot, resource, cursor.next, cursor.previousPage]);
+}
+export function useRelationSummary(targetKey: string, relation: DatabaseRelationV1) {
+    const instance = useWorkbenchInstance();
+    const held = instance.schemaRelations(targetKey, relation.schema).get().data?.relations
+        .find(candidate => candidate.name === relation.name);
+    const exact = useResource(instance.relationSummary(targetKey, relation), held === undefined);
+    return exact.status === 'loading' ? held : exact.data;
 }
 export function useRelationPage(location: WorkbenchLocation) {
     const instance = useWorkbenchInstance();

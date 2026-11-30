@@ -24,6 +24,7 @@ import { isPluginActionConfirmationDeclined, projectPluginActionControlExecution
 import {
   useDatabaseAccess,
   useDatabaseRelations,
+  useDatabaseRelationSearch,
   useDatabaseSchemaRelations,
   useWorkbenchInstance,
   useWorkbenchLocation,
@@ -242,7 +243,6 @@ function OpenSchemaGroup(
     targetKey: string;
     schema: string;
     onExpandedChange: (expanded: boolean) => void;
-    query: string;
     translate: PluginTranslate;
     selected: DatabaseRelationV1 | undefined;
     onOpen: (intent: RailIntent) => void;
@@ -265,17 +265,17 @@ function OpenSchemaGroup(
   );
 }
 
-function renderSchemaRelations(
-  props: Parameters<typeof OpenSchemaGroup>[0],
-  { relations, status, error, refresh, nextPage, previousPage }: ReturnType<typeof useDatabaseSchemaRelations>,
+type RelationPage = ReturnType<typeof useDatabaseSchemaRelations>;
+type RelationNavigation = Pick<Parameters<typeof OpenSchemaGroup>[0], 'selected' | 'onOpen' | 'translate' | 'mode'>;
+
+function renderSchemaRelations(props: RelationNavigation, view: RelationPage) {
+  return renderRelationCatalogue(view, () => renderRelationRows(props, view.relations));
+}
+
+function renderRelationCatalogue(
+  { relations, status, error, refresh, nextPage, previousPage }: RelationPage,
+  content: () => React.ReactNode,
 ) {
-  const relationIsCurrent = props.mode === 'data' || props.mode === 'structure';
-  const needle = props.query.trim().toLowerCase();
-  const shown = needle
-    ? relations.filter((relation) =>
-        relation.name.toLowerCase().includes(needle),
-      )
-    : relations;
   if (status === 'loading' && relations.length === 0)
     return <LoadingState layout="line" rows={4} rowShape="compact" />;
   if (status === 'unavailable') {
@@ -285,39 +285,61 @@ function renderSchemaRelations(
   }
   return (
     <>
-      {shown.map((relation) => {
-        const value: DatabaseRelationV1 = {
-          ...(props.selected?.database
-            ? { database: props.selected.database }
-            : {}),
-          schema: props.schema,
-          name: relation.name,
-        };
-        const rows = approxRowsLabel(relation.approxRows);
-        return (
-          <NavigationList.Row
-            key={relation.name}
-            title={relation.name}
-            // A table or view says what it is by its mark; the estimate is the row's one quiet fact.
-            icon={relation.kind === 'table' ? 'table' : 'view'}
-            selected={relationIsCurrent && sameRelation(props.selected, value)}
-            {...(rows ? { detail: rows } : {})}
-            accessibilityLabel={relation.kind === 'table' ? relation.name : `${relation.name}, ${
-              relation.kind === 'view'
-                ? props.translate('plugins.database.rail.view', 'view')
-                : props.translate('plugins.database.rail.matview', 'materialized view')}`}
-            onPress={() =>
-              props.onOpen({
-                relation: value,
-                mode: props.mode === 'structure' ? 'structure' : 'data',
-              })
-            }
-          />
-        );
-      })}
+      {content()}
       <CataloguePagination kind="tables" nextPage={nextPage} previousPage={previousPage} />
     </>
   );
+}
+
+function renderRelationRows(props: RelationNavigation, relations: RelationPage['relations']) {
+  const relationIsCurrent = props.mode === 'data' || props.mode === 'structure';
+  return relations.map((relation) => {
+    const value: DatabaseRelationV1 = {
+      ...(props.selected?.database
+        ? { database: props.selected.database }
+        : {}),
+      schema: relation.schema,
+      name: relation.name,
+    };
+    const rows = approxRowsLabel(relation.approxRows);
+    return (
+      <NavigationList.Row
+        key={relation.name}
+        title={relation.name}
+        // A table or view says what it is by its mark; the estimate is the row's one quiet fact.
+        icon={relation.kind === 'table' ? 'table' : 'view'}
+        selected={relationIsCurrent && sameRelation(props.selected, value)}
+        {...(rows ? { detail: rows } : {})}
+        accessibilityLabel={relation.kind === 'table' ? relation.name : `${relation.name}, ${
+          relation.kind === 'view'
+            ? props.translate('plugins.database.rail.view', 'view')
+            : props.translate('plugins.database.rail.matview', 'materialized view')}`}
+        onPress={() =>
+          props.onOpen({
+            relation: value,
+            mode: props.mode === 'structure' ? 'structure' : 'data',
+          })
+        }
+      />
+    );
+  });
+}
+
+function RelationSearchResults(props: RelationNavigation & { targetKey: string; search: string }) {
+  const view = useDatabaseRelationSearch(props.targetKey, props.search);
+  return renderRelationCatalogue(view, () => {
+    const groups = new Map<string, RelationPage['relations'][number][]>();
+    for (const relation of view.relations) {
+      const group = groups.get(relation.schema);
+      if (group) group.push(relation);
+      else groups.set(relation.schema, [relation]);
+    }
+    return Array.from(groups, ([schema, relations]) => (
+      <NavigationList.Group key={schema} title={schema}>
+        {renderRelationRows(props, relations)}
+      </NavigationList.Group>
+    ));
+  });
 }
 
 /**
@@ -365,7 +387,7 @@ export function WorkbenchRailList(
     [],
   );
   const mode = props.selected?.mode;
-  const searching = query.trim().length > 0;
+  const search = query.trim();
   return (
     <NavigationList
       titleControl={props.header}
@@ -399,33 +421,38 @@ export function WorkbenchRailList(
           />
         ) : null}
       </NavigationList.Group>
-      {status === 'loading' && schemas.length === 0 ? (
-        <LoadingState layout="line" rows={6} rowShape="compact" />
-      ) : null}
-      {status === 'unavailable' ? (
-        <CatalogueReadFailure error={error} refresh={refresh} />
-      ) : null}
-      {status === 'empty' ? (
-        <Text
-          tone="secondary"
-          variant="meta"
-          value={translate(
-            'plugins.database.rail.noSchemas',
-            'This database has no schemas yet',
-          )}
-        />
-      ) : null}
-      {schemas.map((schema) => {
-        const open = expanded.has(schema.name) || searching;
-        const onExpandedChange = (next: boolean) => setSchemaOpen(schema.name, next);
-        return open ? (
-          <OpenSchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} onExpandedChange={onExpandedChange}
-            query={query} translate={translate} selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
-        ) : (
-          <NavigationList.Group key={schema.name} title={schema.name} expanded={false} onExpandedChange={onExpandedChange} />
-        );
-      })}
-      <CataloguePagination kind="schemas" nextPage={nextPage} previousPage={previousPage} />
+      {search ? (
+        <RelationSearchResults targetKey={props.targetKey} search={search} translate={translate}
+          selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+      ) : <>
+        {status === 'loading' && schemas.length === 0 ? (
+          <LoadingState layout="line" rows={6} rowShape="compact" />
+        ) : null}
+        {status === 'unavailable' ? (
+          <CatalogueReadFailure error={error} refresh={refresh} />
+        ) : null}
+        {status === 'empty' ? (
+          <Text
+            tone="secondary"
+            variant="meta"
+            value={translate(
+              'plugins.database.rail.noSchemas',
+              'This database has no schemas yet',
+            )}
+          />
+        ) : null}
+        {schemas.map((schema) => {
+          const open = expanded.has(schema.name);
+          const onExpandedChange = (next: boolean) => setSchemaOpen(schema.name, next);
+          return open ? (
+            <OpenSchemaGroup key={schema.name} targetKey={props.targetKey} schema={schema.name} onExpandedChange={onExpandedChange}
+              translate={translate} selected={props.selected?.relation} onOpen={props.onOpen} mode={mode} />
+          ) : (
+            <NavigationList.Group key={schema.name} title={schema.name} expanded={false} onExpandedChange={onExpandedChange} />
+          );
+        })}
+        <CataloguePagination kind="schemas" nextPage={nextPage} previousPage={previousPage} />
+      </>}
     </NavigationList>
   );
 }

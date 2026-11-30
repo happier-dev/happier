@@ -7,6 +7,7 @@ import type {
     DatabaseOperationResultV1,
     DatabasePartialCellV1,
     DatabaseRowV1,
+    DatabaseRelationsListInputV1,
     DatabaseRowsReadInputV1,
     DatabaseRowsResultV1,
     DatabaseReadStatementInputV1,
@@ -282,6 +283,17 @@ export function fitDatabaseRowsRead(input: DatabaseRowsReadInputV1, nativeRows: 
     return isExternalActionResultWithinResponseEnvelopeLimitV1(complete) ? complete : fitRows(input, result, build, continuation);
 }
 
+/** Native paging and envelope truncation resume the same ordered, filtered catalogue. */
+export function relationCatalogueContinuation(
+    { operation, target, database, schema, search, exactName }: DatabaseRelationsListInputV1,
+    after: NonNullable<DatabaseRelationsListInputV1['page']['after']>,
+): DatabaseContinuationV1 {
+    return { kind: 'catalog', operation, target, after,
+        ...(database !== undefined ? { database } : {}), ...(schema !== undefined ? { schema } : {}),
+        ...(search !== undefined ? { search } : {}), ...(exactName !== undefined ? { exactName } : {}),
+    };
+}
+
 /** Fit typed database data to the canonical Action transport response envelope. */
 export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, result: DatabaseOperationResultV1): DatabaseOperationResultV1 {
     if (input.operation === 'statement.run' && input.mode === 'read' && result.ok && result.operation === 'statement.run') result = projectRead(input, result);
@@ -294,10 +306,8 @@ export function fitDatabaseOperationResult(input: DatabaseOperationInputV1, resu
         }));
     }
     if (result.operation === 'relations.list' && input.operation === 'relations.list') {
-        return fitList(result.relations, (relations, completeness) => ({ ...result, relations, completeness }), last => ({
-            kind: 'catalog', operation: input.operation, target: input.target, after: last.relation.name, schema: input.schema,
-            ...(input.database ? { database: input.database } : {}), ...(input.search !== undefined ? { search: input.search } : {}),
-        }));
+        return fitList(result.relations, (relations, completeness) => ({ ...result, relations, completeness }), last =>
+            relationCatalogueContinuation(input, { schema: last.relation.schema, name: last.relation.name }));
     }
     if (result.operation === 'cell.read') {
         return fitCell(result.value, cell => ({ ...result, value: cell, completeness: incomplete(remainingCell(input, cell, undefined, undefined, result.value)) })) ?? unavailable;

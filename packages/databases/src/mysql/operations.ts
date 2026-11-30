@@ -17,7 +17,7 @@ import type {
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { admitMysqlWorkbenchStatement } from './statement.js';
-import { fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { compileMysqlStatsV1 } from './stats.js';
 import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
@@ -342,20 +342,45 @@ async function readCell(query: MysqlQuery, input: DatabaseCellReadInputV1): Prom
         completeness: { complete: false, reason: 'page', ...(next < total ? { continuation: { kind: 'cell', input: { target: input.target, relation: input.relation, key: input.key, column: input.column, ...(input.subscriptionId ? { subscriptionId: input.subscriptionId } : {}) }, range: { offset: next, length: input.range.length, unit: input.range.unit, total } } } : {}) } };
 }
 
+const visibleSchema = (column: 'SCHEMA_NAME' | 'TABLE_SCHEMA') =>
+    `${column} NOT IN ('information_schema','mysql','performance_schema','sys')`;
+
 /** Transport owns one enclosing transaction, cancellation and disposal. This owner compiles and decodes. */
 export async function executeMysqlOperation(input: DatabaseOperationInputV1, query: MysqlQuery, options: MysqlExecutionOptions = {}): Promise<DatabaseOperationResultV1> {
     switch (input.operation) {
         case 'describe': return unavailable('Target descriptions belong to the selected-target resolver');
         case 'schemas.list': {
-            const native = await query({ text: "SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME NOT IN ('information_schema','mysql','performance_schema','sys') AND (? IS NULL OR LOCATE(?,SCHEMA_NAME)>0) AND (? IS NULL OR SCHEMA_NAME>?) ORDER BY SCHEMA_NAME LIMIT ?", values: [input.search ?? null, input.search ?? null, input.page.after ?? null, input.page.after ?? null, input.page.rows + 1] });
+            const native = await query({ text: `SELECT SCHEMA_NAME FROM information_schema.SCHEMATA WHERE ${visibleSchema('SCHEMA_NAME')} AND (? IS NULL OR LOCATE(?,SCHEMA_NAME)>0) AND (? IS NULL OR SCHEMA_NAME>?) ORDER BY SCHEMA_NAME LIMIT ?`, values: [input.search ?? null, input.search ?? null, input.page.after ?? null, input.page.after ?? null, input.page.rows + 1] });
             const rows = native.rows.slice(0, input.page.rows);
             return { ok: true, operation: input.operation, schemas: rows.map(row => ({ name: scalar(row, 0) })), completeness: native.rows.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
         }
         case 'relations.list': {
-            const native = await query({ text: 'SELECT TABLE_NAME,TABLE_TYPE,CAST(TABLE_ROWS AS CHAR),CAST(DATA_LENGTH AS CHAR),CAST(INDEX_LENGTH AS CHAR),CAST(DATA_LENGTH+INDEX_LENGTH AS CHAR) FROM information_schema.TABLES WHERE TABLE_SCHEMA=? AND (? IS NULL OR LOCATE(?,TABLE_NAME)>0) AND (? IS NULL OR TABLE_NAME>?) ORDER BY TABLE_NAME LIMIT ?', values: [input.schema, input.search ?? null, input.search ?? null, input.page.after ?? null, input.page.after ?? null, input.page.rows + 1] });
-            const rows = native.rows.slice(0, input.page.rows);
-            return { ok: true, operation: input.operation, relations: rows.map(row => ({ relation: { schema: input.schema, name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' : 'table', ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
-                ...(row[5] == null ? {} : { size: statsSize({ table_bytes: row[3], index_bytes: row[4], size_bytes: row[5] }, 'table_bytes_estimate') }) })), completeness: native.rows.length > rows.length ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
+            const conditions = [input.schema === undefined ? visibleSchema('TABLE_SCHEMA') : 'TABLE_SCHEMA=?'];
+            const values: MysqlCompiledStatement['values'] = input.schema === undefined ? [] : [input.schema];
+            if (input.search !== undefined) {
+                conditions.push('LOCATE(CAST(LOWER(?) AS BINARY),CAST(LOWER(TABLE_NAME) AS BINARY))>0');
+                values.push(input.search);
+            }
+            if (input.exactName !== undefined) {
+                conditions.push('TABLE_NAME=? AND CAST(TABLE_NAME AS BINARY)=CAST(? AS BINARY)');
+                values.push(input.exactName, input.exactName);
+            }
+            if (input.page.after !== undefined) {
+                conditions.push('(CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY))>(CAST(? AS BINARY),CAST(? AS BINARY))');
+                values.push(input.page.after.schema, input.page.after.name);
+            }
+            const native = await query({ text: `SELECT TABLE_NAME,TABLE_TYPE,CAST(TABLE_ROWS AS CHAR),CAST(DATA_LENGTH AS CHAR),
+                CAST(INDEX_LENGTH AS CHAR),CAST(DATA_LENGTH+INDEX_LENGTH AS CHAR),TABLE_SCHEMA FROM information_schema.TABLES
+                WHERE ${conditions.join(' AND ')} ORDER BY CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY) LIMIT ?`,
+                values: [...values, input.page.rows + 1] });
+            const relations = native.rows.slice(0, input.page.rows).map(row => ({
+                relation: { schema: scalar(row, 6), name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' as const : 'table' as const,
+                ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
+                ...(row[5] == null ? {} : { size: statsSize({ table_bytes: row[3], index_bytes: row[4], size_bytes: row[5] }, 'table_bytes_estimate') }),
+            }));
+            return { ok: true, operation: input.operation, relations, completeness: native.rows.length > relations.length
+                ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
+                : { complete: true } };
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation, true) };
         case 'rows.read': {

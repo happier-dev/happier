@@ -161,6 +161,33 @@ suite('MySQL 8 real transport fixture', () => {
         expect(next).toMatchObject({ ok: true, result: { rows: [{ cells: [{ type: 'null' }] }, { cells: [{ type: 'null' }] }], completeness: { complete: true } } });
     });
 
+    it('pages matching names across visible MySQL databases and reads an exact name', async () => {
+        const second = `${database}_catalog`;
+        const name = `workbench_items_${process.pid}`;
+        await bootstrap.query(`CREATE DATABASE ${quoteMysqlIdentifier(second)}`);
+        try {
+            await bootstrap.query(`CREATE TABLE ${quoteMysqlIdentifier(name)} (id INT)`);
+            await bootstrap.query(`CREATE TABLE ${quoteMysqlIdentifier(second)}.${quoteMysqlIdentifier(name)} (id INT)`);
+            await bootstrap.query(`CREATE TABLE ${quoteMysqlIdentifier(second)}.${quoteMysqlIdentifier(name + '_archive')} (id INT)`);
+            const search = { operation: 'relations.list', target, search: name.toUpperCase() } as const;
+            const first = await connection.execute({ ...search, page: { rows: 1 } });
+            expect(first).toMatchObject({ ok: true, relations: [{ relation: { schema: database, name } }],
+                completeness: { complete: false, continuation: { after: { schema: database, name } } } });
+            if (!first.ok || first.operation !== 'relations.list' || first.completeness.complete ||
+                first.completeness.continuation?.kind !== 'catalog' || first.completeness.continuation.operation !== 'relations.list') {
+                throw new Error('Expected a relation cursor');
+            }
+            expect(await connection.execute({ ...search, page: { rows: 2, after: first.completeness.continuation.after } }))
+                .toMatchObject({ ok: true, completeness: { complete: true }, relations: [
+                    { relation: { schema: second, name } }, { relation: { schema: second, name: name + '_archive' } },
+                ] });
+            expect(await connection.execute({ operation: 'relations.list', target, schema: second, exactName: name, page: { rows: 1 } }))
+                .toMatchObject({ ok: true, relations: [{ relation: { schema: second, name } }], completeness: { complete: true } });
+        } finally {
+            await bootstrap.query(`DROP DATABASE ${quoteMysqlIdentifier(second)}`);
+        }
+    });
+
     it('loads selected schema, relation, generated-column, index and ordered foreign-key metadata', async () => {
         expect(await connection.execute({ operation: 'schemas.list', target, search: database, page: { rows: 1 } })).toMatchObject({ ok: true, schemas: [{ name: database }] });
         expect(await connection.execute({ operation: 'relations.list', target, schema: database, search: 'item_view', page: { rows: 1 } })).toMatchObject({ ok: true, relations: [{ relation: relation('item_view'), kind: 'view' }] });

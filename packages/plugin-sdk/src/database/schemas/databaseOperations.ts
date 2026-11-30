@@ -32,7 +32,7 @@ import {
     type DatabaseStatsOperationInputV1,
     databaseOperationContextV1 as operationContext
 } from './databaseOperands.js';
-import { DatabaseContinuationV1Schema, type DatabaseContinuationV1, DatabaseCompletenessV1Schema, type DatabaseCompletenessV1 } from './databaseContinuations.js';
+import { DatabaseContinuationV1Schema, type DatabaseContinuationV1, DatabaseCompletenessV1Schema, type DatabaseCompletenessV1, relationCatalogueCursorSchema, relationCatalogueFilters } from './databaseContinuations.js';
 
 import {
     DatabaseCellV1Schema, DatabaseColumnV1Schema, DatabaseNamedCellV1Schema, DatabaseRowV1Schema,
@@ -62,8 +62,8 @@ export const DatabaseSchemasListInputV1Schema = z.strictObject({
 });
 export type DatabaseSchemasListInputV1 = z.infer<typeof DatabaseSchemasListInputV1Schema>;
 export const DatabaseRelationsListInputV1Schema = z.strictObject({
-    operation: z.literal('relations.list'), ...operationContext, database: z.optional(name), schema: name,
-    search: z.optional(z.string()), page: z.strictObject({ rows: positiveInteger, after: z.optional(name) }),
+    operation: z.literal('relations.list'), ...operationContext, database: z.optional(name), ...relationCatalogueFilters,
+    page: z.strictObject({ rows: positiveInteger, after: z.optional(relationCatalogueCursorSchema) }),
 });
 export type DatabaseRelationsListInputV1 = z.infer<typeof DatabaseRelationsListInputV1Schema>;
 export const DatabaseRelationStructureInputV1Schema = z.strictObject({

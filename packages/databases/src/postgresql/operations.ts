@@ -18,7 +18,7 @@ import type {
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
 import { admitPostgresqlWorkbenchStatement } from './statement.js';
-import { fitDatabaseOperationResult, fitDatabaseRowsRead } from '../resultEnvelope.js';
+import { fitDatabaseOperationResult, fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { databaseRowsBindingV1 } from '../rows.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
 import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
@@ -50,11 +50,13 @@ export type PostgresqlExecutionOptions = Readonly<{
     }>;
 }>;
 
+const visibleSchema = (column: 'nspname' | 'n.nspname') => `${column} NOT LIKE 'pg_%' AND ${column}<>'information_schema'`;
 const schemaCatalogFields = [{ name: 'nspname', dataTypeID: 19 }] as const;
 const relationCatalogFields = [
     { name: 'relname', dataTypeID: 19 },
     { name: 'relkind', dataTypeID: 18 },
     ...['estimated_rows', 'relation_bytes', 'table_bytes', 'index_bytes'].map(name => ({ name, dataTypeID: 25 })),
+    ...schemaCatalogFields,
 ] as const;
 
 export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
@@ -435,7 +437,7 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             return statsOperationResultV1('postgresql', input.request, plan, resultSets, options.stats);
         }
         case 'schemas.list': {
-            const native = await query({ text: postgresqlWorkbenchReadSql("SELECT nspname FROM pg_catalog.pg_namespace WHERE nspname NOT LIKE 'pg_%' AND nspname<>'information_schema' AND ($1::text IS NULL OR strpos(nspname,$1)>0) AND ($2::text IS NULL OR nspname>$2) ORDER BY nspname LIMIT $3"),
+            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT nspname FROM pg_catalog.pg_namespace WHERE ${visibleSchema('nspname')} AND ($1::text IS NULL OR strpos(nspname,$1)>0) AND ($2::text IS NULL OR nspname>$2) ORDER BY nspname LIMIT $3`),
                 values: [input.search ?? null, input.page.after ?? null, String(input.page.rows + 1)],
                 resultFields: schemaCatalogFields });
             const rows = native.rows.slice(0, input.page.rows);
@@ -446,16 +448,27 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
             const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT c.relname,c.relkind,CASE WHEN c.reltuples>=0 THEN c.reltuples::bigint::text END AS estimated_rows,
                 CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_relation_size(c.oid)::text END AS relation_bytes,
                 CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_table_size(c.oid)::text END AS table_bytes,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_indexes_size(c.oid)::text END AS index_bytes
-                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=$1 AND c.relkind IN ('r','p','v','m') AND ($2::text IS NULL OR strpos(c.relname,$2)>0) AND ($3::text IS NULL OR c.relname>$3) ORDER BY c.relname LIMIT $4`),
-                values: [input.schema, input.search ?? null, input.page.after ?? null, String(input.page.rows + 1)],
+                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_indexes_size(c.oid)::text END AS index_bytes, n.nspname
+                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                WHERE c.relkind IN ('r','p','v','m')
+                AND CASE WHEN $1::text IS NULL THEN ${visibleSchema('n.nspname')} ELSE n.nspname=$1 END
+                AND ($2::text IS NULL OR strpos(lower(c.relname),lower($2))>0)
+                AND ($3::text IS NULL OR c.relname=$3)
+                AND ($4::text IS NULL OR (n.nspname,c.relname)>($4,$5::text))
+                ORDER BY n.nspname,c.relname LIMIT $6`),
+                values: [input.schema ?? null, input.search ?? null, input.exactName ?? null,
+                    input.page.after?.schema ?? null, input.page.after?.name ?? null, String(input.page.rows + 1)],
                 resultFields: relationCatalogFields });
-            const rows = native.rows.slice(0, input.page.rows);
-            return { ok: true, operation: input.operation, relations: rows.map(row => ({ relation: { schema: input.schema, name: scalar(row, 0) }, kind: row[1] === 'v' ? 'view' : row[1] === 'm' ? 'materialized_view' : 'table',
+            const relations = native.rows.slice(0, input.page.rows).map(row => ({
+                relation: { schema: scalar(row, 6), name: scalar(row, 0) },
+                kind: row[1] === 'v' ? 'view' as const : row[1] === 'm' ? 'materialized_view' as const : 'table' as const,
                 ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
                 ...(row[4] == null || row[5] == null ? {} : { size: statsSize({ relation_bytes: row[3], table_bytes: row[4], index_bytes: row[5],
-                    size_bytes: String(BigInt(row[4]) + BigInt(row[5])) }, 'database_bytes') }) })), completeness: native.rows.length > rows.length
-                ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, schema: input.schema, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
+                    size_bytes: String(BigInt(row[4]) + BigInt(row[5])) }, 'database_bytes') }),
+            }));
+            return { ok: true, operation: input.operation, relations, completeness: native.rows.length > relations.length
+                ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
+                : { complete: true } };
         }
         case 'relation.structure': return { ok: true, operation: input.operation, structure: await structure(query, input.relation) };
         case 'rows.read': return readRows(query, input);

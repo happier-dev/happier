@@ -65,7 +65,28 @@ it('F1 catalog and F2 Console preserve selected statement counts with thousands 
     expect(relations).toBe('2000');
     const scaled = await observe();
     expect(scaled).toEqual({ ...baseline, userStatementsTotal: 2 });
-    console.info('DBW_P1_CATALOG_STATEMENTS', { baseline, scaled, closedRelations: Number(relations) });
+    await fixture.postgres.sql('dbw_selected', 'CREATE TABLE dbw_closed.sentinel (id bigint)');
+    const search = { operation: 'relations.list', search: 'SENTINEL' };
+    const beforeSearch = await counters();
+    const first = await invoke(DATABASE_RELATIONS_LIST_ACTION_ID_V1, { ...search, page: { rows: 1 } });
+    const afterSearch = await counters();
+    expect(first).toMatchObject({ ok: true, relations: [{ relation: { schema: 'dbw_closed', name: 'sentinel' } }] });
+    if (!first.ok || first.operation !== 'relations.list' || first.completeness.complete ||
+        first.completeness.continuation?.kind !== 'catalog' || first.completeness.continuation.operation !== 'relations.list') {
+      throw new Error('Expected a relation cursor');
+    }
+    expect(await invoke(DATABASE_RELATIONS_LIST_ACTION_ID_V1, {
+      ...search, page: { rows: 1, after: first.completeness.continuation.after },
+    })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'public', name: 'sentinel' } }], completeness: { complete: true } });
+    const beforeExact = await counters();
+    expect(await invoke(DATABASE_RELATIONS_LIST_ACTION_ID_V1, {
+      operation: 'relations.list', schema: 'dbw_closed', exactName: 'sentinel', page: { rows: 1 },
+    })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'dbw_closed', name: 'sentinel' } }], completeness: { complete: true } });
+    const afterExact = await counters();
+    expect(afterSearch - beforeSearch).toBe(BigInt(baseline.relationStatements));
+    expect(afterExact - beforeExact).toBe(BigInt(baseline.relationStatements));
+    console.info('DBW_P1_CATALOG_STATEMENTS', { baseline, scaled, closedRelations: Number(relations),
+      searchStatements: Number(afterSearch - beforeSearch), exactStatements: Number(afterExact - beforeExact) });
   } finally {
     await fixture.stop();
   }

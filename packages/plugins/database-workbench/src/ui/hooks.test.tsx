@@ -55,31 +55,32 @@ it('reviews, counts, discards and applies only the selected relation transaction
 });
 
 it('exposes only the demanded schema page continuation and reuses held pages when revisited', async () => {
-    const calls: (string | undefined)[] = [];
+    const afterPage = { schema: 'public', name: 'first_table' };
+    const calls: (typeof afterPage | undefined)[] = [];
     const instance = workbench(async input => {
         if (input.operation !== 'relations.list') throw new Error('Only the opened schema is read');
         calls.push(input.page.after);
         return { ok: true, operation: 'relations.list',
             relations: [{ relation: { schema: 'public', name: input.page.after ? 'later_table' : 'first_table' }, kind: 'table', estimatedRows: '9007199254740993', size: { bytes: '1024', tableBytes: '768', indexBytes: '256', measurement: 'database_bytes' } }],
             completeness: input.page.after ? { complete: true } : { complete: false, reason: 'page',
-                continuation: { kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after: 'next-page' } } };
+                continuation: { kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after: afterPage } } };
     });
     let page: ReturnType<typeof useDatabaseSchemaRelations> | undefined;
-    function Probe(props: { after?: string }) { page = useDatabaseSchemaRelations(targetKey, 'public', props.after); return null; }
+    function Probe(props: { after?: typeof afterPage }) { page = useDatabaseSchemaRelations(targetKey, 'public', props.after); return null; }
     const root = createRoot(document.createElement('div'));
-    const render = async (after?: string) => act(async () => root.render(createElement(WorkbenchProvider, { instance }, createElement(Probe, { after }))));
+    const render = async (after?: typeof afterPage) => act(async () => root.render(createElement(WorkbenchProvider, { instance }, createElement(Probe, { after }))));
     try {
         await render();
         expect(page!.relations.map(value => value.name)).toEqual(['first_table']);
         expect(page!.relations[0]).toMatchObject({ approxRows: '9007199254740993', size: { bytes: '1024', tableBytes: '768', indexBytes: '256' } });
-        expect(page!.nextPageAfter).toBe('next-page');
+        expect(page!.nextPageAfter).toEqual(afterPage);
         expect(calls).toEqual([undefined]);
         await act(async () => page!.nextPage!());
         expect(page!.relations.map(value => value.name)).toEqual(['later_table']);
         expect(page!.nextPageAfter).toBeUndefined();
         await act(async () => page!.previousPage!());
         expect(page!.relations.map(value => value.name)).toEqual(['first_table']);
-        expect(calls).toEqual([undefined, 'next-page']);
+        expect(calls).toEqual([undefined, afterPage]);
     } finally { await act(async () => root.unmount()); instance.close(); }
 });
 

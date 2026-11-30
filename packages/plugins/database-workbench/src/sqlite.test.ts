@@ -41,7 +41,23 @@ describe('SQLite selected-file operations', () => {
         const db = openSqliteDatabaseSync(path); db.exec('CREATE TABLE sqlitex (id INTEGER)'); db.close();
         expect(await execute({ operation: 'schemas.list', target, page: { rows: 2 } })).toMatchObject({ ok: true, schemas: [{ name: 'main' }], completeness: { complete: true } });
         expect(await execute({ operation: 'relations.list', target, schema: 'main', search: 'sqlitex', page: { rows: 2 } })).toMatchObject({ ok: true, relations: [{ relation: { schema: 'main', name: 'sqlitex' }, kind: 'table' }], completeness: { complete: true } });
-        expect(await execute({ operation: 'relations.list', target, schema: 'main', page: { rows: 1 } })).toMatchObject({ ok: true, relations: [{ relation: { name: 'keyless' } }], completeness: { complete: false, continuation: { kind: 'catalog', after: 'keyless' } } });
+        expect(await execute({ operation: 'relations.list', target, schema: 'main', page: { rows: 1 } })).toMatchObject({ ok: true, relations: [{ relation: { name: 'keyless' } }], completeness: { complete: false, continuation: { kind: 'catalog', after: { schema: 'main', name: 'keyless' } } } });
+    });
+    it('searches all visible schemas and reads exact names before paging', async () => {
+        const { execute, path } = await fixture(true);
+        const db = openSqliteDatabaseSync(path);
+        db.exec('CREATE TABLE "ReCoRdS_archive" (id INTEGER)');
+        db.close();
+        const search = { operation: 'relations.list', target, search: 'RECORDS' } as const;
+        const first = await execute({ ...search, page: { rows: 1 } });
+        expect(first).toMatchObject({ ok: true, relations: [{ relation: { schema: 'main', name: 'ReCoRdS_archive' } }],
+            completeness: { complete: false, continuation: { search: 'RECORDS', after: { schema: 'main', name: 'ReCoRdS_archive' } } } });
+        expect(await execute({ ...search, page: { rows: 1, after: { schema: 'main', name: 'ReCoRdS_archive' } } })).toMatchObject({
+            ok: true, relations: [{ relation: { schema: 'main', name: 'records' } }], completeness: { complete: true },
+        });
+        expect(await execute({ operation: 'relations.list', target, schema: 'main', exactName: 'records', page: { rows: 1 } })).toMatchObject({
+            ok: true, relations: [{ relation }], completeness: { complete: true },
+        });
     });
     it('preserves native metadata, duplicate labels, NULL/empty/JSON and bigint values through the real SDK', async () => {
         const { execute } = await fixture(true);

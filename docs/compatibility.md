@@ -11289,6 +11289,14 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 Database Workbench `relations.list` searches all visible schemas
+when the request omits `schema`. Substring search uses the engine’s native case folding.
+`exactName` selects a literal relation name, which the header uses with its schema
+and a one-row page. Relation continuations use the last returned `{ schema, name }`
+pair so two schemas can both return a relation with the same name. Match the 0.3
+SDK, bundled declarations, drivers, and UI on this cut. The released 0.2 client
+has no Database Workbench catalog contract.
+
 Unreleased 0.3 Database Workbench `rows.read` results carry displayed values
 in `row.cells` and the editable key in `row.identity.key`. The dialect keeps
 unprojected sort values until it builds a page continuation. Review and Apply

@@ -10,6 +10,7 @@ import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import {
   DATABASE_ACCESS_READ_ACTION_ID_V1,
   DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1,
+  DatabaseRelationsListInputV1Schema,
   type DatabaseDescriptorV1,
   type DatabaseFilterV1,
   type DatabaseManagedDeploymentTargetV1,
@@ -190,20 +191,20 @@ async function answer(state: DatabaseWorkbenchSpecimenState, descriptor: Databas
         schemas: [{ name: 'public' }, { name: 'analytics' }, { name: 'auth' }],
         completeness: { complete: true },
       };
-    case 'relations.list':
-      return input.schema === 'public' || input.schema === undefined
-        ? {
-            ok: true,
-            operation,
-            relations: RELATIONS,
-            completeness: { complete: true },
-          }
-        : {
-            ok: true,
-            operation,
-            relations: [],
-            completeness: { complete: true },
-          };
+    case 'relations.list': {
+      const { schema, search, exactName } = DatabaseRelationsListInputV1Schema.parse(raw);
+      const needle = search?.toLowerCase();
+      return {
+        ok: true,
+        operation,
+        relations: RELATIONS.filter(({ relation }) =>
+          (schema === undefined || relation.schema === schema) &&
+          (exactName === undefined || relation.name === exactName) &&
+          (needle === undefined || relation.name.toLowerCase().includes(needle)),
+        ),
+        completeness: { complete: true },
+      };
+    }
     case 'relation.structure': {
       const structure = structureOf((input.relation as { name: string }).name);
       // A writable descriptor (`?review=unverified`) offers edits, so its staged review can be reached.

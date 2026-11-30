@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, Profiler, useEffect, useSyncExternalStore } from 'react';
+import { act, Profiler, useEffect, useState, useSyncExternalStore } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { DatabaseOperationResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import {
@@ -59,6 +59,7 @@ import { WorkbenchProvider } from '../hooks.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
 import { databaseTargetKey, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
+import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
 import { NewRow } from './NewRow.js';
 import { renderSurface as renderRail } from './DatabaseRailTab.js';
@@ -235,7 +236,7 @@ it.each(['app page', 'Session details'] as const)('addresses one mounted Workben
 /** The daemon's Action results for a small Postgres database; the host Action boundary is the only fake. */
 function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextReference = false, uniqueNumber = false) {
   return vi.fn(
-    async ({ action }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> =>
+    async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> =>
       projectNativeJsonValueForTransport(
         (() => {
           switch (action) {
@@ -248,12 +249,9 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
                 schemas: [{ name: 'public' }],
                 completeness: { complete: true },
               };
-            case databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1):
-              return {
-                ok: true,
-                operation: 'relations.list',
-                completeness: { complete: true },
-                relations: [
+            case databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1): {
+              const { exactName } = input as { exactName?: string };
+              const relations = [
                   { relation: invoices, kind: 'table', estimatedRows: '48210',
                     size: { bytes: '31000000', tableBytes: '18000000', indexBytes: '13000000', measurement: 'table_bytes_estimate' } },
                   {
@@ -262,8 +260,10 @@ function daemonAnswers(targets: readonly DatabaseDescriptorV1[], editableTextRef
                     estimatedRows: '12040',
                     size: { bytes: '4200000', tableBytes: '2600000', indexBytes: '1600000', measurement: 'table_bytes_estimate' },
                   },
-                ],
-              };
+              ];
+              return { ok: true, operation: 'relations.list', completeness: { complete: true },
+                relations: exactName === undefined ? relations : relations.filter(item => item.relation.name === exactName) };
+            }
             case databaseActionLocalIdV1(DATABASE_STRUCTURE_READ_ACTION_ID_V1):
               return {
                 ok: true,
@@ -531,6 +531,86 @@ describe('Database workbench surfaces', () => {
     } finally { await fixture.dispose(); }
   });
 
+  it('searches all schemas in one paged catalog request on the first keystroke', async () => {
+    const base = daemonAnswers([descriptor]);
+    const reads: (JsonValue | undefined)[] = [];
+    const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
+      if (request.action === databaseActionLocalIdV1(DATABASE_SCHEMAS_LIST_ACTION_ID_V1)) {
+        return { ok: true, operation: 'schemas.list', schemas: ['public', 'sales', 'internal'].map(name => ({ name })),
+          completeness: { complete: true } };
+      }
+      if (request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return base(request);
+      if (request.input === undefined) throw new Error('Expected relation list input');
+      reads.push(request.input);
+      const input = request.input as { search?: string; page: { after?: { schema: string; name: string } } };
+      if (!input.search) return base(request);
+      const first = { schema: 'sales', name: 'invoices' };
+      return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list',
+        relations: [{ relation: input.page.after ? { schema: 'warehouse', name: 'invoice_history' } : first, kind: 'table' }],
+        completeness: input.page.after ? { complete: true } : { complete: false, reason: 'page', continuation: {
+          kind: 'catalog', operation: 'relations.list', target: descriptor.target, search: input.search, after: first,
+        } },
+      });
+    };
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'rail-search-cost', mountNonce: 'rail-search-cost' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: renderRail,
+      launchInput: projectNativeJsonValueForTransport({ scope }),
+      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: 'database-session-rail' }, container: 'rightSidebarTab' },
+        target: { kind: 'session', sessionId: 'rail-search' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await fixture.findByRole('button', { name: 'invoices' });
+      expect(reads).toHaveLength(1);
+      reads.length = 0;
+      const input = document.querySelector<HTMLInputElement>('input[aria-label="Find a table"]');
+      expect(input).toBeTruthy();
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, 'I');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await settle(20);
+      expect(reads).toEqual([expect.objectContaining({ search: 'I', page: { rows: 50 } })]);
+      expect(reads[0]).not.toHaveProperty('schema');
+      expect(await fixture.getByText('sales')).toBeTruthy();
+      await fixture.press(await fixture.getByRole('button', { name: 'Next tables' }));
+      expect(await fixture.getByText('invoice_history')).toBeTruthy();
+      expect(reads[1]).toMatchObject({ search: 'I', page: { after: { schema: 'sales', name: 'invoices' } } });
+    } finally { await fixture.dispose(); }
+  });
+
+  it.each(['cold', 'warm'])('reads just the selected relation for a %s header', async (cache) => {
+    const targetKey = databaseTargetKey(descriptor);
+    const executeAction = daemonAnswers([descriptor]);
+    function MountedHeader(context: RenderContext) {
+      const instance = useWorkbenchMount(context, { scope, descriptor }, {
+        targetKey, relation: invoices, mode: 'structure', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
+      }, { pageLocation: false });
+      const [show, setShow] = useState(cache === 'cold');
+      useEffect(() => {
+        if (instance && cache === 'warm') void instance.schemaRelations(targetKey, invoices.schema).demand().then(() => setShow(true));
+      }, [instance]);
+      return instance && show && <WorkbenchProvider instance={instance}><RelationHeader targetKey={targetKey} /></WorkbenchProvider>;
+    }
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: 'cold-header-cost', mountNonce: 'cold-header-cost' },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedHeader),
+      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
+      handlers: { ...connectionResourceHandlers(), executeAction },
+    });
+    try {
+      await settle(20);
+      expect(await fixture.getByText('invoices')).toBeTruthy();
+      const reads = executeAction.mock.calls.filter(([request]) => request.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1));
+      expect(reads.map(([request]) => request.input)).toEqual([expect.objectContaining({
+        schema: 'public', ...(cache === 'cold' ? { exactName: 'invoices', page: { rows: 1 } } : { page: { rows: 50 } }),
+      })]);
+    } finally { await fixture.dispose(); }
+  });
+
   it('prepares filter operators only when the grid opens its Filter control', async () => {
     const prepareOperator = vi.fn();
     function Filters(context: RenderContext) {
@@ -597,16 +677,17 @@ describe('Database workbench surfaces', () => {
 
   it.each(['rail', 'directory'])('reaches later catalogue pages from the %s', async (surface) => {
     const base = daemonAnswers([descriptor]);
-    const reads: (string | undefined)[] = [];
+    const after = { schema: 'public', name: 'first_table' };
+    const reads: (typeof after | undefined)[] = [];
     const executeAction = async (request: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       if (request.action !== databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) return base(request);
       // This fixture is the daemon Action boundary; the real host has already admitted its input.
-      const input = request.input as { page: { after?: string } };
+      const input = request.input as { page: { after?: typeof after } };
       reads.push(input.page.after);
       return projectNativeJsonValueForTransport({ ok: true, operation: 'relations.list',
         relations: [{ relation: { schema: 'public', name: input.page.after ? 'later_table' : 'first_table' }, kind: 'table', estimatedRows: '2' }],
         completeness: input.page.after ? { complete: true } : { complete: false, reason: 'page', continuation: {
-          kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after: 'second' } } });
+          kind: 'catalog', operation: 'relations.list', target: descriptor.target, schema: 'public', after } } });
     };
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: `paging-${surface}`, mountNonce: `paging-${surface}` },
@@ -625,7 +706,7 @@ describe('Database workbench surfaces', () => {
       await fixture.press(await fixture.getByRole('button', { name: 'Previous tables' }));
       await settle(20);
       expect(await fixture.getByText('first_table')).toBeTruthy();
-      expect(reads).toEqual([undefined, 'second']);
+      expect(reads).toEqual([undefined, after]);
     } finally { await fixture.dispose(); }
   });
 

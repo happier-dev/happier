@@ -14,7 +14,7 @@ describe('catalog directory metrics', () => {
         const query: PostgresqlQuery = async () => {
             reads++;
             return { fields: [], command: 'SELECT', rowCount: 2,
-                rows: [['known', 'r', '9007199254740993', '10', '20', '30', '50'], ['unknown', 'v', null, null, null, null, null]] };
+                rows: [['known', 'r', '9007199254740993', '10', '20', '30', 'app'], ['unknown', 'v', null, null, null, null, 'app']] };
         };
         const result = DatabaseOperationResultV1Schema.parse(await executePostgresqlOperation(input, query));
         expect(result).toMatchObject({ ok: true, relations: [
@@ -31,7 +31,7 @@ describe('catalog directory metrics', () => {
         let reads = 0;
         const query: MysqlQuery = async () => {
             reads++;
-            return { fields: [], rows: [['known', 'BASE TABLE', '0', '9007199254740993', '7', '9007199254741000'], ['unknown', 'VIEW', null, null, null, null]] };
+            return { fields: [], rows: [['known', 'BASE TABLE', '0', '9007199254740993', '7', '9007199254741000', 'app'], ['unknown', 'VIEW', null, null, null, null, 'app']] };
         };
         const result = DatabaseOperationResultV1Schema.parse(await executeMysqlOperation(input, query));
         expect(result).toMatchObject({ ok: true, relations: [

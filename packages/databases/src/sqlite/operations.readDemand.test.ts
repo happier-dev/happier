@@ -56,3 +56,32 @@ it('keeps page and cell statement counts independent of SQLite secondary indexes
         expect(statements).toHaveLength(4);
     } finally { db.close(); }
 });
+
+it('pages a cross-schema catalog with one native statement per page, including duplicate names', () => {
+    const db = openSqliteDatabaseSync(':memory:');
+    try {
+        db.exec(`ATTACH DATABASE ':memory:' AS archive;
+            CREATE TABLE main.items (id INTEGER);
+            CREATE VIEW archive.items AS SELECT 1 AS id;`);
+        const target = createDatabaseDescriptorV1Fixture().target;
+        let reads = 0;
+        const query: SqliteQuery = statement => {
+            reads++;
+            const prepared = db.prepare(statement.text, statement);
+            return { columns: prepared.columns(), rows: prepared.values(...statement.values) as SqliteNativeValue[][], changes: null };
+        };
+        const search = { operation: 'relations.list', target, search: 'ITEMS' } as const;
+        const first = executeSqliteOperation({ ...search, page: { rows: 1 } }, query);
+        expect(first).toMatchObject({ ok: true, relations: [{ relation: { schema: 'archive', name: 'items' }, kind: 'view' }],
+            completeness: { complete: false, continuation: { after: { schema: 'archive', name: 'items' } } } });
+        expect(reads).toBe(1);
+        if (!first.ok || first.operation !== 'relations.list' || first.completeness.complete ||
+            first.completeness.continuation?.kind !== 'catalog' || first.completeness.continuation.operation !== 'relations.list') {
+            throw new Error('Expected a relation cursor');
+        }
+        const next = executeSqliteOperation({ ...search, page: { rows: 1, after: first.completeness.continuation.after } }, query);
+        expect(next).toMatchObject({ ok: true, relations: [{ relation: { schema: 'main', name: 'items' }, kind: 'table' }],
+            completeness: { complete: true } });
+        expect(reads).toBe(2);
+    } finally { db.close(); }
+});
