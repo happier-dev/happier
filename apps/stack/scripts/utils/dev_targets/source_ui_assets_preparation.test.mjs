@@ -11,6 +11,13 @@ import { resolveRemoteCommandPolicy } from './remote_commands.mjs';
 import { DEV_TARGET_MUTAGEN_IGNORE_PATHS } from './mutagen_ignore_paths.mjs';
 import { SOURCE_UI_ASSET_OUTPUT_PATHS } from '../../../../ui/scripts/sourceUiAssetPaths.mjs';
 
+/** The launch planet's producer subsets the real mono face; the fixture carries a copy. */
+function writeLaunchPlanetFace(ui) {
+  const face = 'sources/assets/fonts/IBMPlexMono-Regular.ttf';
+  mkdirSync(dirname(join(ui, face)), { recursive: true });
+  cpSync(fileURLToPath(new URL(`../../../../ui/${face}`, import.meta.url)), join(ui, face));
+}
+
 test('UI suite preparation publishes usable source assets on cold, warm and missing-bundle entries', async t => {
   const fixture = await createTempFixture(t, { prefix: 'hstack-ui-source-assets-' });
   const ui = fixture.path('apps/ui');
@@ -26,10 +33,12 @@ test('UI suite preparation publishes usable source assets on cold, warm and miss
   // Worker entries: the prepared public workers come from these sources.
   const workerEntries = { 'public/happier-crypto-worker.js': 'sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts',
     'public/happier-password-kdf-worker.js': 'sources/auth/password/passwordKdf.worker.ts',
-    'public/happier-atmosphere-worker.js': 'sources/components/atmosphere/atmosphere.worker.ts' };
+    'public/happier-atmosphere-worker.js': 'sources/components/atmosphere/atmosphere.worker.ts',
+    'public/happier-launch-planet.js': 'sources/boot/launchShellPlanet.web.ts' };
   const writeWorkers = marker => {
-    for (const [output, entry] of Object.entries(workerEntries)) write(join(ui, entry), `globalThis.workerMarker = ${JSON.stringify(`${output}:${marker}`)};`);
+    for (const [output, entry] of Object.entries(workerEntries)) write(join(ui, entry), `globalThis.workerMarker = ${JSON.stringify(`${output}:${marker}`)};\nexport function startLaunchShellPlanet() {}`);
   };
+  writeLaunchPlanetFace(ui);
   writeWorkers('first');
   // Forward to the real compiler owner; installed Shiki and esbuild remain real.
   write(join(ui, 'scripts/prepareSourceUiAssets.mjs'),
@@ -144,7 +153,10 @@ test('a focused rerun with unchanged asset inputs compiles nothing, even after u
   write(join(ui, 'sources/text/translations/fr.ts'), "export const fr = { greeting: 'bonjour' };");
   write(join(ui, 'sources/text/bundledPluginTranslations/fr.generated.ts'), 'export const BUNDLED_PLUGIN_TRANSLATIONS = {};');
   for (const entry of ['sources/sync/encryption/nativeCryptoWorker/webCryptoWorker.ts', 'sources/auth/password/passwordKdf.worker.ts',
-    'sources/components/atmosphere/atmosphere.worker.ts']) write(join(ui, entry), 'globalThis.workerMarker = 1;');
+    'sources/components/atmosphere/atmosphere.worker.ts', 'sources/boot/launchShellPlanet.web.ts']) {
+    write(join(ui, entry), 'globalThis.workerMarker = 1;\nexport function startLaunchShellPlanet() {}');
+  }
+  writeLaunchPlanetFace(ui);
   write(join(ui, 'scripts/prepareSourceUiAssets.mjs'),
     `export * from ${JSON.stringify(new URL('../../../../ui/scripts/prepareSourceUiAssets.mjs', import.meta.url).href)};`);
   symlinkSync(fileURLToPath(new URL('../../../../../node_modules', import.meta.url)), join(ui, 'node_modules'), 'dir');

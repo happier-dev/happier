@@ -9,6 +9,7 @@ export const SOURCE_UI_ASSET_OUTPUT_PATHS = Object.freeze({
     nativeGlyphTypeface: 'sources/components/atmosphere/glyph/glyphTypeface.generated.js',
     cryptoWorker: 'public/happier-crypto-worker.js',
     passwordKdfWorker: 'public/happier-password-kdf-worker.js',
+    launchShellPlanet: 'public/happier-launch-planet.js',
 });
 
 export const SOURCE_UI_ASSET_RECORD_FILENAME = 'source-assets.json';

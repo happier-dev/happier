@@ -1,9 +1,10 @@
-import { glyphSmallDigitHeight, type GlyphFrame, type GlyphGrid } from '@happier-dev/brand/glyph-scene';
+import type { GlyphFrame, GlyphGrid } from '@happier-dev/brand/glyph-scene';
 
 import { releaseCanvasBackingStore } from '@/components/ui/media/canvasBackingStore';
 
-import { glyphAtlas } from './glyphAtlas.web';
-import { glyphAtlasChars, glyphAtlasColumns, glyphPlanetChars, glyphRampHeight, packGlyphAtlas } from './glyphAtlasLayout';
+import { planetCanvasFonts } from './glyphAtlas.web';
+import { glyphAtlasColumns } from './glyphAtlasLayout';
+import { createGlyphRasterCanvases, rasterGlyphFrame, releaseGlyphRasterScratch, warmGlyphAtlas, type GlyphAtlasPixels } from './glyphRaster.web';
 
 const spriteVertex = `#version 300 es
 precision highp float;
@@ -86,15 +87,9 @@ function createProgram(gl: WebGL2RenderingContext, vertex: string, fragment: str
     return null;
 }
 
-type Atlas = ReturnType<typeof packGlyphAtlas>;
-export async function warmWebGlyphAtlas(grid: GlyphGrid, dpr: number): Promise<Atlas> {
-    const [w, h] = grid.cell;
-    const [regular, small, ramp] = await Promise.all([
-        glyphAtlas({ w: w / dpr, h: h / dpr, chars: glyphAtlasChars }, dpr),
-        glyphAtlas({ w: w * 0.75 / dpr, h: h * glyphSmallDigitHeight / dpr, chars: glyphAtlasChars }, dpr),
-        glyphAtlas({ w: w / dpr, h: h * glyphRampHeight / dpr, chars: glyphPlanetChars }, dpr),
-    ]);
-    return packGlyphAtlas(grid, regular, small, ramp, dpr);
+type Atlas = GlyphAtlasPixels;
+export function warmWebGlyphAtlas(grid: GlyphGrid, dpr: number): Promise<Atlas> {
+    return warmGlyphAtlas(grid, dpr, planetCanvasFonts().regular);
 }
 
 function upload(gl: WebGL2RenderingContext, texture: WebGLTexture | null, unit: number, width: number, height: number, bytes: Uint8Array | Uint8ClampedArray, linear = false) {
@@ -259,69 +254,6 @@ export function createWebGlyphPainter(canvas: HTMLCanvasElement, onLost: () => v
     };
 }
 
-function rasterStillSprites(image: ImageData, frame: GlyphFrame, atlas: Atlas, sprites: GlyphFrame['sprites']) {
-    const { data, width, height } = image;
-    const [w, h] = frame.grid.cell;
-    for (let i = 0; i < sprites.glyph.length; i++) {
-        const left = Math.floor(sprites.at[i * 2] - w / 2);
-        const top = Math.floor(sprites.at[i * 2 + 1] - h / 2);
-        const firstX = Math.max(0, -left);
-        const lastX = Math.min(w, width - left);
-        const lastY = Math.min(h, height - top);
-        const tileX = sprites.glyph[i] * w;
-        const r = sprites.rgba[i * 4];
-        const g = sprites.rgba[i * 4 + 1];
-        const b = sprites.rgba[i * 4 + 2];
-        const opacity = sprites.rgba[i * 4 + 3] / 255;
-        for (let y = Math.max(0, -top); y < lastY; y++) {
-            let source = (y * atlas.width + tileX + firstX) * 4 + 3;
-            let pixel = ((top + y) * width + left + firstX) * 4;
-            for (let x = firstX; x < lastX; x++, source += 4, pixel += 4) {
-                const alpha = atlas.pixels[source] * opacity;
-                if (alpha === 0) continue;
-                const kept = data[pixel + 3] * (1 - alpha / 255);
-                const combined = alpha + kept;
-                data[pixel] = (r * alpha + data[pixel] * kept) / combined;
-                data[pixel + 1] = (g * alpha + data[pixel + 1] * kept) / combined;
-                data[pixel + 2] = (b * alpha + data[pixel + 2] * kept) / combined;
-                data[pixel + 3] = combined;
-            }
-        }
-    }
-}
-
-function paintStillBody(composite: CanvasRenderingContext2D, scratch: CanvasRenderingContext2D,
-    frame: GlyphFrame, body: NonNullable<GlyphFrame['body']>) {
-    const canvas = composite.canvas.ownerDocument.createElement('canvas');
-    canvas.width = frame.width;
-    canvas.height = frame.height;
-    try {
-        const bodyContext = canvas.getContext('2d');
-        if (!bodyContext) return;
-        scratch.canvas.width = body.cols;
-        scratch.canvas.height = body.rows;
-        scratch.putImageData(new ImageData(new Uint8ClampedArray(body.rgba), body.cols, body.rows), 0, 0);
-        bodyContext.save();
-        bodyContext.beginPath();
-        bodyContext.arc(body.disc.cx, body.disc.cy, body.disc.R, 0, Math.PI * 2);
-        bodyContext.clip();
-        bodyContext.drawImage(scratch.canvas, 0, 0, body.cols * frame.grid.cell[0], body.rows * frame.grid.cell[1]);
-        bodyContext.restore();
-        if (body.fadeMask) {
-            const mask = body.fadeMask;
-            scratch.canvas.width = mask.width;
-            scratch.canvas.height = mask.height;
-            scratch.putImageData(new ImageData(new Uint8ClampedArray(mask.rgba), mask.width, mask.height), 0, 0);
-            bodyContext.globalCompositeOperation = 'destination-in';
-            bodyContext.fillStyle = bodyContext.createPattern(scratch.canvas, 'repeat-x') ?? '#fff';
-            bodyContext.fillRect(0, 0, frame.width, frame.height);
-        }
-        composite.drawImage(canvas, 0, 0);
-    } finally {
-        releaseCanvasBackingStore(canvas);
-    }
-}
-
 const MAX_STILL_CACHE_ENTRIES = 16;
 const MAX_STILL_CACHE_BYTES = 32 * 1024 * 1024;
 type StillCacheEntry = Readonly<{ canvas: HTMLCanvasElement; bytes: number }>;
@@ -454,7 +386,7 @@ function storeStillCacheEntry(doc: Document, key: string, canvas: HTMLCanvasElem
 
 export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atlas: Atlas) {
     const target = canvas.getContext('2d');
-    const { width, height, body, field, sprites } = frame;
+    const { width, height } = frame;
     if (!target || width <= 0 || height <= 0) return;
     const doc = canvas.ownerDocument;
     const cacheKey = stillFrameCacheKey(frame, atlas);
@@ -468,46 +400,16 @@ export function paintWebStill(canvas: HTMLCanvasElement, frame: GlyphFrame, atla
         target.drawImage(cached.canvas, 0, 0);
         return;
     }
-    const composed = doc.createElement('canvas');
-    const scratchCanvas = doc.createElement('canvas');
-    composed.width = width;
-    composed.height = height;
+    const canvases = createGlyphRasterCanvases(doc);
+    const { composed } = canvases;
     let retainedInCache = false;
     try {
-        const composite = composed.getContext('2d');
-        const scratch = scratchCanvas.getContext('2d');
-        if (!composite || !scratch) return;
-        const image = field || sprites.glyph.length ? composite.createImageData(width, height) : null;
-        // Compose the field, body and foreground in painter order, then transfer the finished frame once.
-        if (field && image) {
-            rasterStillSprites(image, frame, atlas, field.sprites);
-            composite.putImageData(image, 0, 0);
-            const { mask, maskExtent } = field;
-            scratchCanvas.width = mask.width;
-            scratchCanvas.height = mask.height;
-            scratch.putImageData(new ImageData(new Uint8ClampedArray(mask.rgba), mask.width, mask.height), 0, 0);
-            composite.globalCompositeOperation = 'destination-in';
-            composite.drawImage(scratchCanvas, 0, 0, ...maskExtent);
-            composite.globalCompositeOperation = 'source-over';
-        }
-        if (body) paintStillBody(composite, scratch, frame, body);
-        if (sprites.glyph.length && image) {
-            if (field) image.data.fill(0);
-            rasterStillSprites(image, frame, atlas, sprites);
-            if (field || body) {
-                scratchCanvas.width = width;
-                scratchCanvas.height = height;
-                scratch.putImageData(image, 0, 0);
-                composite.drawImage(scratchCanvas, 0, 0);
-            } else {
-                composite.putImageData(image, 0, 0);
-            }
-        }
+        if (!rasterGlyphFrame(canvases, frame, atlas)) return;
         target.clearRect(0, 0, width, height);
         target.drawImage(composed, 0, 0);
         retainedInCache = storeStillCacheEntry(doc, cacheKey, composed, width * height * 4);
     } finally {
-        releaseCanvasBackingStore(scratchCanvas);
+        releaseGlyphRasterScratch(canvases);
         if (!retainedInCache) releaseCanvasBackingStore(composed);
     }
 }

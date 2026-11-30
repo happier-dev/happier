@@ -180,7 +180,7 @@ test('the Loading planet\'s body retypes calmly: a few cells at a time, each to 
         samples++;
         if (changed === 0) quiet++;
         assert.ok(changed <= base.size * 0.08, `${changed} of ${base.size} cells retyped at ${t.toFixed(2)} s`);
-        assert.deepEqual(frame, retyped(t + loop), 'the retyping repeats on its loop, so the HTML shell can play it in CSS');
+        assert.deepEqual(frame, retyped(t + loop), 'the retyping repeats on its loop');
     }
     assert.ok(quiet / samples < 0.2, `the body is alive most of the time (${quiet} of ${samples} samples quiet)`);
     assert.ok(moved.size >= 12, `many cells take turns (${moved.size})`);

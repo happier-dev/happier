@@ -100,6 +100,8 @@ async function readSourceWorkerSpecs() {
     if (web) {
         const { buildPasswordKdfWorker } = await import('../tools/password/buildPasswordKdfWorker.mjs');
         specs.push({ generate: worker(buildPasswordKdfWorker, '../tools/password/buildPasswordKdfWorker.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.passwordKdfWorker, candidate: 'happier-password-kdf-worker.js' });
+        const { buildLaunchShellPlanet } = await import('../tools/launch/buildLaunchShellPlanet.mjs');
+        specs.push({ generate: worker(buildLaunchShellPlanet, '../tools/launch/buildLaunchShellPlanet.mjs'), source: SOURCE_UI_ASSET_OUTPUT_PATHS.launchShellPlanet, candidate: 'happier-launch-planet.js' });
     }
     if (tasks.includes('vendor-crypto-worker')) {
         const { buildCryptoWorker } = await import('../tools/crypto/buildCryptoWorker.mjs');

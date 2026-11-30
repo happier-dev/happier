@@ -1,14 +1,9 @@
 /** @vitest-environment jsdom */
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
 import * as React from 'react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { loadingPlanetBreathS, loadingPlanetBreathScale } from '@happier-dev/brand/glyph-scene';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
-import { markLaunchPlanet, readLaunchShellBreathS } from '@/boot/launchCurtain';
-// @ts-expect-error The shell generator is a plain build script without declarations.
-import { withLaunchShellDigits } from '../../../../scripts/launchShellDigits.mjs';
+import { markLaunchPlanet } from '@/boot/launchCurtain';
 import { AppLaunchState, LaunchCurtain } from './AppLaunchState';
 
 const glyphModuleEvaluated = vi.hoisted(() => vi.fn());
@@ -35,17 +30,19 @@ afterEach(() => {
     standardCleanup();
     document.documentElement.classList.remove('launch-planet');
     delete document.documentElement.dataset.launchPlanet;
+    document.getElementById('launch-planet')?.remove();
     reducedMotion.value = false;
     glyphModuleEvaluated.mockClear();
 });
 
-async function renderHeldLaunch() {
+async function renderHeldLaunch(options?: Parameters<typeof renderScreen>[1]) {
     document.documentElement.classList.add('launch-planet');
     const screen = await renderScreen(
         <>
             <AppLaunchState testID="app-boot-loading" />
             <LaunchCurtain />
         </>,
+        options,
     );
     await vi.dynamicImportSettled();
     return screen;
@@ -70,42 +67,23 @@ it('keeps reduced motion on the Still frame without loading the live renderer', 
     expect(glyphModuleEvaluated).not.toHaveBeenCalled();
 });
 
-it('reads the HTML shell breath as the live planet\'s starting phase', () => {
-    const shellBreath = { animationName: 'launch-planet-breath', currentTime: 3_250 };
-    const other = { animationName: 'something-else', currentTime: 9_000 };
-    const getAnimations = vi.fn(() => [other, shellBreath]);
-    Object.defineProperty(document, 'getAnimations', { configurable: true, value: getAnimations });
-    try {
-        expect(readLaunchShellBreathS()).toBeCloseTo(3.25);
-        getAnimations.mockReturnValue([other]);
-        expect(readLaunchShellBreathS()).toBe(0);
-    } finally {
-        delete (document as { getAnimations?: unknown }).getAnimations;
-    }
+it('carries the HTML shell\'s planet into its Still frame, so the planet fades with the curtain under its words', async () => {
+    const shellPlanet = document.createElement('canvas');
+    shellPlanet.id = 'launch-planet';
+    document.body.appendChild(shellPlanet);
+    // The Still frame's host element, as the browser would give the curtain.
+    const stillHost = document.createElement('div');
+    await renderHeldLaunch({
+        createNodeMock: element => element.props['data-testid'] === 'launch-curtain-still' ? stillHost : null,
+    });
+
+    expect(shellPlanet.parentElement === stillHost).toBe(true);
 });
 
-it('breathes the HTML shell on the Loading planet\'s own cycle', () => {
-    // The pre-JS shell cannot import the brand owner, so its CSS copy is checked against it.
-    const html = readFileSync(resolve(__dirname, '../../../../public/index.html'), 'utf8');
-    expect(html).toContain(`launch-planet-breath ${loadingPlanetBreathS}s`);
-    expect(html).toContain(`scale(${1 + loadingPlanetBreathScale})`);
-});
-
-it('draws the shell\'s gathering digits and retyping cells from the Loading planet\'s own flights and retyping', () => {
-    // Regenerate with `node apps/ui/scripts/launchShellDigits.mjs --write` after a brand change.
-    const html = readFileSync(resolve(__dirname, '../../../../public/index.html'), 'utf8');
-    expect(withLaunchShellDigits(html)).toBe(html);
-});
-
-it('hands the shell\'s CSS digits over to what draws the planet next', () => {
+it('tells the shell\'s planet how the live planet has drawn', () => {
     const root = document.documentElement;
     markLaunchPlanet('ready');
     expect(root.dataset.launchPlanet).toBe('ready');
-    // A curtain that leaves after the live planet painted keeps that fact.
-    markLaunchPlanet('leaving');
-    expect(root.dataset.launchPlanet).toBe('ready');
-    delete root.dataset.launchPlanet;
-    // A curtain that leaves before any live planet painted still takes the shell digits with it.
-    markLaunchPlanet('leaving');
-    expect(root.dataset.launchPlanet).toBe('leaving');
+    markLaunchPlanet('still');
+    expect(root.dataset.launchPlanet).toBe('still');
 });

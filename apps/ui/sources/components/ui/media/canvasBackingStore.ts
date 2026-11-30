@@ -1,5 +1,9 @@
 import * as React from 'react';
 
+import { releaseCanvasBackingStore } from './releaseCanvasBackingStore';
+
+export { releaseCanvasBackingStore };
+
 type CanvasSurface = { width: number; height: number };
 const replayWebCanvas = new WeakMap<HTMLCanvasElement, () => void>();
 
@@ -22,18 +26,6 @@ export function snapCanvasBox(width: number, height: number, dpr: number) {
     const w = Math.floor(width * dpr + 1e-3) / dpr;
     const h = Math.floor(height * dpr + 1e-3) / dpr;
     return { width: w, height: h, pixelWidth: Math.round(w * dpr), pixelHeight: Math.round(h * dpr), dpr };
-}
-
-/**
- * Frees a canvas's pixel buffer now. A dropped canvas keeps its buffer until a garbage collection, and on
- * WebKit (desktop) that buffer is a GPU-process surface the JS heap never feels, so the collection does not
- * come: every remount left its full-size buffers behind. Zero size is the platform's own release.
- */
-export function releaseCanvasBackingStore(canvas: CanvasSurface | null | undefined, gl?: WebGL2RenderingContext | null): void {
-    if (!canvas) return;
-    gl?.getExtension('WEBGL_lose_context')?.loseContext();
-    canvas.width = 0;
-    canvas.height = 0;
 }
 
 /**

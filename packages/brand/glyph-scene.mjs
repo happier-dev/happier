@@ -30,7 +30,7 @@ export const frontGlyphLayer = (options) => ({ kind: 'front', ...options });
 export const placedGlyphLayer = (cells) => ({ kind: 'placed', cells });
 
 export const loadingPlanetSize = 320;
-/** The Loading planet's resting radius in its box (the posters, the HTML shell's digits and the live planet share it). */
+/** The Loading planet's resting radius in its box (the posters and the planet share it). */
 export const loadingPlanetRadius = 77;
 const loadingPlanetCentre = loadingPlanetSize / 2;
 const loadingPlanetOrigin = { cx: loadingPlanetCentre, cy: loadingPlanetCentre, R: loadingPlanetRadius };
@@ -42,7 +42,7 @@ const loadingPlanetLight = (([x, y, z]) => { const n = Math.hypot(x, y, z); retu
 export const loadingPlanetDecodeS = 0.8;
 /**
  * The Loading planet's breath: twice the brand's calm cycle and a little deeper, so it reads as breathing within the
- * two or three seconds most loads last. The HTML shell's CSS breath uses the same period and scale.
+ * two or three seconds most loads last.
  */
 export const loadingPlanetBreathS = PLANET_BREATH_SECONDS / 2;
 export const loadingPlanetBreathScale = 0.06;
@@ -51,7 +51,7 @@ export const loadingGatheringDigits = 22;
 const gatheringPeriodS = 3.2;
 
 /**
- * One gathering digit's flight on its `cycle` (the live scene and the HTML shell's CSS digits share it): it leaves
+ * One gathering digit's flight on its `cycle`: it leaves
  * `from` at `emitS` on the scene clock and lands in the limb at `into` (`R` is the planet's radius then) over
  * `durationS`, fading in and out. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the
  * Still frame carries no digit.
@@ -123,7 +123,7 @@ const rampLevels = 10;
 /**
  * A body cell's ramp level (1..10) at `seconds` on the scene clock: a share of the cells, each on its own phase, hold
  * the next density up or down for a moment and come back, so the planet reads alive and never as noise. Periodic over
- * two cycles (the HTML shell plays the same cells in CSS), and at rest at 0 (the Still frame).
+ * two cycles, and at rest at 0 (the Still frame).
  */
 export function planetRetypeLevel(i, j, level, seconds) {
     if (cellHash(i + 41, j + 17) >= retypeShare) return level;

@@ -8,7 +8,7 @@ import { motionTokens } from '@/components/ui/motion/motionTokens';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
 import { t } from '@/text';
 
-import { finishLaunchCurtain, markLaunchPlanet, readLaunchShellBreathS, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
+import { finishLaunchCurtain, markLaunchPlanet, useLaunchCurtainHold, useLaunchCurtainState } from '@/boot/launchCurtain';
 
 /** Above the app's own surfaces, below the step stage's frozen and painted layers. */
 const CURTAIN_Z = 999;
@@ -42,9 +42,9 @@ function LaunchPlanet() {
 
 /**
  * The launch curtain (web): the Loading planet over the app, from the first React frame until the first destination
- * has drawn. It continues the HTML shell's breathing Still frame in the same rect, swaps to the live planet (breathing,
- * digits gathering) once that has painted, and fades out when nothing holds it. Boot and Account restore mount it once.
- * Reduced motion keeps the Still frame and loads no renderer.
+ * has drawn. It carries the HTML shell's planet (drawn from the same scene on the same clock) in the same rect, swaps to
+ * the live planet once that has painted the same frame, and fades out when nothing holds it. Boot and Account restore
+ * mount it once. Reduced motion keeps the Still frame and loads no renderer.
  */
 export function LaunchCurtain() {
   const state = useLaunchCurtainState();
@@ -77,23 +77,28 @@ function CurtainLayer({ leaving }: Readonly<{ leaving: boolean }>) {
 }
 
 /**
- * The launch poster as the Still frame. Web: the HTML shell's own frame (`public/index.html`), the same image, rect and
- * paint, its CSS breath joining the shell's at the same phase. Phones: the Expo splash's image in the same rect.
+ * The Still frame. Web: the HTML shell's planet (`#launch-planet`, its poster until it has drawn and under reduced
+ * motion), carried into the curtain so it fades with it and stays under its words; the poster itself when there is no
+ * shell planet. Phones: the Expo splash's image in the same rect.
  */
 function StillPlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
-  const [style] = React.useState(() => ({ animationDelay: `${-readLaunchShellBreathS()}s` }));
+  const host = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const shellPlanet = Platform.OS === 'web' ? document.getElementById('launch-planet') : null;
+    if (shellPlanet && host.current) host.current.appendChild(shellPlanet);
+  }, []);
   if (Platform.OS !== 'web') {
     const source = theme === 'dark' ? require('../../../../public/launch-planet-dark.png') : require('../../../../public/launch-planet-light.png');
     return <Image testID="launch-curtain-still" source={source} fadeDuration={0} style={StyleSheet.absoluteFill} accessible={false} />;
   }
-  return React.createElement('div', { className: 'launch-planet-still', 'data-theme': theme, 'data-testid': 'launch-curtain-still', style });
+  return React.createElement('div', { ref: host, className: 'launch-planet-still', 'data-theme': theme, 'data-testid': 'launch-curtain-still' });
 }
 
 const loadGlyphSurface = () => Platform.OS === 'web'
   ? import('@/components/atmosphere/glyph/GlyphSurface.web')
   : import('@/components/atmosphere/glyph/GlyphSurface');
 
-/** The live Loading planet. Its clock starts where the shell's breath has reached, so the swap keeps the breath. */
+/** The live Loading planet, on the page's clock (the sequence default) like the HTML shell's, so the swap keeps the frame. */
 function LivePlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
   const [surface, setSurface] = React.useState<React.ComponentType<GlyphSurfaceProps> | null>(null);
   const [ready, setReady] = React.useState(false);
@@ -108,13 +113,10 @@ function LivePlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
     const load = createLoadingPlanetScene();
     return (seconds, readiness) => load(readiness === 'still' ? 0 : seconds);
   }, []);
-  const motion = React.useMemo<GlyphMotion>(() => {
-    let startMs: number | undefined;
-    return { kind: 'sequence', readTimeS: (now) => (now - (startMs ??= now - readLaunchShellBreathS() * 1000)) / 1000, continues: () => true };
-  }, []);
+  const motion = React.useMemo<GlyphMotion>(() => ({ kind: 'sequence', continues: () => true }), []);
   const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
     setReady(status === 'ready');
-    // The shell's CSS digits hand over to the live planet's own.
+    // A live planet on its Still frame (no GPU) settles the shell's too.
     markLaunchPlanet(status);
   }, []);
   const Surface = surface;
