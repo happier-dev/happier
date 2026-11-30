@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { runWithScmCommandOperation } from '../commandOperation';
 import { rm, unlink } from 'node:fs/promises';
 import { currentWorkspaceSource } from '@/workspaces/source/workspaceSource';
-import { join, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ScmComparisonSchema, ScmComparisonSourceSchema, buildScmComparisonIdentity, classifyScmChangePath } from '@happier-dev/protocol/scm/comparison';
 import type { ScmComparison, ScmComparisonFile, ScmComparisonSource, ScmDiffSummaryMetadata } from '@happier-dev/protocol';
@@ -289,6 +289,24 @@ type ReadCapturedScmComparisonInput = Readonly<{
   turnId?: string; checkpointReceiptId?: string; turnEvidenceMode?: ScmDiffSummaryTurnEvidenceMode;
 }>;
 
+async function resolveCanonicalGitCommonDir(cwd: string): Promise<string | null> {
+  const result = await runGitCheckpointCommand({ cwd, args: ['--no-replace-objects', 'rev-parse', '--git-common-dir'] });
+  if (!result.success) return null;
+  const raw = result.stdout.trim();
+  if (!raw) return null;
+  const source = currentWorkspaceSource();
+  const addressed = isAbsolute(raw) ? source.commandPaths?.fromCommandPath(raw) ?? raw : resolve(cwd, raw);
+  return await source.realpath(addressed).catch(() => null);
+}
+
+async function sharesGitCommonDir(leftCwd: string, rightCwd: string): Promise<boolean> {
+  const [left, right] = await Promise.all([
+    resolveCanonicalGitCommonDir(leftCwd),
+    resolveCanonicalGitCommonDir(rightCwd),
+  ]);
+  return left !== null && left === right;
+}
+
 async function qualifyCapturedScmComparison(input: ReadCapturedScmComparisonInput, stored: StoredScmComparison,
   storageSessionId: string | undefined): Promise<CapturedScmComparison> {
   const projectedSourceIdentity = (source: ScmComparisonSource) => buildScmComparisonIdentity({ source,
@@ -297,7 +315,10 @@ async function qualifyCapturedScmComparison(input: ReadCapturedScmComparisonInpu
     checkpointReceiptId: stored.metadata.checkpointReceiptId, turnEvidenceMode: stored.metadata.turnEvidenceMode });
   const requestedSource = input.source ? ScmComparisonSourceSchema.parse(input.source) : undefined;
   const context = await resolveGitCheckpointBackendContext({ cwd: input.cwd });
-  if ((context?.detection.rootPath ?? resolve(input.cwd)) !== stored.comparison.repository.rootPath
+  const requestedRoot = context?.detection.rootPath ?? resolve(input.cwd);
+  const sameRepository = requestedRoot === stored.comparison.repository.rootPath
+    || (context !== null && await sharesGitCommonDir(requestedRoot, stored.comparison.repository.rootPath));
+  if (!sameRepository
     || stored.comparison.id !== input.comparisonId || stored.metadata.sourceKey !== input.comparisonId
     || stored.sessionId !== storageSessionId
     || ((requestedSource?.kind === 'session' || requestedSource?.kind === 'turnCheckpoint')

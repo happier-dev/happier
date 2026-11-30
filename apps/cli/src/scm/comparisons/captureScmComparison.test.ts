@@ -582,4 +582,38 @@ describe('captured SCM comparison storage', () => {
       await runWithScmAccountScope(accountId, () => deleteCapturedScmComparison({ ...read, sessionId: originSessionId }));
     }
   });
+
+  it('qualifies comparisons across linked git worktrees of the same repository while failing closed for unrelated repositories', async () => runWithScmAccountScope('capture-comparison-worktree-test', async () => {
+    const mainFixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-worktree-main-' });
+    const otherFixture = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'scm-worktree-other-' });
+    directories.push(mainFixture.rootPath, otherFixture.rootPath);
+    const worktreePath = join(mainFixture.rootPath, '.dev', 'worktree', 'qa-332');
+    const siblingWorktreePath = join(mainFixture.rootPath, '.dev', 'worktree', 'qa-332-sibling');
+    const nestedRepoPath = join(mainFixture.rootPath, 'nested-independent-repo');
+    await mkdir(dirname(worktreePath), { recursive: true });
+    execFileSync('git', ['worktree', 'add', '-b', 'qa-332', worktreePath, 'HEAD'], { cwd: mainFixture.rootPath, encoding: 'utf8' });
+    execFileSync('git', ['worktree', 'add', '-b', 'qa-332-sibling', siblingWorktreePath, 'HEAD'], { cwd: mainFixture.rootPath, encoding: 'utf8' });
+    await mkdir(nestedRepoPath, { recursive: true });
+    execFileSync('git', ['init'], { cwd: nestedRepoPath, encoding: 'utf8' });
+
+    await writeFile(join(worktreePath, mainFixture.trackedPath), 'Worktree PR change\n');
+    execFileSync('git', ['add', mainFixture.trackedPath], { cwd: worktreePath, encoding: 'utf8' });
+    execFileSync('git', ['commit', '-m', 'Worktree PR commit'], { cwd: worktreePath, encoding: 'utf8' });
+
+    const sessionId = randomUUID();
+    const captured = await captureScmComparison({ cwd: worktreePath, sessionId, source: { kind: 'commit', commit: 'HEAD' } });
+    try {
+      expect(captured.comparison.repository.rootPath).toBe(worktreePath);
+      expect(await readCapturedScmComparison({ cwd: mainFixture.rootPath, sessionId, comparisonId: captured.comparison.id })).toEqual(captured);
+      expect(await readCapturedScmComparison({ cwd: siblingWorktreePath, sessionId, comparisonId: captured.comparison.id })).toEqual(captured);
+      await expect(readCapturedScmComparison({ cwd: otherFixture.rootPath, sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(readCapturedScmComparison({ cwd: nestedRepoPath, sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+      await expect(readCapturedScmComparison({ cwd: '/tmp', sessionId, comparisonId: captured.comparison.id }))
+        .rejects.toMatchObject({ code: 'DIFF_UNAVAILABLE' });
+    } finally {
+      await deleteCapturedScmComparison({ cwd: worktreePath, sessionId, comparisonId: captured.comparison.id });
+    }
+  }));
 });
