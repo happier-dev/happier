@@ -78,4 +78,42 @@ describe('durable Discussion round summary publication', () => {
     const reloaded = await DurableWorkflowCoordinatorStore.load({ ...params, checkpoint: store.checkpoint, revision: boundary.run().revision });
     expect(await reloaded.readDiscussionRoundProgress()).toEqual(expected);
   });
+
+  it('skips readDiscussionRoundProgress invocations.current reads for non-settlement commits and caches repeated reads', async () => {
+    const { params, boundary, store } = await setup('fresh_opinions');
+    const { runId } = params;
+    const fanout = workflowInvocationKey({ runId, blockId: 'fanout', scope: [], attempt: 0 });
+    await store.ensureIntent({
+      key: fanout, recordId: 'fanout', runId, blockId: 'fanout', blockKind: 'loop',
+      path: { blockId: 'fanout', scope: [] }, memberOrdinal: '0', attempt: 0, acceptedAtMs: 0, lifecycle: 'pending',
+    });
+    const currentReadsDuringIntermediate = boundary.calls.length;
+    await store.commitFact({
+      key: fanout, lifecycle: 'running',
+      container: { kind: 'loop', mode: 'items', source: { kind: 'definition', reference: { kind: 'literal', value: ['p1'] } },
+        itemCount: '1', nextMemberIndex: '0', nextBodyBlockOrdinal: '0' },
+    });
+    // Non-settlement commits on non-root/loop blocks must not probe synthesize/outcomes slots via invocations.current.
+    expect(boundary.calls.slice(currentReadsDuringIntermediate).filter(call => call.operation === 'invocations.current')).toEqual([]);
+    expect(boundary.calls.slice(currentReadsDuringIntermediate).filter(call =>
+      call.operation === 'invocations.fact' && call.invocationId === params.rootRecordId)).toEqual([]);
+
+    const outcomes = workflowInvocationKey({ runId, blockId: 'outcomes', scope: [], attempt: 0 });
+    await store.ensureIntent({ key: outcomes, recordId: 'outcomes', runId, blockId: 'outcomes', blockKind: 'action',
+      path: { blockId: 'outcomes', scope: [] }, memberOrdinal: '1', attempt: 0, acceptedAtMs: 0, lifecycle: 'pending' });
+    await store.commitFact({ key: outcomes, lifecycle: 'completed', result: { allPassed: false, hasNext: false, nextParticipants: [],
+      outcomeReferences: [{ runId, invocationRecordId: 'opinion-0',
+        participant: { kind: 'session', session: { serverId: 'home', sessionId: 'session-0' } },
+        kind: 'answer', result: 'ANSWER' }] } });
+
+    const reloaded = await DurableWorkflowCoordinatorStore.load({ ...params, checkpoint: store.checkpoint, revision: boundary.run().revision });
+    const firstReadStart = boundary.calls.length;
+    expect(await reloaded.readDiscussionRoundProgress()).toEqual({ discussionId: 'discussion', answerCount: 1, synthesized: false });
+    const firstReadCalls = boundary.calls.slice(firstReadStart).filter(call => call.operation === 'invocations.current');
+    expect(firstReadCalls.length).toBeGreaterThan(0);
+
+    const cachedReadStart = boundary.calls.length;
+    expect(await reloaded.readDiscussionRoundProgress()).toEqual({ discussionId: 'discussion', answerCount: 1, synthesized: false });
+    expect(boundary.calls.slice(cachedReadStart).filter(call => call.operation === 'invocations.current')).toEqual([]);
+  });
 });

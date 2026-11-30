@@ -183,7 +183,7 @@ export type WorkflowCoordinatorStore = Readonly<{
   readContainerResult: (record: WorkflowCoordinatorInvocation,
     resolveWorkflowOutput?: (record: WorkflowCoordinatorInvocation) => Promise<WorkflowJsonValue>,
   ) => WorkflowJsonValue | undefined | Promise<WorkflowJsonValue | undefined>;
-  commitContainerResult: (params: Readonly<{ key: string }>) => Promise<WorkflowCoordinatorInvocation>;
+  commitContainerResult: (params: Readonly<{ key: string; container?: WorkflowContainerProgressV1 }>) => Promise<WorkflowCoordinatorInvocation>;
   commitSharedConversation: (params: Readonly<{
     scopeOwnerKey: string;
     targetClass: WorkflowConversationTargetClass;
@@ -1349,15 +1349,21 @@ async function executeBodyFrame(params: Readonly<{
     params.frame.conversationOwnerKey = body.recordId;
   }
   await params.onFrameStarted?.(key);
+  let finalContainer: WorkflowContainerProgressV1 | undefined;
   try {
     const nextBlockOrdinal = existing?.container?.kind === 'body' ? Number(existing.container.nextBlockOrdinal) : 0;
     for (let index = nextBlockOrdinal; index < params.blocks.length; index += 1) {
       await executeSequenceBlock(params.blocks, index, params.scope, params.frame, params.context, key);
-      await params.context.deps.store.commitFact({
-        key,
-        lifecycle: 'running',
-        container: { kind: 'body', nextBlockOrdinal: String(index + 1) },
-      });
+      const container: WorkflowContainerProgressV1 = { kind: 'body', nextBlockOrdinal: String(index + 1) };
+      if (!params.afterBlocks && index + 1 === params.blocks.length) {
+        finalContainer = container;
+      } else {
+        await params.context.deps.store.commitFact({
+          key,
+          lifecycle: 'running',
+          container,
+        });
+      }
     }
     await params.afterBlocks?.(key);
   } catch (error) {
@@ -1378,7 +1384,7 @@ async function executeBodyFrame(params: Readonly<{
     }
     throw error;
   }
-  await params.context.deps.store.commitContainerResult({ key });
+  await params.context.deps.store.commitContainerResult({ key, ...(finalContainer ? { container: finalContainer } : {}) });
 }
 
 async function ensureAndCommitContainer(
@@ -1387,7 +1393,7 @@ async function ensureAndCommitContainer(
   context: ExecutionContext,
   parentKey: string | undefined,
   memberOrdinal: string,
-  body: (key: string) => Promise<void>,
+  body: (key: string) => Promise<WorkflowContainerProgressV1 | void>,
   initialContainer?: WorkflowContainerProgressV1,
 ): Promise<void> {
   const initialKey = workflowInvocationKey({ runId: context.runId, blockId: block.id, scope, attempt: 0 });
@@ -1417,8 +1423,8 @@ async function ensureAndCommitContainer(
     await context.deps.store.commitFact({ key, lifecycle: 'running', container: initialContainer });
   }
   try {
-    await body(key);
-    await context.deps.store.commitContainerResult({ key });
+    const finalContainer = await body(key);
+    await context.deps.store.commitContainerResult({ key, ...(finalContainer ? { container: finalContainer } : {}) });
   } catch (error) {
     if (error instanceof WorkflowLeafFailure || error instanceof WorkflowInvocationSettlementFailure && error.terminal || (error instanceof WorkflowControlBoundary && error.state === 'cancelled'
       && classifyWorkflowAbort(context.signal) !== 'fail_stop')) {
@@ -1594,10 +1600,12 @@ async function executeBlock(
       const nextBlockOrdinal = row?.container?.kind === 'if' ? Number(row.container.nextBlockOrdinal) : 0;
       for (let index = nextBlockOrdinal; index < selectedBlocks.length; index += 1) {
         await executeSequenceBlock(selectedBlocks, index, scope, branchFrame, context, key);
+        const container: WorkflowContainerProgressV1 = { kind: 'if', selected, nextBlockOrdinal: String(index + 1) };
+        if (index + 1 === selectedBlocks.length) return container;
         await context.deps.store.commitFact({
           key,
           lifecycle: 'running',
-          container: { kind: 'if', selected, nextBlockOrdinal: String(index + 1) },
+          container,
         });
       }
     }, { kind: 'if', selected, nextBlockOrdinal: '0' });
@@ -2406,14 +2414,22 @@ async function executeWorkflowBlock(
       projectWorkspace: { descriptor: workspace,
         ...(frameProjectWorkspace.creationIntent ? { creationIntent: frameProjectWorkspace.creationIntent } : {}) } };
     const nextBlockOrdinal = row.container?.kind === 'body' ? Number(row.container.nextBlockOrdinal) : 0;
+    let finalContainer: WorkflowContainerProgressV1 | undefined;
     for (let index = nextBlockOrdinal; index < child.blocks.length; index++) {
       await executeSequenceBlock(child.blocks, index, childScope, childFrame, childContext, key);
-      await context.deps.store.commitFact({ key, lifecycle: 'running',
-        container: { kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace } });
+      const container: WorkflowContainerProgressV1 = {
+        kind: 'body', nextBlockOrdinal: String(index + 1), frameInputs: childInputs, frameProjectWorkspace,
+      };
+      if (index + 1 === child.blocks.length) {
+        finalContainer = container;
+      } else {
+        await context.deps.store.commitFact({ key, lifecycle: 'running', container });
+      }
     }
     if (childFrame.collectedFailures) frame.collectedFailures = true;
     if (child.finalOutput) await resolveWorkflowValueReference(child.finalOutput,
       createResolutionRuntime(childInputs, childFrame, context.deps.store, context.deps.sessionContext));
+    return finalContainer;
   }, current?.container?.kind === 'body'
     ? { ...current.container, frameInputs: childInputs }
     : { kind: 'body', nextBlockOrdinal: '0', frameInputs: childInputs });
@@ -3199,17 +3215,22 @@ async function executeLoop(
     const loopRecord = await context.deps.store.read(activeLoopKey);
     if (!loopRecord) throw new WorkflowRuntimeInterruption();
     const failStopReason = `container_fail_stop:${loopRecord.recordId}`;
+    const nextLoopProgress = (
+      nextMemberIndex: number,
+      nextBodyBlockOrdinal: number,
+      outcome?: WorkflowLoopOutcomeV1,
+    ) => ({
+      ...loopProgress,
+      nextMemberIndex: String(nextMemberIndex),
+      nextBodyBlockOrdinal: String(nextBodyBlockOrdinal),
+      ...(outcome ? { closing: { code: 'loop_completed' as const, outcome } } : {}),
+    });
     const commitLoopProgress = async (
       nextMemberIndex: number,
       nextBodyBlockOrdinal: number,
       outcome?: WorkflowLoopOutcomeV1,
     ): Promise<void> => {
-      loopProgress = {
-        ...loopProgress,
-        nextMemberIndex: String(nextMemberIndex),
-        nextBodyBlockOrdinal: String(nextBodyBlockOrdinal),
-        ...(outcome ? { closing: { code: 'loop_completed', outcome } } : {}),
-      };
+      loopProgress = nextLoopProgress(nextMemberIndex, nextBodyBlockOrdinal, outcome);
       await context.deps.store.commitFact({ key: loopKey, lifecycle: 'running', container: loopProgress });
     };
     if (repetition.kind === 'items') {
@@ -3373,10 +3394,14 @@ async function executeLoop(
           repetition.stopWhen,
           createResolutionRuntime(context.inputs, iterationFrame, context.deps.store, context.deps.sessionContext),
         );
-        await commitLoopProgress(index + 1, 0, stop.matched
-          ? { kind: 'stop_condition', ...(stop.arm === undefined ? {} : { arm: stop.arm }) }
-          : index === count - 1 ? { kind: 'exhausted', rounds: count } : undefined);
-        if (stop.matched) break;
+        const outcome = stop.matched
+          ? { kind: 'stop_condition' as const, ...(stop.arm === undefined ? {} : { arm: stop.arm }) }
+          : index === count - 1 ? { kind: 'exhausted' as const, rounds: count } : undefined;
+        if (stop.matched || index === count - 1) {
+          loopProgress = nextLoopProgress(index + 1, 0, outcome);
+          return loopProgress;
+        }
+        await commitLoopProgress(index + 1, 0, outcome);
       }
       if (repetition.kind === 'evaluate') {
         const decision = evaluationDecision;
@@ -3386,13 +3411,21 @@ async function executeLoop(
           : decision;
         if (typeof normalized !== 'string') throw new WorkflowLeafFailure('failed', 'invalid_result_contract');
         // Declared membership is enforced by the shared result codec, not here.
-        await commitLoopProgress(index + 1, 0, normalized !== 'continue'
-          ? { kind: 'decision', value: normalized,
+        const outcome = normalized !== 'continue'
+          ? { kind: 'decision' as const, value: normalized,
             ...(isWorkflowJsonObject(decision) && typeof decision.reason === 'string' ? { reason: decision.reason } : {}) }
-          : index === count - 1 ? { kind: 'exhausted', rounds: count } : undefined);
-        if (normalized !== 'continue') break;
+          : index === count - 1 ? { kind: 'exhausted' as const, rounds: count } : undefined;
+        if (normalized !== 'continue' || index === count - 1) {
+          loopProgress = nextLoopProgress(index + 1, 0, outcome);
+          return loopProgress;
+        }
+        await commitLoopProgress(index + 1, 0, outcome);
       }
       if (repetition.kind === 'count') {
+        if (index + 1 === count) {
+          loopProgress = nextLoopProgress(index + 1, 0);
+          return loopProgress;
+        }
         await commitLoopProgress(index + 1, 0);
       }
     }

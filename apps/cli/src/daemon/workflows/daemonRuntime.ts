@@ -40,6 +40,12 @@ import { executeContributedAction } from '@/plugins/runtime/invocation/actions/e
 import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
+import { resolveProfiledActionsSettingsV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { resolveActionSurfaceAvailability } from '@happier-dev/protocol/actions/actionSurfaceAvailability';
+import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
+import { isApiTokenGrantActionAllowedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
@@ -72,7 +78,6 @@ import { WorkflowSessionCompositionError } from './sessionStepExecutor';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
-import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
@@ -313,6 +318,9 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
       const requesterWorkAttributionV1 = stamp?.serverId === serverId
         && stamp.accountId === params.accountId && stamp.machineId === input.machineId ? stamp : undefined;
       const savedSecretOperationContext = input.savedSecretOperationContext;
+      const fallbackActionSettingsProvider = savedSecretOperationContext
+        ? null
+        : createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKeyForToken(params.credentials.token) });
       const actionExecutor = createCliActionExecutorFromCredentials({
         credentials: params.credentials,
         serverId,
@@ -495,15 +503,43 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
                   .find(candidate => candidate.id === actionId) ?? null;
                 const snapshot = savedSecretOperationContext?.readSnapshot();
                 const actionsSettings = actionContext?.actionsSettings
-                  ?? (savedSecretOperationContext ? snapshot?.settings.actionsSettingsV1 : createActionSettingsProvider().getActionsSettings());
+                  ?? (savedSecretOperationContext ? snapshot?.settings.actionsSettingsV1 : fallbackActionSettingsProvider?.getActionsSettings());
+                const boundApprovalProfile = actionContext?.approvalProfile !== undefined
+                  ? actionContext.approvalProfile
+                  : actionContext?.approvalProfileId
+                    ? (() => {
+                      const catalog = savedSecretOperationContext
+                        ? snapshot?.approvalProfileCatalog
+                        : fallbackActionSettingsProvider?.getApprovalProfiles();
+                      return catalog === undefined
+                        ? undefined
+                        : bindApprovalProfileV1(catalog, actionContext.approvalProfileId);
+                    })()
+                    : null;
+                const effectiveSettings = !actionsSettings && !boundApprovalProfile?.profile
+                  ? null
+                  : resolveProfiledActionsSettingsV1(actionsSettings ?? { v: 1, actions: {} }, actionContext?.approvalProfileId, {
+                    actionId,
+                    boundProfile: boundApprovalProfile ?? null,
+                    approvalProfileTeamOrGroupDerived: actionContext?.approvalProfileTeamOrGroupDerived,
+                    context: actionContext,
+                  }).settings;
+                const surface = parseActionSurfaceKey(actionContext?.surface ?? 'agent');
+                const grant = actionContext?.externalActionCredential?.grant;
                 const bypassToCanonicalSpec = !definition
                   || definition.executionPlacement !== 'machine'
-                  || Boolean(actionContext?.approvalProfileId)
-                  || Boolean(actionContext?.externalActionCredential)
-                  || (savedSecretOperationContext && !snapshot)
-                  || (actionsSettings !== undefined && !isActionEnabledByActionsSettings(
-                    actionId, actionsSettings, { surface: actionContext?.surface ?? 'agent' },
-                  ));
+                  || Boolean(savedSecretOperationContext && !snapshot)
+                  || Boolean(actionContext?.approvalProfileId && boundApprovalProfile === undefined)
+                  || Boolean(grant && !isApiTokenGrantActionAllowedV1(grant, 'action.invoke', actionId))
+                  || !surface
+                  || (!effectiveSettings && Boolean(actionContext?.callerSurface))
+                  || !resolveActionSurfaceAvailability({
+                    actionId,
+                    definition,
+                    surface,
+                    settings: effectiveSettings,
+                    callerSurface: actionContext?.callerSurface,
+                  }).available;
                 return {
                   ...(captureResult ? { captureResult } : {}),
                   definition: bypassToCanonicalSpec ? null : definition,

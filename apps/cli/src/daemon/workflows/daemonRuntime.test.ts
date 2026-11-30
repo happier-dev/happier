@@ -15,6 +15,7 @@ import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/te
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import * as cliActionExecutorFromCredentialsModule from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
 import { createDaemonExternalActionContributedApprovalReplay } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { registerAccountHomeHttp } from '@/session/actions/widgetApproval.testkit';
@@ -525,6 +526,265 @@ it.each(['manual', 'scheduled', 'guest', 'missing-app', 'policy-disabled', 'clie
     });
   } finally {
     fetch.mockRestore();
+    mocks.fetchAccountEncryptionCurrentness.mockReset();
+    restore();
+    await app.close();
+    resetInMemoryAccountSettingsContextForTests();
+    resetActiveAccountSettingsSnapshotForTests();
+  }
+}, 60_000);
+
+it.each(['allowed', 'profile-disabled', 'grant-denied'] as const)
+('skips action.spec.get on Machine-placed contributed Action step when local catalog and grant are %s', async mode => {
+  const accountId = 'account-w403-spec';
+  const machineId = 'machine-w403-spec';
+  const serverId = 'srv_w403_spec';
+  const runId = 'aa043ea1-8cbb-43bc-803d-462cefacb60b';
+  const credentialId = '8f250f0e-4f31-4f7d-8f68-61638b73b526';
+  const pluginId = 'acme.workflow-w403-spec';
+  const localId = 'echo';
+  const actionId = `${pluginId}/actions/${localId}`;
+  const profileId = 'profile-w403';
+  const home = 'http://workflow-w403-spec.test';
+  const credentials = {
+    token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`,
+    encryption: null,
+    credentialProvenance: 'stored_session' as const,
+  };
+  const workspaceRuntime = await pluginReloadController.acquireRuntimeRegistry({
+    resolveRuntimeRegistry: () => resolveExecutablePluginRuntimeRegistry({ contributes: createResolvedContributionRegistry({}) }),
+  });
+  await workspaceRuntime.release();
+
+  const machinePlugin = await createAuthoredAdmittedPluginRuntimeFixture({
+    controller: pluginReloadController,
+    runtimeOptions: {
+      resolveCurrentMachineExecutionOriginContext: createCurrentMachineExecutionOriginContextResolver({
+        serverUrl: home,
+        resolveCurrentMachineId: () => machineId,
+      }),
+    },
+    plugins: [{
+      manifest: createPluginManifestV2Fixture({
+        id: pluginId,
+        contributes: {
+          actions: [{
+            id: localId,
+            title: 'Echo',
+            dangerLevel: 'safe',
+            scopes: ['global'],
+            surfaces: ['agent', 'cli'],
+            execution: { target: 'daemon' },
+            inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+            resultSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+          }],
+        },
+      }),
+      files: {
+        'daemon.mjs': 'export function activate(api) { api.actions.register("echo", async input => ({ key: input.key })); }',
+      },
+    }],
+  });
+  onTestFinished(() => machinePlugin.dispose());
+
+  const app = fastify();
+  const features = registerAccountHomeHttp(app, { accountId, serverId });
+  await registerAuthoredAccountActionRelease(app, accountId, {});
+  app.get(PROMPT_LIBRARY_ROWS_ROUTE_V1, async () => ({
+    status: 'listed',
+    rows: [{
+      key: 'role-overrides',
+      revision: 1,
+      content: { t: 'plain', v: { key: 'role-overrides', value: { v: 1, overrides: {} } } },
+    }],
+  }));
+  const starter = { requestRef: 'starter-w403', requester: { serverId, accountId } };
+  const grant = mode === 'grant-denied'
+    ? { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['machines.list', 'workflow.run.start'] } }
+    : API_TOKEN_FULL_GRANT_V1;
+  const externalAuth = ExternalActionExecutionAuthorizationV1Schema.parse({
+    v: 1,
+    token: 'accepted-workflow-root',
+    binding: {
+      serverIdentityId: serverId,
+      accountId,
+      principalId: accountId,
+      credentialId,
+      grant,
+      custodianAccountId: accountId,
+      machineId,
+      installationId: 'workflow-installation',
+      actionId: 'workflow.run.start',
+      requestId: starter.requestRef,
+      requestEnvelopeDigest: 'a'.repeat(43),
+      target: { kind: 'machine', machineId },
+      admittedMachineRole: 'manage',
+    },
+  });
+  const definition: WorkflowDefinitionV1 = {
+    version: 1,
+    inputs: [],
+    defaults: {},
+    blocks: [{
+      kind: 'action',
+      id: 'lookup',
+      actionId,
+      input: { key: { kind: 'literal', value: 'hello' } },
+    }],
+  };
+  const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+    mode: 'plain',
+    binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+    acceptedSnapshot: WorkflowAcceptedSnapshotV1Schema.parse({
+      startedBy: 'user',
+      definition,
+      authoredDefinition: definition,
+      workDepth: 0,
+      metadata: null,
+      frozenChildren: {},
+      inputs: {},
+      machineId,
+      materializedLeaves: [{
+        sourceKey: '$root',
+        blockId: 'lookup',
+        kind: 'action',
+        actionId,
+        selection: {},
+        executionTarget: { kind: 'session' },
+        authoredWorkspace: { kind: 'inherit' },
+        actionInput: {},
+        actionContract: {
+          inputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+          outputSchema: { type: 'object', properties: { key: { type: 'string' } }, required: ['key'] },
+        },
+      }],
+      source: { kind: 'inline' },
+      executionTarget: { kind: 'session' },
+      workspaceTarget: { project: { machineId, directory: tmpdir(), checkoutRootPath: tmpdir() } },
+      origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: profileId }, authenticatedStarterV1: starter },
+      authorization: {
+        principal: { kind: 'api', accountId, principalId: accountId, credentialId },
+        admittedPermissionCeiling: 'default',
+        externalActionExecutionAuthorization: externalAuth,
+      },
+    }),
+  }));
+  const storage = createWorkflowRunStorageTestkit({
+    accountId,
+    machineId,
+    runId,
+    origin: { kind: 'direct' },
+    acceptedEnvelope,
+  });
+  app.post('/v3/automations/runs/workflow-storage', async (request) => (
+    await storage.execute(request.body as WorkflowRunStorageTestkitOperation)
+  ));
+  app.post(ACCOUNT_API_TOKENS_LIST_HTTP_PATH_V1, async () => ({
+    tokens: [{
+      tokenId: credentialId,
+      label: PrivateLabelReadV1Schema.parse({ content: { t: 'plain', v: 'w403' }, recipientEnvelope: null }),
+      displayPrefix: 'hap_v1_8f250f0e',
+      createdAt: new Date(1).toISOString(),
+      lastUsedAt: null,
+      expiresAt: null,
+      hasEncryptionAccess: false,
+      hasUnattendedTeamAccess: false,
+      grant,
+      parentTokenId: null,
+      activeChildCount: 0,
+      embedConfig: null,
+    }],
+  }));
+  await app.ready();
+  const restore = installAxiosFastifyAdapter({ app, origin: home });
+  const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json(features));
+  mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({
+    mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+  });
+
+  const origCreateExecutor = cliActionExecutorFromCredentialsModule.createCliActionExecutorFromCredentials;
+  let specGetCalls = 0;
+  const executorSpy = vi.spyOn(cliActionExecutorFromCredentialsModule, 'createCliActionExecutorFromCredentials')
+    .mockImplementation((...args) => {
+      const executor = origCreateExecutor(...args);
+      const origPrepare = executor.prepare.bind(executor);
+      return {
+        ...executor,
+        prepare: ((actionIdArg: string, ...rest: unknown[]) => {
+          if (actionIdArg === 'action.spec.get') specGetCalls++;
+          return (origPrepare as (...a: unknown[]) => unknown)(actionIdArg, ...rest);
+        }) as typeof executor.prepare,
+      };
+    });
+
+  try {
+    await runWithServerHttpBaseUrl(home, async () => {
+      const baseSnapshot = await bootstrapAccountSettingsContext({
+        credentials, mode: 'blocking', refresh: 'force', honorAccountSettingsModeEnv: false,
+      });
+      if (!baseSnapshot.scopeKey) throw new Error('Missing scopeKey');
+      const catalog = await loadPromptLibraryCatalogV1({
+        mode: 'plain',
+        material: null,
+        readRows: async () => PromptLibraryRowsListResponseV1Schema.parse(
+          (await axios.get(`${home}${PROMPT_LIBRARY_ROWS_ROUTE_V1}`)).data,
+        ),
+      });
+      expect(commitActivePromptLibraryCatalog({
+        scopeKey: baseSnapshot.scopeKey,
+        lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+        catalog,
+      })).toBe(true);
+      const snapshot = {
+        ...baseSnapshot,
+        approvalProfileCatalog: [{
+          id: profileId,
+          profile: {
+            id: profileId,
+            name: 'W403 profile',
+            actions: {
+              [actionId]: { enabled: mode !== 'profile-disabled' },
+            },
+          },
+          access: 'owner' as const,
+          revision: { headerVersion: 1, bodyVersion: 1 },
+        }],
+      };
+      const savedSecretOperationContext = createInvocationSavedSecretOperationContextV1({
+        credentials,
+        snapshot,
+        serverHttpBaseUrl: home,
+        isCurrent: async () => true,
+      });
+      const unavailable = async (): Promise<never> => { throw new Error('Unexpected transport'); };
+      const installationKeys = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(23));
+      const result = await createProductionDaemonWorkflowRuntime({ credentials, accountId, serverId })
+        .createCoordinatorForMachine({
+          machineId,
+          serverIdentityId: serverId,
+          installationIdentity: { installationId: 'workflow-installation', privateKey: installationKeys.secretKey },
+          savedSecretOperationContext,
+          machineAdmissionTransport: unavailable,
+          machineActionDirectTargetTransport: { machineId, invoke: unavailable },
+        })({
+          runId,
+          attempt: 0,
+          expectedRevision: storage.run().revision,
+          acceptedEnvelope,
+          accountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null },
+        });
+      if (mode === 'allowed') {
+        expect(result, JSON.stringify(result)).toMatchObject({ state: 'succeeded' });
+        expect(specGetCalls).toBe(0);
+      } else if (mode === 'profile-disabled') {
+        expect(result).toMatchObject({ state: 'failed', reason: 'action_disabled' });
+      } else {
+        expect(result).toMatchObject({ state: 'failed', reason: 'credential_scope_denied' });
+      }
+    });
+  } finally {
+    executorSpy.mockRestore();
+    fetchSpy.mockRestore();
     mocks.fetchAccountEncryptionCurrentness.mockReset();
     restore();
     await app.close();

@@ -321,4 +321,206 @@ describe('W3B-02a: DurableWorkflowCoordinatorStore invocations.fact & cold proje
     );
     expect(rootFactCalls.length).toBeLessThanOrEqual(2);
   });
+
+  it('seeds loopProgress on running loop admit and skips refreshLoopProgress / refreshStepProgress on non-completed or no-op updates', async () => {
+    const runId = '00000000-0000-4000-8000-00000000b206';
+    const rootId = 'root-w403';
+    const loopId = 'loop-w403';
+    const itemId = 'item-0-w403';
+    const stepId = 'item-step-0-w403';
+    const definition = WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      inputs: [],
+      defaults: {
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.test', localId: 'test' } },
+        conversation: { kind: 'existing_session', sessionId: 'session-1', machineId },
+      },
+      blocks: [{
+        kind: 'loop',
+        id: 'batch',
+        repetition: {
+          kind: 'items',
+          items: { kind: 'literal', value: ['a', 'b', 'c'] },
+          execution: 'sequential',
+          failurePolicy: 'collect_outcomes',
+        },
+        body: [{
+          kind: 'step',
+          id: 'item-step',
+          document: { text: 'Work item', references: [], attachments: [] },
+        }],
+      }],
+    });
+    const materialized = await materializeWorkflowAcceptedSnapshotV1({
+      definition,
+      context: {
+        source: { kind: 'inline' },
+        inputs: {},
+        machineId,
+        executionTarget: { kind: 'session' },
+        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        origin: { kind: 'direct' },
+        authorization: { principal: { kind: 'host' } },
+      },
+      admission: { kind: 'user' },
+      effects: { resolveTargetAvailability: async () => true },
+    });
+    if (!materialized.ok) throw new Error(materialized.error.code);
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      mode: 'plain',
+      binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+      acceptedSnapshot: materialized.snapshot,
+    }));
+    const storage = createWorkflowRunStorageTestkit({
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+      state: 'running',
+    });
+    const checkpoint = {
+      kind: 'happier.workflow-checkpoint.v1' as const,
+      rootRecordId: rootId,
+      nextSequence: '1',
+      frontier: { nextBlockOrdinal: 0, paused: false },
+    };
+    const rootProgress: import('@happier-dev/protocol').WorkflowProgressEnvelopeV1 = {
+      kind: 'happier.workflow-progress.v1',
+      blockKind: 'root',
+      attempt: '0',
+      invocationPath: { blockId: '$root', scope: [] },
+      logicalInvocationRecordId: rootId,
+      stepProgress: { completed: 0, skipped: 0, total: 1, destinations: [] },
+    };
+    const init = await storage.execute({
+      operation: 'initialize',
+      runId,
+      expectedRevision: 0,
+      checkpointEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        checkpoint,
+      })),
+      rootInvocation: {
+        id: rootId,
+        contentEnvelope: sealProgress({
+          runId,
+          recordId: rootId,
+          sequence: '0',
+          parentRecordId: null,
+          memberOrdinal: '0',
+          attempt: '0',
+          progress: rootProgress,
+        }),
+      },
+      rootLifecycle: 'running',
+    }) as Readonly<{ run: { revision: number }; rootInvocation: { index: unknown } }>;
+
+    const store = await DurableWorkflowCoordinatorStore.load({
+      accountId,
+      runId,
+      parentAttempt: 0,
+      rootRecordId: rootId,
+      checkpoint,
+      encryption,
+      storage,
+      revision: storage.run().revision,
+      authoredDefinition: definition,
+      definition,
+      destinations: [],
+      createdRoot: { index: init.rootInvocation.index, progress: rootProgress, parentRevision: init.run.revision },
+    });
+
+    const loopKey = workflowInvocationKey({ runId, blockId: 'batch', scope: [], attempt: 0 });
+    const admitStart = storage.calls.length;
+    await store.ensureIntent({
+      key: loopKey,
+      recordId: loopId,
+      runId,
+      blockId: 'batch',
+      blockKind: 'loop',
+      path: { blockId: 'batch', scope: [] },
+      memberOrdinal: '0',
+      attempt: 0,
+      acceptedAtMs: 0,
+      lifecycle: 'running',
+      container: {
+        kind: 'loop',
+        mode: 'items',
+        source: { kind: 'definition', reference: { kind: 'literal', value: ['a', 'b', 'c'] } },
+        itemCount: '3',
+        nextMemberIndex: '0',
+        nextBodyBlockOrdinal: '0',
+      },
+    });
+    // Loop admission seeds loopProgress: { completed: 0, total: 3 } directly in invocations.admit,
+    // avoiding an immediate follow-up invocations.fact for loopProgress.
+    const admitCalls = storage.calls.slice(admitStart);
+    expect(admitCalls.filter(c => c.operation === 'invocations.fact' && c.invocationId === loopId)).toEqual([]);
+
+    const itemScope = [{ kind: 'iteration' as const, blockId: 'batch', index: 0 }];
+    const itemKey = workflowInvocationKey({ runId, blockId: 'batch', scope: itemScope, attempt: 0 });
+    await store.ensureIntent({
+      key: itemKey,
+      recordId: itemId,
+      parentKey: loopKey,
+      runId,
+      blockId: 'batch',
+      blockKind: 'loop',
+      path: { blockId: 'batch', scope: itemScope },
+      memberOrdinal: '0',
+      attempt: 0,
+      acceptedAtMs: 0,
+      lifecycle: 'running',
+      frame: { ownerBlockId: 'batch', source: { kind: 'item', index: '0' } },
+      container: { kind: 'body', nextBlockOrdinal: '0' },
+    });
+
+    // Advancing admission frontier (nextMemberIndex) without completion must not trigger extra
+    // refreshLoopProgress or refreshStepProgress invocations.fact calls.
+    const beforeFrontier = storage.calls.length;
+    await store.commitFact({
+      key: loopKey,
+      lifecycle: 'running',
+      container: {
+        kind: 'loop',
+        mode: 'items',
+        source: { kind: 'definition', reference: { kind: 'literal', value: ['a', 'b', 'c'] } },
+        itemCount: '3',
+        nextMemberIndex: '1',
+        nextBodyBlockOrdinal: '0',
+      },
+    });
+    expect(storage.calls.slice(beforeFrontier).filter(c => c.operation === 'invocations.fact')).toHaveLength(1);
+
+    const stepKey = workflowInvocationKey({ runId, blockId: 'item-step', scope: itemScope, attempt: 0 });
+    await store.ensureIntent({
+      key: stepKey,
+      recordId: stepId,
+      parentKey: itemKey,
+      runId,
+      blockId: 'item-step',
+      blockKind: 'step',
+      path: { blockId: 'item-step', scope: itemScope },
+      memberOrdinal: '0',
+      attempt: 0,
+      acceptedAtMs: 0,
+      lifecycle: 'pending',
+    });
+    const beforeStepRunning = storage.calls.length;
+    await store.commitFact({ key: stepKey, lifecycle: 'running' });
+    // No-op commitFact right after running must skip all follow-up progress checks cleanly.
+    await store.commitFact({ key: stepKey, lifecycle: 'running' });
+    expect(storage.calls.slice(beforeStepRunning).map(c => c.operation)).toEqual(['invocations.fact']);
+
+    // Completing item 0 actually changes completed count 0 -> 1, publishing loop + root progress.
+    const beforeItemComplete = storage.calls.length;
+    await store.commitContainerResult({
+      key: itemKey,
+      container: { kind: 'body', nextBlockOrdinal: '1' },
+    });
+    const completeFacts = storage.calls.slice(beforeItemComplete)
+      .filter((op): op is Extract<WorkflowRunStorageOperation, { operation: 'invocations.fact' }> => op.operation === 'invocations.fact');
+    expect(completeFacts.map(op => op.invocationId)).toEqual([itemId, loopId, rootId]);
+  });
 });

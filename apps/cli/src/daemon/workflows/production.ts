@@ -237,6 +237,10 @@ type WorkflowInvocationIntent = Parameters<WorkflowCoordinatorStore['ensureInten
 /** Internal durable row owner, exported only so its persistence concurrency contract can be tested at the real boundary. */
 export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore {
   private lastDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
+  private cachedDiscussionRoundProgress: WorkflowDiscussionRoundProgressV1 | undefined;
+  private discussionRoundDirty: boolean;
+  private pendingDiscussionRoundPublication = false;
+  private pendingStepProgressSync = false;
   private readonly records = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly recordsById = new Map<string, WorkflowCoordinatorInvocation>();
   private readonly currentSlots = new Map<string, WorkflowCoordinatorInvocation>();
@@ -249,6 +253,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   private readonly progressMembers = new Map<string, {
     members: Map<string, WorkflowRunInvocationIndexV1>; completed: number;
   }>();
+  private readonly dirtyLoopProgressKeys = new Set<string>();
   private mutationTail: Promise<void> = Promise.resolve();
   private pendingFrameAdmission?: {
     intents: Map<string, WorkflowInvocationIntent>;
@@ -286,6 +291,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
   ) {
     this.stepProgress = new WorkflowStepProgress({ definition: params.authoredDefinition,
       frozenChildren: params.frozenChildren, destinations: params.destinations });
+    if (params.discussionRound && params.createdRoot) {
+      this.cachedDiscussionRoundProgress = {
+        discussionId: params.discussionRound.discussionId,
+        answerCount: 0,
+        synthesized: false,
+      };
+      this.discussionRoundDirty = false;
+    } else {
+      this.discussionRoundDirty = params.discussionRound !== undefined;
+    }
   }
 
   static async load(params: ConstructorParameters<typeof DurableWorkflowCoordinatorStore>[0]): Promise<DurableWorkflowCoordinatorStore> {
@@ -394,7 +409,11 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     this.loadedParentSlots.add(slotKey);
   }
 
-  private remember(index: WorkflowRunInvocationIndexV1, progress: WorkflowProgressEnvelopeV1): WorkflowCoordinatorInvocation {
+  private remember(
+    index: WorkflowRunInvocationIndexV1,
+    progress: WorkflowProgressEnvelopeV1,
+    localWrite = false,
+  ): WorkflowCoordinatorInvocation {
     const cached = this.recordsById.get(index.id);
     if (cached?.contentRevision !== undefined && BigInt(cached.contentRevision) > BigInt(index.contentRevision)) return cached;
     const attempt = Number(index.attempt);
@@ -436,6 +455,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const current = this.currentSlots.get(slot);
     if (!current || current.recordId === record.recordId || record.attempt > current.attempt) this.currentSlots.set(slot, record);
     this.persisted.set(key, { index, progress });
+    const prevStepVersion = this.stepProgress.version;
+    let loopCompletedDelta = false;
     if (index.parentRecordId) {
       const parent = this.recordsById.get(index.parentRecordId);
       for (const [parentKey, projection] of this.progressMembers) {
@@ -445,8 +466,23 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         const inheritedRow = previous?.id === index.id
           && BigInt(index.contentRevision) >= BigInt(previous.contentRevision);
         if (ownSlot || inheritedRow) {
-          projection.completed += Number(index.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed');
+          const delta = Number(index.lifecycle === 'completed') - Number(previous?.lifecycle === 'completed');
+          projection.completed += delta;
           projection.members.set(index.memberOrdinal, index);
+          if (localWrite && delta !== 0) {
+            this.dirtyLoopProgressKeys.add(parentKey);
+            loopCompletedDelta = true;
+            if (this.persisted.get(parentKey)?.index.parentRecordId === this.params.rootRecordId) {
+              this.pendingStepProgressSync = true;
+            }
+          }
+        }
+      }
+      if (localWrite && !loopCompletedDelta && parent?.container?.kind === 'loop'
+        && !this.progressMembers.has(parent.key) && index.lifecycle === 'completed') {
+        this.dirtyLoopProgressKeys.add(parent.key);
+        if (this.persisted.get(parent.key)?.index.parentRecordId === this.params.rootRecordId) {
+          this.pendingStepProgressSync = true;
         }
       }
     }
@@ -454,6 +490,25 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const parent = index.parentRecordId ? this.recordsById.get(index.parentRecordId) : undefined;
     this.stepProgress.remember(index, progress, record, parent?.blockKind === 'root'
       && this.currentSlots.get(slot)?.recordId === record.recordId, !cached);
+    if (localWrite && this.stepProgress.version !== prevStepVersion) {
+      this.pendingStepProgressSync = true;
+    }
+    const discussion = this.params.discussionRound;
+    if (localWrite && discussion && progress.blockKind !== 'root' && progress.invocationPath.scope.length === 0) {
+      const blockId = progress.invocationPath.blockId;
+      const affectsRound = discussion.pattern === 'answer_and_review'
+        ? blockId === 'answer' && (index.lifecycle === 'completed' || current?.lifecycle === 'completed')
+        : ((blockId === 'outcomes' || blockId === 'selected-synthesis' || blockId === 'synthesis')
+            && (index.lifecycle === 'completed' || current?.lifecycle === 'completed'))
+          || ((blockId === 'synthesize' || blockId === 'choose-synthesizer')
+            && current !== undefined && (current.recordId !== record.recordId
+              || (current.container?.kind === 'if' && progress.container?.kind === 'if'
+                && current.container.selected !== progress.container.selected)));
+      if (affectsRound) {
+        this.discussionRoundDirty = true;
+        this.pendingDiscussionRoundPublication = true;
+      }
+    }
     return record;
   }
 
@@ -729,9 +784,19 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const lifecycle = invocation.lifecycle === 'waiting_for_capacity'
         || (invocation.lifecycle === 'running' && invocation.container && !invocation.execution)
         ? invocation.lifecycle : undefined;
+      const initialLoopProgress = lifecycle === 'running' && invocation.container?.kind === 'loop'
+        ? invocation.container.mode === 'items'
+          ? { completed: 0, total: Number(invocation.container.itemCount) }
+          : invocation.container.mode === 'count'
+            ? { completed: 0, total: Number(invocation.container.count) }
+            : undefined
+        : undefined;
+      const rowProgress: WorkflowProgressEnvelopeV1 = initialLoopProgress
+        ? { ...progress, loopProgress: initialLoopProgress }
+        : progress;
       const row = { id: invocation.recordId, sequence, parentRecordId, memberOrdinal,
-        ...(lifecycle ? { lifecycle } : {}), contentEnvelope: this.serializeProgress(binding, progress) };
-      return { invocation, row, progress };
+        ...(lifecycle ? { lifecycle } : {}), contentEnvelope: this.serializeProgress(binding, rowProgress) };
+      return { invocation, row, progress: rowProgress };
     });
     const checkpoint = WorkflowCheckpointEnvelopeV1Schema.parse({
       ...this.params.checkpoint,
@@ -787,10 +852,15 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const running: WorkflowCoordinatorInvocation[] = [];
     rows.forEach((admitted, index) => {
       const { invocation, progress } = prepared[index]!;
-      const record = this.remember(admitted, progress);
+      if (response.disposition === 'created') {
+        this.locallyCreatedParents.add(admitted.id);
+        if (invocation.container?.kind === 'loop' && !this.progressMembers.has(invocation.key)) {
+          this.progressMembers.set(invocation.key, { members: new Map(), completed: 0 });
+        }
+      }
+      const record = this.remember(admitted, progress, true);
       records.set(invocation.key, record);
       if (admitted.lifecycle === 'running') running.push(record);
-      if (response.disposition === 'created') this.locallyCreatedParents.add(admitted.id);
       this.loadedParentSlots.add(`${admitted.parentRecordId}:${admitted.memberOrdinal}`);
     });
     if (running.length > 0) await this.refreshInvocationProgress(running);
@@ -1067,20 +1137,37 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       throw error;
     }
     if (discussionRound) this.lastDiscussionRoundProgress = discussionRound;
-    return this.remember(updatedIndex, progress);
+    return this.remember(updatedIndex, progress, true);
   }
 
   commitFact = async (
     fact: Parameters<WorkflowCoordinatorStore['commitFact']>[0],
   ): Promise<WorkflowCoordinatorInvocation> => {
-    const result = await this.serializedInvocation(fact.key, async () => await this.commitFactNow(fact));
-    await this.refreshInvocationProgress([result]);
+    let changed = false;
+    const result = await this.serializedInvocation(fact.key, async () => {
+      const previous = this.persisted.get(fact.key);
+      const updated = await this.commitFactNow(fact);
+      const current = this.persisted.get(fact.key);
+      changed = !previous || !current
+        || previous.index.id !== current.index.id
+        || previous.index.contentRevision !== current.index.contentRevision
+        || previous.index.lifecycle !== current.index.lifecycle;
+      return updated;
+    });
+    if (changed) await this.refreshInvocationProgress([result]);
     return result;
   };
 
   private async refreshInvocationProgress(records: readonly WorkflowCoordinatorInvocation[]): Promise<void> {
     const loops = new Set<string>();
-    let rootChanged = false;
+    const needsLoopRefresh = (loop: WorkflowCoordinatorInvocation) => {
+      if (isTerminalWorkflowInvocationLifecycleV1(loop.lifecycle)) return false;
+      const mode = loop.container?.kind === 'loop' ? loop.container.mode : undefined;
+      if (mode !== 'items' && mode !== 'count') return false;
+      return this.persisted.get(loop.key)?.progress.loopProgress === undefined
+        || !this.progressMembers.has(loop.key)
+        || this.dirtyLoopProgressKeys.has(loop.key);
+    };
     for (const record of records) {
       if (record.recordId === this.params.rootRecordId) continue;
       const persisted = this.persisted.get(record.key);
@@ -1088,17 +1175,10 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
       const parent = parentId ? this.recordsById.get(parentId) : undefined;
       const parentIndex = parent ? this.persisted.get(parent.key)?.index : undefined;
       const currentParent = parentIndex ? this.currentSlots.get(`${parentIndex.parentRecordId}:${parentIndex.memberOrdinal}`) ?? parent : parent;
-      if (record.container?.kind === 'loop') loops.add(record.key);
-      if (currentParent?.container?.kind === 'loop') loops.add(currentParent.key);
-      rootChanged ||= (parentId === this.params.rootRecordId
-        && (record.container?.kind === 'loop'
-          || record.lifecycle === 'completed'
-          || record.lifecycle === 'skipped'))
-        || (parent?.blockKind === 'loop' && parentIndex?.parentRecordId === this.params.rootRecordId
-          && record.lifecycle === 'completed')
-        || (persisted !== undefined && this.stepProgress.tracksDestination(persisted.progress))
-        || this.params.discussionRound !== undefined;
+      if (record.container?.kind === 'loop' && needsLoopRefresh(record)) loops.add(record.key);
+      if (currentParent?.container?.kind === 'loop' && needsLoopRefresh(currentParent)) loops.add(currentParent.key);
     }
+    const rootChanged = this.pendingStepProgressSync || this.pendingDiscussionRoundPublication;
     if (loops.size > 0) await Promise.all([...loops].map(key => this.refreshLoopProgress(key)));
     if (rootChanged) await this.refreshStepProgress();
   }
@@ -1131,6 +1211,7 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
         do {
           entry.dirty = false;
           await this.serializedInvocation(key, async () => {
+            this.dirtyLoopProgressKeys.delete(key);
             const invocation = this.records.get(key);
             if (!invocation || isTerminalWorkflowInvocationLifecycleV1(invocation.lifecycle)) return;
             const loopProgress = await this.projectLoopProgress(invocation);
@@ -1181,23 +1262,33 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     const binding = this.params.discussionRound;
     const root = this.recordsById.get(this.params.rootRecordId);
     if (!binding || !root) return undefined;
+    if (!this.discussionRoundDirty && this.cachedDiscussionRoundProgress !== undefined) {
+      return this.cachedDiscussionRoundProgress;
+    }
     const child = (parent: WorkflowCoordinatorInvocation, blockId: string, ordinal: number) => this.readCurrent({
       runId: this.params.runId, blockId, scope: [], parentKey: parent.key, memberOrdinal: String(ordinal),
     });
     const answered = (row: WorkflowCoordinatorInvocation | undefined) => row?.lifecycle === 'completed'
       && (row.replyOutcome ? row.replyOutcome.kind === 'answer' : typeof row.result === 'string' && row.result.trim().length > 0);
+    let progress: WorkflowDiscussionRoundProgressV1;
     if (binding.pattern === 'answer_and_review') {
-      return { discussionId: binding.discussionId, answerCount: Number(answered(await child(root, 'answer', 0))), synthesized: false };
+      progress = { discussionId: binding.discussionId, answerCount: Number(answered(await child(root, 'answer', 0))), synthesized: false };
+    } else {
+      const [outcomes, synthesis] = await Promise.all([
+        child(root, 'outcomes', 1),
+        child(root, 'synthesize', 2),
+      ]);
+      const parsed = outcomes?.lifecycle === 'completed' ? WorkflowDiscussionRoundProjectResultV1Schema.safeParse(outcomes.result) : undefined;
+      const choice = synthesis ? await child(synthesis, 'choose-synthesizer', 0) : undefined;
+      const selected = choice?.container?.kind === 'if' ? choice.container.selected : undefined;
+      const result = choice && selected ? await child(choice, selected === 'then' ? 'selected-synthesis' : 'synthesis', 0) : undefined;
+      progress = { discussionId: binding.discussionId,
+        answerCount: parsed?.success ? parsed.data.outcomeReferences.filter(outcome => outcome.kind === 'answer').length : 0,
+        synthesized: answered(result) };
     }
-    const outcomes = await child(root, 'outcomes', 1);
-    const parsed = outcomes?.lifecycle === 'completed' ? WorkflowDiscussionRoundProjectResultV1Schema.safeParse(outcomes.result) : undefined;
-    const synthesis = await child(root, 'synthesize', 2);
-    const choice = synthesis ? await child(synthesis, 'choose-synthesizer', 0) : undefined;
-    const selected = choice?.container?.kind === 'if' ? choice.container.selected : undefined;
-    const result = choice && selected ? await child(choice, selected === 'then' ? 'selected-synthesis' : 'synthesis', 0) : undefined;
-    return { discussionId: binding.discussionId,
-      answerCount: parsed?.success ? parsed.data.outcomeReferences.filter(outcome => outcome.kind === 'answer').length : 0,
-      synthesized: answered(result) };
+    this.cachedDiscussionRoundProgress = progress;
+    this.discussionRoundDirty = false;
+    return progress;
   };
 
   /** The executing/recovery owner publishes counts; list readers never reconstruct private structure. */
@@ -1219,6 +1310,8 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
             if (!currentRoot) throw new Error('workflow_root_invocation_missing');
             // Aggregate writes cannot resolve an uncertain execution outcome.
             if (isTerminalWorkflowInvocationLifecycleV1(currentRoot.lifecycle)) return;
+            this.pendingStepProgressSync = false;
+            this.pendingDiscussionRoundPublication = false;
             const stepProgress = await this.projectStepProgress();
             const discussionRound = await this.readDiscussionRoundProgress();
             const roundChanged = !sameStrictJsonValue(this.lastDiscussionRoundProgress, discussionRound);
@@ -1294,12 +1387,16 @@ export class DurableWorkflowCoordinatorStore implements WorkflowCoordinatorStore
     return result;
   };
 
-  commitContainerResult = async ({ key }: Readonly<{ key: string }>) => {
+  commitContainerResult = async ({ key, container }: Readonly<{
+    key: string;
+    container?: Parameters<WorkflowCoordinatorStore['commitFact']>[0]['container'];
+  }>) => {
     const current = this.records.get(key);
     if (!current) throw new Error('workflow_invocation_intent_missing');
     return await this.commitFact({
       key,
       lifecycle: 'completed',
+      ...(container ? { container } : {}),
       containerResult: { kind: 'container', containerRecordId: current.recordId },
     });
   };

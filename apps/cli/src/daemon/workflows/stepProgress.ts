@@ -27,6 +27,11 @@ export class WorkflowStepProgress {
   private skipped = 0;
   private readonly total: number;
   private readonly loops = new Map<number, WorkflowCoordinatorInvocation>();
+  private projectionVersion = 0;
+
+  get version(): number {
+    return this.projectionVersion;
+  }
 
   constructor(params: Readonly<{
     definition?: WorkflowDefinitionV1;
@@ -57,10 +62,14 @@ export class WorkflowStepProgress {
   private updateStage(stage: Stage): void {
     const completed = stage.lifecycle === 'completed' ? stage.completedLeaves : 0;
     const skipped = stage.lifecycle === 'skipped' ? stage.total : stage.lifecycle === 'completed' ? stage.skippedLeaves : 0;
-    this.completed += completed - stage.completed;
-    this.skipped += skipped - stage.skipped;
+    const deltaCompleted = completed - stage.completed;
+    const deltaSkipped = skipped - stage.skipped;
+    if (deltaCompleted === 0 && deltaSkipped === 0) return;
+    this.completed += deltaCompleted;
+    this.skipped += deltaSkipped;
     stage.completed = completed;
     stage.skipped = skipped;
+    this.projectionVersion += 1;
   }
 
   rememberTopLevel(record: WorkflowCoordinatorInvocation): void {
@@ -69,8 +78,22 @@ export class WorkflowStepProgress {
     stage.lifecycle = record.lifecycle;
     this.updateStage(stage);
     const ordinal = Number(record.memberOrdinal);
-    if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') this.loops.set(ordinal, record);
-    else this.loops.delete(ordinal);
+    const previousLoop = this.loops.get(ordinal);
+    if (record.container?.kind === 'loop' && record.lifecycle !== 'completed') {
+      this.loops.set(ordinal, record);
+      const prevContainer = previousLoop?.container?.kind === 'loop' ? previousLoop.container : undefined;
+      const nextTotal = record.container.mode === 'items' ? record.container.itemCount
+        : record.container.mode === 'count' ? record.container.count : undefined;
+      const prevTotal = prevContainer?.mode === 'items' ? prevContainer.itemCount
+        : prevContainer?.mode === 'count' ? prevContainer.count : undefined;
+      if (!previousLoop || previousLoop.recordId !== record.recordId || previousLoop.key !== record.key
+        || !prevContainer || prevContainer.mode !== record.container.mode || prevTotal !== nextTotal) {
+        this.projectionVersion += 1;
+      }
+    } else if (previousLoop !== undefined) {
+      this.loops.delete(ordinal);
+      this.projectionVersion += 1;
+    }
   }
 
   private rememberObservation(sourceKey: string, blockId: string, observation: Observation): void {
@@ -98,6 +121,7 @@ export class WorkflowStepProgress {
       const destinations = [...this.destinations];
       for (const index of indices) destinations[index] = { ...destinations[index], observation };
       this.destinations = destinations;
+      this.projectionVersion += 1;
     }
   }
 
