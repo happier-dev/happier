@@ -61,6 +61,18 @@ describe('protocol root barrel', () => {
       .toBe(true);
   }, 60_000);
 
+  it('loads the Action entry with the Action exposure predicates', async () => {
+    vi.resetModules();
+    const actions = await import('./actions/index.js');
+    const specs = await import('./actions/actionSpecs.js');
+
+    expect(actions.isInternalActionId('session.handoff.commit')).toBe(true);
+    expect(specs.isHumanSecretApiExcludedActionId('account.password.change')).toBe(true);
+    expect(actions.SignedRootActionIdSchema.safeParse('session.handoff.commit').success).toBe(false);
+    expect(actions.SignedRootActionIdSchema.safeParse('account.password.change').success).toBe(false);
+    expect(actions.SignedRootActionIdSchema.safeParse('session.message.send').success).toBe(true);
+  }, 60_000);
+
   it('initializes the Auth entry contracts before any root import', async () => {
     vi.resetModules();
     const auth = await import('./auth/entry.js');
