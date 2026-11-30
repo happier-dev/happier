@@ -108,7 +108,11 @@ export function HappierStepCancelledMark(props: Readonly<{ color: string; width?
 }
 
 export function HappierStep(props: Readonly<{
-  marker: HappierStepMarker;
+  /**
+   * The step's count or settled state. Omit it for an unordered story (a task's Notes, Blocked by, Activity): the
+   * section then keeps its title, trailing context and body on the content edge, with no marker column.
+   */
+  marker?: HappierStepMarker;
   /** Resolved marker words for a state marker; the adapter translates them. */
   markerLabel?: string;
   /** The state glyph (check / close), supplied by the adapter's icon owner. */
@@ -134,8 +138,11 @@ export function HappierStep(props: Readonly<{
   const marker = props.marker;
   const markerId = props.testID === undefined ? undefined : `${props.testID}:marker`;
   const hasAction = props.action !== undefined && props.action !== null;
+  const markerView = marker === undefined ? null : <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel}
+    stateGlyph={props.stateGlyph} numberState={props.numberState} theme={theme} testID={markerId} />;
   const titleLine = (
-    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small, minHeight: MARKER_SIZE }}>
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: theme.spacing.small,
+      ...(marker === undefined ? {} : { minHeight: MARKER_SIZE }) }}>
       <View style={{ flex: 1, minWidth: 0 }}>
         {props.titleContent ?? <HappierHeading level={3} theme={theme}>{props.title}</HappierHeading>}
       </View>
@@ -156,8 +163,7 @@ export function HappierStep(props: Readonly<{
   return (
     <View testID={props.testID} {...(props.numberState === 'running' ? { 'aria-busy': true } : {})}
       style={[{ flexDirection: 'row', gap: theme.spacing.medium, alignItems: 'flex-start' }, props.style]}>
-      <HappierStepMarkerView marker={marker} markerLabel={props.markerLabel} stateGlyph={props.stateGlyph}
-        numberState={props.numberState} theme={theme} testID={markerId} />
+      {markerView}
       {hasAction ? (
         <View style={{ flex: 1, minWidth: 0, flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center',
           columnGap: theme.spacing.medium, rowGap: theme.spacing.small }}>

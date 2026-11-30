@@ -2,7 +2,7 @@
 import * as React from 'react';
 import { act } from 'react';
 import { createSurfaceContextFixture, type PluginUiTestkit } from '@happier-dev/plugin-sdk/testing';
-import { defineUiSurface } from '@happier-dev/plugin-ui';
+import { defineUiSurface, Text } from '@happier-dev/plugin-ui';
 import { createPluginUiRnwSemanticSurfaceAdapter } from '@happier-dev/plugin-ui/testing';
 import type { TriageEntryRefV1 } from '@happier-dev/triage-protocol/v1';
 import { afterEach, expect, it } from 'vitest';
@@ -73,7 +73,10 @@ async function mountStory(entryRef: TriageEntryRefV1, editable: boolean, extra: 
 }
 
 it('ends a Happier Task story with its comments in the host thread, writable for a person who can edit the Task', async () => {
-  const fixture = await mountStory(HAPPIER_TASK, true);
+  // The actual detail region passes the source's Notes and renders the Task's own Activity thread.
+  const fixture = await mountStory(HAPPIER_TASK, true, { notes: <Text value="Check the draft before sending." /> });
+  expect(await fixture.getByRole('heading', { name: 'Notes' })).toBeTruthy();
+  expect(await fixture.getByText('Check the draft before sending.')).toBeTruthy();
   expect(
     await fixture.getByRole('group', { name: 'Comments on task-7' }),
   ).toBeTruthy();
