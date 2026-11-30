@@ -203,6 +203,7 @@ const automationActionChipsState = vi.hoisted(() => ({
     enabled: false,
 }));
 const describeProviderModelsMock = vi.hoisted(() => vi.fn());
+const routeFocus = vi.hoisted(() => ({ current: true }));
 
 function daemonAgentProjection(input: Readonly<{
     title: string;
@@ -606,12 +607,16 @@ vi.mock('@/components/sessions/agentInput/components/AgentInputChipPickerPopover
         React.createElement('AgentInputChipPickerPopover', props, props.children),
 }));
 
-vi.mock('@react-navigation/native', () => ({
-    useIsFocused: () => true,
-    useFocusEffect: (fn: any) => {
-        focusEffectRef.current.push(fn);
-    },
-}));
+vi.mock('@react-navigation/native', async () => {
+    const { createReactNavigationNativeMock } = await import('@/dev/testkit/mocks/reactNavigation');
+    return {
+        ...createReactNavigationNativeMock(),
+        useIsFocused: () => routeFocus.current,
+        useFocusEffect: (fn: () => void | (() => void)) => {
+            focusEffectRef.current.push(fn);
+        },
+    };
+});
 
 function installNewSessionScreenModelStorageMock() {
     vi.doMock('@/sync/domains/state/storage', async (importOriginal) => {
@@ -994,6 +999,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         externalSessionBrowseSupportState.supported = false;
         automationActionChipsState.enabled = false;
         describeProviderModelsMock.mockReset();
+        routeFocus.current = true;
         describeProviderModelsMock.mockResolvedValue({
             status: 'success',
             agentTargetKey: 'agent:happier.agent.claude/claude',
@@ -1704,7 +1710,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(projectAuthoringMemory(authoringMemoryState).currentRememberedEngineSelectionsByScopeV1[scopeKey]?.acpSessionModeId).toBeNull();
     });
 
-    it('does not expose a retained Provider projection after the spawn-scoped feature decision disables Providers', async () => {
+    it('reads the Provider model catalog on picker demand and drops it when Providers are disabled', async () => {
         settingsState.useEnhancedSessionWizard = true;
         featureFlags.providersEnabled = true;
         const retainedGroup = retainedProviderProjectionGroup();
@@ -1718,6 +1724,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         type CapturedWizardModel = Readonly<{
             wizardProps?: Readonly<{
                 agent?: Readonly<{
+                    onModelPickerOpenChange?: (open: boolean) => void;
                     providerModelGroups?: readonly SessionModelProjectionGroup[];
                     providerModelProjectionAuthoritative?: boolean;
                     modelSelection?: ReturnType<typeof SessionModelSelectionV1Schema.parse> | null;
@@ -1730,7 +1737,16 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             renderedModels.push(nextModel as CapturedWizardModel);
         });
         expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelProjectionAuthoritative).toBe(false);
-        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalled(); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(0);
+        routeFocus.current = false;
+        await hook.rerender();
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(true); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(0);
+        routeFocus.current = true;
+        await hook.rerender();
+        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalledTimes(1); });
 
         providerProjection.resolve({
             status: 'success',
@@ -1742,6 +1758,22 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
             expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
             expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelProjectionAuthoritative).toBe(true);
         });
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(false); });
+        await settleNewSessionScreenModel();
+        expect(describeProviderModelsMock).toHaveBeenCalledTimes(1);
+        expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
+        const lateProjection = createDeferred<Awaited<typeof providerProjection.promise>>();
+        describeProviderModelsMock.mockReturnValue(lateProjection.promise);
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(true); });
+        await waitForModelAssertion(() => { expect(describeProviderModelsMock).toHaveBeenCalledTimes(2); });
+        await act(async () => { renderedModels.at(-1)?.wizardProps?.agent?.onModelPickerOpenChange?.(false); });
+        await settleNewSessionScreenModel();
+        const closedRenders = renderedModels.length;
+        lateProjection.resolve({ status: 'success', agentTargetKey: 'agent:happier.agent.claude/claude', groups: [] });
+        await settleNewSessionScreenModel();
+        expect(renderedModels.length - closedRenders).toBe(0);
+        expect(renderedModels.at(-1)?.wizardProps?.agent?.providerModelGroups).toEqual([retainedGroup]);
+        describeProviderModelsMock.mockReturnValue(providerProjection.promise);
 
         const exactSelection = SessionModelSelectionV1Schema.parse({
             v: 1,
@@ -1756,6 +1788,8 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         });
         await settleNewSessionScreenModel({ cycles: 2, turns: 2 });
 
+        const selected = renderedModels.at(-1)?.wizardProps?.agent?.modelSelection;
+        expect(selected?.ref).toEqual(exactSelection.ref);
         const disabledRenderStart = renderedModels.length;
         featureFlags.providersEnabled = false;
         await hook.rerender();
@@ -1769,7 +1803,7 @@ describe('useNewSessionScreenModel (draft hydration)', () => {
         expect(disabledRenders.every((model) => (
             model.wizardProps?.agent?.providerModelProjectionAuthoritative === false
         ))).toBe(true);
-        expect(disabledRenders.at(-1)?.wizardProps?.agent?.modelSelection).toEqual(exactSelection);
+        expect(disabledRenders.at(-1)?.wizardProps?.agent?.modelSelection).toEqual(selected);
     }, 120_000);
 
     it('shares the pending experimental-model transaction with compact agent-picker details', async () => {

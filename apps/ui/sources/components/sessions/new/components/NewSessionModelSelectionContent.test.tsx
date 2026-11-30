@@ -159,9 +159,11 @@ describe('NewSessionModelSelectionContent', () => {
 
     it('opens the compact canonical picker with the popover-owned list height contract', async () => {
         captured.pickerProps = null;
+        const onOpenChange = vi.fn();
         const screen = await renderScreen(
             <NewSessionModelSelectionContent
                 presentation="compact"
+                onOpenChange={onOpenChange}
                 providerProjectionAuthoritative
                 modelOptions={[
                     { value: 'default', label: 'Use CLI settings', description: '' },
@@ -182,6 +184,7 @@ describe('NewSessionModelSelectionContent', () => {
         expect(trigger?.props.subtitle).toBeUndefined();
         expect(trigger?.props.detail).toBeUndefined();
         expect(captured.pickerProps).toBeNull();
+        expect(onOpenChange).not.toHaveBeenCalled();
 
         await screen.pressByTestIdAsync('new-session-model-dropdown-trigger');
 
@@ -192,6 +195,9 @@ describe('NewSessionModelSelectionContent', () => {
             autoFocusInputOnWeb: true,
         });
         expect(typeof requirePickerProps().onRequestClose).toBe('function');
+        expect(onOpenChange.mock.calls).toEqual([[true]]);
+        await act(async () => { requirePickerProps().onRequestClose?.(); });
+        expect(onOpenChange.mock.calls).toEqual([[true], [false]]);
     });
 
     it('adapts a source-aware Team selection for the wizard picker', async () => {

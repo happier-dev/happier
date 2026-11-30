@@ -77,6 +77,8 @@ export function useNewSessionScreenWizardProps(params: Readonly<{
         | 'onAgentPickerSelect'
         | 'selectedBackendEntry'
         | 'modelOptions'
+        | 'onModelPickerOpenChange'
+        | 'onAgentPickerVisibilityChange'
         | 'modelPickerPresentation'
         | 'favoriteModelSelections'
         | 'setFavoriteModelSelections'

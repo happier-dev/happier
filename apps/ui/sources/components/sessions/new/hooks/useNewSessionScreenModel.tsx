@@ -538,6 +538,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         : null;
     const requestedHostDemanded = useNewSessionHostDemanded();
     const newSessionLayoutPresented = useLayoutPresentationActive();
+    const newSessionRouteIsFocused = useNewSessionHostFocused();
     // A restricted host supplies its own creation options; Account daemon catalogs are not its authority.
     const hostDemanded = requestedHostDemanded && hostBoundMachineId === null;
     const pathname = useCurrentRoutePathname();
@@ -1431,6 +1432,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
     });
     const isCreating = isCreatingLocally || isCreatingFromOperation;
     const [agentInventoryDemanded, setAgentInventoryDemanded] = React.useState(false);
+    const [wizardModelPickerOpen, setWizardModelPickerOpen] = React.useState(false);
+    const modelSurfacePresented = newSessionRouteIsFocused && newSessionLayoutPresented && hostDemanded;
+    const modelPickerDemanded = modelSurfacePresented && (agentInventoryDemanded || (useEnhancedSessionWizard && wizardModelPickerOpen));
     const {
         backendTarget,
         authoredBackendTarget,
@@ -1733,17 +1737,20 @@ export function useNewSessionScreenModel(input?: Readonly<{
         rememberCurrentEngineSelection({ modelSelection: selection });
     }, [rememberCurrentEngineSelection, setModelSelection, setSelectedTeamCredentialModel]);
     const pickerModelSelection = React.useMemo(() => sessionModelPickerValueFromRef(modelSelection?.ref), [modelSelection]);
+    const selectedAccountPurpose = pickerModelSelection && 'source' in pickerModelSelection ? pickerModelSelection.purpose : undefined;
+    const selectedConnectedAccount = selectedAccountPurpose !== undefined;
+    const selectedProviderModel = pickerModelSelection != null && !isTeamCredentialProviderModelPickerValue(pickerModelSelection)
+        && isSessionModelRefSourceBound(pickerModelSelection) && !selectedConnectedAccount;
     const providerModelProjection = useProviderModelProjection({
-        // A machine RPC: an embedded composer asks only once the person reaches for it.
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded,
+        // A selected source also supplies the visible model chip and its recovery state.
+        active: modelPickerDemanded || (modelSurfacePresented && selectedProviderModel),
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
         favoriteSelections: getV1FavoriteModelRefs(favoriteModelSelections).filter(ref => ref.agentTargetKey === selectedBackendTargetKey),
         ...(pickerModelSelection ? { currentSelection: pickerModelSelection } : {}),
     });
-    const selectedAccountPurpose = pickerModelSelection && 'source' in pickerModelSelection ? pickerModelSelection.purpose : undefined;
-    const selectedConnectedAccount = selectedAccountPurpose !== undefined;
     const selectedAccountCatalogBindings = React.useMemo(() => selectedConnectedAccount
         ? buildConnectedServicesBindingsPayload({
             supportedConnectedServiceIds: [],
@@ -1752,8 +1759,9 @@ export function useNewSessionScreenModel(input?: Readonly<{
             defaultProfileByServiceId: {},
         }) : null, [agentOptionState, selectedConnectedAccount]);
     const selectedAccountProjection = useProviderModelProjection({
-        // Resolve the chosen source while the picker is closed, without withdrawing the API-key catalog.
+        // The selected Account's model chip consumes its exact source, even with the picker closed.
         enabled: providersFeatureEnabled && selectedMachineId !== null && hostDemanded && selectedAccountCatalogBindings !== null,
+        active: modelSurfacePresented && selectedConnectedAccount,
         machineId: selectedMachineId,
         serverId: capabilityServerId,
         agentTargetKey: selectedBackendTargetKey,
@@ -2075,7 +2083,7 @@ export function useNewSessionScreenModel(input?: Readonly<{
         connectedServicesBindingsPayload,
         connectedServicesModelProbeCacheIdentity,
         selectedTeamCredentialModel,
-        machineProbesEnabled: hostDemanded,
+        machineProbesEnabled: modelPickerDemanded,
         connectedAccountDefaultsReady: connectedAccountDefaultsStatus === 'ready',
         configOptionOverrides: sessionConfigOptionOverrides
             ? Object.fromEntries(Object.entries(sessionConfigOptionOverrides.overrides).flatMap(([id, override]) => {
@@ -2287,7 +2295,6 @@ export function useNewSessionScreenModel(input?: Readonly<{
     const [isResumeSupportChecking, setIsResumeSupportChecking] = React.useState(false);
     const [pendingLaunchAttempt, setPendingLaunchAttempt] = React.useState<NewSessionLaunchAttempt | null>(null);
     const newSessionComposerCanSubmitRef = React.useRef(false);
-    const newSessionRouteIsFocused = useNewSessionHostFocused();
     const newSessionComposerPresentedRef = React.useRef(false);
     newSessionComposerPresentedRef.current = newSessionRouteIsFocused && newSessionLayoutPresented;
     const projectFilesPlacement = useNewSessionProjectFilesPlacement({
@@ -4673,6 +4680,8 @@ export function useNewSessionScreenModel(input?: Readonly<{
             selectedBackendEntry,
             modelOptions,
             modelOptionsProbeState,
+            onModelPickerOpenChange: setWizardModelPickerOpen,
+            onAgentPickerVisibilityChange: setAgentInventoryDemanded,
             modelPickerPresentation,
             favoriteModelSelections,
             setFavoriteModelSelections,

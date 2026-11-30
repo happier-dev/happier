@@ -161,6 +161,8 @@ export interface NewSessionWizardAgentProps {
     selectedBackendEntry?: ResolvedBackendCatalogEntry | null;
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: React.ComponentProps<typeof AgentInput>['modelOptionsOverrideProbe'];
+    onModelPickerOpenChange?: (open: boolean) => void;
+    onAgentPickerVisibilityChange?: React.ComponentProps<typeof AgentInput>['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: React.ComponentProps<typeof AgentInput>['modelPickerPresentation'];
     favoriteModelSelections?: readonly FavoriteModelSelectionV1[];
     setFavoriteModelSelections?: (favorites: FavoriteModelSelectionV1[]) => void;
@@ -814,6 +816,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                         agentPickerSelectedOptionId={props.agent.agentPickerSelectedOptionId}
                                         onAgentPickerSelect={props.agent.onAgentPickerSelect}
                                         agentPickerProbe={props.agent.agentPickerProbe}
+                                        onAgentPickerVisibilityChange={props.agent.onAgentPickerVisibilityChange}
                                         permissionMode={permissionMode}
                                         nativeSandbox={props.agent.nativeSandbox}
                                         onPermissionModeChange={permissionModeLock ? undefined : handlePermissionModeChange}
@@ -1114,6 +1117,7 @@ export const NewSessionWizard = React.memo(function NewSessionWizard(props: NewS
                                                 ) : undefined}
                                             >
                                                 <NewSessionModelSelectionContent
+                                                    onOpenChange={props.agent.onModelPickerOpenChange}
                                                     modelOptionsProbe={modelOptionsProbe}
                                                     presentation={modelPresentation}
                                                     modelOptions={modelOptions}

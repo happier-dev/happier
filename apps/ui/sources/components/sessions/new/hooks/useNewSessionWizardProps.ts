@@ -92,6 +92,8 @@ export function useNewSessionWizardProps(params: Readonly<{
     selectedBackendEntry?: NewSessionWizardAgentProps['selectedBackendEntry'];
     modelOptions: ReadonlyArray<{ value: ModelMode; label: string; description: string }>;
     modelOptionsProbe?: NewSessionWizardAgentProps['modelOptionsProbe'];
+    onModelPickerOpenChange?: NewSessionWizardAgentProps['onModelPickerOpenChange'];
+    onAgentPickerVisibilityChange?: NewSessionWizardAgentProps['onAgentPickerVisibilityChange'];
     modelPickerPresentation?: NewSessionWizardAgentProps['modelPickerPresentation'];
     favoriteModelSelections?: NewSessionWizardAgentProps['favoriteModelSelections'];
     setFavoriteModelSelections?: NewSessionWizardAgentProps['setFavoriteModelSelections'];
@@ -400,6 +402,8 @@ export function useNewSessionWizardProps(params: Readonly<{
             selectedBackendEntry: params.selectedBackendEntry,
             modelOptions: params.modelOptions,
             modelOptionsProbe: params.modelOptionsProbe,
+            onModelPickerOpenChange: params.onModelPickerOpenChange,
+            onAgentPickerVisibilityChange: params.onAgentPickerVisibilityChange,
             modelPickerPresentation: params.modelPickerPresentation,
             favoriteModelSelections: params.favoriteModelSelections,
             setFavoriteModelSelections: params.setFavoriteModelSelections,
@@ -472,6 +476,8 @@ export function useNewSessionWizardProps(params: Readonly<{
         params.experimentalModelConfirmation,
         params.modelOptions,
         params.modelOptionsProbe,
+        params.onModelPickerOpenChange,
+        params.onAgentPickerVisibilityChange,
         params.modelPickerPresentation,
         params.favoriteModelSelections,
         params.setFavoriteModelSelections,

@@ -207,12 +207,20 @@ describe('New Session selected credential launch gate', () => {
         } });
         const hook = await renderHook(() => useNewSessionScreenModel({ draftId }));
         try {
+            const modelProbes = () => rpc.mock.calls.filter(([request]) =>
+                request.method === 'capabilities.invoke' && request.payload?.method === 'probeModels');
+            await flushHookEffects();
+            expect(modelProbes()).toHaveLength(0);
+            const closed = hook.getCurrent();
+            if (closed.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
+            await act(async () => { closed.wizardProps.agent.onModelPickerOpenChange?.(true); });
             await vi.waitFor(async () => {
                 await flushHookEffects();
                 const model = hook.getCurrent();
                 if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
                 expect(model.wizardProps.agent.modelOptions.some(option => option.value === 'gpt-6-luna')).toBe(true);
             });
+            expect(modelProbes()).toHaveLength(1);
             const model = hook.getCurrent();
             if (model.variant !== 'wizard') throw new Error('Expected the enhanced launcher');
             const selection = { v: 1 as const, updatedAt: 1, ref: { agentTargetKey, providerConnectionId: null, modelId } };

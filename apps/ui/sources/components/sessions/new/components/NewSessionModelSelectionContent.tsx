@@ -59,6 +59,7 @@ const EMPTY_HIDDEN_NATIVE_MODEL_KEYS: ReadonlySet<string> = new Set();
 
 export type NewSessionModelSelectionContentProps = Readonly<{
     presentation?: 'expanded' | 'compact';
+    onOpenChange?: (open: boolean) => void;
     modelOptionsProbe?: React.ComponentProps<typeof SessionModelPicker>['probe'];
     modelOptions: readonly NewSessionModelOption[];
     selectedModelId: ModelMode | undefined;
@@ -115,6 +116,13 @@ function selectedModelRef(props: NewSessionModelSelectionContentProps): SessionM
 export function NewSessionModelSelectionContent(props: NewSessionModelSelectionContentProps) {
     const router = useRouter();
     const [popoverOpen, setPopoverOpen] = React.useState(false);
+    const { onOpenChange } = props;
+    const pickerOpen = props.presentation !== 'compact' || popoverOpen;
+    React.useEffect(() => {
+        if (!pickerOpen) return;
+        onOpenChange?.(true);
+        return () => onOpenChange?.(false);
+    }, [onOpenChange, pickerOpen]);
     const anchorRef = React.useRef<RNView>(null);
     const providerGroups = props.providerGroups ?? [];
     const selected = selectedModelRef(props);
