@@ -47,73 +47,7 @@ gate; a direct link cannot bypass it. Dictation remains independent. See
 
 ## Conversation modes
 
-### Session messages in development
-
-Voice's development Action tools use the same Session messaging schemas and
-approval rules as the CLI and app. Send shares information; Ask can select inline
-waiting on that same send operation. Asking to get back later requests person
-approval before sending; that decision admits the return to the session
-bound to that Voice conversation. Switching the visible session does not change
-that destination. In 0.3 development, **Voice agent can approve requests** delegates
-approval and denial to the Voice agent by default in Local Voice and realtime modes
-that expose host approval tools. Turning it off during a call requires a tap for
-any pending request whose decision Voice has yet to issue. Voice directs you to
-the request card without asking for a spoken decision. A generic tool call or
-a saved approval waiver does not grant that delegation to other automated callers. A timeout stops observing
-accepted work without stopping it, and a returned answer requests no acknowledgment.
-
-While a coding Session waits for a permission decision, Voice can still answer
-unrelated questions and read Inbox for a briefing. New coding work for that
-Session waits until its request is settled.
-
-Names must resolve unambiguously before sending. Group selection and its reviewed
-approval targets belong to the shared Actions front door, not a separate Voice
-recipient list. Delivery mute suppresses a sender's future effects for its receiver;
-the microphone **Mute** control below instead suspends recording. See
-[CLI reply modes](/apps/cli-sessions#reply-modes-03-development) for the common
-semantics. This describes unreleased source contracts; loaded Voice, composer and
-device validation remain separate from tool discovery.
-
-An explicit reply or pass names the original admitted request through
-`session.message.reply`; it does not select a fresh destination. Pass means the
-addressee has nothing to add, while silence and an observation timeout do not.
-The app's [Matching selection](/extending/happier-tools#session-messaging-03-development)
-previews the same authorized target set used by Voice's Action tools.
-
-### Session targets and preferences in development
-
-The development Voice lifecycle distinguishes a particular session from global
-mode. Navigating to another session leaves the running conversation's target
-unchanged. Asking Local Voice to open or select a session changes its working
-target; the call's target label and permission delivery follow that selection.
-A Home call does not inherit an archived target from its previous conversation.
-Mute, Interrupt, End and recovery address the captured attempt. These operations keep
-the ordinary configurable approval policy, and microphone consent still requires
-the device's permission flow. A headless caller without an answering client
-cannot start client-local audio.
-
-In 0.3 development, **New conversation** is offered only when the selected mode
-can create a separate executable Voice conversation. Codex Live attached to a
-Session continues that Session; use Global Voice to start a new Codex Live
-conversation. Local Voice in Agent mode can create a new Voice conversation for
-either a Session target or Global Voice. Direct media modes have no executable
-Voice conversation to replace.
-
-Development source also adds a private per-session voice preference. Leaving it
-unset follows the account's selected voice provider. Selecting a voice overrides
-only that provider's declared voice field: it does not change credentials, model
-or speed. An unavailable voice or a choice for another provider requires repair,
-not a silent provider switch. A saved choice is for the next supported preparation;
-the current-conversation fact reflects only the voice actually accepted there.
-
-The Work picker, Talk presentation and exact-bound instruction preparation are
-still being integrated. This is not a claim that every local, daemon or native
-Agent carrier already receives the bound session's current instructions. Global
-mode must not borrow the visible session's persona. See [Session settings](/sessions/session-settings).
-
-The provider list is built from what is installed, so it grows when a plugin
-contributes a voice provider. The table keeps capability and channel statuses
-separate from the current development UI labels:
+The provider list is built from what is installed, so it grows when a plugin contributes a voice provider:
 
 | Capability or billing setup | What it is | Status |
 | --- | --- | --- |
@@ -124,43 +58,36 @@ separate from the current development UI labels:
 | **Grok Voice · BYOK** | xAI's realtime voice through Happier's shared PCM conversation host. | Development only |
 | **Codex Realtime (Experimental)** | A realtime conversation attached to a Codex agent session. Settings and privacy copy call this feature **Codex Live**. | Experimental, development only |
 
-**Happier Voice** and using your own ElevenLabs account are two billing choices
-on one ElevenLabs provider, which is why they share a voice picker, a model list,
-and a tuning panel. In the current **0.3 development UI**, select **ElevenLabs Voice**,
-then choose **Happier** or **My ElevenLabs account** under **Pay with** in its
-**Account** section. These are source UI labels, not a claim about the labels in
-an installed release.
+**Happier Voice** and using your own ElevenLabs account are two billing choices on one ElevenLabs provider, sharing a voice picker, model list, and tuning panel. In the 0.3 development UI, select **ElevenLabs Voice**, then choose **Happier** or **My ElevenLabs account** under **Pay with** in its **Account** section.
 
 <Callout type="warn">
-  "Development only" means the code is in the development source and not in a released
-  Happier build. OpenAI Realtime, Codex Realtime and Grok Voice all declare web, iOS and
-  Android, and the development source also runs ElevenLabs natively through the same
-  provider lifecycle as web — but none of that is a release claim. Native audio still
-  needs a packaged build and physical-device certification before it counts as shipped.
+  "Development only" means the capability is in unreleased 0.3 development builds, not in a released Happier build. OpenAI Realtime, Codex Realtime, Grok Voice, and native ElevenLabs are development-only features.
 </Callout>
 
 ## Start here
 
 If you only need one rule of thumb:
 
-- choose **ElevenLabs Voice** with **Pay with → Happier** for the simplest “just works” realtime voice experience
+- choose **ElevenLabs Voice** with **Pay with → Happier** for the simplest realtime voice experience
 - choose **ElevenLabs Voice** with **Pay with → My ElevenLabs account** if you want full control over your own ElevenLabs account and agent
 - choose **Local voice** if you want device speech, self-hosted endpoints, or on-device neural speech
 - in a development build, choose **OpenAI Realtime** for OpenAI WebRTC voice with an explicit saved-secret or Connected Service authentication source
 - in a development build, choose **Grok Voice · BYOK** for xAI's realtime conversation with host-owned microphone capture and playback
 - in a development build, choose **Codex Realtime (Experimental)** when you want a realtime conversation attached to an existing or global hidden Codex session
 
-Dictation is separate from every one of these. Use the microphone in a session composer
-to transcribe one bounded utterance into the draft — it works while the conversational
-provider is **Off**, and it has its own speech-to-text selection under
-**Settings → Voice → Dictation**. That selection defaults to
-**Device STT (experimental)**; choose **Same as Local Voice** if you would rather it
-follow whatever Local voice is using.
+Dictation is separate from every one of these. Use the microphone in a session composer to transcribe one bounded utterance into the draft — it works while the conversational provider is **Off**, and it has its own speech-to-text selection under **Settings → Voice → Dictation**. That selection defaults to **Device STT (experimental)**; choose **Same as Local Voice** if you would rather it follow whatever Local voice is using.
 
-In 0.3 development, recognizers that stream partial results show a live preview
-in the composer while you speak. Finishing inserts the final transcript once;
-Cancel clears the preview. Providers that transcribe a finished recording,
-including daemon-backed Local neural dictation on web, return text after you stop.
+In 0.3 development, recognizers that stream partial results show a live preview in the composer while you speak. Finishing inserts the final transcript once; Cancel clears the preview. Providers that transcribe a finished recording, including daemon-backed Local neural dictation on web, return text after you stop.
+
+### Session messages in development
+
+In 0.3 development builds, Voice Action tools use the same session-messaging schemas and approval rules as the CLI and app. Send shares information; Ask can wait inline on that send operation, while asking to get back later requests approval before sending and returns the answer to the session bound to that Voice conversation (switching the visible session does not change that destination). **Voice agent can approve requests** is on by default in Local Voice and realtime modes that expose host approval tools; turning it off during a call requires a tap for any pending request not yet decided. While a coding session waits for a permission decision, Voice can still answer unrelated questions and read Inbox for a briefing.
+
+When a tap is required, Voice points you to the request card. Starting Voice audio through an Action requires a connected app to answer the request.
+
+Names must resolve unambiguously before sending. Delivery mute suppresses a sender's future effects for its receiver, whereas the microphone **Mute** control suspends recording. An explicit reply or pass names the original admitted request rather than selecting a fresh destination; pass means the addressee has nothing to add, whereas silence and observation timeouts do not. See [CLI reply modes](/apps/cli-sessions#reply-modes-03-development) and [Matching selection](/extending/happier-tools#session-messaging-03-development).
+
+Voice distinguishes a particular session from global mode: navigating to another session leaves the running conversation's target unchanged, while asking Local Voice to open or select a session changes its working target. A Home call does not inherit an archived target from its previous conversation. **New conversation** is offered only when the selected mode can create a separate executable Voice conversation (Local Voice in Agent mode, or Global Voice for Codex Live). A private per-session voice preference overrides only the selected provider's voice field without changing credentials, model, or speed; see [Session settings](/sessions/session-settings).
 
 ### Setup, Try and Brief in development
 
@@ -270,7 +197,9 @@ unavailable.
 
 In 0.3 development, **Read aloud** on an assistant reply highlights that reply
 while audio is being prepared and played. Stopping playback or reaching the end
-clears the highlight.
+clears the highlight. Buffered speech providers prepare a short first batch for
+long replies, then group later sentences within the provider's input limits.
+You may hear pauses while the next batch is prepared.
 
 In 0.3 development, if the microphone is blocked, the Voice presence shows **Microphone blocked** with
 **Allow** until you allow it or dismiss the attempt; if no microphone is found, it says
@@ -326,9 +255,9 @@ recordings are kept, with export controls; **Delete all diagnostic audio**
 appears only when there is something to delete. While the Voice computer can't
 be reached, one line says so instead.
 
-> **Development status:** **Current UI context** is a Developer Preview
-> capability whose implementation and packaged web/iOS/Android certification
-> are still in progress. It is not available in a released Happier build yet.
+<Callout type="info">
+  **Development only:** **Current UI context** is a Developer Preview capability and is not available in released Happier builds yet.
+</Callout>
 
 Current UI context is limited to the active Happier app window or browser tab
 hosting the Voice attempt. It uses a bounded semantic snapshot supplied by the
@@ -439,15 +368,15 @@ Use it when you want:
 
 - the least setup
 - a true realtime voice session
-- server-managed access control, quota enforcement, and subscription rules
+- server-managed access control and quotas
 
-Happier Voice is available only when the connected server advertises it through `/v1/features`.
+Happier Voice is available only when the connected server advertises it. With the plans rollout, voice with your own key stays available on every plan. Your voice provider may charge for usage under its own terms.
 
 ### Native audio lifecycle
 
 In current development native builds, realtime ElevenLabs uses the same attempt, credential, tools, transcript, cancellation, and retirement lifecycle as the web provider. Happier remains the owner of the native call-style audio session; the ElevenLabs native adapter configures only the provider SDK's WebRTC setup.
 
-Background and lock-screen behavior still depends on the operating system and has not yet received packaged physical-device certification. This call-style behavior applies to the realtime ElevenLabs path, not to Local voice.
+Background and lock-screen behavior depends on the operating system. This call-style behavior applies to the realtime ElevenLabs path, not to Local voice.
 
 Android's ongoing microphone notification opens Happier when tapped. A dedicated
 iOS Voice Live Activity and lock-screen Voice controls are deferred; the existing
@@ -514,7 +443,7 @@ This is the easiest way to keep your ElevenLabs agent aligned with Happier’s c
 
 **OpenAI Realtime** sends the live audio and conversation from your device to OpenAI over WebRTC. Choose exactly one authentication source:
 
-This mode is currently development-only on web, iOS, and Android. It is not yet available in released Happier builds, and native audio remains subject to packaged physical-device certification.
+This mode is development-only on web, iOS, and Android and is not yet available in released Happier builds.
 
 - **Saved Voice API key**: stored in Happier account secrets and materialized only while minting short-lived Realtime client authentication. This is the standalone option and does not require a daemon.
 - **OpenAI Connected Service**: uses the exact selected OpenAI profile or account group through the selected machine and its connected daemon.
@@ -528,7 +457,7 @@ The provider picker lists this as **Codex Realtime (Experimental)**; its setting
 
 It sends the live audio and the Codex Live conversation from your device to OpenAI over WebRTC while the selected Codex session runs on the selected machine.
 
-This mode is currently experimental and development-only on web, iOS, and Android. It is not yet available in released Happier builds, and native audio remains subject to packaged physical-device certification.
+This mode is experimental and development-only on web, iOS, and Android and is not yet available in released Happier builds.
 
 - **Direct Voice** attaches to the exact Codex session you opened it from.
 - **Global Voice** uses the selected machine, directory, permission intent, and Connected Services account to create or reuse an exact matching hidden Codex session.
@@ -541,7 +470,7 @@ Codex Live uses the selected session's canonical authentication and never falls 
 
 Listed in the provider picker as **Grok Voice · BYOK**, this uses xAI's realtime Voice connection with live PCM microphone capture and playback owned by Happier's shared Voice media lifecycle.
 
-This mode is currently development-only on web, iOS, and Android. It is not yet available in released Happier builds, and native audio remains subject to packaged physical-device certification.
+This mode is development-only on web, iOS, and Android and is not yet available in released Happier builds.
 
 - Happier uses the configured xAI API key only for bounded client-auth minting and voice-catalog operations.
 - Web and native use the same public provider runtime, protocol translation, transcript admission, tools, interruption, cancellation, and retirement behavior.
@@ -572,42 +501,42 @@ Local voice is a good fit when you want a self-hosted speech stack, device speec
 services, a hybrid such as device STT with cloud TTS, or on-device neural models like
 Kokoro TTS and Sherpa STT on a native build.
 
-Local voice settings also include Agent selection, machine targeting, resumability,
+Local voice settings also include agent selection, machine targeting, resumability,
 and working-directory policy when you use **Agent** mode. The current 0.3 pipeline
-runs that Agent through the selected machine's daemon; it has no separate Voice
-chat-completions backend.
+runs that agent through the selected machine's daemon; it has no separate Voice
+chat-completions service.
 
-### Backend and model lists are machine-aware
+### Agent and model lists are machine-aware
 
 When you use **Agent** mode, Happier does not guess a fake model list locally.
 
-- the Agent list consumes the admitted Agent catalog, including installed contributions
+- the agent list consumes the admitted agent catalog, including installed contributions
 - the selected Voice computer supplies the runtime and model capability facts
-- chat and message-generation models use that Agent's supported model configuration;
+- chat and message-generation models use that agent's supported model configuration;
   “commit” in older labels means a message sent to the working session, not a Git commit
 
 This means the exact model list can differ between machines.
 
-If the selected machine cannot provide a dynamic list for the chosen backend, Happier falls back to the safe options that are always valid:
+If the selected machine cannot provide a dynamic list for the chosen agent, Happier falls back to the safe options that are always valid:
 
 - **Use CLI settings**
 - **Custom…**
 
-In practice, this usually means one of these is true on the selected machine/account:
+In practice, this usually means one of these is true on the selected machine or account:
 
-- the backend is not installed there
-- the backend is installed but not authenticated there
-- the backend does not expose a dynamic model probe for that machine context
+- the agent is not installed there
+- the agent is installed but not authenticated there
+- the agent does not expose a dynamic model probe for that machine context
 
 If you expect a richer model list, first check:
 
 - the Voice computer selected for conversations
-- the selected backend is actually available on that machine
-- that machine is signed in for the backend you selected
+- the selected agent is actually available on that machine
+- that machine is signed in for the agent you selected
 
-### Conversation modes
+### Direct to session vs Agent mode
 
-Local voice supports two conversation modes:
+Local voice supports two modes:
 
 - **Direct to session**: your transcribed speech is sent straight into the session
 - **Agent**: your speech goes through a dedicated voice agent first
@@ -622,8 +551,8 @@ Even in **Direct to session**, TTS can still be enabled so Happier can read agen
 
 ### Hands-free mode
 
-Hands-free timing is offered when the selected speech engine supports endpoint-driven
-capture, including supported device and Happier speech-model paths. Other engines
+Hands-free timing is offered when the selected speech provider supports endpoint-driven
+capture, including supported device and Happier speech-model paths. Other speech providers
 explain their prerequisite instead of presenting timing controls that cannot apply.
 
 ### Test TTS
@@ -729,7 +658,7 @@ Check:
 
 On mobile, `localhost` usually points to the phone itself, not your computer. Use your computer’s LAN IP or a tunnel instead.
 
-## Related pages
+## Related
 
 - [Local voice providers](/voice/local-providers)
 - [Add Voice to a plugin](/plugins/guides/voice)

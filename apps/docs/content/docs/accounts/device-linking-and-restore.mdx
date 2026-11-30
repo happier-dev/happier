@@ -3,36 +3,34 @@ title: Device linking & restore
 description: How to sign in on a new phone or computer, when to use each QR flow, and what to do on self-hosted servers.
 ---
 
-Happier now has a few different QR-based flows. They look similar, but they solve different problems.
+Sign a new phone or browser into your Happier account, restore access with a secret key, or approve a CLI terminal connection using the right QR or link flow.
 
-> **Availability:** Direct Home pairing and the `happier home pair-device` / `happier home link-account` commands are available in the 0.3 development/preview line. Stable 0.2 keeps its released device-linking flows.
+<Callout type="info">
+  **Availability:** Direct Home pairing and the `happier home pair-device` / `happier home link-account` commands are in the 0.3 development line. Stable 0.2 keeps its released device-linking flows.
+</Callout>
 
-This page explains which one to use, what each button means, and what to do when QR scanning or server reachability gets in the way.
+## What you need first
 
-## The three things users commonly want
+- **To add a phone or browser:** a device already signed in to the same Home, or your saved secret recovery key.
+- **To connect a terminal:** the Happier CLI installed on the machine you want to pair and a signed-in Happier app to approve the request.
+- **On a self-hosted server:** a server URL or published Iroh endpoint that the new device can reach (not `localhost` alone).
 
-Most account/device questions fall into one of these buckets:
+## The three flows at a glance
 
-- **Sign in on a new phone** using a computer that is already signed in
-- **Restore access on a new computer or browser** using a saved secret key
-- **Connect a terminal** to your account so the CLI/daemon can run sessions
+- **Sign in on a new phone** using a computer that is already signed in (**Add your phone** + **Restore account**)
+- **Restore access on a new computer or browser** using a saved secret key or a device already enrolled in that Home
+- **Connect a terminal** so the CLI and daemon can run sessions (**Scan QR to connect terminal**)
 
 These are separate flows on purpose:
 
-- **Account restore / add a phone** signs a new device into the same Happier account
-- **Terminal connect** authorizes a terminal/daemon, not a new user-facing device
-
-If you remember that distinction, the rest of the UI is much easier to reason about.
+- **Add your phone / Restore account** signs a new user-facing device into the same Happier account.
+- **Terminal connect** authorizes a CLI or daemon, not a new phone or browser.
 
 ## What each option means
 
 ### Add your phone
 
-In the 0.3 development app, open **Settings → Account** and use **Add device**
-then **Add your phone** on desktop/web when:
-
-- you are already signed in on your computer
-- you want your phone to sign in to that same Happier account
+On a signed-in desktop or web app, open **Settings → Account → Add device → Add your phone** in 0.3 development. In released 0.2, open **Settings → Add your phone**.
 
 That screen shows:
 
@@ -40,14 +38,9 @@ That screen shows:
 - a temporary link behind **Show link**, for devices that cannot scan
 - the Home and expiry for the invite
 
-The deliberate scan is the authorization for direct Home QR linking. Happier binds the request to
-the QR, the exact Home, the joining device's temporary public key, and the invite expiry, then the
-signed-in computer completes the first valid request automatically. There is no comparison code or
-second approval step in this direct QR flow.
+The deliberate scan is the authorization for direct Home QR linking. Happier binds the request to the QR, the exact Home, the joining device's temporary public key, and the invite expiry, then the signed-in computer completes the first valid request automatically with no comparison code or second approval step.
 
-The live QR and temporary link are short-lived bearer capabilities. Keep them private: anyone with
-the complete live QR or link could race your device before the invite expires. If it is exposed,
-do not use it; let it expire and create a new QR.
+The live QR and temporary link are short-lived bearer capabilities. Keep them private: anyone with the complete live QR or link could race your device before the invite expires. If it is exposed, let it expire and create a new QR.
 
 ### Restore account
 
@@ -99,88 +92,57 @@ reporting that the Home's sign-in method is disabled.
 
 ### Add a phone from a signed-in computer
 
-1. On the signed-in desktop/web app, open **Settings → Add your phone**
-2. On the phone, choose **Restore account**
-3. Scan the QR code from the computer
-4. Keep both devices open while Happier verifies the request and adds the Home
+1. On the signed-in desktop or web app, open [Add your phone](#add-your-phone).
+2. On the phone, choose **Restore account**.
+3. Scan the QR code from the computer.
+4. Keep both devices open while Happier verifies the request and adds the Home.
 
-After verification, the phone adds that Home. No comparison code or direct-QR approval is required.
+After verification, the phone adds that Home with no comparison code or second approval prompt.
 
-The QR invite identifies one specific Home and carries that Home's connection details. Every start,
-request, wait, and completion call goes to that Home; Happier does not temporarily switch to it or
-reuse whichever Home happens to be focused. The new credential is saved under the invited Home, and
-adding it leaves your current Home, sidebar groups, and other saved credentials unchanged.
+The QR invite identifies one specific Home and carries that Home's connection details. Every step goes to that Home without switching whichever Home happens to be focused, and adding it leaves your current Home, sidebar groups, and other saved credentials unchanged.
 
-From the Home host, `happier home pair-device` starts the same kind of new short-lived, Home-bound pairing session. Each retry creates fresh invitation material; do not reuse an expired or exposed QR/link. `happier home link-account` separately links the Home to your selected sign-in service for discovery without transferring Home authority to that service.
+From the Home host, `happier home pair-device` starts the same kind of short-lived, Home-bound pairing session. Each retry creates fresh invitation material; never reuse an expired or exposed QR or link. `happier home link-account` separately links the Home to your selected sign-in service for discovery without transferring Home authority to that service.
 
-To undo that link, use **Settings → Account → Homes → Stop delegated sign-in to this Home**, or run `happier home unlink-account [--home PROFILE]` on the Home host. Unlinking makes the Home refuse future delegated sign-ins from that service. It does **not** revoke Home credentials the service already issued: devices that are already signed in keep their access until you sign them out on the Home, and the Home stays listed in that service's Homes list.
+To undo that link, use **Settings → Account → Homes → Stop delegated sign-in to this Home**, or run `happier home unlink-account [--home PROFILE]` on the Home host. Unlinking makes the Home refuse future delegated sign-ins from that service without revoking credentials already issued to signed-in devices.
 
 ### Restore a new browser or desktop
 
-1. On the new browser/computer, open **Restore account**
-2. If Happier shows a saved, verified Home, keep the requester QR open and scan it from a device already enrolled in that Home
-3. Otherwise, choose **Login with secret key instead** and enter the recovery key you previously saved
+1. On the new browser or computer, open **Restore account**.
+2. If Happier shows a saved, verified Home, keep the requester QR open and scan it from a device already enrolled in that Home.
+3. Otherwise, choose **Login with secret key instead** and enter the recovery key you previously saved.
 
-If you are using a phone as the new device, Happier usually opens the supported direct Home QR
-scanner first instead.
+If you are using a phone as the new device, Happier usually opens the direct Home QR scanner first instead.
 
-The requester-displayed QR uses the same short lifetime, Home identity binding, requester-key
-binding, sealed credential response, and non-focusing adoption as the phone-scans-computer flow.
-It does not add a comparison code or another approval prompt.
+The requester-displayed QR uses the same short lifetime, Home identity binding, requester-key binding, and sealed credential response as the phone-scans-computer flow, and adds the Home in the background without switching your current view or prompting for a comparison code.
 
 ### QR codes from older Happier versions
 
-> **Development status:** This compatibility behavior is implemented in current development
-> builds and has not shipped in a supported release yet.
+<Callout type="info">
+  **Development only:** Older-QR detection is in unreleased 0.3 development builds.
+</Callout>
 
-Current development builds recognize released QR V1 invitations only to explain how to recover.
-They show: “This QR was created by an older version of Happier. Update Happier on the other device
-and create a new QR.” You can then choose **Scan a new QR** or **Cancel**.
+Current development builds recognize legacy QR invitations only to explain how to recover: “This QR was created by an older version of Happier. Update Happier on the other device and create a new QR.” Choose **Scan a new QR** or **Cancel**, update the other device, and create a new QR.
 
-Recognition does not start or poll enrollment, transfer or save credentials, restore the old
-six-digit comparison or direct **Approve**/**Reject** flow, convert the invitation to V2, or retain
-or log its secret. Malformed or unknown QR data remains a separate invalid or unsupported result;
-it does not receive the older-QR explanation.
-
-Current development builds create only V2 invitations. V2 linking remains automatic and
-code-free: update the device that created the old QR, then create and scan a new one.
+Malformed or unknown QR data reports a separate invalid or unsupported QR error rather than the older-QR message.
 
 ### Connect a terminal
 
-1. Start terminal login from the CLI
-2. In the Happier app, choose **Scan QR to connect terminal**
-3. Scan the terminal QR or paste the link with **Enter URL manually**
-4. Approve the request
+1. Start terminal login from the CLI (`happier auth login`).
+2. In the Happier app, choose **Scan QR to connect terminal**.
+3. Scan the terminal QR or paste the link with **Enter URL manually**.
+4. Approve the request.
 
 This gives the terminal its own sign-in under **Devices** in the 0.3 development app.
 
-In the unreleased 0.3 app, the approval screen shows the target Home and that Account's
-storage mode. **End-to-end encrypted** means Account data uses client-held keys;
-**Home-managed (not end-to-end encrypted)** means the Home can read Account data.
-The connection response is encrypted for the terminal in either mode. If the mode
-cannot be read, retry instead of approving an unknown mode.
+In the unreleased 0.3 app, the approval screen shows the target Home and that Account's storage mode: **End-to-end encrypted** (client-held keys) or **Home-managed (not end-to-end encrypted)** (the Home can read Account data). The connection response is encrypted for the terminal in either mode; if the mode cannot be read, retry instead of approving an unknown mode.
 
-A QR-linked device can approve a terminal for personal work and Teams without
-a specific sign-in requirement. If the approval screen says the terminal
-can't work in Teams that require a specific sign-in, approve a new terminal
-login from a device signed in to that Home with the method the Team requires.
+A QR-linked device can approve a terminal for personal work and Teams without a specific sign-in requirement. If the approval screen says the terminal cannot work in Teams that require a specific sign-in, approve a new terminal login from a device signed in to that Home with the method the Team requires.
 
-After a declined request or scan error, the unreleased 0.3 scanner pauses. Choose
-**Scan new QR** to resume, or **Enter URL manually** to paste a link. Leaving the
-same QR in view does not automatically reopen the request.
+After a declined request or scan error, the unreleased 0.3 scanner pauses. Choose **Scan new QR** to resume, or **Enter URL manually** to paste a link. Leaving the same QR in view does not automatically reopen the request.
 
-In unreleased 0.3, use **Machines → Details → Remove machine** or
-`happier machines remove <id>` to sign out a computer paired through terminal
-connect. Its background service disconnects, and its CLI loses access to the
-Home. The computer keeps anything it already downloaded. To reconnect it, run
-`happier auth login` on that computer and approve the new terminal request.
+In unreleased 0.3, use **Machines → Details → Remove machine** or `happier machines remove <id>` to sign out a computer paired through terminal connect. Its daemon disconnects and its CLI loses access to the Home, while local files stay intact. To reconnect it, run `happier auth login` on that computer and approve the new terminal request.
 
-To re-pair an existing installation while keeping its Machine ID, run
-`happier auth login --force --keep-machine-id` and approve the browser or mobile
-pairing request for the same Account. The Home retires the previously paired
-credential before moving the Machine to the new one. If the Home cannot retire
-an older credential individually, the existing binding is kept and re-pairing
-reports the refusal.
+To re-pair an existing installation while keeping its Machine ID, run `happier auth login --force --keep-machine-id` and approve the browser or mobile pairing request for the same Account. The Home retires the previously paired credential before moving the machine to the new one; if the Home cannot retire an older credential individually, the existing binding is kept and re-pairing reports the refusal.
 
 ## QR safety and optional Home approval
 
@@ -240,6 +202,14 @@ Use this quick rule:
 - **This device does not know my Home yet** → use **Login with secret key instead** or a temporary link from that Home
 - **I want the CLI/terminal to connect** → **Scan QR to connect terminal**
 - **I cannot scan right now** → **Enter URL manually** or **Login with secret key instead**
+
+## When it goes wrong
+
+- **QR invite expired or exposed:** Do not reuse it. Create a fresh QR from **Add your phone** or rerun `happier home pair-device`.
+- **Phone cannot reach a self-hosted server (`localhost`):** A phone cannot reach `localhost` on your computer. Publish an Iroh endpoint or configure `HAPPIER_PUBLIC_SERVER_URL` to a LAN IP, Tailscale HTTPS address, or public domain, then generate a new QR.
+- **“Older version of Happier” QR error:** Update Happier on the device that generated the QR, then create and scan a new QR.
+- **Camera unavailable or scanning fails:** Choose **Show link** on the signed-in device and paste it into **Enter URL manually**, or use **Login with secret key instead**.
+- **Terminal says it cannot work in a Team:** Approve a fresh `happier auth login` from a device signed in with the sign-in method that Team requires.
 
 ## Related
 

@@ -3,11 +3,22 @@ title: Embedded terminal
 description: Use connected machine terminals directly inside Happier — tabs and splits in the bottom panel, the agent's own terminal, local addresses, Jump, and the phone Terminal page.
 ---
 
-Happier can show a live terminal for the current session directly inside the app UI.
+Run shell commands, inspect project state, follow logs, or open detected local URLs directly inside a Happier session without switching windows. The same terminal foundation also powers **agent login flows** from agent settings.
 
-This is useful when you want to run quick shell commands, inspect project state, follow logs, or open detected local URLs without leaving the session.
+## What you need first
 
-The same terminal foundation is also reused for **provider login flows** from provider settings.
+The embedded terminal requires all of the following:
+
+- **Settings → Features → Embedded terminal** enabled (on by default),
+- the embedded terminal enabled by your Home,
+- your **daemon running and connected** for the machine you want to control,
+- the current session attached to a reachable machine target.
+
+<Callout type="info">
+  On macOS and Linux, the bundled Node CLI in 0.3 development normally uses the native terminal module, which resizes the shell with the pane. A CLI running on Bun uses the Python 3 helper with a fixed initial size. The Node CLI can also use that helper if the native module cannot start.
+</Callout>
+
+If the machine goes offline, the terminal keeps its last output and says so with **Check again**. If a terminal cannot start, it names the cause and offers **Try again**.
 
 ## What it does
 
@@ -58,16 +69,9 @@ The bottom panel has one strip:
 
 ### Project service terminals (0.3 development)
 
-The service-terminal integration is unreleased and its integrated validation is
-still in progress. A Project service with `runtime.terminal: true` presents the
-same supervised process in a terminal view. Showing its output attaches to that
-process; it does not launch another copy or create an Agent Session.
+In unreleased 0.3 development builds, a Project service with `runtime.terminal: true` presents the same supervised process in a terminal view. Showing its output attaches to that process; it does not launch another copy or create an Agent Session.
 
-Hiding that view leaves the service running. Ctrl-C stops the focused service;
-starting it again is explicit. The terminal's starting requester retains custody
-of interactive input and output, including service-log reads. Another person's
-Machine management access does not grant those interactive bytes. Native
-background services continue to use their ordinary logs.
+Hiding that view leaves the service running. Ctrl-C stops the focused service; starting it again is explicit. The terminal's starting requester retains custody of interactive input and output, including service-log reads. Another person's Machine management access does not grant those interactive bytes. Native OS services continue to use their ordinary logs.
 
 ### The agent's own terminal
 
@@ -134,7 +138,7 @@ What to expect:
 
 - Hiding the bottom panel, switching tabs or opening a terminal in Details keeps its process running; it replays when shown again.
 - In the development build, closing a terminal also removes its retained Details view; reopening Details does not restart a closed terminal.
-- Refreshing the page with the terminal open restores the open panel and reconnects to the same terminal for that session.
+- Refreshing the page with the terminal open can restore the open panel and reconnect to the same terminal for that session.
 - Returning to a session restores that session’s terminal state.
 - A different session does **not** automatically inherit another session’s terminal state.
 
@@ -164,34 +168,11 @@ In Cockpit, the terminal keeps the normal session header and safe-area spacing, 
 
 In the **Classic** mobile layout, the terminal still behaves more like a focused terminal screen than a multi-pane desktop layout.
 
-## Requirements
-
-The embedded terminal depends on all of the following:
-
-- the **Embedded terminal** feature toggle is enabled in **Settings → Features**,
-- your **daemon is running and connected** for the machine you want to control,
-- the current session resolves to a reachable machine target.
-
-<Callout type="info">
-  In the current development build (unreleased), the standalone CLI runs on a
-  bundled Node runtime, so terminals on macOS and Linux use the native terminal
-  module: they no longer need Python 3 on the connected machine, and panel
-  resizes resize the shell. A CLI still running on Bun keeps the Python 3 relay
-  and its fixed initial size.
-</Callout>
-
-This guide describes Session terminals. Machine sharing and Project terminal
-workflows are incomplete 0.3 development work, not released terminal capabilities.
-A Session share does not grant general Machine access, and removing Machine access
-is not confirmation that a running terminal process has stopped.
-
-If the machine goes offline, the terminal keeps its last output and says so with **Check again**. If a terminal cannot start, it names the cause and offers **Try again**.
-
-## Important things to know
+## Limits
 
 - Commands run on the connected machine for the current session.
-- The embedded terminal is best for session-adjacent work: quick shell commands, local scripts, logs, git inspection, and following links emitted by tools or dev servers.
-- The terminal surface can reconnect automatically after short-lived daemon/RPC hiccups.
+- This guide covers session terminals. Machine sharing and Project terminal workflows are unreleased 0.3 development work; a session share does not grant general machine access, and removing machine access does not prove that a running terminal process has stopped.
+- The terminal reconnects automatically after short-lived daemon or RPC hiccups.
 - Detected local URLs appear as a pill in the strip so you can open them quickly.
 
 ## Common use cases
@@ -200,21 +181,18 @@ If the machine goes offline, the terminal keeps its last output and says so with
 - Start a local dev server and open its address from the strip.
 - Follow logs while keeping the main transcript visible.
 - Keep one session’s shell history open while moving between panel layouts.
-- Open a provider login flow from settings without leaving Happier.
+- Open an agent login flow from settings without leaving Happier.
 
-## Provider login terminal
+## Agent login terminal
 
-When a provider supports native CLI login from Happier, the app opens that login flow with the same terminal transport and pane system used for session terminals.
-
-What stays consistent:
+When an agent supports native CLI login from Happier, the app opens that login flow with the same terminal transport and pane system used for session terminals:
 
 - the shared connected-machine terminal session model
-- detected URL banners with copy/open actions
+- detected URL banners with copy and open actions
 - restart, clear, and close actions
-- bottom-pane presentation on larger layouts
-- focused presentation on smaller layouts
+- bottom-pane presentation on larger layouts and focused presentation on smaller layouts
 
-Provider login flows are documented in [Provider authentication](/agents/provider-authentication).
+Agent login flows are documented in [Agent authentication](/agents/provider-authentication).
 
 ## Troubleshooting
 
@@ -252,10 +230,10 @@ location**.
 That should happen only when the panel no longer fits in a docked layout.
 Shrink it again and it returns to the docked bottom-panel layout.
 
-## Related guides
+## Related
 
 - [App](/apps/app)
-- [Daemon](/apps/daemon)
-- [Provider authentication](/agents/provider-authentication)
+- [Daemon and user service](/apps/daemon)
+- [Agent authentication](/agents/provider-authentication)
 - [Git & files](/code/git)
 - [Feature matrix](/agents/feature-matrix)

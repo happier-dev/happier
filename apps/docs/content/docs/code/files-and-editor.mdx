@@ -16,110 +16,6 @@ the repository, or open the file it just mentioned, without leaving the session.
   still load file data through the machine-level workspace APIs.
 </Callout>
 
-## Syntax highlighting (0.3 development)
-
-In the unreleased 0.3 development version, file View and diff views default to
-advanced syntax highlighting on web and desktop. Native clients use the simple
-tokenizer. An explicitly saved Off, Simple or Advanced preference keeps its
-meaning, including preferences saved by 0.2; only an unset preference picks up
-the new default.
-
-The existing tokenization budgets still govern large files and long lines.
-Content remains readable when highlighting is skipped.
-
-## AI code suggestions (0.3 development)
-
-The unreleased 0.3 development editor includes opt-in AI suggestions. In
-**Settings → Source control**, under **Editor · AI suggestions**, choose an existing provider
-connection and a compatible model before enabling **Suggest code**. Enabling
-it sends context from the open file to that provider. It does not add other
-files, clipboard content or repository history.
-
-A model without a declared output allowance needs an explicit allowance before
-it can be selected in that picker. The bundled DeepSeek FIM model uses the
-[documented 4096-token ceiling](https://api-docs.deepseek.com/guides/fim_completion/)
-without a manual setting; the Ollama base model has no guessed allowance.
-In 0.3 development, open **Settings → Providers**, choose the connection, then
-**Models**. Open the model's menu, choose **Generation settings**, enter a positive
-**Output allowance** within its context and provider output limits, and Save.
-The AI-suggestion picker's missing-allowance row links to this same editor.
-Clear removes the explicit output override, preserving other preferences and
-restoring a declared catalog allowance if one exists. There is no automatic
-allowance for a model that does not declare one.
-
-Agents can make the same revision-checked edit with the existing
-[`providers.connections.update` Action](/plugins/api/host-actions), using a
-`modelSettings` patch keyed by the exact model id and setting `maxTokens`.
-A `null` model patch removes all its overrides; `maxTokens: null` clears just
-the output override.
-
-Choose **While typing** or **On request**; on request uses Alt+\\. The delay
-presets change how long the editor waits after typing, rather than setting a
-model timeout. Excluded-file patterns and disabled language ids apply before
-the machine resolves credentials or sends a request. The defaults exclude
-`.env*`, secrets directories and `secrets.*` files. Patterns support `*`, `**`
-and `?`, with `/` as the separator.
-
-The usage row shows requests on this device today for the signed-in Account,
-and cost only when the provider reports it. Usage counts do not collect source
-text or enable training or telemetry. A quiet editor status links back to
-settings when suggestions are off, sign-in is needed, the provider rate-limits
-requests or the selected model is unavailable. No source is substituted
-automatically. This work remains under integration and is not part of the
-current stable release.
-
-Next-edit previews are also under integration for 0.3 and have a separate
-preference that defaults off. They use recent changes in the open file to predict
-a related edit, including a call site far from the caret. They require a model
-that explicitly supports this operation. The whole file must fit that model's
-context budget; Happier does not silently reduce this to a nearby suggestion.
-Predictions remain reviewable editor changes and never save a file automatically.
-Turn them on with **Next-edit suggestions** in the same section and pick the model in
-**Next-edit model**, on the same provider as ghost text. The picker offers only models that
-predict next edits; when the provider has none, the row says so instead of falling back to the
-ghost-text model.
-
-A predicted edit first appears as a quiet mark where it would land, with a
-**Tab · Next edit · line N** hint beside your caret. The first Tab moves there and
-opens the preview: the old text struck through and the new text beside it, as in
-Replace. The second Tab applies it as one undo step, and Escape dismisses it. On a
-phone the key row offers **Go to next edit**, **Apply next edit** and **Dismiss**
-instead of the key hints. Screen readers hear the line when an edit is offered and
-the resulting line when its preview opens. The real-model desktop/phone journey
-still needs integrated validation before this workflow can be treated as available.
-
-## Replace in files and blame (0.3 development)
-
-The unreleased Files & Editor work brings replacement review into **Text in
-files** and line attribution into the File page. These surfaces are under
-integration and are not part of the current stable release.
-
-Replacement reviews a proposed change per file and per match before writing.
-Files already holding unsaved editor drafts are excluded from replacement. If a selected file
-changes on disk after preview, replacement skips that file and reports it as
-changed while applying the other valid files. Refresh the preview to replace
-the changed file. If a selected file acquires an editor draft after preview,
-replacement refuses the whole selection before writing.
-Undo restores replaced
-regions only while the file still matches the successful replacement. Literal
-replacement keeps dollar signs literal; regex replacement uses JavaScript
-capture syntax. Both operate within individual lines and preserve existing
-line endings. Binary files and text that is not valid UTF-8 are skipped.
-
-Regex preview uses the same JavaScript matcher as replacement, including
-look-around and capture syntax. Cancelling stops between files; the result
-still includes completed changes and their Undo data. A lost connection can
-leave the outcome unknown, so it is not a reason to repeat the replacement.
-
-Blame combines commit authorship with evidence from the Session whose File page
-is open. Committed lines name their commit author. Uncommitted lines name a
-Session turn only when its recorded edit still matches the displayed line;
-otherwise they remain **Uncommitted**. Team-session attribution uses the same
-requester identity and visibility rules as the transcript. A project page
-without Session context shows repository attribution only.
-
-## Where it appears
-
 ## Desktop layout: sidebar + details pane
 
 The workspace UI is designed around two complementary surfaces:
@@ -329,7 +225,7 @@ The toolbar upload menu includes an upload destination selector.
 Typical use cases:
 
 - send generated assets into `docs/assets`
-- upload logs into `.project/logs/...`
+- upload logs into `logs/`
 - drop a folder directly into `src/components`
 
 ### Upload conflict handling
@@ -410,9 +306,8 @@ Happier now treats image previews as a first-class workflow:
 - true binary files stay safe and do not try to render through the text diff pipeline
 
 <Callout type="info">
-  The shared Media stage, PDF/audio bodies and Markdown image rendering described
-  below are wired into unreleased 0.3 development source. Integrated desktop and
-  phone validation is still in progress; this is not released availability.
+  The shared Media stage, PDF/audio bodies, and Markdown image rendering described
+  below are **unreleased 0.3 development** behavior.
 </Callout>
 
 The shared Media stage keeps the gallery from the surface you opened, supports zoom and pan,
@@ -480,11 +375,9 @@ This matters when you:
 ### The 0.3 editing workflow
 
 <Callout type="info">
-  The editor workflow below is being integrated for **unreleased Happier 0.3**.
-  It describes the development target, including conflict resolution, draft
-  recovery and phone controls; it does not promise those controls in a released
-  stable or preview client. Development builds may contain only part of this
-  workflow while integration and live validation are in progress.
+  The editor workflow below is **unreleased 0.3 development** behavior, including
+  conflict resolution, draft recovery, and phone controls; it is not part of a
+  released stable or preview client.
 </Callout>
 
 Open a text file and choose **Edit**. You can also start from **Changes** at the
@@ -593,8 +486,7 @@ revert that no longer matches rather than guessing where it belongs.
 ### Review, Ask and Track (0.3 development)
 
 <Callout type="info">
-  These controls are under integration in unreleased 0.3 source. Their live
-  desktop and phone journeys are still being validated.
+  These controls are **unreleased 0.3 development** behavior.
 </Callout>
 
 The File page Changes model uses **This turn**, **This session** and
@@ -631,10 +523,8 @@ agent's tool call, so it shows the edit location rather than individual keystrok
 ### Code navigation and outline
 
 <Callout type="info">
-  Language features below are under integration in **unreleased Happier 0.3
-  development source**. Their desktop and phone surfaces and composed live
-  journey are not yet verified. They are not promised in released stable or
-  preview clients.
+  Language features below are **unreleased 0.3 development** behavior and are not
+  part of released stable or preview clients.
 </Callout>
 
 Language servers run on the Machine holding the workspace, not on the device
@@ -792,6 +682,78 @@ On wide layouts, the path and actions share one horizontal row. On narrow layout
   selection even before choosing a line. **Reveal in Files** locates the open file
   in the tree; **Open Changes** returns to source control.
 </Callout>
+
+## Syntax highlighting (0.3 development)
+
+In unreleased 0.3 development builds, file View and diff views default to
+advanced syntax highlighting on web and desktop, while native clients use the
+simple tokenizer. An explicitly saved Off, Simple, or Advanced preference keeps
+its meaning (including preferences saved by 0.2); only an unset preference picks
+up the new default. Tokenization budgets still govern large files and long lines,
+and content remains readable when highlighting is skipped.
+
+## AI code suggestions (0.3 development)
+
+The unreleased 0.3 development editor includes opt-in AI suggestions. In
+**Settings → Source control**, under **Editor · AI suggestions**, choose an
+existing provider connection and a compatible model before enabling **Suggest
+code**. Enabling it sends context from the open file to that provider without
+adding other files, clipboard content, or repository history.
+
+A model without a declared output allowance needs an explicit allowance before
+it can be selected in that picker. The bundled DeepSeek FIM model uses its
+[documented 4096-token ceiling](https://api-docs.deepseek.com/guides/fim_completion/)
+without a manual setting; Ollama base models have no guessed allowance. Open
+**Settings → Providers**, choose the connection, then **Models**, open the
+model's menu, choose **Generation settings**, enter a positive **Output
+allowance** within its context and provider limits, and save. The missing-allowance
+row in the picker opens the same editor. Clear removes the explicit override and
+restores any declared catalog allowance, keeping the model's other settings. Agents can apply
+the same revision-checked override through the
+[Host Actions reference](/plugins/api/host-actions).
+
+Choose **While typing** or **On request** (Alt+\\). Delay presets control how
+long the editor waits after typing rather than setting a model timeout.
+Excluded-file patterns (`.env*`, secrets directories, and `secrets.*` by default,
+supporting `*`, `**`, and `?` with `/`) and disabled language IDs apply before
+the machine resolves credentials or sends a request. The usage row shows
+requests for the signed-in Account on this device today and cost only when the
+provider reports it. Local usage counts contain no source text. A
+quiet editor status links back to settings when suggestions are off, sign-in is
+needed, the provider rate-limits requests, or the selected model is unavailable;
+no source is substituted automatically.
+
+**Next-edit suggestions** are a separate opt-in preference in the same section
+(off by default). They use recent changes in the open file to predict a related
+edit, including a call site far from the caret, and require a model that
+explicitly supports next-edit prediction and fits the whole file in its context
+budget. Turn on **Next-edit suggestions** and choose a **Next-edit model** on
+the same provider. A predicted edit shows a **Tab · Next edit · line N** hint:
+press Tab once to jump and preview the diff, Tab again to apply it as one undo
+step, or Escape to dismiss it. On phones, the key row offers **Go to next
+edit**, **Apply next edit**, and **Dismiss**. Screen readers announce the target line and read the proposed replacement when you open the preview.
+
+## Replace in files and blame (0.3 development)
+
+Unreleased 0.3 builds add replacement review in **Text in files** and line
+attribution on the File page.
+
+Replacement previews every proposed change per file and per match before writing
+and excludes files with unsaved editor drafts. If a selected file changes on
+disk after preview, replacement skips that file and reports it as changed while
+applying the rest; if a file acquires an editor draft after preview, replacement
+refuses the whole selection before writing. Undo restores replaced regions only
+while the file still matches the replacement. Literal replacement keeps dollar
+signs literal; regex replacement uses JavaScript capture syntax (matching
+preview, including look-around). Both operate within individual lines, preserve
+line endings, and skip binary or non-UTF-8 files. Cancelling stops between
+files while keeping Undo data for completed changes. Refresh the preview after a file changes. If a connection failure leaves the result unknown, check the files and build a new preview before retrying.
+
+Blame combines commit authorship with evidence from the open session. Committed
+lines name their commit author; uncommitted lines name a session turn only when
+its recorded edit still matches the displayed line (otherwise **Uncommitted**).
+Team-session attribution follows transcript visibility rules, and a Project page
+without session context shows repository attribution only.
 
 ## Link project files from the session composer
 

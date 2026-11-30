@@ -3,92 +3,19 @@ title: Local memory search
 description: Search a machine-local index of past conversations, with optional memory hints and embeddings.
 ---
 
-Local memory search lets Happier build a **machine-local search index** from
-sessions owned by a daemon-connected machine and, when you opt in, Agent
-conversations started outside Happier.
+Search a **machine-local index** of past Happier sessions — and, when you opt in, agent conversations started outside Happier — so you and your agents can recall earlier decisions and jump straight to the right conversation point.
 
-Use it when you want Happier to answer questions such as:
+## Availability in 0.3 development
+
+<Callout type="info">
+  **Memory search** is enabled by default under **Settings → Features → Memory search** (with per-machine indexing configured under **Settings → Search**). The Search settings, native-conversation indexing, and memory-document search described on this page are **0.3 development** behavior and require a matching development build on both the client and the machine daemon.
+</Callout>
+
+Use local memory search when you want Happier to answer questions such as:
 
 - “Do you remember when we discussed this?”
 - “Find the session where we talked about OpenCode quotas.”
 - “Show me the earlier conversation about the daemon memory plan.”
-
-## Availability in 0.3 development
-
-This page describes **0.3 development/preview** behavior, not a released stable
-version. The Search settings and native-conversation indexing described here
-require a matching development build on the machine and client.
-
-The 0.3 development defaults enable keyword search with deep indexing and
-embeddings off. This default keyword path needs no model API credentials and
-makes no summarizer or embedding calls. An explicitly disabled
-machine stays disabled, and existing indexing choices are retained. These are
-development defaults, not a claim about released builds.
-
-In development, deep search can also search attached memory and instruction
-documents through the existing `memory.search` Action. Explicit `corpora` selects
-documents, Sessions, or both; omitting it for global/Session scope preserves Session results. Document
-search includes the complete stored memory index, every topic, and archived or
-expired facts—not just the short index loaded into a prompt. Each query checks
-current attachment membership, read access, and document revision before returning
-snippets. Unavailable context reports unavailable document coverage, not a complete
-search with zero matches.
-
-Development Action callers can restrict memory search to a Project by its
-Home-qualified identity, including a Project with saved memory and no Sessions.
-This searches that Project's current attachments and matching Session evidence
-on the selected machine. It requires a daemon that explicitly supports Project
-search; an older daemon reports unsupported instead of searching everywhere.
-Project queries include documents and Sessions by default; other scopes keep
-their transcript-only default when no corpus is selected.
-Unreadable Project membership or native conversations without a proven Project
-association produce partial or unavailable coverage, rather than a false
-complete result. Project search does not include unrelated Account or Profile
-attachments.
-
-An unsupported peer returns `memory_project_scope_unsupported`, not an empty
-Project result or an automatic search of everything. Update Happier on the
-selected machine before retrying. Choosing a broader search is a separate
-explicit choice. The scope described here is a development Action contract,
-not released availability.
-
-In the development memory-document summary, **Always remembered** counts facts
-selected by a fresh preparation for the open Session, after its switches, inherited
-entry exclusions, expiry and prompt budget apply. It does not describe a previous
-accepted turn. **Searchable** counts indexed facts at the displayed document's exact
-revision: key facts, topic facts, archive and expired facts. Instructions and past
-Session transcripts are not part of that fact count. A document page without a
-Session preparation shows the loaded count as unavailable; pending indexing,
-unreadable context and older daemons do not become zero counts.
-
-Authenticated CLI/MCP calls negotiate document support with the selected daemon;
-older daemons retain Session matches without claiming document coverage. A
-credentialless Session-bound MCP tool has no document authority and remains
-transcript-only. Light indexing does not provide document search. Combined-search
-presentation is available in the development Memory surfaces; the live
-cross-client journey remains unverified here. This is not a claim about released
-builds.
-
-## Search memory documents in development
-
-The development Memory search surface combines remembered facts and past
-Sessions on the chosen Memory Machine. Project Memory searches that Project's
-attachments and Session evidence. A matching fact opens its
-[Memory page or topic](/extending/prompts#memory-pages-and-topics-in-03-development);
-a matching Session opens at the conversation match.
-
-Choose a Memory Machine for the current Home before searching. The document
-search surface uses that explicit selection; it does not automatically query
-every machine. A selected offline Machine remains identified so you can repair
-the connection or choose another. A failed read offers Retry. Missing access,
-pending indexing or an older daemon is reported as unavailable coverage rather
-than a successful search with no remembered facts.
-
-Document search requires deep indexing and the **Memory search** feature.
-It searches the complete stored memory, including topic, archive and expired
-facts, even though only eligible key facts and topic summaries enter a prepared
-prompt. Search results and the document's current access are checked separately;
-a result link grants no access.
 
 ## What it does
 
@@ -99,51 +26,44 @@ When local memory search is enabled on a machine, Happier can:
 - open the matching session at the relevant conversation point
 - let coding and voice agents use memory tools for recall instead of guessing from model memory
 
-Each machine owns its index. **All machines** in Search queries those indexes
-without copying them into a shared server-side index.
+Each machine owns its index. **All machines** in Search queries those indexes without copying them into a shared server-side index.
 
 ## Where to find it
 
-Choose the machine under **Settings → Search**. **Search on demand** controls
-explicit native-history scans; **Memory search** opens that machine's indexing
-options under **Settings → Local memory search**. In 0.3 development,
-the `memory.search` feature is enabled by default; an explicit switch off in
-**Settings → Features** still disables the local search surface.
+Choose the machine under **Settings → Search**. **Search on demand** controls explicit native-history scans; **Memory search** opens that machine's indexing options under **Settings → Local memory search**. In 0.3 development builds, keyword search defaults to on with deep indexing and embeddings off (requiring no model API credentials), while turning off **Memory search** in **Settings → Features** disables the local search surface.
 
-Searching happens in the same places everything else is searchable —
-[Search](/organize/search) and the session list’s search field. There is no
-separate Local Memory Search screen: transcript matches appear as a Messages
-group beside the other results, and session-list matches surface as normal
-session rows.
+Searching happens in the same places everything else is searchable — [Search](/organize/search) and the session list’s search field. There is no separate Local Memory Search screen: transcript matches appear as a Messages group beside other results, and session-list matches surface as normal session rows.
 
 ## Two transcript search sources
 
-Local memory search is one of two Happier-session sources Search can consult. A Personal
-Home’s plaintext transcripts are searchable directly when that Home's
-operator enables Home search; the app's `memory.search` feature switch does
-not control it. Otherwise, a machine with local memory search answers from its
-own index. Opted-in native conversations can still come from machine-local
-indexes alongside Home session results. [Search](/organize/search) describes
-source selection, All machines scope and coverage.
+Local memory search is one of two Happier-session sources Search can consult. A Personal Home’s plaintext transcripts are searchable directly when that Home's operator enables Home search; the app's **Memory search** feature switch does not control it. Otherwise, a machine with local memory search answers from its own index. Opted-in native conversations can still come from machine-local indexes alongside Home session results. [Search](/organize/search) describes source selection, All machines scope, and coverage.
 
 ## Important model: machine-local, not account-global
 
-Indexing and its settings belong to the **selected machine**. Search can query
-one machine or all machines in the selected Home.
+Indexing and its settings belong to the **selected machine**. Search can query one machine or all machines in the selected Home.
 
 That means:
 
 - each machine has its own index
 - a laptop and a remote dev box do **not** automatically share one memory index
-- if a machine is offline, Happier cannot query its local memory index; other
-  online machines can still answer an All machines query
+- if a machine is offline, Happier cannot query its local memory index; other online machines can still answer an All machines query
 - remote embeddings settings are also machine-local, not shared globally
 
 This design is deliberate:
 
-- transcript decryption already happens on the client / daemon side
+- transcript decryption already happens on the client and daemon side
 - the derived memory index stays on the machine that built it
 - users can choose different storage and embeddings settings per machine
+
+## Search memory documents in development
+
+The 0.3 development Memory search surface combines remembered facts and past sessions on the chosen Memory Machine. Project Memory searches that Project's current attachments and matching session evidence, including a Project with saved memory and no sessions yet (requiring a daemon that supports Project search; older daemons report unsupported instead of searching everywhere). A matching fact opens its [Memory page or topic](/extending/prompts#memory-pages-and-topics-in-03-development); a matching session opens at the conversation match.
+
+Choose a Memory Machine for the current Home before searching. The document search surface uses that explicit selection rather than querying every machine automatically. A selected offline machine remains identified so you can repair the connection or choose another, and a failed read offers **Retry**. Missing access, pending indexing, or an older daemon is reported as unavailable coverage rather than a complete search with zero matches.
+
+Document search requires the **Memory search** feature and an available machine index. It also works when Session transcripts use light indexing. It searches the stored memory index, including topic, archived, and expired facts. Only eligible key facts and topic summaries enter a prepared prompt. **Always remembered** counts facts selected by a fresh preparation for the open session and shows unavailable outside that context. **Searchable** counts indexed facts at the displayed document's current revision. Search results and current document access are checked separately. Authenticated CLI and MCP calls negotiate document support with the selected daemon, while a credentialless session-bound MCP tool remains transcript-only.
+
+Project coverage can be partial or unavailable if the selected machine cannot resolve all Project membership. If the daemon does not support Project search, update it or explicitly choose a wider scope.
 
 ## Light vs deep indexing
 
@@ -151,7 +71,7 @@ Happier supports two indexing modes.
 
 ### Light
 
-Light mode stores **summary shards** only.
+Light mode indexes Session transcripts as **summary shards**.
 
 Use it when you want:
 
@@ -161,7 +81,7 @@ Use it when you want:
 
 Selecting hints opts into summarization. Hint generation has an independent
 enablement switch and can also be used with deep indexing. Deep keyword indexing
-is the 0.3 development default and does not enable hints.
+is on by default on new Machines in 0.3 development. Hints and embeddings start off. Happier keeps saved settings, including when you turn indexing off.
 
 ### Deep
 
@@ -194,46 +114,13 @@ window works within the machine's existing backfill and coverage choices.
 
 ### Supported native history
 
-This matrix applies to **0.3 development**, not a released stable build. Every supported row supplies standard content search and opt-in native indexing through the same transcript reader.
+Native indexing uses the same per-agent transcript readers as standard content search in 0.3 development builds — see the full agent-by-agent matrix in [Search](/organize/search).
 
-| Agent | Standard search and opt-in indexing in 0.3 development |
-| --- | --- |
-| Claude Code | Local JSONL transcripts; appends and rewrites use the existing reader. |
-| Codex | Local rollout families; app-server-only threads without a readable transcript remain a coverage gap. |
-| Pi | Native JSONL history, through the shared decoded-text search helper. |
-| OhMyPi | Native JSONL history, with source-wide change observation. |
-| Antigravity | Native JSONL history, with source-wide change observation. |
-| OpenCode | Decoded messages from its native client; requires an available endpoint. |
-| Gemini | CLI v0.64.0 JSONL recordings and legacy JSON; patches, checkpoints and inclusive rewinds select visible history. |
-| Qwen Code | CLI v0.25.3 JSONL, including archived chats; active-parent replay and streaming fragments preserve visible text across compression. |
-| Copilot | Event-v1 history; transient deltas and model-only compaction data are excluded. |
-| Droid | Schema-2 history characterized from CLI 0.170.0; follows the visible active parent chain. |
-| CodeBuddy | CLI 2.170.0 JSONL, including native replay and rewind. |
-| Grok | Paired summary and history files; producing CLI version unknown. |
-| Cursor CLI | JSONL transcripts with v1 chat metadata; producing CLI version unknown. |
-| Kiro | V1 paired CLI chat store; separate ACP V3 history remains unsupported. |
-| Kimi Code | CLI 0.18.0 / wire protocol 1.4; retains compacted history and applies undo/clear boundaries. |
-| Kilo | CLI 1.0.25 JSON session/message/part files; other storage dialects remain unsupported. |
-| FX | CLI v0.0.14 schema-4 events and referenced tool results; legacy formats and opt-in sessions-v2 remain unsupported. |
-| Auggie | CLI 0.36.0 JSON snapshots; backups and temporary files are excluded, and summaries cannot recover discarded history. |
-| Devin | CLI 3000.6.7 schema-16 database; active ancestry excludes abandoned branches and private thinking. |
-| Custom ACP | Unsupported without a named definition and characterized native-history reader; list/resume alone is insufficient. |
-| CodeRabbit and DeepSec review Agents | No arbitrary native conversation corpus is characterized; their Happier review output belongs to Happier-session search. |
+Both modes require readable history on an online machine and a matching development daemon. Unknown formats and unreadable ranges report partial or unsupported coverage rather than a complete search with zero matches. File readers require no export or vendor process (OpenCode uses its native client), and Devin reads only private temporary read-only copies of its database and WAL before deleting them.
 
-Both modes require readable history on an online machine and a matching development daemon. The table describes characterized formats, not every version of an installed Agent. Unknown formats and unreadable ranges report partial or unsupported coverage, never a complete search with no matches. Installed-CLI capture and platform validation remain release checks for the new readers. File readers require no export or vendor process; OpenCode uses its native client.
+Being installed or appearing in the agent selection list does not prove readable history. Enable indexing only for the sources you want stored locally.
 
-Devin reads only private temporary byte copies of its database and WAL, opens those copies read-only, then deletes them. SQLite never opens the vendor files. A copy taken during a write may be slightly stale; failed reads retain indexed history, while confirmed deletion removes it.
-
-Being installed or appearing in the Agent selection list does not prove readable history. Enable indexing only for the sources you want stored locally.
-
-The index follows native transcript changes through the existing source
-observation. Confirmed source removal drops its indexed content; an incomplete
-or failed read does not count as proof of deletion. Index status reports
-progress for the machine. Actions also expose source readiness, so Search can
-use a ready native index and fall back to an explicitly started scan for
-sources that are not ready. Browse Existing Sessions uses eligible indexes as
-you type; its Search control explicitly includes unready sources when Search
-on demand is enabled.
+The index follows native transcript changes through source observation. Confirmed source removal drops its indexed content, while an incomplete or failed read never counts as deletion. Index status reports progress for the machine, and Search can use a ready native index while falling back to an explicitly started scan for sources that are not ready. **Browse Existing Sessions** uses eligible indexes as you type and includes unready sources when **Search on demand** is enabled.
 
 ## Backfill behavior
 
@@ -435,21 +322,13 @@ For most users:
 3. Use **New only** first
 4. Turn on **Delete on disable** if you want easy cleanup
 
-## Related
-
-- [Search](/organize/search) — indexed and on-demand modes, All machines and
-  coverage when a source cannot answer.
-- [Actions catalog](/plugins/api/host-actions) — machine settings, search,
-  status, windows and clearing contracts.
-
-Switch to **Long context** if your conversations are long and you want stronger recall over larger transcript chunks.
-
-Use **Custom remote** only if you intentionally want to bring your own embeddings endpoint.
+Switch to **Long context** if your conversations are long and you want stronger recall over larger transcript chunks. Use **Custom remote** only if you intentionally want to bring your own embeddings endpoint.
 
 ## Related
 
-- [Search](/organize/search) — where searching happens and what else it covers
-- [Daemon](/apps/daemon)
+- [Search](/organize/search) — indexed and on-demand modes, supported native history, All machines, and coverage
+- [Actions catalog](/plugins/api/host-actions) — machine settings, search, status, windows, and clearing contracts
+- [Daemon and user service](/apps/daemon)
 - [App](/apps/app)
 - [Feature matrix](/agents/feature-matrix)
 - [Server feature flags](/extras/feature-flags)

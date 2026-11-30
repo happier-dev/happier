@@ -72,7 +72,8 @@ Current 0.3 limits matter when choosing a condition:
 
 - Execution/background runs support terminal, needs-attention and combined
   terminal-or-needs-attention waits. Attention reflects outstanding permission
-  requests for the live run. Passive watching uses the same observation owner.
+  requests and structured questions for the live run. Passive watching uses
+  the same observation owner.
 - Workflow runs support terminal, needs-attention and combined waits, and
   passive watching of their current owner state.
 - Session observation depends on authorized awareness/turn evidence. Missing
@@ -92,18 +93,15 @@ input, rather than interpreting a send acknowledgement as output.
 See [Happier as an MCP server](/extending/happier-as-mcp-server) for transport and
 subscription details.
 
-**Notify me** requests delivery through the existing notification channels. The
-quiet **Notify me when this finishes** and **Notify me when this needs me**
-controls register one-shot triggers; they are acknowledged only after registration
-succeeds. A session's finish control observes its current in-progress turn;
-its needs-me control waits for the next required user action. Workflow runs offer
-finish and needs-me controls while actionable. Execution-run notification sources
-support finishing only. There is no
-execution-run needs-me notification in this development version.
+**Notify once** in Follow asks for a personal notification about one
+Session or execution-run event. A Session can notify you when the current
+turn finishes or when it next needs you. An execution run can notify you when
+it settles, needs you, or has output ready. Clearing the Follow choice cancels
+the pending notification. The explicit `notifications.notify_me` Action
+sends a notification from a workflow or the CLI.
 
-Delivery still follows channel setup, notification preferences, quiet hours and
-privacy. Cancelling a notification registration removes that trigger, not the
-observed work. See [notification setup](/extras/notifications-setup) and
+Delivery follows route setup, notification preferences, quiet hours and
+privacy. See [notification setup](/extras/notifications-setup) and
 [notification routing](/extras/notifications-routing).
 
 ## Related
