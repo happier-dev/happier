@@ -1315,7 +1315,7 @@ it('parallelizes fleet observe dispatches into one wave and passes admitted inpu
         })),
     });
     const serving = createDeploymentReceiptDetailV1();
-    serving.deployment = createDeploymentReceiptHeaderV1({ ...serving.deployment, id: 'uniform-v1', targetLinkId: link.id, state: 'succeeded' });
+    serving.deployment = { ...serving.deployment, id: 'uniform-v1', targetLinkId: link.id, state: 'succeeded' };
     serving.content = {
         ...serving.content, machines: link.machines, buildMachineId: 'machine-a',
         images: servingImages,
@@ -1324,12 +1324,12 @@ it('parallelizes fleet observe dispatches into one wave and passes admitted inpu
         })),
         ownServer: { approvedInputBasis: { ...approvedInputBasis, images: servingImages } },
     };
-    receipt.deployment = createDeploymentReceiptHeaderV1({
+    receipt.deployment = {
         ...receipt.deployment, id: 'candidate-v2', targetLinkId: link.id, state: 'queued',
         predecessorDeploymentId: 'uniform-v1',
         acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' },
             builder: { machineId: 'machine-a', installationId: 'installation-a' } },
-    });
+    };
     receipt.content = {
         ...receipt.content, machines: link.machines, buildMachineId: 'machine-a', onFailure: 'rollbackAll',
         images,
