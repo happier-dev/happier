@@ -42,9 +42,14 @@ import { assertDeploymentSecretInvocationCurrent, readEnvironmentSecretBindingPr
 import { deploymentUnavailableError, projectDeploymentFailure } from '../deploymentFailure';
 
 const refuse = (code: string): never => { throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code }); };
+/**
+ * Every `deployment_conflict` this phase returns precedes the Environment candidate publication in
+ * `complete`; a conflict after publication comes from the Home commit in another phase.
+ */
+export const DEPLOYMENT_BINDINGS_PREPARE_PHASE = 'deployment.bindings.prepare';
 function failure(error: unknown): ActionExecuteFailure {
     const { errorCode } = normalizeActionExecutorThrownError(error);
-    return projectDeploymentFailure(errorCode, error, 'deployment.bindings.prepare');
+    return projectDeploymentFailure(errorCode, error, DEPLOYMENT_BINDINGS_PREPARE_PHASE);
 }
 export { captureDeploymentBindingSavedSecretRevisionsV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 

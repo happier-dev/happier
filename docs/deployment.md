@@ -1367,9 +1367,12 @@ declaration, with no retry in another mode:
   and capture the login.
 
 After role creation, the controller saves the connection URL and uses the
-reviewed binding child to attach it. On a deployment revision conflict, the
+reviewed binding child to attach it. When the child's preparation refuses a
+revision conflict, before it publishes its Environment candidate, the
 controller retries the binding at the current revision while the destination
-and its read-only binding are unchanged. If setup still fails, the failure
+and its read-only binding are unchanged. A conflict from the Home commit, after
+publication, is never retried: the published candidate would carry the older
+Environment content over another person's edit. If setup still fails, the failure
 retains the typed cause and the Saved Secret selection when available.
 Workbench opens the existing-login picker from that result.
 
