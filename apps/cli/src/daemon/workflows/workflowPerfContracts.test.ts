@@ -1,20 +1,41 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  createActionExecutor,
+  ActionDefinitionV1Schema,
+  ActionInvokeInputSchema,
+  invokeHostReviewedChildV1,
   materializeWorkflowAcceptedSnapshotV1,
   sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
   sealWorkflowCheckpointStoredEnvelopeV1,
   sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1,
+  StrictJsonValueSchema,
+  WorkflowApprovedOperationV1Schema,
   WorkflowDefinitionV1Schema,
   WorkflowProgressEnvelopeV1Schema,
   WorkflowRunSummaryV1Schema,
   WorkflowInvocationFactResultV1Schema,
 } from '@happier-dev/protocol';
+import { readHostReviewedChildOperationV1 } from '@happier-dev/protocol/actions/actionExecutor';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveActionApprovalRouting } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { createWorkflowCoordinator, workflowInvocationKey } from './coordinator';
 import { DurableWorkflowCoordinatorStore } from './production';
 import { createCoordinatorWorkspaceResolver } from './resolveWorkflowWorkspace';
 import { createWorkflowRunRecoveryReader, isWorkflowDiscussionModelReservationCurrent } from './recovery';
 import { createWorkflowRunStorageTestkit } from './workflowRunStorage.testkit';
+import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { createWorkflowApprovedOperationReader } from './workflowApprovedOperation';
+import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
+import {
+  commitActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshot,
+  resetActiveAccountSettingsSnapshotForTests,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { accountSettingsParse } from '@happier-dev/protocol';
 
 const accountId = 'account-1';
 const machineId = 'machine-1';
@@ -579,5 +600,394 @@ describe('FIN Wave 2 Batch 2 daemon workflow performance contracts', () => {
       postSpy.mockRestore();
       hintSpy.mockRestore();
     }
+  });
+
+  it('W3B-02c: createWorkflowActionContextResolver overlaps resolveMaterializer with resolveRequesterContext and invalidates signal cache when pushed settings advance', async () => {
+    resetActiveAccountSettingsSnapshotForTests();
+    try {
+      commitActiveAccountSettingsSnapshot({
+        scopeKey: 'account-1',
+        source: 'network',
+        settings: accountSettingsParse({ workDepthLimit: 3 }),
+        rawSettings: { workDepthLimit: 3 },
+        settingsVersion: 1,
+        loadedAtMs: Date.now(),
+        settingsSecretsReadKeys: [],
+      });
+      let requesterStarted = false;
+      let materializerCalls = 0;
+      const resolveMaterializer = vi.fn(async () => {
+        materializerCalls++;
+        const version = getActiveAccountSettingsSnapshot()?.settingsVersion ?? 1;
+        await Promise.resolve();
+        expect(requesterStarted).toBe(true);
+        return {
+          agentStartPolicySnapshot: {
+            policy: { kind: 'allow_all' },
+            workDepthLimit: version + 2,
+            allowLists: {},
+          },
+        };
+      }) as unknown as Parameters<typeof createWorkflowActionContextResolver>[0];
+      const resolveRequesterContext = vi.fn(async () => {
+        requesterStarted = true;
+        return null;
+      });
+      const resolveContext = createWorkflowActionContextResolver(
+        resolveMaterializer,
+        undefined,
+        resolveRequesterContext,
+      );
+      const controller = new AbortController();
+      const execution = {
+        runId: 'w3b02c-run',
+        authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
+        workspace: { machineId, directory: '/repo' },
+        workDepth: 0,
+        signal: controller.signal,
+      };
+      const first = await resolveContext(execution);
+      expect(first.agentStartContext?.workDepthLimit).toBe(3);
+      requesterStarted = false;
+      const second = await resolveContext(execution);
+      expect(second.agentStartContext?.workDepthLimit).toBe(3);
+      expect(materializerCalls).toBe(1);
+
+      commitActiveAccountSettingsSnapshot({
+        scopeKey: 'account-1',
+        source: 'network',
+        settings: accountSettingsParse({ workDepthLimit: 4 }),
+        rawSettings: { workDepthLimit: 4 },
+        settingsVersion: 2,
+        loadedAtMs: Date.now(),
+        settingsSecretsReadKeys: [],
+      });
+      requesterStarted = false;
+      const upgraded = await resolveContext(execution);
+      expect(upgraded.agentStartContext?.workDepthLimit).toBe(4);
+      expect(materializerCalls).toBe(2);
+    } finally {
+      resetActiveAccountSettingsSnapshotForTests();
+    }
+  });
+
+  it('DP1-7 & W3B-02b: absent approvedOperation costs 0 reader RTTs and no action.spec.get executor call, while present nested approvedOperation + trigger check runs 1x per step and still enforces revocation', async () => {
+    const action = { pluginId: 'acme.deploy', localId: 'publish' };
+    const qualifiedId = formatQualifiedPluginActionId(action);
+    const makeDefinitionSpec = (safety: 'safe' | 'danger') => ActionDefinitionV1Schema.parse({
+      kindVersion: 1,
+      id: qualifiedId,
+      title: 'Publish',
+      description: null,
+      safety,
+      sideEffectClass: 'read',
+      placements: [],
+      slash: null,
+      bindings: null,
+      examples: null,
+      surfaces: { agent: true },
+      inputHints: { fields: [{ path: 'token', widget: 'secret', title: 'Token' }] },
+      inputSchema: { type: 'object', properties: { item: { type: 'string' }, token: { type: 'string' } }, additionalProperties: false },
+      outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, additionalProperties: false },
+    });
+
+    const buildWorkflowFixture = async (withApproval: boolean, runId: string) => {
+      const definitionSpec = makeDefinitionSpec(withApproval ? 'danger' : 'safe');
+      const definition = WorkflowDefinitionV1Schema.parse({
+        version: 1,
+        inputs: [],
+        defaults: {},
+        blocks: [{
+          kind: 'loop',
+          id: 'items-loop',
+          repetition: { kind: 'items', items: { kind: 'literal', value: ['one'] }, execution: 'sequential', failurePolicy: 'fail_stop' },
+          body: [{
+            kind: 'action',
+            id: 'publish-step',
+            actionId: qualifiedId,
+            input: {
+              item: { kind: 'literal', value: 'one' },
+              ...(withApproval ? {} : { token: { kind: 'literal', value: 'secret-val' } }),
+            },
+          }],
+        }],
+      });
+      const materialized = await materializeWorkflowAcceptedSnapshotV1({
+        definition,
+        context: {
+          source: { kind: 'inline' },
+          inputs: {},
+          machineId,
+          executionTarget: { kind: 'detached_run' },
+          workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+          origin: { kind: 'direct' },
+          authorization: { principal: { kind: 'host' } },
+        },
+        admission: { kind: 'user' },
+        effects: {
+          resolveTargetAvailability: async () => true,
+          readActionContract: async id => id === qualifiedId
+            ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema, secretInputPaths: ['token'] }
+            : null,
+        },
+      });
+      if (!materialized.ok) throw new Error(materialized.error.code);
+      const stepInput = withApproval ? { item: 'one' } : { item: 'one', token: 'secret-val' };
+      const operation = withApproval ? WorkflowApprovedOperationV1Schema.parse({
+        parent: { actionId: 'workflow.trigger.add', input: {
+          target: { kind: 'inline', definition: StrictJsonValueSchema.parse(definition) },
+          project: { machineId, directory: '/repo' },
+          trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+          actionApproval: 'automatic',
+        } },
+        approvedBy: { accountId },
+        steps: [{ actionId: qualifiedId, input: stepInput }],
+      }) : undefined;
+      const accepted = withApproval ? { ...materialized.snapshot, approvedOperation: operation } : materialized.snapshot;
+      const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId },
+        acceptedSnapshot: accepted,
+      }));
+      const origin = withApproval
+        ? {
+          kind: 'automation' as const,
+          automationId: 'auto-1',
+          cause: {
+            kind: 'trigger' as const, triggerKind: 'schedule' as const, triggerId: 'trig-1',
+            triggerRevision: 0, occurrenceKey: deriveAutomationOccurrenceKeyV1({
+              triggerId: 'trig-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 },
+            }), occurredAt: 1, evidence: { scheduledFor: 1 },
+          },
+        }
+        : { kind: 'direct' as const };
+      const storage = createWorkflowRunStorageTestkit({
+        accountId,
+        runId,
+        machineId,
+        state: 'claimed',
+        origin,
+        acceptedEnvelope,
+      });
+      let rootRecordId = 'root-0';
+      const checkpoint = {
+        kind: 'happier.workflow-checkpoint.v1' as const,
+        rootRecordId,
+        nextSequence: '1',
+        frontier: { nextBlockOrdinal: 0, paused: false },
+      };
+      const checkpointEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowCheckpointStoredEnvelopeV1({
+        mode: 'plain',
+        binding: { v: 1, purpose: 'checkpoint', accountId, runId },
+        checkpoint,
+      }));
+      await storage.execute({
+        operation: 'initialize',
+        runId,
+        expectedRevision: 0,
+        checkpointEnvelope,
+        rootInvocation: {
+          id: rootRecordId,
+          contentEnvelope: sealProgress({
+            runId, recordId: rootRecordId, sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0',
+            progress: {
+              kind: 'happier.workflow-progress.v1',
+              blockKind: 'root',
+              attempt: '0',
+              invocationPath: { blockId: '$root', scope: [] },
+              logicalInvocationRecordId: rootRecordId,
+            },
+          }),
+        },
+        rootLifecycle: 'running',
+      });
+      const store = await DurableWorkflowCoordinatorStore.load({
+        accountId,
+        runId,
+        parentAttempt: 0,
+        rootRecordId,
+        checkpoint,
+        encryption,
+        storage,
+        revision: storage.run().revision,
+        authoredDefinition: accepted.authoredDefinition,
+        definition: accepted.definition,
+      });
+      const readerCalls: Array<{ operation: string; invocationId?: string }> = [];
+      const readerStorage: Pick<typeof storage, 'execute'> = {
+        execute: (req, opts) => {
+          readerCalls.push({
+            operation: req.operation,
+            ...('invocationId' in req && typeof req.invocationId === 'string' ? { invocationId: req.invocationId } : {}),
+          });
+          return storage.execute(req, opts);
+        },
+      };
+      let triggerEnabled = true;
+      let encryptionReads = 0;
+      let triggerConsentReads = 0;
+      const reader = createWorkflowApprovedOperationReader({
+        storage: readerStorage,
+        nativeAccountId: accountId,
+        resolveEncryption: async () => {
+          encryptionReads++;
+          return encryption;
+        },
+        readSavedTriggerConsent: async req => {
+          triggerConsentReads++;
+          return triggerEnabled ? req.operation : null;
+        },
+      });
+      let actionSpecGets = 0;
+      let effects = 0;
+      const executor = createActionExecutor({
+        listContributedActionDefinitions: () => [definitionSpec],
+        readContributedActionSchemas: async id => id === qualifiedId
+          ? { inputSchema: definitionSpec.inputSchema, outputSchema: definitionSpec.outputSchema }
+          : null,
+        readApprovedOperation: req => req.runId ? reader({ ...req, runId: req.runId }) : Promise.resolve(null),
+        invokeContributedAction: async req => {
+          const approvedOperation = readHostReviewedChildOperationV1(req.context, qualifiedId, req.input);
+          if (resolveActionApprovalRouting({
+            actionId: 'action.invoke',
+            profileActionId: qualifiedId,
+            spec: getActionSpec('action.invoke'),
+            settings: normalizeActionsSettingsV1({ v: 1, actions: {} }),
+            context: req.context,
+            defaultSafety: definitionSpec.safety,
+            defaultConfirmation: definitionSpec.safety === 'danger',
+            input: req.input,
+            approvedOperation,
+          }).required) {
+            return { ok: false, errorCode: 'approval_required', error: 'approval_required' };
+          }
+          effects++;
+          expect(req.context.actionCaller?.kind).toBe('workflowRun');
+          return { ok: true, result: { ok: true } };
+        },
+      });
+      const instrumentedExecutor: typeof executor = {
+        ...executor,
+        prepare: async (actionId, input, context, options) => {
+          if (actionId === 'action.spec.get') actionSpecGets++;
+          return await executor.prepare(actionId, input, context, options);
+        },
+      };
+      const coordinator = createWorkflowCoordinator({
+        store,
+        rootInvocationRecordId: rootRecordId,
+        executeStep: async () => ({ kind: 'completed', result: 'ok' }),
+        resolveWorkspace: async () => ({ ok: true, workspace: { machineId, directory: '/repo', checkoutRootPath: '/repo' } }),
+        action: {
+          executor: instrumentedExecutor,
+          buildContext: async exec => ({
+            surface: 'agent',
+            authority: 'account_automation',
+            runtimeAccountId: accountId,
+            actionCaller: { kind: 'workflowRun', runId: exec.runId, authorization: exec.authorization },
+            executionRunWorkflowRunId: exec.runId,
+            callerPermissionMode: exec.authorization.admittedPermissionCeiling,
+          }),
+          prepareTargetAction: async actionId => actionId === qualifiedId ? { definition: definitionSpec } : { definition: null },
+          observeRun: async () => { throw new Error('unexpected observeRun'); },
+        },
+      });
+      return {
+        accepted,
+        storage,
+        coordinator,
+        reader,
+        setTriggerEnabled: (next: boolean) => { triggerEnabled = next; },
+        counts: () => ({
+          storageGets: readerCalls.filter(c => c.operation === 'get').length,
+          invocationsGets: readerCalls.filter(c => c.operation === 'invocations.get').length,
+          encryptionReads,
+          triggerConsentReads,
+          actionSpecGets,
+          effects,
+        }),
+      };
+    };
+
+    // Case 1 (DP1-7): hasApprovedOperation === false -> 0 reader GETs/encrypts + 0 action.spec.get calls.
+    const noApprovalRunId = '00000000-0000-4000-8000-000000000301';
+    const noApproval = await buildWorkflowFixture(false, noApprovalRunId);
+    const noApprovalResult = await noApproval.coordinator.run({
+      runId: noApprovalRunId,
+      definition: noApproval.accepted.definition,
+      authoredDefinition: noApproval.accepted.authoredDefinition,
+      inputs: noApproval.accepted.inputs,
+      authorization: noApproval.accepted.authorization,
+      executionTarget: noApproval.accepted.executionTarget,
+      materializedLeaves: noApproval.accepted.materializedLeaves,
+      frozenChildren: noApproval.accepted.frozenChildren,
+      workDepth: noApproval.accepted.workDepth,
+      source: noApproval.accepted.source,
+      hasApprovedOperation: false,
+    });
+    expect(noApprovalResult).toMatchObject({ state: 'succeeded' });
+    expect(noApproval.counts()).toEqual({
+      storageGets: 0,
+      invocationsGets: 0,
+      encryptionReads: 0,
+      triggerConsentReads: 0,
+      actionSpecGets: 0,
+      effects: 1,
+    });
+
+    // Case 2 (W3B-02b): saved trigger approval + nested loop ancestor -> 1x each + 0 action.spec.get, and revocation still enforced!
+    const approvedRunId = '00000000-0000-4000-8000-000000000302';
+    const approved = await buildWorkflowFixture(true, approvedRunId);
+    const approvedResult = await approved.coordinator.run({
+      runId: approvedRunId,
+      definition: approved.accepted.definition,
+      authoredDefinition: approved.accepted.authoredDefinition,
+      inputs: approved.accepted.inputs,
+      authorization: approved.accepted.authorization,
+      executionTarget: approved.accepted.executionTarget,
+      materializedLeaves: approved.accepted.materializedLeaves,
+      frozenChildren: approved.accepted.frozenChildren,
+      workDepth: approved.accepted.workDepth,
+      source: approved.accepted.source,
+      origin: { kind: 'automation', automationId: 'auto-1', cause: approved.storage.run().origin.kind === 'automation' ? approved.storage.run().origin.cause! : undefined },
+      hasApprovedOperation: true,
+    });
+    expect(approvedResult).toMatchObject({ state: 'succeeded' });
+    expect(approved.counts()).toEqual({
+      storageGets: 1,
+      invocationsGets: 1,
+      encryptionReads: 1,
+      triggerConsentReads: 1,
+      actionSpecGets: 0,
+      effects: 1,
+    });
+
+    // Verify authorization & revocation still enforce on fresh runs/steps when trigger consent is revoked.
+    const approvedRevokedRunId = '00000000-0000-4000-8000-000000000303';
+    const approvedRevoked = await buildWorkflowFixture(true, approvedRevokedRunId);
+    approvedRevoked.setTriggerEnabled(false);
+    const revokedResult = await approvedRevoked.coordinator.run({
+      runId: approvedRevokedRunId,
+      definition: approvedRevoked.accepted.definition,
+      authoredDefinition: approvedRevoked.accepted.authoredDefinition,
+      inputs: approvedRevoked.accepted.inputs,
+      authorization: approvedRevoked.accepted.authorization,
+      executionTarget: approvedRevoked.accepted.executionTarget,
+      materializedLeaves: approvedRevoked.accepted.materializedLeaves,
+      frozenChildren: approvedRevoked.accepted.frozenChildren,
+      workDepth: approvedRevoked.accepted.workDepth,
+      source: approvedRevoked.accepted.source,
+      origin: { kind: 'automation', automationId: 'auto-1', cause: approvedRevoked.storage.run().origin.kind === 'automation' ? approvedRevoked.storage.run().origin.cause! : undefined },
+      hasApprovedOperation: true,
+    });
+    expect(revokedResult).toMatchObject({ state: 'interrupted', reason: 'approval_required' });
+    expect(approvedRevoked.counts()).toEqual({
+      storageGets: 1,
+      invocationsGets: 0,
+      encryptionReads: 1,
+      triggerConsentReads: 1,
+      actionSpecGets: 0,
+      effects: 0,
+    });
   });
 });

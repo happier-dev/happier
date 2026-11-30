@@ -2,10 +2,14 @@ import type { ActionExecutorContext, WorkflowAcceptedAuthorizationV1, WorkflowAc
 import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-cause';
 import { materializeActionRequestAttributionV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { resolveWorkflowInvocationStructureV1, type WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
 import { resolveWorkflowAcceptedStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
 import type { RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { createCredentialedWorkflowMaterializationHostV1 } from '@/session/actions/workflowMaterializationHost';
+import {
+  getActiveAccountSettingsSnapshot,
+  getActiveAccountSettingsSnapshotLifetimeToken,
+} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
 
 /** Host-private context from an accepted Workflow execution, never Action input. */
@@ -81,13 +85,27 @@ export function buildWorkflowActionContext(execution: Readonly<{
   };
 }
 
-/** Restore caller and selected policy from the accepted invocation the coordinator used. */
-export async function readWorkflowActionPolicyContext(input: Readonly<{
+export type WorkflowActionPolicyContextFields = Pick<
+  ActionExecutorContext,
+  'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'
+  | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause'
+  | 'agentStartContext'
+>;
+
+export type WorkflowActionPolicyAdmissionContext = Readonly<{
+  policy: WorkflowActionPolicyContextFields;
+  actionInvocation: WorkflowInvocationBindingRowV1;
+  structure: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>>;
+  ancestorRowsById: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
+}>;
+
+/** Restore caller, selected policy, and resolved step ancestry from the accepted invocation the coordinator used. */
+export async function readWorkflowActionPolicyAdmissionContext(input: Readonly<{
   admission: WorkflowActionAdmission;
   context: ActionExecutorContext;
 }> & (Readonly<{ actionId: string; input: unknown; phase?: 'dispatch' }>
   | Readonly<{ phase: 'approval_replay'; resolveContext: ReturnType<typeof createWorkflowActionContextResolver> }>)
-): Promise<Pick<ActionExecutorContext, 'actionCaller' | 'actionRequestAttributionV1' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'callerPermissionMode' | 'workflowSessionInput' | 'workflowAutomationCause' | 'agentStartContext'> | null> {
+): Promise<WorkflowActionPolicyAdmissionContext | null> {
   const { admission, context } = input;
   const invocation = await admission.readActionInvocation(input.phase ?? 'dispatch');
   const execution = invocation?.progress.execution;
@@ -95,9 +113,22 @@ export async function readWorkflowActionPolicyContext(input: Readonly<{
     || (input.phase !== 'approval_replay' && (execution.actionId !== input.actionId
       || !sameStrictJsonValue(execution.input, input.input)))) return null;
   const accepted = admission.accepted;
+  const ancestorPromises = new Map<string, Promise<WorkflowInvocationBindingRowV1 | undefined>>();
+  const ancestorRowsById = new Map<string, WorkflowInvocationBindingRowV1 | undefined>();
+  const readInvocation = (id: string): Promise<WorkflowInvocationBindingRowV1 | undefined> => {
+    let pending = ancestorPromises.get(id);
+    if (!pending) {
+      pending = admission.readInvocation(id).then(row => {
+        ancestorRowsById.set(id, row);
+        return row;
+      });
+      ancestorPromises.set(id, pending);
+    }
+    return pending;
+  };
   const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
     frozenChildren: accepted.frozenChildren, inputs: accepted.inputs, invocation,
-    readInvocation: admission.readInvocation, keyOfInvocation: row => row.index.id });
+    readInvocation, keyOfInvocation: row => row.index.id });
   if (structure?.leaf.kind !== 'action' || structure.leaf.actionId !== execution.actionId) return null;
   const blockId = structure.leaf.id;
   const frozen = accepted.materializedLeaves.find(leaf => leaf.kind === 'action'
@@ -116,12 +147,32 @@ export async function readWorkflowActionPolicyContext(input: Readonly<{
     ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }) };
   const policy = input.phase === 'approval_replay'
     ? await input.resolveContext(executionContext) : buildWorkflowActionContext(executionContext);
-  return { actionCaller: policy.actionCaller, actionRequestAttributionV1: policy.actionRequestAttributionV1,
-    approvalProfileId: policy.approvalProfileId, approvalProfileTeamOrGroupDerived: policy.approvalProfileTeamOrGroupDerived,
-    approvalProfileChange: policy.approvalProfileChange,
-    callerPermissionMode: policy.callerPermissionMode, workflowSessionInput: policy.workflowSessionInput,
-    ...(policy.workflowAutomationCause ? { workflowAutomationCause: policy.workflowAutomationCause } : {}),
-    ...(policy.agentStartContext ? { agentStartContext: policy.agentStartContext } : {}) };
+  return {
+    policy: {
+      actionCaller: policy.actionCaller,
+      actionRequestAttributionV1: policy.actionRequestAttributionV1,
+      approvalProfileId: policy.approvalProfileId,
+      approvalProfileTeamOrGroupDerived: policy.approvalProfileTeamOrGroupDerived,
+      approvalProfileChange: policy.approvalProfileChange,
+      callerPermissionMode: policy.callerPermissionMode,
+      workflowSessionInput: policy.workflowSessionInput,
+      ...(policy.workflowAutomationCause ? { workflowAutomationCause: policy.workflowAutomationCause } : {}),
+      ...(policy.agentStartContext ? { agentStartContext: policy.agentStartContext } : {}),
+    },
+    actionInvocation: invocation,
+    structure,
+    ancestorRowsById,
+  };
+}
+
+/** Restore caller and selected policy from the accepted invocation the coordinator used. */
+export async function readWorkflowActionPolicyContext(input: Readonly<{
+  admission: WorkflowActionAdmission;
+  context: ActionExecutorContext;
+}> & (Readonly<{ actionId: string; input: unknown; phase?: 'dispatch' }>
+  | Readonly<{ phase: 'approval_replay'; resolveContext: ReturnType<typeof createWorkflowActionContextResolver> }>)
+): Promise<WorkflowActionPolicyContextFields | null> {
+  return (await readWorkflowActionPolicyAdmissionContext(input))?.policy ?? null;
 }
 
 /** Fresh host policy and accepted Run facts for new Workflow work, never Action operands. */
@@ -141,6 +192,7 @@ export function createWorkflowActionContextResolver(
   automationCause?: AutomationRunCause;
   approvalProfileId?: string | null;
   role?: import('@happier-dev/protocol').WorkflowMaterializedLeafV1['role'];
+  minSettingsVersion?: number | null;
   signal?: AbortSignal;
 }>) => Promise<ActionExecutorContext> {
   const materializerBySignal = new WeakMap<
@@ -149,6 +201,9 @@ export function createWorkflowActionContextResolver(
   >();
   return async execution => {
     const signal = execution.signal;
+    const minSettingsVersion = execution.minSettingsVersion ?? undefined;
+    const materializerKey = (token: number, settingsVersion: number | undefined) =>
+      `${execution.runId}\0${execution.workspace.machineId}\0${execution.workspace.directory}\0${token}\0${settingsVersion ?? ''}\0${minSettingsVersion ?? ''}`;
     let materializationPromise: ReturnType<typeof resolveMaterializer>;
     if (signal && !signal.aborted) {
       let byKey = materializerBySignal.get(signal);
@@ -159,14 +214,30 @@ export function createWorkflowActionContextResolver(
           materializerBySignal.delete(signal);
         }, { once: true });
       }
-      const key = `${execution.runId}\0${execution.workspace.machineId}\0${execution.workspace.directory}`;
+      const key = materializerKey(
+        getActiveAccountSettingsSnapshotLifetimeToken(),
+        getActiveAccountSettingsSnapshot()?.settingsVersion,
+      );
       const existing = byKey.get(key);
       if (existing) {
         materializationPromise = existing;
       } else {
         const currentByKey = byKey;
-        const created = resolveMaterializer({ machineId: execution.workspace.machineId,
-          directory: execution.workspace.directory, signal });
+        const created = resolveMaterializer({
+          machineId: execution.workspace.machineId,
+          directory: execution.workspace.directory,
+          signal,
+          ...(minSettingsVersion === undefined ? {} : { minSettingsVersion }),
+        }).then(resolved => {
+          const settledKey = materializerKey(
+            getActiveAccountSettingsSnapshotLifetimeToken(),
+            getActiveAccountSettingsSnapshot()?.settingsVersion,
+          );
+          if (settledKey !== key && currentByKey.get(key) === created && !signal.aborted) {
+            currentByKey.set(settledKey, created);
+          }
+          return resolved;
+        });
         currentByKey.set(key, created);
         created.catch(() => {
           if (currentByKey.get(key) === created) currentByKey.delete(key);
@@ -175,13 +246,20 @@ export function createWorkflowActionContextResolver(
       }
     } else {
       if (signal) materializerBySignal.delete(signal);
-      materializationPromise = resolveMaterializer({ machineId: execution.workspace.machineId,
-        directory: execution.workspace.directory, ...(signal ? { signal } : {}) });
+      materializationPromise = resolveMaterializer({
+        machineId: execution.workspace.machineId,
+        directory: execution.workspace.directory,
+        ...(minSettingsVersion === undefined ? {} : { minSettingsVersion }),
+        ...(signal ? { signal } : {}),
+      });
     }
-    const materialization = await materializationPromise;
+    const requesterPromise = resolveRequesterContext?.();
+    const [materialization, requester] = await Promise.all([
+      materializationPromise,
+      requesterPromise,
+    ]);
     const current = materialization.agentStartPolicySnapshot;
     const context = buildWorkflowActionContext(execution, requesterWorkAttributionV1);
-    const requester = await resolveRequesterContext?.();
     return { ...context, ...requester,
       ...(requester?.machineAdmission && !context.runtimeAccountId
         ? { runtimeAccountId: requester.machineAdmission.actorAccountId } : {}),

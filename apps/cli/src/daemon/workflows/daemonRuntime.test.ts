@@ -2608,18 +2608,19 @@ describe('production daemon Workflow policy-only context preparation', () => {
     await expect(runOwner.execute({ actionId: 'workflow.run.get', input: { runId, includeUsage: false },
       context: acceptedContext })).resolves.toMatchObject({ run: { id: runId } });
     const leaf = (await readWorkflowAcceptedAgentStartLeavesV1(accepted.snapshot))[0]!;
-    const admitNewAction = async () => {
+    const admitNewAction = async (minSettingsVersion?: number) => {
       const context = await resolveContext({ runId, authorization: accepted.snapshot.authorization,
-        workspace: accepted.snapshot.workspaceTarget.project, workDepth: accepted.snapshot.workDepth, role });
+        workspace: accepted.snapshot.workspaceTarget.project, workDepth: accepted.snapshot.workDepth, role,
+        ...(minSettingsVersion === undefined ? {} : { minSettingsVersion }) });
       return admitActionAgentStartV1(context, readWorkflowRunLeafStartRequestV1(leaf), context.agentStartContext ?? null);
     };
     expect(await admitNewAction()).toMatchObject({ ok: false, error: { errorCode: 'policy_denied_field' } });
     const firstSettingsReads = reads.filter(path => path === '/v2/account/settings').length;
-    expect(firstSettingsReads).toBeGreaterThan(0);
+    expect(firstSettingsReads).toBe(0);
     settingsVersion++;
     settings = AccountSettingsSchema.parse({ workDepthLimit: 0, sessionAgentStartAllowListsV1: { v: 1, allowedRoleIds: null } });
-    expect(await admitNewAction()).toMatchObject({ ok: false, error: { errorCode: 'work_depth_exceeded' } });
-    expect(reads.filter(path => path === '/v2/account/settings').length).toBeGreaterThan(firstSettingsReads);
+    expect(await admitNewAction(settingsVersion)).toMatchObject({ ok: false, error: { errorCode: 'work_depth_exceeded' } });
+    expect(reads.filter(path => path === '/v2/account/settings').length).toBe(1);
     expect(storage.acceptedEnvelope()).toBe(acceptedEnvelope);
     expect(reads.filter(path => path === '/v1/artifacts' || path === PROMPT_LIBRARY_ROWS_ROUTE_V1),
       'already-accepted work needs fresh policy, not full source inventories').toEqual([]);

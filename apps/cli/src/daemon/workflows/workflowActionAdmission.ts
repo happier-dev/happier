@@ -18,6 +18,39 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { ActionInvokeInputSchema } from '@happier-dev/protocol/actions/actionInvokeInput';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import type { resolveWorkflowInvocationStructureV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+
+const workflowStepAdmissionWitness = Symbol('workflowStepAdmissionWitness');
+
+/** Host-private witness shared only in-process for one exact admitted Run/step; never serialized or reused across requests. */
+export type WorkflowStepAdmissionWitness =
+  | Readonly<{ kind: 'absent_approved_operation'; runId: string }>
+  | Readonly<{
+    kind: 'step_witness';
+    runId: string;
+    actionRequestId: string;
+    nativeAccountId?: string;
+    externalAuthorization: ActionExecutorContext['externalActionExecutionAuthorization'];
+    actionCaller: ActionExecutorContext['actionCaller'];
+    admission: WorkflowActionAdmission;
+    actionInvocation: WorkflowInvocationBindingRowV1;
+    structure?: NonNullable<Awaited<ReturnType<typeof resolveWorkflowInvocationStructureV1>>> | null;
+    ancestorRowsById?: ReadonlyMap<string, WorkflowInvocationBindingRowV1 | undefined>;
+  }>;
+
+export function withWorkflowStepAdmissionWitness<T extends ActionExecutorContext>(
+  context: T,
+  witness: WorkflowStepAdmissionWitness,
+): T {
+  return { ...context, [workflowStepAdmissionWitness]: witness };
+}
+
+export function readWorkflowStepAdmissionWitness(
+  context: ActionExecutorContext | undefined,
+): WorkflowStepAdmissionWitness | undefined {
+  if (!context || typeof context !== 'object') return undefined;
+  return (context as ActionExecutorContext & { [workflowStepAdmissionWitness]?: WorkflowStepAdmissionWitness })[workflowStepAdmissionWitness];
+}
 
 /** A qualified leaf and action.invoke retain the same contributed effect. */
 export function readWorkflowActionInvocationEffect(execution: Pick<NonNullable<WorkflowInvocationBindingRowV1['progress']['execution']>, 'kind'> &

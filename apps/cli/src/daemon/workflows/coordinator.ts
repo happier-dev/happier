@@ -16,7 +16,8 @@ import { createHash } from 'node:crypto';
 import { prepareActionCompletionV1, resumeActionCompletionV1, type ActionCompletionResult, type ActionCompletionWorkflow } from '@happier-dev/protocol/actions/actionCompletion';
 import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, parseActionExecuteFailure, projectActionFailureCauseV1, type ActionApprovalRequestCreatedResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { projectTargetActionApprovalInput } from '@happier-dev/protocol/actions/actionApprovalPresentation';
-import { ActionDefinitionV1Schema } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/protocol/actions/actionDefinitionV1';
+import { withWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import type { createActionExecutor, ActionExecuteResult, ActionExecutorContext, ActionCompletionRun, ActionCompletionOperation, ActionCompletionStateV1, ExecutionRunTerminalObservation } from '@happier-dev/protocol/actions';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { ActionIdSchema, REVIEW_SETTLE_ROUND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -310,6 +311,11 @@ export type WorkflowActionExecutor = Readonly<{
   executor: Pick<ReturnType<typeof createActionExecutor>, 'prepare'>;
   /** Host-owned role projection, snapshotted before effects; never an authored result policy. */
   prepareResultCapture?: (actionId: string) => Promise<((output: WorkflowJsonValue) => WorkflowJsonValue | undefined) | undefined>;
+  /** Combined target spec + role-projection lookup for Workflow steps (eliminates action.spec.get round-trip). */
+  prepareTargetAction?: (actionId: string, context?: ActionExecutorContext) => Promise<Readonly<{
+    captureResult?: (output: WorkflowJsonValue) => WorkflowJsonValue | undefined;
+    definition?: ActionDefinitionV1 | null;
+  }>>;
   /** Observes the exact approval or retires a reclaimed live-only hold whose waiter is gone. */
   observeApproval?: (params: Readonly<{ artifactId: string; actionRequestId: string; actionId?: string;
     workflowTarget?: Readonly<{ runId: string; qualifiedActionId: string }>;
@@ -954,6 +960,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
     originSessionId?: string;
     origin?: WorkflowAcceptedOriginV1;
     automationCause?: AutomationRunCause;
+    hasApprovedOperation?: boolean;
     signal?: AbortSignal;
   }>) => Promise<WorkflowCoordinatorResult>;
 }> {
@@ -972,7 +979,7 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
   return {
     liveWorkProducer,
     refreshReviewHolds: async () => { await activeHolds?.refresh(); },
-    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, signal }) => {
+    run: async ({ runId, source, definition, authoredDefinition, inputs, triggerEventValues, executionTarget, materializedLeaves, frozenChildren, workDepth, authorization, originSessionId, origin, automationCause, hasApprovedOperation, signal }) => {
       const root: Frame = {
         scopeRunId: runId,
         conversationOwnerKey: deps.rootInvocationRecordId ?? workflowInvocationKey({ runId, blockId: '$root', scope: [], attempt: 0 }),
@@ -996,7 +1003,9 @@ export function createWorkflowCoordinator(deps: WorkflowCoordinatorDependencies)
       try {
         const context = withAbortSignal({
           runId, source, definition, authoredDefinition, inputs, executionTarget, materializedLeaves, frozenChildren,
-          workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause, rootOwnerKey: root.conversationOwnerKey,
+          workDepth, sourceKey: '$root', authorization, originSessionId, origin, automationCause,
+          ...(hasApprovedOperation === undefined ? {} : { hasApprovedOperation }),
+          rootOwnerKey: root.conversationOwnerKey,
           deps: { ...deps, store: trackedStore,
             ...(deps.sessionContext ? { sessionContext: {
               ...(deps.sessionContext.resolveSessionContext ? { resolveSessionContext: (recentTurns: number) =>
@@ -1102,6 +1111,7 @@ type ExecutionContext = Readonly<{
   originSessionId?: string;
   origin?: WorkflowAcceptedOriginV1;
   automationCause?: AutomationRunCause;
+  hasApprovedOperation?: boolean;
   signal?: AbortSignal;
   admissionGate: KeyedAdmissionGate;
   holds: WorkflowReviewHolds;
@@ -1959,9 +1969,12 @@ async function executeActionBlock(
     const wrapped = actionId === 'action.invoke' ? PluginContributionIdentityV1Schema.safeParse(input.action) : null;
     return contributedAction ?? (wrapped?.success ? wrapped.data : undefined);
   };
+  const readCaptureResult = (id: string) => context.deps.action!.prepareTargetAction
+    ? context.holds.track(() => context.deps.action!.prepareTargetAction!(id)).then(prepared => prepared.captureResult)
+    : context.deps.action!.prepareResultCapture?.(id);
   if (completionState && row.execution?.kind === 'action') {
     const target = readTarget(row.execution.input);
-    captureResult = await context.deps.action.prepareResultCapture?.(target ? formatQualifiedPluginActionId(target) : actionId);
+    captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
   }
   let noRunsLaunched = false;
   let readOnlyAction = builtinActionId.success && getActionSpec(builtinActionId.data).sideEffectClass === 'read';
@@ -2060,7 +2073,7 @@ async function executeActionBlock(
         execution: { ...row.execution, output: approval } });
       assertWorkflowAbortSignal(context);
     };
-    const actionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
+    const builtActionContext: WorkflowActionApprovalContext = { ...await context.holds.track(() => context.deps.action!.buildContext({ runId: context.runId, invocationRecordId, authorization: context.authorization,
       source: context.source,
       workDepth: context.workDepth, workspace: actionWorkspace, ...(context.originSessionId ? { originSessionId: context.originSessionId } : {}),
       ...(context.origin ? { origin: context.origin } : {}),
@@ -2076,6 +2089,9 @@ async function executeActionBlock(
       ...(machineSetupAppBlockIds ? { machineSetupAppBlockIds } : {}),
       ...(admittedStartDepth === undefined ? {} : { agentStartWorkDepth: admittedStartDepth,
         ...(selected.role ? { agentStartWorkspaceWrites: selected.role.workspaceWrites } : {}) }) };
+    const actionContext: WorkflowActionApprovalContext = context.hasApprovedOperation === false
+      ? withWorkflowStepAdmissionWitness(builtActionContext, { kind: 'absent_approved_operation', runId: context.runId })
+      : builtActionContext;
     // Qualified plugin Actions consume the same host front door and approval
     // contract as every other contributed Action; workflow custody stays here.
     const prepared = await context.holds.track(() => builtinActionId.success
@@ -2094,14 +2110,25 @@ async function executeActionBlock(
     // prepared invocation retains its admitted operand; correspondence is display
     // data and must never become a secret-bearing replay input.
     let presentedInput = input;
-    captureResult = await context.deps.action.prepareResultCapture?.(target ? formatQualifiedPluginActionId(target) : actionId);
-    if (target) {
+    let targetDefinition: unknown;
+    const targetId = target ? formatQualifiedPluginActionId(target) : actionId;
+    if (context.deps.action.prepareTargetAction) {
+      const preparedTarget = await context.holds.track(() => context.deps.action!.prepareTargetAction!(targetId, actionContext));
+      captureResult = preparedTarget.captureResult;
+      targetDefinition = preparedTarget.definition;
+    } else {
+      captureResult = await context.deps.action.prepareResultCapture?.(targetId);
+    }
+    if (target && (targetDefinition === undefined || targetDefinition === null)) {
       const preparedDescription = await context.holds.track(() => context.deps.action!.executor.prepare('action.spec.get',
-        { id: formatQualifiedPluginActionId(target) }, actionContext));
+        { id: targetId }, actionContext));
       const described = preparedDescription.kind === 'ready'
         ? await context.holds.track(() => preparedDescription.invocation.run()) : preparedDescription.result;
       if (!described.ok) return await fail(described.errorCode, 'failed', true, undefined, described.failureCause);
-      const definition = ActionDefinitionV1Schema.safeParse(isWorkflowJsonObject(described.result) ? described.result.actionSpec : null);
+      targetDefinition = isWorkflowJsonObject(described.result) ? described.result.actionSpec : null;
+    }
+    if (target) {
+      const definition = ActionDefinitionV1Schema.safeParse(targetDefinition);
       if (!definition.success) return await fail('target_unavailable', 'failed', true);
       readOnlyAction = definition.data.sideEffectClass === 'read';
       const projection = projectTargetActionApprovalInput(contributedAction ? input : input.input,
@@ -2172,7 +2199,7 @@ async function executeActionBlock(
   }
   if (approvalHold && pendingApproval?.success && row.execution?.kind === 'action') {
     const target = readTarget(row.execution.input);
-    captureResult = await context.deps.action.prepareResultCapture?.(target ? formatQualifiedPluginActionId(target) : actionId);
+    captureResult = await readCaptureResult(target ? formatQualifiedPluginActionId(target) : actionId);
     if (!workspace) return await fail('outcome_uncertain', 'outcome_uncertain');
     const approvalExecution = row.execution;
     const observeApproval = context.deps.action.observeApproval;

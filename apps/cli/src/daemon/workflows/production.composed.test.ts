@@ -4486,7 +4486,7 @@ describe('production workflow coordinator', () => {
       prepareAcceptedWorkspaceTarget: async () => ({ ok: true,
         workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } } }),
       resolveMaterializationHost: async target => {
-        const host = await resolveMaterializer({ machineId, directory: target.directory, signal: target.signal });
+        const host = await resolveMaterializer({ machineId, directory: target.directory, minSettingsVersion: attempt + 1, signal: target.signal });
         policyDepthLimits.push(host.agentStartPolicySnapshot.workDepthLimit);
         return { ...host, admitLeaf: (await productionMaterializationHost(target)).admitLeaf };
       },

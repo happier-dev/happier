@@ -17,7 +17,7 @@ import type { WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflow
 import type { createWorkflowRunStorageClient } from './workflowRunStorageClient';
 import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
-import { createWorkflowActionAdmissionReader } from './workflowActionAdmission';
+import { createWorkflowActionAdmissionReader, readWorkflowStepAdmissionWitness } from './workflowActionAdmission';
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
 import { DeploymentBackupPolicyV1Schema, DeploymentBackupRunInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -73,7 +73,19 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         actionId = operand.actionId;
         input = operand.input;
       }
-      const admission = await readAdmission({ runId, context });
+      const witness = readWorkflowStepAdmissionWitness(context);
+      context.signal?.throwIfAborted();
+      if (witness?.kind === 'absent_approved_operation' && witness.runId === runId) return null;
+      const matchedWitness = witness?.kind === 'step_witness'
+        && witness.runId === runId
+        && witness.actionRequestId !== undefined
+        && witness.actionRequestId === context.actionRequestId
+        && witness.externalAuthorization === context.externalActionExecutionAuthorization
+        && witness.actionCaller === context.actionCaller
+        && (params.nativeAccountId === undefined || witness.nativeAccountId === params.nativeAccountId)
+        ? witness
+        : undefined;
+      const admission = matchedWitness ? matchedWitness.admission : await readAdmission({ runId, context });
       if (!admission?.accepted.approvedOperation) return null;
       const { logicalInvocationId, accepted } = admission;
       const requestId = context.actionRequestId!;
@@ -105,7 +117,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         const input = z.record(z.string(), StrictJsonValueSchema).safeParse(operand?.input);
         return operand?.actionId && input.success ? { actionId: operand.actionId, input: input.data } : step;
       }) };
-      const admitted = await admission.readActionInvocation(phase);
+      const admitted = matchedWitness ? matchedWitness.actionInvocation : await admission.readActionInvocation(phase);
       if (!admitted) return null;
       const index = admitted.index;
       const invocation = admitted.progress;
@@ -132,6 +144,11 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         // during this admission, with no retained cache or Run inventory scan.
         type Row = WorkflowInvocationBindingRowV1 & Readonly<{ key: string; path: typeof invocation.invocationPath }>;
         const rows = new Map<string, Promise<Row | undefined>>();
+        if (matchedWitness?.ancestorRowsById) {
+          for (const [id, row] of matchedWitness.ancestorRowsById) {
+            rows.set(id, Promise.resolve(row ? { ...row, key: row.index.id, path: row.progress.invocationPath } : undefined));
+          }
+        }
         const openRow = (value: unknown): Row | undefined => {
           const row = admission.openInvocation(value);
           return row ? { ...row, key: row.index.id, path: row.progress.invocationPath } : undefined;
@@ -150,7 +167,7 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
         };
         const current: Row = { index, progress: invocation, key: index.id, path: invocation.invocationPath };
         rows.set(current.index.id, Promise.resolve(current));
-        const structure = await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
+        const structure = matchedWitness?.structure ?? await resolveWorkflowInvocationStructureV1({ definition: accepted.definition,
           frozenChildren: accepted.frozenChildren, inputs: accepted.inputs,
           invocation: current, readInvocation, keyOfInvocation: row => row.index.id });
         if (structure?.leaf.kind !== 'action' || structure.leaf.actionId !== actionId) return null;

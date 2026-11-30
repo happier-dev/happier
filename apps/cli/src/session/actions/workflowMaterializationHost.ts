@@ -18,7 +18,10 @@ import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStep
 
 type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
-type MachineTarget = WorkflowMaterializationMachineTargetV1;
+type MachineTarget = WorkflowMaterializationMachineTargetV1 & Readonly<{
+  minSettingsVersion?: number | null;
+  forceSettingsRefresh?: boolean;
+}>;
 
 function workflowMaterializationSourceUnavailable() {
   return createActionExecuteFailureError({ ok: false, errorCode: 'source_unavailable', error: 'source_unavailable' });
@@ -94,14 +97,54 @@ export function createCredentialedWorkflowMaterializationHostV1(params: Omit<Wor
     const resolve = async () => {
       target.signal?.throwIfAborted();
       const operation = params.savedSecretOperationContext;
-      const [{ readAccountIdFromToken }, { bootstrapAccountSettingsContext }, { resolveAccountSettingsScopeKeyForToken }, { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot }, { createRoleSourceReader }, { runWithServerHttpBaseUrl }] = await Promise.all([import("@/cloud/decodeJwtPayload"), import("@/settings/accountSettings/bootstrapAccountSettingsContext"), import("@/settings/accountSettings/accountSettingsScopeKey"), import("@/settings/accountSettings/activeAccountSettingsSnapshot"), import("@/session/roles/roleSources"), import("@/api/client/serverHttpBaseUrl")]);
+      const [
+        { isDeepStrictEqual },
+        { readAccountIdFromToken },
+        { normalizeAccountSettingsVersionHint },
+        { refreshAccountSettingsForMinimumVersion },
+        { resolveAccountSettingsScopeKeyForToken },
+        { getActiveAccountSettingsSnapshotLifetimeToken, getActiveAccountSettingsSnapshot },
+        { deriveSettingsSecretsReadKeysForCredentials },
+        { createRoleSourceReader },
+        { runWithServerHttpBaseUrl },
+      ] = await Promise.all([
+        import('node:util'),
+        import('@/cloud/decodeJwtPayload'),
+        import('@/settings/accountSettings/accountSettingsVersion'),
+        import('@/settings/accountSettings/refreshAccountSettingsForMinimumVersion'),
+        import('@/settings/accountSettings/accountSettingsScopeKey'),
+        import('@/settings/accountSettings/activeAccountSettingsSnapshot'),
+        import('@/settings/secrets/settingsSecretsKey'),
+        import('@/session/roles/roleSources'),
+        import('@/api/client/serverHttpBaseUrl'),
+      ]);
       const scopeKey = resolveAccountSettingsScopeKeyForToken(params.credentials.token);
       if (operation && (operation.credentials.token !== params.credentials.token || !await operation.isCurrent())) {
         throw workflowMaterializationSourceUnavailable();
       }
-      const current = operation ? operation.readSnapshot()
-        : await bootstrapAccountSettingsContext({ credentials: params.credentials, mode: 'blocking', refresh: 'force',
-          honorAccountSettingsModeEnv: false });
+      const current = await (async () => {
+        if (operation) return operation.readSnapshot();
+        const active = getActiveAccountSettingsSnapshot();
+        const settingsSecretsReadKeys = deriveSettingsSecretsReadKeysForCredentials(params.credentials);
+        const minSettingsVersion = normalizeAccountSettingsVersionHint(target.minSettingsVersion);
+        const forceRefresh = target.forceSettingsRefresh === true
+          || !active
+          || active.source === 'none'
+          || active.scopeKey !== scopeKey
+          || !isDeepStrictEqual(active.settingsSecretsReadKeys, settingsSecretsReadKeys);
+        try {
+          return await refreshAccountSettingsForMinimumVersion({
+            credentials: params.credentials,
+            mode: 'blocking',
+            honorAccountSettingsModeEnv: false,
+            ...(minSettingsVersion !== null ? { minSettingsVersion } : {}),
+            ...(forceRefresh ? { forceRefresh: true } : {}),
+          });
+        } catch {
+          target.signal?.throwIfAborted();
+          throw workflowMaterializationSourceUnavailable();
+        }
+      })();
       target.signal?.throwIfAborted();
       if (!current || current.source === 'none' || current.scopeKey !== scopeKey) throw workflowMaterializationSourceUnavailable();
       const roleAccount = { credentials: params.credentials,

@@ -34,11 +34,12 @@ import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/auto
 import {
   acquireAuthoritativePluginRuntimeRegistryLease,
   readAuthoritativePluginSlotOccurrence,
+  tryAcquireAuthoritativePluginRuntimeRegistryLease,
 } from '@/plugins/runtime/reload/runtimeLease';
 import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
-import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { createCommittedContributedActionDefinitionLister, createCommittedContributedActionInvoker, listRuntimeContributedActionDefinitions } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { createActionSettingsProvider, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createWorkflowRequesterCustody } from './requesterCustody';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
 import { createCredentialedWorkflowMaterializationHostV1, projectWorkflowConversationRoleSelection } from '@/session/actions/workflowMaterializationHost';
@@ -71,6 +72,7 @@ import { WorkflowSessionCompositionError } from './sessionStepExecutor';
 import { deriveWorkflowSessionCreationTag } from './workflowSessionStartup';
 import { lookupSessionsByTags } from '@/session/transport/http/sessionsHttp';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
+import { isActionEnabledByActionsSettings } from '@happier-dev/protocol/actions/actionSettings';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecs';
 import { isDeploymentEnvironmentPlacementActionV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import { resolveRequesterDeploymentMachine } from '@/deployments/resolveRequesterDeploymentMachine';
@@ -480,6 +482,35 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
               const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
               try { return prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes); }
               finally { await lease.release(); }
+            },
+            prepareTargetAction: async (actionId, actionContext) => {
+              const native = prepareWorkflowDeploymentResultCapture(actionId);
+              if (native) return { captureResult: native, definition: null };
+              if (!parseQualifiedPluginActionId(actionId)) return { definition: null };
+              const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
+              if (!lease) return { definition: null };
+              try {
+                const captureResult = prepareWorkflowDataCreationResultCapture(actionId, lease.registry.contributes);
+                const definition = listRuntimeContributedActionDefinitions(lease.registry, { id: actionId })
+                  .find(candidate => candidate.id === actionId) ?? null;
+                const snapshot = savedSecretOperationContext?.readSnapshot();
+                const actionsSettings = actionContext?.actionsSettings
+                  ?? (savedSecretOperationContext ? snapshot?.settings.actionsSettingsV1 : createActionSettingsProvider().getActionsSettings());
+                const bypassToCanonicalSpec = !definition
+                  || definition.executionPlacement !== 'machine'
+                  || Boolean(actionContext?.approvalProfileId)
+                  || Boolean(actionContext?.externalActionCredential)
+                  || (savedSecretOperationContext && !snapshot)
+                  || (actionsSettings !== undefined && !isActionEnabledByActionsSettings(
+                    actionId, actionsSettings, { surface: actionContext?.surface ?? 'agent' },
+                  ));
+                return {
+                  ...(captureResult ? { captureResult } : {}),
+                  definition: bypassToCanonicalSpec ? null : definition,
+                };
+              } finally {
+                await lease.release();
+              }
             },
             observeApproval: async ({ artifactId, actionRequestId, actionId, signal, workflowTarget }) => {
               if (!input.serverIdentityId) return { ok: false, errorCode: 'approval_context_unavailable', error: 'approval_context_unavailable' };

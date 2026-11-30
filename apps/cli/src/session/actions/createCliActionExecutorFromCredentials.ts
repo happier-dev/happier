@@ -120,8 +120,8 @@ import { executeLiveCliApprovalRequest } from './approvals/deferredResult';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
 import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
 import { readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
-import { createCredentialedWorkflowActionAdmissionReader } from '@/daemon/workflows/workflowActionAdmission';
-import { readWorkflowActionPolicyContext } from '@/daemon/workflows/workflowActionContext';
+import { createCredentialedWorkflowActionAdmissionReader, withWorkflowStepAdmissionWitness } from '@/daemon/workflows/workflowActionAdmission';
+import { readWorkflowActionPolicyAdmissionContext } from '@/daemon/workflows/workflowActionContext';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { resolveActionOriginationPreferenceFailureV1 } from '@happier-dev/protocol/actions/executor/actionOriginationPreferences';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
@@ -1956,13 +1956,26 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           const serverBaseUrl = requester?.serverHttpBaseUrl ?? resolveActionServerApiUrl();
           const readAdmission = createCredentialedWorkflowActionAdmissionReader({ credentials, serverHttpBaseUrl: serverBaseUrl });
           const admission = await readAdmission({ runId: workflowOrigin.runId, context });
-          const policy = admission && admission.run.ownerAccountId === binding.accountId
-            && binding.accountId === readAccountIdFromToken(credentials.token)
-            ? await readWorkflowActionPolicyContext({ admission, actionId, input, context }) : null;
-          if (!policy || !admission) return { context,
+          const nativeAccountId = readAccountIdFromToken(credentials.token) ?? undefined;
+          const policyAdmission = admission && admission.run.ownerAccountId === binding.accountId
+            && binding.accountId === nativeAccountId
+            ? await readWorkflowActionPolicyAdmissionContext({ admission, actionId, input, context }) : null;
+          if (!policyAdmission || !admission) return { context,
             invocation: createOneShotPatInvocation(async () => actionFailure('admission_unavailable')) };
           // The signed root admits the effect; its accepted Run owns caller provenance and selected policy.
-          context = { ...context, ...policy, executionRunWorkflowRunId: admission.run.id };
+          const nextContext = { ...context, ...policyAdmission.policy, executionRunWorkflowRunId: admission.run.id };
+          context = withWorkflowStepAdmissionWitness(nextContext, {
+            kind: 'step_witness',
+            runId: admission.run.id,
+            actionRequestId: nextContext.actionRequestId ?? workflowOrigin.requestId,
+            ...(nativeAccountId ? { nativeAccountId } : {}),
+            externalAuthorization: nextContext.externalActionExecutionAuthorization,
+            actionCaller: nextContext.actionCaller,
+            admission,
+            actionInvocation: policyAdmission.actionInvocation,
+            structure: policyAdmission.structure,
+            ancestorRowsById: policyAdmission.ancestorRowsById,
+          });
         } catch {
           return { context, invocation: createOneShotPatInvocation(async () => actionFailure('admission_unavailable')) };
         }

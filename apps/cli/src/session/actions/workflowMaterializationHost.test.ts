@@ -678,4 +678,66 @@ describe('exact-machine workflow materialization effects', () => {
       else if (failure === 'schema_malformed') await expect(result).resolves.toBeNull();
       else await expect(result).rejects.toThrow('action_contract_transport_unavailable');
     });
+
+  it('W3B-02c: reuses warm pushed active settings without HTTP refreshes and forces refresh only for a newer minSettingsVersion', async () => {
+    const accountId = 'workflow-settings-warm';
+    const scopedCredentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null };
+    const { bootstrapAccountSettingsContext } = await import('@/settings/accountSettings/bootstrapAccountSettingsContext');
+    const { getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    let serverVersion = 1;
+    let workDepthLimit = 3;
+    const settingsReads: string[] = [];
+    vi.spyOn(axios, 'get').mockImplementation(async input => {
+      const url = new URL(String(input));
+      if (url.pathname === '/v2/account/settings') {
+        settingsReads.push(url.pathname);
+        return { status: 200, data: { version: serverVersion, content: { t: 'plain', v: { workDepthLimit } } } };
+      }
+      if (url.pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+      if (url.pathname === '/v1/account/encryption/currentness') return { status: 200, data: {
+        mode: 'plain', version: 1, settingsVersion: serverVersion, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+      } };
+      if (url.pathname === '/v1/account/entity-rows/prompt-library') return { status: 200, data: { status: 'listed',
+        rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1,
+          content: { t: 'plain', v: emptyPromptLibraryRecordV1(key, 1) } })) } };
+      if (url.pathname === '/v1/account/entity-rows/profiles/transfer') return { status: 200, data: { status: 'absent' } };
+      if (url.pathname === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
+      throw new Error(`Unexpected HTTP boundary: ${url.pathname}`);
+    });
+    await bootstrapAccountSettingsContext({ credentials: scopedCredentials, mode: 'blocking', refresh: 'force',
+      honorAccountSettingsModeEnv: false });
+    expect(getActiveAccountSettingsSnapshot()?.settingsVersion).toBe(1);
+    settingsReads.length = 0;
+
+    const resolve = createCredentialedWorkflowMaterializationHostV1({
+      credentials: scopedCredentials, accountId,
+      serverHttpBaseUrl: 'http://127.0.0.1:41371',
+      readWorkflowDefinition: async () => null,
+      callMachineAction: async ({ method }) => {
+        if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) {
+          return { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {} } };
+        }
+        if (method === RPC_METHODS.CAPABILITIES_DETECT) return { protocolVersion: 1, results: {} };
+        throw new Error(`Unexpected machine RPC: ${method}`);
+      },
+    });
+
+    for (let step = 0; step < 4; step++) {
+      const resolved = await resolve({ machineId: 'run-machine', directory: '/repo' });
+      expect(resolved.agentStartPolicySnapshot.workDepthLimit).toBe(3);
+    }
+    expect(settingsReads).toHaveLength(0);
+
+    serverVersion = 2;
+    workDepthLimit = 5;
+    const upgraded = await (resolve as (target: { machineId: string; directory: string; minSettingsVersion?: number }) => ReturnType<typeof resolve>)({
+      machineId: 'run-machine', directory: '/repo', minSettingsVersion: 2,
+    });
+    expect(upgraded.agentStartPolicySnapshot.workDepthLimit).toBe(5);
+    expect(settingsReads).toHaveLength(1);
+
+    const reusedAfter = await resolve({ machineId: 'run-machine', directory: '/repo' });
+    expect(reusedAfter.agentStartPolicySnapshot.workDepthLimit).toBe(5);
+    expect(settingsReads).toHaveLength(1);
+  });
 });

@@ -1,11 +1,11 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { prepareWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { ActionExecutorContext, ActionExecutorDeps } from '@happier-dev/protocol/actions';
-import { WorkflowAcceptedSnapshotV1Schema, type WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, sealWorkflowProgressStoredEnvelopeV1,
   serializeWorkflowStoredContentEnvelopeV1, openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
   parseWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -1147,5 +1147,326 @@ describe('Workflow approved operation private custody', () => {
     } }, resolveEncryption: async () => h.encryption });
     expect(await unreadable({ runId, context: h.context, phase: 'dispatch' })).toBeNull();
     expect(h.storage.operations()).not.toContain('run-key.commit');
+  });
+
+  it('W3B-02b: reuses step admission witness across createCliActionExecutorFromCredentials and readApprovedOperation (2x->1x storage/encryption/ancestry) while enforcing revocation', async () => {
+    const { accountSettingsParse } = await import('@happier-dev/protocol');
+    const { createCliActionExecutorFromCredentials } = await import('@/session/actions/createCliActionExecutorFromCredentials');
+    const { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema } = await import('@happier-dev/protocol/auth/apiTokenGrant');
+    const { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } = await import('@happier-dev/protocol/automations/automationActionTriggerV1');
+
+    const deployActionId = 'deployments.deploy';
+    const producerInput = { serverId: 'home', environmentId: 'staging' };
+    const deployFixedInput = {
+      serverId: 'home', environmentId: 'staging',
+      targetLinkId: 'target', expectedTargetLinkRevision: 1, requestKey: 'deploy-1',
+      contentArtifactId: 'content-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+    };
+    const deployInput = { ...deployFixedInput, expectedRevision: 1 };
+    const producerRef = { kind: 'result' as const, producer: { blockId: 'env-read', scope: { kind: 'outer' as const, levels: 1 } }, path: ['environment', 'revision'] };
+    const loopDef = WorkflowDefinitionV1Schema.parse({
+      version: 1, inputs: [], defaults: {},
+      blocks: [
+        { kind: 'action', id: 'env-read', actionId: 'deployments.environments.get',
+          input: Object.fromEntries(Object.entries(producerInput).map(([k, v]) => [k, { kind: 'literal', value: v }])) },
+        {
+          kind: 'loop', id: 'loop-outer',
+          repetition: { kind: 'count', count: { kind: 'literal', value: 1 } },
+          body: [{
+            kind: 'action', id: 'apply', actionId: deployActionId,
+            input: {
+              ...Object.fromEntries(Object.entries(deployFixedInput).map(([k, v]) => [k, { kind: 'literal', value: v }])),
+              expectedRevision: producerRef,
+            },
+          }],
+        },
+      ],
+    });
+    const loopSnapshot = WorkflowAcceptedSnapshotV1Schema.parse({
+      ...snapshot(), authoredDefinition: loopDef, definition: loopDef,
+      materializedLeaves: [
+        {
+          sourceKey: '$root', blockId: 'env-read', kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' },
+          executionTarget: { kind: 'session' }, actionId: 'deployments.environments.get', actionInput: producerInput,
+          actionContract: { inputSchema: { type: 'object' }, outputSchema: {} },
+        },
+        {
+          sourceKey: '$root', blockId: 'apply', kind: 'action', selection: {}, authoredWorkspace: { kind: 'inherit' },
+          executionTarget: { kind: 'session' }, actionId: deployActionId, actionInput: deployInput,
+          actionContract: { inputSchema: { type: 'object' }, outputSchema: {} },
+        },
+      ],
+    });
+    const h = await fixture(true, true, { ...loopSnapshot, approvedOperation: undefined }, true);
+    const parentOp = await prepareWorkflowApprovedOperationSnapshot({
+      snapshot: h.approved, parent, steps: [{ actionId: deployActionId, input: deployFixedInput,
+        binding: { kind: 'producer_result', references: { expectedRevision: producerRef } } }],
+      context: approvedContext(),
+    });
+    const acceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+      ...h.mode, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: parentOp,
+    }));
+    const envReadEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...h.mode,
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'env-read-row', sequence: '1', parentRecordId: 'root', memberOrdinal: '0', attempt: '0' },
+      progress: {
+        kind: 'happier.workflow-progress.v1', blockKind: 'action',
+        invocationPath: { blockId: 'env-read', scope: [] }, attempt: '0', logicalInvocationRecordId: 'env-read-row',
+        result: { ok: true, environment: createDeploymentEnvironmentHeaderV1({ id: 'staging', serverId: 'home', revision: 1 }), targetLinks: [] },
+      },
+    }));
+    const loopRowEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...h.mode,
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'loop-row', sequence: '2', parentRecordId: 'root', memberOrdinal: '1', attempt: '0' },
+      progress: {
+        kind: 'happier.workflow-progress.v1', blockKind: 'loop',
+        invocationPath: { blockId: 'loop-outer', scope: [] }, attempt: '0', logicalInvocationRecordId: 'loop-row',
+      },
+    }));
+    const loopIterEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...h.mode,
+      binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'loop-iter-0', sequence: '3', parentRecordId: 'loop-row', memberOrdinal: '0', attempt: '0' },
+      progress: {
+        kind: 'happier.workflow-progress.v1', blockKind: 'loop',
+        frame: { ownerBlockId: 'loop-outer', source: { kind: 'iteration', index: '0' } },
+        invocationPath: { blockId: 'loop-outer', scope: [{ kind: 'iteration', blockId: 'loop-outer', index: 0 }] },
+        attempt: '0', logicalInvocationRecordId: 'loop-iter-0',
+      },
+    }));
+    const childBinding = { v: 1 as const, purpose: 'invocation_progress' as const, accountId, runId, recordId: 'nested-child', sequence: '4', parentRecordId: 'loop-iter-0', memberOrdinal: '0', attempt: '0' };
+    const nestedReqId = `${runId}/nested-child/0`;
+    const childEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+      ...h.mode,
+      binding: childBinding,
+      progress: {
+        kind: 'happier.workflow-progress.v1', blockKind: 'action',
+        invocationPath: { blockId: 'apply', scope: [{ kind: 'iteration', blockId: 'loop-outer', index: 0 }] },
+        attempt: '0', logicalInvocationRecordId: 'nested-child',
+        execution: { kind: 'action', actionId: deployActionId, actionRequestId: nestedReqId, localInputId: 'local', input: deployInput },
+      },
+    }));
+    const nestedStorage = createWorkflowRunStorageTestkit({
+      runId, machineId: 'host', accountId, state: 'running', origin: { kind: 'direct' }, acceptedEnvelope,
+      keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse((await h.storage.execute({ operation: 'get', runId }) as { keyCensus: unknown }).keyCensus),
+    });
+    await nestedStorage.execute({
+      operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+      rootInvocation: {
+        id: 'root',
+        contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          ...h.mode,
+          binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'root', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: 'root' },
+        })),
+      },
+    });
+    await nestedStorage.execute({
+      operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: 1, checkpointEnvelope: '{}',
+      invocations: [
+        { id: 'env-read-row', sequence: '1', parentRecordId: 'root', memberOrdinal: '0', lifecycle: 'completed', contentEnvelope: envReadEnvelope },
+        { id: 'loop-row', sequence: '2', parentRecordId: 'root', memberOrdinal: '1', contentEnvelope: loopRowEnvelope },
+        { id: 'loop-iter-0', sequence: '3', parentRecordId: 'loop-row', memberOrdinal: '0', contentEnvelope: loopIterEnvelope },
+        { id: 'nested-child', sequence: '4', parentRecordId: 'loop-iter-0', memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope: childEnvelope },
+      ],
+    });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.sig`;
+    const grant = ApiTokenGrantV1Schema.parse({
+      ...API_TOKEN_FULL_GRANT_V1,
+      actions: { families: [], ids: [deployActionId] },
+      targets: { sessions: [], machines: [], environments: ['staging'] },
+    });
+    const authRoot = ExternalActionExecutionAuthorizationV1Schema.parse({
+      v: 1, token: 'home-admitted',
+      binding: {
+        serverIdentityId: 'home', accountId, principalId: accountId, credentialId: 'token',
+        grant, custodianAccountId: accountId, machineId: 'host', installationId: 'inst',
+        actionId: deployActionId, requestId: nestedReqId, requestEnvelopeDigest: 'A'.repeat(43),
+        environmentId: 'staging', target: { kind: 'machine', machineId: 'host' },
+        workflowActionOrigin: { runId, requestId: nestedReqId },
+      },
+    });
+    const creds = { token, encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) } };
+    const axiosMod = await import('@/api/client/credentialAxios');
+    let currentnessReads = 0;
+    const postSpy = vi.spyOn(axiosMod.default, 'post').mockImplementation(async (url, body) => {
+      if (String(url).endsWith('/v3/automations/runs/workflow-storage')) {
+        return { status: 200, data: await nestedStorage.execute(body as never) };
+      }
+      throw new Error(`Unexpected post: ${String(url)}`);
+    });
+    const requestSpy = vi.spyOn(axiosMod.default, 'request').mockImplementation(async config => {
+      if (new URL(String(config.url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      throw new Error(`Unexpected request: ${String(config.url)}`);
+    });
+    const getSpy = vi.spyOn(axiosMod.default, 'get').mockImplementation(async url => {
+      if (String(url).endsWith('/v1/account/encryption/currentness')) {
+        currentnessReads++;
+        return { status: 200, data: { ...h.encryption.witness, signingKeyFingerprint: null, updatedAt: 1 } };
+      }
+      throw new Error(`Unexpected get: ${String(url)}`);
+    });
+    try {
+      const deployActionSettings = normalizeActionsSettingsV1({
+        v: 1,
+        actions: { [deployActionId]: { approvalRequiredSurfaces: ['agent'] } },
+      });
+      const cliExecutor = createCliActionExecutorFromCredentials({
+        credentials: creds,
+        serverId: 'home',
+        serverApiUrl: 'https://home.test',
+        machineId: 'host',
+        serverIdentityId: 'home',
+        pluginActionExecutionOwner: 'current_process',
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: { features: { automations: { enabled: true } } } }) as never,
+        actionsSettingsProvider: {
+          getActionsSettings: () => deployActionSettings,
+          getAccountSettings: () => accountSettingsParse({}),
+        },
+        resolveEnvironmentApprovalScope: async () => ({ scope: { kind: 'environment', environmentId: 'staging' } }),
+        deploymentAction: async () => ({
+          ok: true, environmentId: 'staging', revision: 1,
+          deploymentId: 'created-deployment', deploymentRevision: 1, state: 'queued',
+        }),
+      } as never);
+      const callsBefore = nestedStorage.calls.length;
+      const prepared = await cliExecutor.prepare(deployActionId, deployInput, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: accountId, actionRequestId: nestedReqId,
+        externalActionCredential: { accountId, principalId: accountId, credentialId: 'token', grant },
+        externalActionTarget: { kind: 'machine', machineId: 'host' },
+        externalActionExecutionAuthorization: authRoot,
+        actionsSettings: deployActionSettings,
+      });
+      expect(prepared.kind, prepared.kind === 'settled' ? JSON.stringify(prepared.result) : undefined).toBe('ready');
+      const result = prepared.kind === 'ready' ? await prepared.invocation.run() : prepared.result;
+      expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+      const callsDuring = nestedStorage.calls.slice(callsBefore);
+      // Baseline has 2x storage/encryption/ancestry reads unless step_witness reuses readAdmission & ancestry across both callers:
+      // 1x in createCliActionExecutorFromCredentials + 1x in actionExecutor -> readApprovedOperation.
+      expect(callsDuring.filter(c => c.operation === 'get')).toHaveLength(1);
+      expect(currentnessReads).toBe(1);
+      expect(callsDuring.filter(c => c.operation === 'invocations.get' && c.invocationId === 'nested-child')).toHaveLength(1);
+      expect(callsDuring.filter(c => c.operation === 'invocations.get' && c.invocationId === 'loop-iter-0')).toHaveLength(1);
+      expect(callsDuring.filter(c => c.operation === 'invocations.get' && c.invocationId === 'loop-row')).toHaveLength(1);
+      expect(callsDuring.filter(c => c.operation === 'invocations.get' && c.invocationId === 'root')).toHaveLength(1);
+
+      // Tampered/mismatched requestId is rejected.
+      const wrongReqPrepared = await cliExecutor.prepare(deployActionId, deployInput, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: accountId, actionRequestId: `${runId}/wrong-leaf/0`,
+        externalActionCredential: { accountId, principalId: accountId, credentialId: 'token', grant },
+        externalActionTarget: { kind: 'machine', machineId: 'host' },
+        externalActionExecutionAuthorization: { ...authRoot, binding: { ...authRoot.binding, requestId: `${runId}/wrong-leaf/0`, workflowActionOrigin: { runId, requestId: `${runId}/wrong-leaf/0` } } },
+        actionsSettings: deployActionSettings,
+      });
+      expect(wrongReqPrepared.kind).toBe('ready');
+      expect(wrongReqPrepared.kind === 'ready' ? await wrongReqPrepared.invocation.run() : wrongReqPrepared.result)
+        .toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+
+      // Revocation still blocks the next step.
+      nestedStorage.requestControl('cancelled');
+      const revoked = await cliExecutor.prepare(deployActionId, deployInput, {
+        surface: 'agent', authority: 'account_automation', serverId: 'home', serverIdentityId: 'home',
+        runtimeAccountId: accountId, actionRequestId: nestedReqId,
+        externalActionCredential: { accountId, principalId: accountId, credentialId: 'token', grant },
+        externalActionTarget: { kind: 'machine', machineId: 'host' },
+        externalActionExecutionAuthorization: authRoot,
+        actionsSettings: deployActionSettings,
+      });
+      const revokedResult = revoked.kind === 'ready' ? await revoked.invocation.run() : revoked.result;
+      expect(revokedResult).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
+
+      // Direct reader with step_witness: savedTrigger consent check STILL executes once per step and rejects revoked triggers;
+      // mismatched witness identity is ignored.
+      const { createWorkflowActionAdmissionReader, withWorkflowStepAdmissionWitness } = await import('./workflowActionAdmission');
+      const { readWorkflowActionPolicyAdmissionContext } = await import('./workflowActionContext');
+      const stepContext: ActionExecutorContext = {
+        surface: 'agent', authority: 'account_automation', runtimeAccountId: accountId,
+        actionRequestId: nestedReqId, externalActionExecutionAuthorization: authRoot,
+        actionCaller: { kind: 'workflowRun', runId, authorization: parentOp.authorization },
+      };
+      const triggerOp = WorkflowApprovedOperationV1Schema.parse({
+        parent: { actionId: 'workflow.trigger.add', input: {
+          target: { kind: 'inline', definition: StrictJsonValueSchema.parse(loopDef) },
+          project: { machineId: 'host', directory: '/repo' },
+          trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
+          actionApproval: 'automatic',
+        } },
+        approvedBy: { accountId },
+        steps: parentOp.approvedOperation!.steps,
+      });
+      const trigAccepted = { ...parentOp, approvedOperation: triggerOp };
+      const trigAcceptedEnvelope = serializeWorkflowStoredContentEnvelopeV1(sealWorkflowAcceptedSnapshotStoredEnvelopeV1({
+        ...h.mode, binding: { v: 1, purpose: 'accepted_snapshot', accountId, runId }, acceptedSnapshot: trigAccepted,
+      }));
+      const trigStorage = createWorkflowRunStorageTestkit({
+        runId, machineId: 'host', accountId, state: 'running', acceptedEnvelope: trigAcceptedEnvelope,
+        origin: { kind: 'automation', automationId: 'auto-1', cause: AutomationRunCauseSchema.parse({
+          kind: 'trigger', triggerKind: 'schedule', triggerId: 'trig-1', triggerRevision: 0,
+          occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: 'trig-1', evidence: { v: 1, kind: 'schedule', scheduledFor: 1 } }),
+          occurredAt: 1, evidence: { scheduledFor: 1 },
+        }) },
+        keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse((await h.storage.execute({ operation: 'get', runId }) as { keyCensus: unknown }).keyCensus),
+      });
+      await trigStorage.execute({
+        operation: 'initialize', runId, expectedRevision: 0, checkpointEnvelope: '{}',
+        rootInvocation: { id: 'root', contentEnvelope: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          ...h.mode, binding: { v: 1, purpose: 'invocation_progress', accountId, runId, recordId: 'root', sequence: '0', parentRecordId: null, memberOrdinal: '0', attempt: '0' },
+          progress: { kind: 'happier.workflow-progress.v1', blockKind: 'root', invocationPath: { blockId: '$root', scope: [] }, attempt: '0', logicalInvocationRecordId: 'root' },
+        })) },
+      });
+      await trigStorage.execute({
+        operation: 'invocations.admit', runId, parentAttempt: 0, expectedRevision: 1, checkpointEnvelope: '{}',
+        invocations: [
+          { id: 'env-read-row', sequence: '1', parentRecordId: 'root', memberOrdinal: '0', lifecycle: 'completed', contentEnvelope: envReadEnvelope },
+          { id: 'loop-row', sequence: '2', parentRecordId: 'root', memberOrdinal: '1', contentEnvelope: loopRowEnvelope },
+          { id: 'loop-iter-0', sequence: '3', parentRecordId: 'loop-row', memberOrdinal: '0', contentEnvelope: loopIterEnvelope },
+          { id: 'nested-child', sequence: '4', parentRecordId: 'loop-iter-0', memberOrdinal: '0', lifecycle: 'admitting', contentEnvelope: childEnvelope },
+        ],
+      });
+      const trigAdmission = await createWorkflowActionAdmissionReader({
+        nativeAccountId: accountId, storage: trigStorage, resolveEncryption: async () => h.encryption,
+      })({ runId, context: stepContext });
+      const trigPolicy = await readWorkflowActionPolicyAdmissionContext({
+        admission: trigAdmission!, actionId: deployActionId, input: deployInput, context: stepContext,
+      });
+      const trigContext = withWorkflowStepAdmissionWitness(
+        { ...stepContext, ...trigPolicy!.policy, executionRunWorkflowRunId: runId },
+        {
+          kind: 'step_witness', runId, actionRequestId: nestedReqId, nativeAccountId: accountId,
+          externalAuthorization: authRoot, actionCaller: trigPolicy!.policy.actionCaller,
+          admission: trigAdmission!, actionInvocation: trigPolicy!.actionInvocation,
+          structure: trigPolicy!.structure, ancestorRowsById: trigPolicy!.ancestorRowsById,
+        },
+      );
+      let triggerReads = 0;
+      const trigReader = createWorkflowApprovedOperationReader({
+        storage: trigStorage, nativeAccountId: accountId, resolveEncryption: async () => h.encryption,
+        readSavedTriggerConsent: async () => {
+          triggerReads++;
+          return null;
+        },
+      });
+      const trigCallsBefore = trigStorage.calls.length;
+      expect(await trigReader({ runId, actionId: deployActionId, input: deployInput, semanticInput: deployInput, context: trigContext, phase: 'prepare' })).toBeNull();
+      expect(triggerReads).toBe(1);
+      // Witness prevented redundant get / invocations.get on revoked read:
+      expect(trigStorage.calls.slice(trigCallsBefore).filter(c => c.operation === 'get' || c.operation === 'invocations.get')).toHaveLength(0);
+
+      // Mismatched witness identity (different actionCaller instance) falls back cleanly to fresh admission read and still enforces revocation:
+      const mismatchedCallsBefore = trigStorage.calls.length;
+      expect(await trigReader({
+        runId, actionId: deployActionId, input: deployInput, semanticInput: deployInput,
+        context: { ...trigContext, actionCaller: { ...trigPolicy!.policy.actionCaller } }, phase: 'prepare',
+      })).toBeNull();
+      expect(triggerReads).toBe(2);
+      expect(trigStorage.calls.slice(mismatchedCallsBefore).some(c => c.operation === 'get')).toBe(true);
+    } finally {
+      postSpy.mockRestore();
+      requestSpy.mockRestore();
+      getSpy.mockRestore();
+    }
   });
 });
