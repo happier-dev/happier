@@ -84,7 +84,6 @@ export function createSessionHandoffPreflightMachineRpc(deps: Readonly<{
         const currentSigner = boundary.readSourceInstallation();
         if (!currentSigner || currentSigner.machineId !== signer.machineId
           || currentSigner.installationId !== signer.installationId) return sessionControlUnavailable('session.handoff.preflight.signer');
-        if (requester && !await requester.isCurrent()) return sessionControlUnavailable('session.handoff.preflight.requester');
         externalAction = { context: { ...input.context, authority: 'account_automation',
           defaultSessionMachineId: signer.machineId, externalActionTarget: authorization.binding.target,
           externalActionExecutionAuthorization: authorization }, effectActionId: 'session.handoff',
@@ -125,26 +124,30 @@ export async function admitSessionHandoffExistingState(input: Readonly<{
 }>): Promise<Failure | null> {
   const signal = input.signal ?? input.context?.signal;
   const { rpc, ...transportInput } = input;
-  const peers = new Set([input.request.sourceMachineId, input.request.targetMachineId]);
   signal?.throwIfAborted();
-  const capabilities = await Promise.allSettled([...peers].map(async machineId => await rpc({
-    ...transportInput, machineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
-  })));
+  // Run source capability and target existing-state check in one parallel RTT.
+  // The target handler already refuses when existing-state is unsupported, and
+  // older daemons return RPC_METHOD_NOT_FOUND which maps to updateRequired().
+  const [sourceResult, targetResult] = await Promise.allSettled([
+    rpc({ ...transportInput, machineId: input.request.sourceMachineId,
+      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET }),
+    rpc({ ...transportInput, machineId: input.request.targetMachineId,
+      method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3 }),
+  ]);
   signal?.throwIfAborted();
   // Keep source-first refusal precedence when both independent reads fail.
-  for (const result of capabilities) {
-    if (result.status === 'rejected') throw result.reason;
-    const raw = result.value;
-    const failure = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(raw);
-    if (failure.success && !failure.data.ok) return { ok: false, errorCode: failure.data.errorCode, error: failure.data.error ?? failure.data.errorCode };
-    const capability = SessionHandoffCapabilityV3Schema.safeParse(raw);
-    if (!capability.success || capability.data.existingState !== true) return updateRequired();
+  if (sourceResult.status === 'rejected') throw sourceResult.reason;
+  const sourceFailure = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(sourceResult.value);
+  if (sourceFailure.success && !sourceFailure.data.ok) {
+    return { ...sourceFailure.data, error: sourceFailure.data.error ?? sourceFailure.data.errorCode };
   }
-  const checked = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(await rpc({ ...transportInput,
-    machineId: input.request.targetMachineId, method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3,
-  }));
-  signal?.throwIfAborted();
+  const capability = SessionHandoffCapabilityV3Schema.safeParse(sourceResult.value);
+  if (!capability.success || capability.data.existingState !== true) return updateRequired();
+  if (targetResult.status === 'rejected') throw targetResult.reason;
+  const checked = SessionHandoffExistingStateCheckResponseV3Schema.safeParse(targetResult.value);
   if (!checked.success) return { ok: false, errorCode: 'session_handoff_existing_state_check_invalid',
     error: 'The target could not verify existing session state. Turn session data transfer on.' };
-  return checked.data.ok ? null : { ok: false, errorCode: checked.data.errorCode, error: checked.data.error ?? checked.data.errorCode };
+  if (checked.data.ok) return null;
+  if (checked.data.errorCode === 'handoff_existing_state_update_required' && !checked.data.error) return updateRequired();
+  return { ...checked.data, error: checked.data.error ?? checked.data.errorCode };
 }

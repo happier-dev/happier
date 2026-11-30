@@ -468,13 +468,23 @@ export async function resolveResourceGrantMissingAudienceInTx(tx: Tx,
     });
 }
 
+/** Read prospective grants as one batched audience through the same live membership policy as a stored resource. */
+export async function readResourceGrantPrincipalsAudienceInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; principals: readonly PrincipalRefV1[];
+}>): Promise<string[]> {
+    if (input.principals.length === 0) return [input.ownerAccountId];
+    return resolveResourceGrantAudienceFromFacts(await readResourceGrantPrincipalFactsInTx(tx, {
+        ownerAccountId: input.ownerAccountId, principals: input.principals,
+    }));
+}
+
 /** Read a prospective grant through the same live membership policy as a stored resource. */
 export async function readResourceGrantPrincipalAudienceInTx(tx: Tx, input: Readonly<{
     ownerAccountId: string; principal: PrincipalRefV1;
 }>): Promise<string[]> {
-    return resolveResourceGrantAudienceFromFacts(await readResourceGrantPrincipalFactsInTx(tx, {
+    return readResourceGrantPrincipalsAudienceInTx(tx, {
         ownerAccountId: input.ownerAccountId, principals: [input.principal],
-    }));
+    });
 }
 
 /** Admins manage ordinary grants; assigning admin remains an owner operation. */

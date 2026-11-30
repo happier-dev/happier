@@ -24,7 +24,7 @@ import { resolveResourceGrantAccessFromFacts, resolveResourceGrantAudienceFromFa
     type ResourceGrantAccess, projectResourceRecipientEnvelope as projectRecipientEnvelope,
     projectResourceRecipientCensus, validateResourceRecipientEnvelopeCommit, applyResourceRecipientKeyEnvelopesInTx,
     mayManageResourceGrants, isResourceAccessLevelIncrease, validateResourceGrantPrincipalInTx, validateResourceGrantPrincipalsInTx,
-    resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, validateResourceRecipientKeyEnvelopes,
+    resolveResourceGrantMissingAudienceInTx, readResourceGrantPrincipalAudienceInTx, readResourceGrantPrincipalsAudienceInTx, validateResourceRecipientKeyEnvelopes,
     type ResourceStoredRecipientEnvelope, type ResourceRecipientEnvelopeStorageAdapter } from '@/app/teams/resourceGrantAccess';
 import { acquireAccountChangePublicationLocksInTx, assertAccountChangePublicationAudienceInTx, beforeAccountChangePublication, markAccountsChanged } from "@/app/changes/markAccountChanged";
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from "@/app/account/profile/accountDisplayProfile";
@@ -185,8 +185,9 @@ export async function isArtifactAudienceContainedInTx(tx: Tx, input: Readonly<{
             && !input.principals?.some(principal => principal.kind === 'account' && principal.accountId === grant.accountId))
         || storedGrants.teamGrants.some(grant => !input.principals?.some(principal => principal.kind === 'team' && principal.teamId === grant.teamId))
         || storedGrants.groupGrants.some(grant => !input.principals?.some(principal => principal.kind === 'group' && principal.groupId === grant.teamGroupId)))) return false;
-    const allowed = new Set([input.actorAccountId, ...(await Promise.all((input.principals ?? []).map(principal =>
-        readResourceGrantPrincipalAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principal })))).flat()]);
+    const allowed = new Set([input.actorAccountId, ...(input.principals?.length
+        ? await readResourceGrantPrincipalsAudienceInTx(tx, { ownerAccountId: input.actorAccountId, principals: input.principals })
+        : [])]);
     const [audience, recipients, publication] = await Promise.all([
         resolveArtifactAudienceInTx(tx, input.artifactId),
         tx.artifactKeyEnvelope.findMany({ where: { artifactId: input.artifactId }, select: { recipientAccountId: true } }),
@@ -226,17 +227,25 @@ export async function acquireArtifactPublicationLocksInTx(tx: Tx, artifactId: st
                 ownerAccountId: owner, principal: options.additionalGrantPrincipal,
             }));
         }
-        if (options.publicationGrants) {
-            for (const principal of options.publicationGrants.principals) {
-                audience.push(...await readResourceGrantPrincipalAudienceInTx(tx, {
-                    ownerAccountId: options.publicationGrants.ownerAccountId, principal,
-                }));
-            }
+        if (options.publicationGrants && options.publicationGrants.principals.length > 0) {
+            audience.push(...await readResourceGrantPrincipalsAudienceInTx(tx, {
+                ownerAccountId: options.publicationGrants.ownerAccountId,
+                principals: options.publicationGrants.principals,
+            }));
         }
+        const accountIds = [...new Set([...audience, ...additionalAccountIds])];
+        const coveredSet = new Set(accountIds);
+        const prospectivePrincipalsCovered = (
+            !options.additionalGrantPrincipal
+            || (options.additionalGrantPrincipal.kind === 'account' && coveredSet.has(options.additionalGrantPrincipal.accountId))
+        ) && (
+            !options.publicationGrants
+            || options.publicationGrants.principals.every(principal =>
+                principal.kind === 'account' && coveredSet.has(principal.accountId))
+        );
         return {
-            accountIds: [...new Set([...audience, ...additionalAccountIds])],
-            ordinaryAudience: options.additionalGrantPrincipal || options.publicationGrants?.principals.length
-                ? undefined : stored.ordinaryAudience,
+            accountIds,
+            ordinaryAudience: prospectivePrincipalsCovered ? stored.ordinaryAudience : undefined,
         };
     };
     const { accountIds, ordinaryAudience } = await readAudience();
@@ -1242,11 +1251,45 @@ function grantMutationSnapshot({ writtenByOthers: _writtenByOthers, ...snapshot 
 export async function applyArtifactPublicationGrantsInTx(tx: Tx, input: Readonly<{
     artifactId: string; actorAccountId: string; publicationGrants: ArtifactMutationAdmission['publicationGrants'];
 }>): Promise<void> {
-    for (const grant of input.publicationGrants) {
-        if (grant.principal.kind === 'account' && grant.principal.accountId === input.actorAccountId) continue;
-        const mutation = await readArtifactGrantMutationInTx(tx, { ...input, ...grant });
-        if (mutation.previous?.accessLevel !== grant.accessLevel
-            || (grant.requiredByTeamPolicy === true && mutation.previous?.requiredByTeamPolicy !== true)) await mutation.upsert();
+    const grants = input.publicationGrants.filter(grant =>
+        !(grant.principal.kind === 'account' && grant.principal.accountId === input.actorAccountId));
+    if (grants.length === 0) return;
+    const existing = await tx.artifactGrant.findMany({
+        where: { artifactId: input.artifactId },
+        select: { principalKind: true, accountId: true, teamId: true, teamGroupId: true, accessLevel: true, requiredByTeamPolicy: true },
+    });
+    const existingByKey = new Map<string, { accessLevel: ArtifactAccessGrantSetStorageInputV1['accessLevel']; requiredByTeamPolicy: boolean }>();
+    for (const row of existing) {
+        const key = row.principalKind === 'account' ? `account:${row.accountId}`
+            : row.principalKind === 'team' ? `team:${row.teamId}`
+                : `group:${row.teamGroupId}`;
+        existingByKey.set(key, { accessLevel: row.accessLevel, requiredByTeamPolicy: row.requiredByTeamPolicy });
+    }
+    for (const grant of grants) {
+        const principal = grant.principal;
+        const key = principal.kind === 'account' ? `account:${principal.accountId}`
+            : principal.kind === 'team' ? `team:${principal.teamId}`
+                : `group:${principal.groupId}`;
+        const previous = existingByKey.get(key) ?? null;
+        if (previous?.accessLevel === grant.accessLevel
+            && !(grant.requiredByTeamPolicy === true && previous.requiredByTeamPolicy !== true)) continue;
+        const nextRequiredByTeamPolicy = grant.requiredByTeamPolicy === true ? true : (previous?.requiredByTeamPolicy ?? false);
+        existingByKey.set(key, { accessLevel: grant.accessLevel, requiredByTeamPolicy: nextRequiredByTeamPolicy });
+        const data = { accessLevel: grant.accessLevel, createdByAccountId: input.actorAccountId,
+            ...(grant.requiredByTeamPolicy === true ? { requiredByTeamPolicy: true } : {}) };
+        if (principal.kind === 'account') {
+            const where = { artifactId_accountId: { artifactId: input.artifactId, accountId: principal.accountId } };
+            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'account' },
+                create: { principalKind: 'account', artifactId: input.artifactId, accountId: principal.accountId, ...data }, update: data });
+        } else if (principal.kind === 'team') {
+            const where = { artifactId_teamId: { artifactId: input.artifactId, teamId: principal.teamId } };
+            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'team' },
+                create: { principalKind: 'team', artifactId: input.artifactId, teamId: principal.teamId, ...data }, update: data });
+        } else {
+            const where = { artifactId_teamGroupId: { artifactId: input.artifactId, teamGroupId: principal.groupId } };
+            await tx.artifactGrant.upsert({ where: { ...where, principalKind: 'group' },
+                create: { principalKind: 'group', artifactId: input.artifactId, teamGroupId: principal.groupId, ...data }, update: data });
+        }
     }
 }
 

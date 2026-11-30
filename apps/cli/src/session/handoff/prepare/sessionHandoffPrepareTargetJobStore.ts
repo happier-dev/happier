@@ -654,11 +654,33 @@ export async function readSessionHandoffStorageStates(input: Readonly<{ activeSe
   ]));
 }
 
+/**
+ * Reads an atomically written job file without acquiring a mutation lock on the
+ * common valid path. Only a corrupt/torn JSON file acquires the mutation lock
+ * to serialize quarantine.
+ */
 async function readPrepareTargetJobFile(filePath: string): Promise<SessionHandoffPrepareTargetJobRecord | null> {
-  return await withPrepareTargetJobMutationLock(
-    filePath,
-    async () => await readPrepareTargetJobFileUnlocked(filePath),
-  );
+  try {
+    const raw = await readFile(filePath, 'utf8');
+    let decoded: unknown;
+    try {
+      decoded = JSON.parse(raw) as unknown;
+    } catch {
+      return await withPrepareTargetJobMutationLock(
+        filePath,
+        async () => await readPrepareTargetJobFileUnlocked(filePath),
+      );
+    }
+    const value = normalizePredecessorV2RecoveryActions(decoded);
+    const parsed = createStoredReadSchema(SessionHandoffPrepareTargetJobRecordSchema).safeParse(value);
+    return parsed.success ? parsed.data : null;
+  } catch (error) {
+    const nodeError = error as NodeJS.ErrnoException;
+    if (nodeError?.code === 'ENOENT') {
+      return null;
+    }
+    throw error;
+  }
 }
 
 /**
@@ -780,26 +802,17 @@ export function createSessionHandoffPrepareTargetJobStore(input: Readonly<{
     },
     async findByHandoffId(handoffId) {
       await mkdir(jobsDirectory, { recursive: true });
-      const entries = await readdir(jobsDirectory);
-      const records: SessionHandoffPrepareTargetJobRecord[] = [];
-      for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        const record = await readPrepareTargetJobFile(join(jobsDirectory, entry));
-        if (record) records.push(record);
-      }
+      const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
+        .filter((record): record is SessionHandoffPrepareTargetJobRecord => record !== null);
       return selectHandoffJob(records, handoffId);
     },
     async list(input) {
       await mkdir(jobsDirectory, { recursive: true });
-      const entries = await readdir(jobsDirectory);
-      const records: SessionHandoffPrepareTargetJobRecord[] = [];
-      for (const entry of entries) {
-        if (!entry.endsWith('.json')) continue;
-        const record = await readPrepareTargetJobFile(join(jobsDirectory, entry));
-        if (!record) continue;
-        if (input?.handoffId && record.handoffId !== input.handoffId) continue;
-        records.push(record);
-      }
+      const entries = (await readdir(jobsDirectory)).filter(entry => entry.endsWith('.json'));
+      const records = (await Promise.all(entries.map(entry => readPrepareTargetJobFile(join(jobsDirectory, entry)))))
+        .filter((record): record is SessionHandoffPrepareTargetJobRecord =>
+          record !== null && (!input?.handoffId || record.handoffId === input.handoffId));
       records.sort((left, right) => right.updatedAtMs - left.updatedAtMs);
       return records;
     },

@@ -93,27 +93,31 @@ import type { RpcHandlerContext } from '@/api/rpc/types';
 import { isRequesterSessionLifecycleCurrent } from '@/session/actions/lifecycle/requesterSessionLifecycle';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 
+async function readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
+  const read = async () => {
+    const [{ readStoredCredentials }, { fetchSessionById }, { tryDecryptSessionOwnerMetadataView },
+      { fetchAccountEncryptionCurrentness }] = await Promise.all([
+        import('../../../persistence'), import('@/session/transport/http/sessionsHttp'),
+        import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/connectedServiceCredentialApi'),
+      ]);
+    const credentials = context?.requesterSessionBootstrap?.credentials ?? await readStoredCredentials().catch(() => null);
+    if (!credentials) return null;
+    const [rawSession, accountEncryptionCurrentness] = await Promise.all([
+      fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
+      fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
+    ]);
+    if (!rawSession || !accountEncryptionCurrentness || context?.signal?.aborted) return null;
+    const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,
+      accountEncryptionMode: accountEncryptionCurrentness.mode });
+    return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
+  };
+  return context?.requesterSessionBootstrap ? await runWithServerHttpBaseUrl(context.requesterSessionBootstrap.serverHttpBaseUrl, read) : await read();
+}
+
 /** Default Home read shared by the handoff registrar and its source-admission boundary. */
 export async function loadSessionHandoffRemoteMetadata(sessionId: string, context?: RpcHandlerContext): Promise<Record<string, unknown> | null> {
   if (!await isRequesterSessionLifecycleCurrent(sessionId, context)) return null;
-  const read = async () => {
-  const [{ readStoredCredentials }, { fetchSessionById }, { tryDecryptSessionOwnerMetadataView },
-    { fetchAccountEncryptionCurrentness }] = await Promise.all([
-      import('../../../persistence'), import('@/session/transport/http/sessionsHttp'),
-      import('@/session/transport/encryption/sessionEncryptionContext'), import('@/api/client/connectedServiceCredentialApi'),
-    ]);
-  const credentials = context?.requesterSessionBootstrap?.credentials ?? await readStoredCredentials().catch(() => null);
-  if (!credentials) return null;
-  const [rawSession, accountEncryptionCurrentness] = await Promise.all([
-    fetchSessionById({ reason: 'session-control', token: credentials.token, sessionId, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
-    fetchAccountEncryptionCurrentness({ credentials: credentials, token: credentials.token, ...(context?.signal ? { signal: context.signal } : {}) }).catch(() => null),
-  ]);
-  if (!rawSession || !accountEncryptionCurrentness || !await isRequesterSessionLifecycleCurrent(sessionId, context)) return null;
-  const metadata = tryDecryptSessionOwnerMetadataView({ credentials, rawSession,
-    accountEncryptionMode: accountEncryptionCurrentness.mode });
-  return metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as Record<string, unknown> : null;
-  };
-  return context?.requesterSessionBootstrap ? await runWithServerHttpBaseUrl(context.requesterSessionBootstrap.serverHttpBaseUrl, read) : await read();
+  return await readSessionHandoffRemoteMetadataAfterLifecycleCheck(sessionId, context);
 }
 
 export type { SessionHandoffDirectPeerTransferHandle } from './prepareTransport';
@@ -208,7 +212,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
   const { rpcHandlerManager } = params;
   const loadRemoteSessionMetadata =
     params.loadSessionMetadata ??
-    loadSessionHandoffRemoteMetadata;
+    readSessionHandoffRemoteMetadataAfterLifecycleCheck;
   const loadLocalSessionMetadata =
     params.loadLocalSessionMetadata ??
     (async (): Promise<SessionHandoffLocalMetadataSource | null> => null);

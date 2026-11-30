@@ -610,8 +610,10 @@ describe('callMachineRpc', () => {
     }
     const methods = socket.emit.mock.calls.filter(([event]) => event === SOCKET_RPC_EVENTS.CALL)
       .map(([, packet]) => packet.method);
-    expect(methods.sort()).toEqual(['machine-source', 'machine-target']
-      .map(machineId => `${machineId}:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`));
+    expect(methods.sort()).toEqual([
+      `machine-source:${RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET}`,
+      `machine-target:${RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3}`,
+    ].sort());
   });
 
   it('keeps exact Machine projection requests on the captured Home', async () => {

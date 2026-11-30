@@ -17,6 +17,7 @@ import * as privacyKit from 'privacy-kit';
 import { artifactConversionBlobKey, artifactConversionBlobCustody, type PreparedArtifactAccountEncryptionConversionBlob, type PreparedArtifactAccountEncryptionConversionBlobs } from './artifactEncryptionConversionBlobService';
 import { getDbProviderFromEnv } from '@/storage/db';
 import { isPrismaErrorCode } from '@/storage/prisma';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { readArtifactStorageEnv } from '@/app/features/catalog/readFeatureEnv';
 import { deletePrivateFile, PrivateStorageUnavailableError } from '@/storage/blob/files';
 import { tryDeriveArtifactStoredKindV1, ArtifactStoredKindV1Schema, decodeArtifactKindV1, getArtifactContentDeliveryPolicyV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
@@ -1840,23 +1841,48 @@ export async function deleteArtifact(params: {
         }, { transactionClass: "artifact-delete" });
         if (!retirement.ok) return retirement;
         // Retired rows keep exact custody until every idempotent physical delete succeeds.
-        for (const blob of retirement.artifact.blobs) {
-            await deletePrivateFile(blob.storageKey);
-            await inTx(async tx => {
-                const current = await tx.artifact.findFirst({ where: {
-                    id: artifactId, accountId: actorUserId, deletedAt: retirement.deletedAt,
-                    headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
-                }, select: { id: true } });
-                if (!current) throw new Error('Artifact retirement changed during private cleanup');
-                await tx.artifactBlob.deleteMany({ where: { id: blob.id, artifactId, storageKey: blob.storageKey } });
-            });
+        // Run storage deletes in one bounded-parallel wave, then remove all succeeded blob
+        // rows and (when every blob succeeded) the retired Artifact row in a single transaction.
+        const blobs = retirement.artifact.blobs;
+        const deletedBlobs: Array<Readonly<{ id: string; storageKey: string }>> = [];
+        let hasDeleteFailure = false;
+        if (blobs.length > 0) {
+            const ARTIFACT_BLOB_DELETE_CONCURRENCY = 8;
+            let nextIndex = 0;
+            const workerCount = Math.min(ARTIFACT_BLOB_DELETE_CONCURRENCY, blobs.length);
+            await Promise.all(Array.from({ length: workerCount }, async () => {
+                for (;;) {
+                    const index = nextIndex;
+                    nextIndex += 1;
+                    if (index >= blobs.length) return;
+                    const blob = blobs[index]!;
+                    try {
+                        await deletePrivateFile(blob.storageKey);
+                        deletedBlobs.push(blob);
+                    } catch {
+                        hasDeleteFailure = true;
+                    }
+                }
+            }));
         }
         return await inTx(async tx => {
             const current = await tx.artifact.findFirst({ where: {
                 id: artifactId, accountId: actorUserId, deletedAt: retirement.deletedAt, ...artifactOrdinaryWhere,
                 headerVersion: retirement.artifact.headerVersion, bodyVersion: retirement.artifact.bodyVersion,
             }, select: { blobs: { select: { id: true, storageKey: true }, orderBy: { id: 'asc' } } } });
-            if (!current || current.blobs.length !== 0) {
+            if (!current) {
+                return { ok: false as const, error: 'internal' as const };
+            }
+            const deletedById = new Map(deletedBlobs.map(blob => [blob.id, blob.storageKey]));
+            const removableIds = current.blobs
+                .filter(blob => deletedById.get(blob.id) === blob.storageKey)
+                .map(blob => blob.id);
+            if (removableIds.length > 0) {
+                for (const ids of portableQueryChunks({ values: removableIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    await tx.artifactBlob.deleteMany({ where: { artifactId, id: { in: [...ids] } } });
+                }
+            }
+            if (hasDeleteFailure || removableIds.length !== current.blobs.length) {
                 return { ok: false as const, error: 'internal' as const };
             }
             const removed = await tx.artifact.deleteMany({ where: {

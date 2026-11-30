@@ -107,13 +107,12 @@ describe('tracked session handoff coordinator', () => {
     const rpc = createSessionHandoffPreflightMachineRpc({
       callMachine: async ({ machineId, method }) => {
         calls.push({ machineId, method });
+        peak = Math.max(peak, ++inFlight);
+        await Promise.resolve();
+        inFlight -= 1;
         if (method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
-          peak = Math.max(peak, ++inFlight);
-          await Promise.resolve();
-          inFlight -= 1;
           return { protocolVersion: 3, atomicTargetResume: true, targetCleanup: true, existingState: true };
         }
-        expect(inFlight).toBe(0);
         return { ok: true };
       },
     });
@@ -124,7 +123,6 @@ describe('tracked session handoff coordinator', () => {
     })).resolves.toBeNull();
     expect(calls).toEqual([
       { machineId: 'source-machine', method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET },
-      { machineId: 'target-machine', method: RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET },
       { machineId: 'target-machine', method: RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3 },
     ]);
     expect(peak).toBe(2);

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it, vi } from 'vitest';
 import { withJsonOwnerFileLock } from '@/utils/fs/jsonOwnerFileLock';
+import * as jobMutation from './jobMutation';
 
 import {
   createSessionHandoffPrepareTargetJobStore,
@@ -1217,6 +1218,53 @@ describe('sessionHandoffPrepareTargetJobStore', () => {
         attemptId: 'another-client',
         nowMs: 70,
       })).resolves.toEqual({ ok: false, errorCode: 'attempt_conflict' });
+    } finally {
+      await rm(activeServerDir, { recursive: true, force: true }).catch(() => undefined);
+    }
+  });
+
+  it('reads valid job files unlocked in parallel in list() and findByHandoffId(), locking only to quarantine corrupt files (W4-LOCAL-4)', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-job-unlocked-read-'));
+    const store = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    try {
+      const count = 6;
+      for (let index = 0; index < count; index += 1) {
+        const handoffId = `handoff_${index}`;
+        const jobId = `prepare_${handoffId}`;
+        await store.write({
+          jobId,
+          handoffId,
+          createdAtMs: 100 + index,
+          updatedAtMs: 200 + index,
+          status: {
+            handoffId,
+            jobId,
+            status: 'completed',
+            phase: 'finalizing',
+            recoveryActions: [],
+          },
+        });
+      }
+
+      const lockSpy = vi.spyOn(jobMutation, 'withPrepareTargetJobMutationLock');
+      const listed = await store.list();
+      expect(listed).toHaveLength(count);
+      expect(listed[0]?.jobId).toBe(`prepare_handoff_${count - 1}`);
+      expect(lockSpy).toHaveBeenCalledTimes(0);
+
+      const found = await store.findByHandoffId('handoff_3');
+      expect(found?.jobId).toBe('prepare_handoff_3');
+      expect(lockSpy).toHaveBeenCalledTimes(0);
+
+      // Corrupt JSON file triggers exactly 1 lock acquisition for quarantine.
+      const jobsDirectory = join(activeServerDir, 'session-handoff', 'prepare-target-jobs');
+      await writeFile(join(jobsDirectory, 'prepare_corrupt_one.json'), '{"schemaVersion":1,"jobId":', 'utf8');
+      const listedWithCorrupt = await store.list();
+      expect(listedWithCorrupt).toHaveLength(count);
+      expect(lockSpy).toHaveBeenCalledTimes(1);
+      const dirEntries = await readdir(jobsDirectory);
+      expect(dirEntries.some(entry => entry.startsWith('prepare_corrupt_one.json.invalid-'))).toBe(true);
+      lockSpy.mockRestore();
     } finally {
       await rm(activeServerDir, { recursive: true, force: true }).catch(() => undefined);
     }
