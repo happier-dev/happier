@@ -31,7 +31,7 @@ import type { ProjectSourceArtifactReadOptionsV1 } from '@happier-dev/protocol/p
 import type { ArtifactCallerAccessV1, ArtifactAccessGrantSetInputV1, ArtifactAccessGrantRemoveInputV1, ArtifactPublicLinkActionIdV1, ArtifactPublicLinkIssuedV1, ArtifactSavedByV1, ArtifactWorkspaceSourceV1, ArtifactRevisionProvenanceV1, ArtifactBodyV1, ArtifactBlobWriteV1, ArtifactListSelectionOptionsV1 } from '@happier-dev/protocol';
 import { ArtifactJsonUpdateHttpInputV1Schema } from '@happier-dev/protocol/artifacts/artifactMutationHttpV1';
 import { ArtifactHeaderMetadataV1Schema, ArtifactPublicAudienceV1ReadSchema, type ArtifactPublicAudienceV1, ArtifactQuotaExceededV1Schema,
-  ArtifactRevisionHeadersResponseV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1,
+  ArtifactRevisionHeadersResponseV1Schema, ArtifactStoredBodyRevisionV1Schema, ArtifactRevisionListResponseV1Schema, ArtifactRevisionTrimResultV1Schema, createStorageInventoryQueryV1, parseStorageInventoryResultV1, storageInventoryAcceptV1,
   type StorageInventoryInputV1 } from '@happier-dev/protocol/artifacts/artifactActionsV1';
 import { canShareArtifactWriteContentV1, prepareArtifactHeaderForRevisionV1, prepareArtifactHeaderForBodyV1 } from '@happier-dev/protocol/artifacts/artifactHeaderRestorationV1';
 import { preserveSkillCreatorV1 } from '@happier-dev/protocol/prompts/library/skills/skillCreatorV1';
@@ -1404,9 +1404,17 @@ export function createAccountArtifactStore(params: Readonly<{
         }
         const header = decode(codec, stored.header);
         if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
-        const history = await store.revisions.list({ artifactId: input.artifactId }, signal);
-        const retained = history.revisions.find((revision) => revision.bodyVersion === input.bodyVersion);
-        if (!retained) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+        const selected = await axios.get(`${resolveServerHttpBaseUrl()}/v1/artifacts/${encodeURIComponent(input.artifactId)}/revisions/${input.bodyVersion}`, accessConfig(signal));
+        signal?.throwIfAborted();
+        if (selected.status === 404) return { ok: false, errorCode: 'not_found', error: 'artifact_not_found' } as const;
+        if (selected.status < 200 || selected.status >= 300) {
+          throw Object.assign(new Error('artifact_revisions_unavailable'), { code: 'artifact_revisions_unavailable' });
+        }
+        const parsed = ArtifactStoredBodyRevisionV1Schema.safeParse(selected.data);
+        if (!parsed.success || parsed.data.bodyVersion !== input.bodyVersion) throw new ArtifactEncryptionMaterialUnavailableError();
+        const retained = { body: decodeBody(codec, parsed.data.body),
+          provenance: readProvenance(await openProvenanceCodec(stored), parsed.data.provenance, input.artifactId, input.bodyVersion) };
+        await prepare(stored, codec, signal);
         const nextHeader = prepareArtifactHeaderForRevisionV1({ artifactId: input.artifactId,
           header: header as Readonly<Record<string, unknown>>, body: retained.body, expectedRevision: input.expectedRevision,
           nextRevision: { headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 },

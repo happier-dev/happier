@@ -69,6 +69,11 @@ import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1
   SessionMetadataOwnerPatchV1Schema }
   from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 
+function artifactRevisionHttpData<T extends { bodyVersion: number }>(url: string, inventory: { revisions: T[]; retentionCount: number }) {
+  const version = /\/revisions\/(\d+)$/.exec(url)?.[1];
+  return version ? inventory.revisions.find(row => row.bodyVersion === Number(version)) : inventory;
+}
+
 // The ordinary-Artifact Home fixtures below expose Account "owner" with no legacy Role settings.
 // Keep the real Role deletion policy even when a scenario only reads or restores an Artifact.
 function fixtureArtifactDeletionGuard(store: Parameters<typeof createCliArtifactActions>[0]['store']) {
@@ -328,8 +333,8 @@ describe('createAccountArtifactStore', () => {
     });
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname === '/v1/artifacts'
       ? [{ ...stored, body: 'body must not be opened' }]
-      : url.endsWith('/revisions') ? { retentionCount: 10, revisions: [{ bodyVersion: 1, body: first.body,
-        provenance: first.provenance, createdAt: 1, sizeBytes: 1 }] } : url.endsWith('/recipients') ? {
+      : /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { retentionCount: 10, revisions: [{ bodyVersion: 1, body: first.body,
+        provenance: first.provenance, createdAt: 1, sizeBytes: 1 }] }) : url.endsWith('/recipients') ? {
           artifactId: stored?.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
           dataEncryptionKey: stored?.dataEncryptionKey, callerDataEncryptionKey: stored?.dataEncryptionKey,
           provenanceDataEncryptionKey: stored?.provenanceDataEncryptionKey,
@@ -1191,6 +1196,7 @@ describe('createAccountArtifactStore', () => {
       if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
       if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
       if (path === `/v1/artifacts/${artifactId}`) return { status: 200, data: stored };
+      if (path === `/v1/artifacts/${artifactId}/revisions/2`) return { status: 200, data: { bodyVersion: 2, body: priorBody, createdAt: 1, sizeBytes: Buffer.byteLength(priorBody) } };
       if (path === `/v1/artifacts/${artifactId}/revisions`) return { status: 200, data: {
         revisions: [{ bodyVersion: 2, body: priorBody, createdAt: 1, sizeBytes: Buffer.byteLength(priorBody) }],
         retentionCount: 10,
@@ -2075,8 +2081,8 @@ describe('createAccountArtifactStore', () => {
       headerVersion: 2, bodyVersion: 2, seq: 2, createdAt: 1, updatedAt: 2 };
     mockGet.mockImplementation(async (url: string) => new URL(url).pathname === '/v1/public-shares'
       ? { status: 404, data: { error: 'not_found' } } : ({ status: 200, data: url.endsWith('/access/grants') ? { artifactId: board.id, ownerAccountId: 'owner', access: 'owner', grants: [] }
-      : url.endsWith('/revisions') ? { revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
-        createdAt: 1, sizeBytes: 1 }], retentionCount: 3 } : { ...row, publicAudience: audienceUnavailable ? undefined
+      : /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 1, body: encodePlainArtifactStoredContent({ body: JSON.stringify(pinned) }),
+        createdAt: 1, sizeBytes: 1 }], retentionCount: 3 }) : { ...row, publicAudience: audienceUnavailable ? undefined
           : publication && publication.expiresAt === null ? 'retained' : 'none' } }));
     mockPost.mockImplementation(async (_url: string, wire: unknown) => {
       const input = readCarrierMutation(wire);
@@ -3032,6 +3038,81 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(complete.nextCursor).toBeUndefined();
   });
 
+  it.each(['plain', 'e2ee'] as const)('restores only the selected %s revision through the Action HTTP boundary', async mode => {
+    const secret = randomBytes(32);
+    const publicKey = x25519.getPublicKey(secret);
+    const dataKey = randomBytes(32);
+    const dataEncryptionKey = mode === 'plain' ? ARTIFACT_PLAIN_DATA_KEY_MARKER
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey, recipientPublicKey: publicKey, randomBytes }));
+    const encode = (value: unknown) => mode === 'plain' ? encodePlainArtifactStoredContent(value)
+      : encodeBase64(encryptWithDataKey(value, dataKey));
+    const open = (value: string) => mode === 'plain' ? decodePlainArtifactStoredContent(value)
+      : decryptWithDataKey(decodeBase64(value), dataKey);
+    const source = { sessionId: 'original-session', runId: 'run', machineId: 'machine', path: '/note', sha: 'a'.repeat(64) };
+    const savedBy = { kind: 'agent' as const, accountId: 'requester', sessionId: 'requester-session' };
+    const stored = { id: 'selected', ownerAccountId: 'owner', access: 'edit', encryptionMode: mode,
+      header: encode({ title: 'Note' }), body: encode({ body: 'current' }),
+      provenanceDataEncryptionKey: dataEncryptionKey, dataEncryptionKey,
+      headerVersion: 3, bodyVersion: 4, seq: 1, createdAt: 1, updatedAt: 2 };
+    const selected = { bodyVersion: 2, body: encode({ body: 'prior' }), createdAt: 1, sizeBytes: 20,
+      provenance: encode({ v: 1, artifactId: 'selected', bodyVersion: 2, provenance: { savedBy, source } }) };
+    const store = createAccountArtifactStore({ credentials: { token: 'requester-token', encryption: mode === 'plain' ? null
+      : { type: 'dataKey', publicKey, machineKey: secret } }, getAccountEncryptionMode: async () => mode });
+    const execute = createCliArtifactActions({ store,
+      beforeDelete: fixtureArtifactDeletionGuard(store), resolvePublishCaller: async () => null });
+    const input = { artifactId: stored.id, bodyVersion: 2, expectedRevision: { headerVersion: 3, bodyVersion: 4 } };
+    const context = { surface: 'cli' as const, authority: 'present_user' as const, bypassApprovals: true,
+      runtimeAccountId: 'requester', actionCaller: { kind: 'session' as const, sessionId: 'requester-session' } };
+    for (const outcome of ['success', 'missing', 'invalid-body', 'invalid-provenance', 'wrong-version', 'expected-conflict', 'cas-conflict'] as const) {
+      mockGet.mockReset();
+      mockPost.mockReset();
+      const paths: string[] = [];
+      mockGet.mockImplementation(async (url: string, config: { headers: Record<string, string> }) => {
+        expect(config.headers.Authorization).toBe('Bearer requester-token');
+        const path = new URL(url).pathname;
+        paths.push(path);
+        if (path === '/v1/artifacts/selected') return { status: 200, data: stored };
+        if (path === '/v1/artifacts/selected/access/recipients') return { status: 200, data: {
+          artifactId: stored.id, ownerAccountId: 'owner', access: 'edit', encryptionMode: mode,
+          dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey,
+          provenanceDataEncryptionKey: dataEncryptionKey, callerProvenanceDataEncryptionKey: dataEncryptionKey, recipients: [],
+        } };
+        if (path === '/v1/artifacts/selected/revisions/2') return outcome === 'missing'
+          ? { status: 404, data: { error: 'Artifact not found' } }
+          : { status: 200, data: { ...selected,
+            ...(outcome === 'invalid-body' ? { body: encode({ wrong: 'body' }) } : {}),
+            ...(outcome === 'invalid-provenance' ? { provenance: 'undecodable' } : {}),
+            ...(outcome === 'wrong-version' ? { bodyVersion: 1 } : {}) } };
+        if (path === '/v1/artifacts/selected/revisions') return { status: 200, data: { retentionCount: 10,
+          revisions: [{ ...selected, bodyVersion: 1, body: 'undecodable' }, selected,
+            { ...selected, bodyVersion: 3, body: 'also-undecodable' }] } };
+        throw new Error(`Unexpected revision read: ${path}`);
+      });
+      mockPost.mockResolvedValue(outcome === 'cas-conflict' ? { status: 409, data: { error: 'version-mismatch' } }
+        : { status: 200, data: { success: true, headerVersion: 4, bodyVersion: 5 } });
+      const result = await execute({ actionId: 'artifact.revisions.restore', input: { ...input,
+        ...(outcome === 'expected-conflict' ? { expectedRevision: { headerVersion: 2, bodyVersion: 4 } } : {}) }, context })
+        .catch((error: unknown) => ({ ok: false, ...normalizeActionExecutorThrownError(error) }));
+      if (outcome === 'success') {
+        expect(ArtifactActionOutputSchemasV1['artifact.revisions.restore'].parse(result)).toEqual({
+          artifactId: 'selected', revision: { headerVersion: 4, bodyVersion: 5 } });
+        const wire = mockPost.mock.calls[0]![1];
+        expect(open(wire.header)).toMatchObject({ title: 'Note', excerpt: 'prior' });
+        expect(open(wire.provenance)).toMatchObject({ v: 1, artifactId: 'selected', bodyVersion: 5,
+          provenance: { savedBy, source, restoredFromBodyVersion: 2 } });
+        expect(wire).toMatchObject({ expectedHeaderVersion: 3, expectedBodyVersion: 4 });
+        expect(wire).not.toHaveProperty('body');
+      } else {
+        expect(result).toMatchObject({ ok: false, errorCode: outcome === 'missing' ? 'not_found'
+          : outcome.endsWith('conflict') ? 'version_mismatch' : 'artifact_encryption_material_unavailable' });
+        if (outcome !== 'cas-conflict') expect(mockPost).not.toHaveBeenCalled();
+      }
+      expect(paths.filter(path => path === '/v1/artifacts/selected'), outcome).toHaveLength(1);
+      expect(paths.filter(path => path === '/v1/artifacts/selected/revisions/2')).toHaveLength(outcome === 'expected-conflict' ? 0 : 1);
+      expect(paths.filter(path => /\/revisions(?:$|\/[13]$)/.test(path))).toHaveLength(0);
+    }
+  });
+
   it.each(['prior', null, { blobId: '11111111-1111-4111-8111-111111111111', mime: 'image/png', sizeBytes: 0,
     sha256: createHash('sha256').update(new Uint8Array()).digest('hex') }])('decodes retained body %s with the Artifact owner codec and restores through revision CAS', async (priorBody) => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null },
@@ -3042,8 +3123,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const artifact = { id: 'shared', ownerAccountId: 'other', access: 'edit', encryptionMode: 'plain',
       header: encodePlainArtifactStoredContent({ title: 'Shared', excerpt: 'Current preview' }), body: encodePlainArtifactStoredContent({ body: 'current' }),
       headerVersion: 3, bodyVersion: 4, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 };
-    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: priorBody }), createdAt: 1, sizeBytes: 20 }], retentionCount: 10 }
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: priorBody }), createdAt: 1, sizeBytes: 20 }], retentionCount: 10 })
       : artifact }));
     await expect(store.revisions.list({ artifactId: 'shared' })).resolves.toEqual({ artifactId: 'shared',
       revisions: [{ bodyVersion: 2, body: priorBody, createdAt: 1, sizeBytes: 20 }], retentionCount: 10 });
@@ -3074,8 +3154,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     let stored = { id: 'shared', ownerAccountId: 'owner', access: 'edit', encryptionMode: mode,
       header: encode({ title: 'Shared' }), body: encode({ body: 'current' }),
       headerVersion: 3, bodyVersion: 4, dataEncryptionKey, seq: 1, createdAt: 1, updatedAt: 2 };
-    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 2, body: retainedBody, createdAt: 1, sizeBytes: 20 }], retentionCount: 10 }
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: retainedBody, createdAt: 1, sizeBytes: 20 }], retentionCount: 10 })
       : url.endsWith('/recipients') ? { artifactId: 'shared', ownerAccountId: 'owner', access: 'edit', encryptionMode: mode,
         dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] }
       : stored }));
@@ -3112,9 +3191,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     const provenance = { savedBy: { kind: 'agent' as const, accountId: 'owner', sessionId: 'old-session' } };
     const savedBy = { kind: 'person' as const, accountId: 'editor' };
-    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: 'prior' }),
-        provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: 'shared', bodyVersion: 2, provenance }), createdAt: 1, sizeBytes: 20 }], retentionCount: 10 }
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: 'prior' }),
+        provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: 'shared', bodyVersion: 2, provenance }), createdAt: 1, sizeBytes: 20 }], retentionCount: 10 })
       : { id: 'shared', ownerAccountId: 'owner', access: 'edit', encryptionMode: 'plain',
         header: encodePlainArtifactStoredContent({ title: 'Shared' }), body: encodePlainArtifactStoredContent({ body: 'current' }),
         headerVersion: 3, bodyVersion: 4, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 } }));
@@ -3142,9 +3220,9 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       return { status: 200, data: { ...stored, success: true } };
     });
     mockGet.mockImplementation(async (url: string) => ({ status: 200,
-      data: new URL(url).pathname === '/v1/artifacts' ? [stored] : url.endsWith('/revisions') ? { retentionCount: 10,
+      data: new URL(url).pathname === '/v1/artifacts' ? [stored] : /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { retentionCount: 10,
         revisions: [{ bodyVersion: 1, body: readCarrierMutation(mockPost.mock.calls[0]![1]).body,
-          provenance: readCarrierMutation(mockPost.mock.calls[0]![1]).provenance, createdAt: 1, sizeBytes: 14 }] } : url.endsWith('/recipients') ? {
+          provenance: readCarrierMutation(mockPost.mock.calls[0]![1]).provenance, createdAt: 1, sizeBytes: 14 }] }) : url.endsWith('/recipients') ? {
             artifactId: stored?.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: mode,
             dataEncryptionKey: stored?.dataEncryptionKey, callerDataEncryptionKey: stored?.dataEncryptionKey,
             provenanceDataEncryptionKey: stored?.provenanceDataEncryptionKey,
@@ -3259,9 +3337,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       provenance: encodePlainArtifactStoredContent({ v: 1, artifactId: definitionId, bodyVersion: 4, unknown: true,
         provenance: { savedBy: { ...savedBy, unknown: true }, unknown: true } }),
       ...revision, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 };
-    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: priorBody,
-        provenance: { savedBy: { kind: 'person', accountId: 'untrusted-actor' } } }), createdAt: 1, sizeBytes: 50 }], retentionCount: 10 }
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: priorBody,
+        provenance: { savedBy: { kind: 'person', accountId: 'untrusted-actor' } } }), createdAt: 1, sizeBytes: 50 }], retentionCount: 10 })
       : stored }));
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
       stored = { ...stored, header: typeof input.header === 'string' ? input.header : stored.header,
@@ -3330,6 +3407,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
         if (path === '/v1/account/profile') return { status: 200, data: { id: 'owner' } };
         if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
         if (path === `/v1/artifacts/${artifactId}`) return { status: 200, data: stored };
+        if (path === `/v1/artifacts/${artifactId}/revisions/2`) return { status: 200, data: { bodyVersion: 2, body: retainedBody, createdAt: 1, sizeBytes: 50 } };
         if (path === `/v1/artifacts/${artifactId}/revisions`) return { status: 200, data: {
           revisions: [{ bodyVersion: 2, body: retainedBody, createdAt: 1, sizeBytes: 50 }], retentionCount: 10,
         } };
@@ -3382,8 +3460,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
       header: encodePlainArtifactStoredContent({ kind: 'launch-profile.v1', profileId: 'work', name: 'Current name', title: 'Current name', custom: 'keep' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify(content('Current name')) }),
       headerVersion: 3, bodyVersion: 4, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, seq: 1, createdAt: 1, updatedAt: 2 };
-    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/revisions')
-      ? { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: JSON.stringify(prior) }), createdAt: 1, sizeBytes: 50 }], retentionCount: 10 }
+    mockGet.mockImplementation(async (url: string) => ({ status: 200, data: /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 2, body: encodePlainArtifactStoredContent({ body: JSON.stringify(prior) }), createdAt: 1, sizeBytes: 50 }], retentionCount: 10 })
       : stored }));
     mockPost.mockImplementation(async (_url: string, input: Record<string, unknown>) => {
       stored = { ...stored, header: typeof input.header === 'string' ? input.header : stored.header,
@@ -3591,7 +3668,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     mockGet.mockImplementation(async (url: string) => ({ status: 200, data: url.endsWith('/recipients')
       ? { artifactId: row.id, ownerAccountId: 'owner', access: 'owner', encryptionMode: 'e2ee',
         dataEncryptionKey, callerDataEncryptionKey: dataEncryptionKey, recipients: [] }
-      : url.endsWith('/revisions') ? { revisions: [{ bodyVersion: 1, body: row.body, createdAt: 1, sizeBytes: 50 }], retentionCount: 10 }
+      : /\/revisions(?:\/\d+)?$/.test(url) ? artifactRevisionHttpData(url, { revisions: [{ bodyVersion: 1, body: row.body, createdAt: 1, sizeBytes: 50 }], retentionCount: 10 })
         : url.endsWith('/v1/artifacts') ? [row] : row }));
     await expect(store.read(row.id)).resolves.toMatchObject({ header: { title: '0.2 note' }, body: 'retained note', access: 'owner' });
     await expect(store.list()).resolves.toMatchObject({ items: [{ header: { title: '0.2 note' }, ownerAccountId: 'owner', access: 'owner' }] });
