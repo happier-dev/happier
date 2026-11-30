@@ -4,21 +4,41 @@ import { serializerCompiler, validatorCompiler, ZodTypeProvider } from "fastify-
 
 import { eventRouter, type ClientConnection } from "@/app/events/eventRouter";
 import { createFakeSocket } from "../../testkit/socketHarness";
+import { evaluateAccountStoredContentSocketCompatibility, writeAccountStoredContentCompatibilityForSocket } from "@/app/clientCompatibility/accountStoredContentCompatibility";
+import {
+    buildAccountStoredContentCompatibilitySocketAuthV1,
+    CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
+} from "@happier-dev/protocol/clientCompatibility/accountStoredContentCompatibilityV1";
 
-const updateObservers = new Map<string, { user: ReturnType<typeof createFakeSocket>; machine: ReturnType<typeof createFakeSocket>; connections: ClientConnection[] }>();
+const updateObservers = new Map<string, {
+    user: ReturnType<typeof createFakeSocket>;
+    machine: ReturnType<typeof createFakeSocket>;
+    modernUser: ReturnType<typeof createFakeSocket>;
+    modernMachine: ReturnType<typeof createFakeSocket>;
+    connections: ClientConnection[];
+}>();
 
 function observeAccountUpdates(userId: string) {
     const existing = updateObservers.get(userId);
     if (existing) return existing;
     const user = createFakeSocket({ id: `user-${userId}`, data: { userId } });
     const machine = createFakeSocket({ id: `machine-${userId}`, data: { userId } });
+    const modernUser = createFakeSocket({ id: `modern-user-${userId}`, data: { userId } });
+    const modernMachine = createFakeSocket({ id: `modern-machine-${userId}`, data: { userId } });
+    for (const socket of [modernUser, modernMachine]) {
+        writeAccountStoredContentCompatibilityForSocket(socket, evaluateAccountStoredContentSocketCompatibility(
+            buildAccountStoredContentCompatibilitySocketAuthV1(CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION),
+        ));
+    }
     // Socket.IO is the transport boundary; all routing, projection and publication stay real.
     const connections: ClientConnection[] = [
         { connectionType: "user-scoped", userId, socket: user as unknown as ClientConnection["socket"] },
         { connectionType: "machine-scoped", userId, machineId: "test-machine", socket: machine as unknown as ClientConnection["socket"] },
+        { connectionType: "user-scoped", userId, socket: modernUser as unknown as ClientConnection["socket"] },
+        { connectionType: "machine-scoped", userId, machineId: "test-machine", socket: modernMachine as unknown as ClientConnection["socket"] },
     ];
     for (const connection of connections) eventRouter.addConnection(userId, connection);
-    const observer = { user, machine, connections };
+    const observer = { user, machine, modernUser, modernMachine, connections };
     updateObservers.set(userId, observer);
     return observer;
 }
@@ -159,6 +179,15 @@ describe("connectRoutes (connected services v2) sealed credential endpoints (int
         });
         expect(change).toEqual(expect.objectContaining({ cursor: expect.any(Number) }));
         expect(change!.hint).toEqual(openAiCodexChange.hint);
+        const { modernUser, modernMachine } = observeAccountUpdates(user.id);
+        for (const socket of [modernUser, modernMachine]) {
+            const updates = socket.emit.mock.calls.filter(([event]) => event === "update").map(([, payload]) => payload);
+            expect(updates).toEqual([expect.objectContaining({
+                seq: change!.cursor,
+                body: expect.objectContaining({ t: "account-change", entityIds: [openAiCodexChange.entityId] }),
+            })]);
+            expect(Buffer.byteLength(JSON.stringify(updates[0]))).toBeLessThan(512);
+        }
         expect(observeAccountUpdates(user.id).user.emit).toHaveBeenCalledWith(
             "update", expect.objectContaining({
                 seq: change!.cursor,

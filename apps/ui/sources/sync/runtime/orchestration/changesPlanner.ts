@@ -361,7 +361,6 @@ function requiresFollowSessionRefresh(change: ApiChangeEntry): boolean {
 export function changeRequiresSavedSecretCatalogRefresh(change: Pick<ApiChangeEntry, 'kind' | 'entityId' | 'hint'>): boolean {
     return change.kind === 'savedSecretResource'
         || (change.kind === 'account' && change.entityId === TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1)
-        || readConnectedServicesAccountChangeV1(change) !== null
         || isAccountCurrentnessChangeV1(change);
 }
 
@@ -747,10 +746,13 @@ export function planSyncActionsFromChanges(
                 invalidateSavedSecretResources = true;
                 machineResourcesAffect = true;
             }
-            if (change.entityId !== 'self' && readConnectedServicesAccountChangeV1(change)) {
-                // The Account profile owns Connected Service status and descriptors;
-                // these dedicated rows do not change encrypted Account settings.
-                invalidateProfile = true;
+            const connectedServicesChange = change.entityId === 'self' ? null : readConnectedServicesAccountChangeV1(change);
+            if (connectedServicesChange) {
+                // The unqualified shared-source wake also reaches other Team members.
+                // Account encryption migration carries its own profile invalidation.
+                if (connectedServicesChange.scope === 'service' || !connectedServicesChange.sharedSource) {
+                    invalidateProfile = true;
+                }
                 machineResourcesAffect = true;
                 continue;
             }

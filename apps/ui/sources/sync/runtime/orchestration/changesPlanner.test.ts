@@ -596,7 +596,8 @@ describe('planSyncActionsFromChanges', () => {
         expect(affects({ changeKinds: ['machine'], accountSettingsAffects: false })).toBe(false);
         expect(affects({ changeKinds: ['artifact'], accountSettingsAffects: false })).toBe(false);
         expect(affects({ ...exactAccount, entityIds: ['self'], accountSettingsAffects: true })).toBe(true);
-        for (const entityId of [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, buildConnectedServicesAccountChangeV1().entityId, 'self']) {
+        expect(affects({ ...exactAccount, entityIds: [buildConnectedServicesAccountChangeV1().entityId] })).toBe(false);
+        for (const entityId of [TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1, 'self']) {
             expect(affects({ ...exactAccount, entityIds: [entityId] })).toBe(true);
         }
         expect(affects({ changeKinds: ['savedSecretResource'], accountSettingsAffects: false })).toBe(true);
@@ -700,16 +701,18 @@ describe('planSyncActionsFromChanges', () => {
     });
     it('refreshes Connected Service readers while retaining Session invalidation for coarse Account and Team access wakes', async () => {
         const { publishHomeAccountChangeWake } = await import('./homeAccountChange');
+        const sharedSourceWake = buildConnectedServicesAccountChangeV1(undefined, { sharedSource: true });
         const serviceChanges = [
             buildConnectedServicesAccountChangeV1({ pluginId: 'acme.accounts', localId: 'service-a' }),
-            buildConnectedServicesAccountChangeV1({ pluginId: 'acme.accounts', localId: 'service-b' }),
+            buildConnectedServicesAccountChangeV1({ pluginId: 'acme.accounts', localId: 'service-b' }, { sharedSource: true }),
             buildConnectedServicesAccountChangeV1(),
+            sharedSourceWake,
             { kind: 'account' as const, entityId: 'self', hint: { connectedServices: true } },
         ];
         for (const [index, change] of serviceChanges.entries()) {
             const planned = planSyncActionsFromChanges([buildChange({ cursor: index + 1, ...change })]);
-            expect(planned.invalidate.savedSecretResources, change.entityId).toBe(true);
-            expect(planned.invalidate.profile, change.entityId).toBe(true);
+            expect(planned.invalidate.savedSecretResources, change.entityId).toBe(change.entityId === 'self');
+            expect(planned.invalidate.profile, change.entityId).toBe(change !== sharedSourceWake);
             expect(planned.invalidate.settings, change.entityId).toBe(change.entityId === 'self');
             expect(plannedChangesAffectSessionListQuery(planned), change.entityId).toBe(change.entityId === 'self');
             expect(plannedChangesAffectUsageQuery(planned), change.entityId).toBe(true);
@@ -717,8 +720,15 @@ describe('planSyncActionsFromChanges', () => {
                 t: 'account-change', changeKinds: ['account'], entityIds: [change.entityId],
             }, 'socket');
             expect(wake.sessionListQueryAffects, change.entityId).toBe(change.entityId === 'self' ? undefined : false);
-            expect(changePlanner.homeAccountChangeAffectsSavedSecretCatalog(wake), change.entityId).toBe(true);
+            expect(changePlanner.homeAccountChangeAffectsSavedSecretCatalog(wake), change.entityId).toBe(change.entityId === 'self');
         }
+        const encryptionMigration = planSyncActionsFromChanges([
+            buildChange({ cursor: 1, ...sharedSourceWake }),
+            buildChange({ cursor: 2, kind: 'account', entityId: 'self',
+                hint: { accountEncryptionTransitionId: 'transition-a', settingsVersion: 8 } }),
+        ]);
+        expect(encryptionMigration.invalidate.profile).toBe(true);
+        expect(encryptionMigration.invalidate.savedSecretResources).toBe(true);
         const service = serviceChanges[0]!;
         const team = buildChange({ cursor: 2, kind: 'account', entityId: TEAMS_ACCOUNT_CHANGE_ENTITY_ID_V1 });
         const mixed = planSyncActionsFromChanges([buildChange({ cursor: 1, ...service }), team]);

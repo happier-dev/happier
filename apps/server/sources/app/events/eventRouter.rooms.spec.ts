@@ -7,7 +7,7 @@ import type { SessionAccessProjectionRow } from "@/app/session/access/sessionAcc
 import type { ClientConnection } from "./eventPayloadTypes";
 import type { LocalSocketRoomEmitter, SocketRoomEmitter } from "./socketRoomEmitter";
 import { MACHINE_ACCESS_LOSS_EVENT } from './machineAccessLoss';
-import { buildNewMessageUpdate, buildUpdateSessionUpdate } from "./eventPayloadBuilders";
+import { buildNewMessageUpdate, buildUpdateAccountUpdate, buildUpdateSessionUpdate } from "./eventPayloadBuilders";
 import { registerSessionConsumptionSocketEvent, readSessionSocketConsumption } from "@/app/api/socket/sessionConsumption";
 import { SessionConsumptionReplaceAckV1Schema, UpdateContainerSchema } from "@happier-dev/protocol";
 
@@ -576,6 +576,20 @@ describe("eventRouter (rooms)", () => {
 
         expect(ioTo).toHaveBeenCalledWith("user-machines:u1");
         expect(emit).toHaveBeenCalledWith("update", expect.anything());
+    });
+
+    it("delivers legacy Account profile pushes only to the same Account's non-V3 user and Machine sockets", () => {
+        const emit = vi.fn();
+        const except = vi.fn().mockReturnValue({ emit });
+        const to = vi.fn().mockReturnValue({ except });
+        eventRouter.setIo({ to });
+        const payload = buildUpdateAccountUpdate("u1", { connectedServices: [] }, 1, "x");
+
+        eventRouter.emitUpdate({ userId: "u1", payload, recipientFilter: { type: "legacy-account-profile" } });
+
+        expect(to).toHaveBeenCalledWith(["user-scoped:u1", "user-machines:u1"]);
+        expect(except).toHaveBeenCalledWith("account-stored-content-v3:u1");
+        expect(emit).toHaveBeenCalledExactlyOnceWith("update", payload);
     });
 
     it("routes AccountChange wakes only to V3 stored-content sockets", () => {

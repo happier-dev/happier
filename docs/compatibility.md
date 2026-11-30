@@ -342,6 +342,19 @@ existing generic unavailable result. Applied responses keep their existing
 shape. The inspected 0.2 checkout at `24731ff73c` has no daemon applied-parent
 selection endpoint. The persisted formats and wire epoch are unchanged.
 
+## Connected Service Account updates (unreleased 0.3)
+
+The Account Change feed carries scoped Connected Service invalidations to 0.3
+clients that declare Account Stored Content V3 support. The server delivers the
+Connected Service `update-account` projection to legacy user and Machine sockets.
+The inspected 0.2 frontier at `9f6e0f9b587` uses that projection to apply the UI
+profile or wake the daemon's change reader.
+
+The UI reads its Account profile for changes to its own Connected Services.
+Team-only source wakes reach shared credential readers without refreshing members'
+profiles. Saved Secret resource writes, Team membership and Account currentness
+continue to invalidate Saved Secret resources through the existing feed.
+
 ## Event webhook authoring setup (unreleased 0.3)
 
 The closed daemon eligible-Event catalog accepts optional `webhookEndpointSetup`.

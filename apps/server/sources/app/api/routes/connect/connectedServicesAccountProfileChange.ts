@@ -51,12 +51,7 @@ export async function recordConnectedServiceAccountProfileChange(params: Readonl
         );
         eventRouter.emitUpdate({
             userId: params.accountId,
-            recipientFilter: { type: "user-machine-scoped-only" },
-            payload,
-        });
-        eventRouter.emitUpdate({
-            userId: params.accountId,
-            recipientFilter: { type: "user-scoped-only" },
+            recipientFilter: { type: "legacy-account-profile" },
             payload,
         });
     });

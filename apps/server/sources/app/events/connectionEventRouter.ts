@@ -465,6 +465,10 @@ class EventRouter {
             case 'user-machine-scoped-only':
                 return connection.connectionType === 'machine-scoped';
 
+            case 'legacy-account-profile':
+                return connection.connectionType !== 'session-scoped'
+                    && !readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol;
+
             case 'account-stored-content-v3':
                 return readAccountStoredContentCompatibilityForSocket(connection.socket).supportsPluginDataProtocol
                     && (!filter.exceptSessionCurrentView || !this.shouldSendToConnection(connection,
@@ -503,6 +507,9 @@ class EventRouter {
             const skipSocketId = params.skipSenderConnection?.socket?.id;
             const target = this.getEmitterTargetForFilter(params.userId, params.recipientFilter);
             let emitter = this.getEmitterForFilter(params.userId, params.recipientFilter);
+            if (params.recipientFilter.type === 'legacy-account-profile') {
+                emitter = emitter.except!(getAccountStoredContentV3SocketRoom(params.userId));
+            }
             if (params.recipientFilter.type === 'account-stored-content-v3' && params.recipientFilter.exceptSessionCurrentView) {
                 // Use the very same audience as the current-view publication.
                 // Machines and other Session sockets retain their Account wake.
@@ -1079,6 +1086,8 @@ class EventRouter {
                 return `machine:${filter.machineId}:${userId}`;
             case "user-machine-scoped-only":
                 return getUserMachinesSocketRoom(userId);
+            case "legacy-account-profile":
+                return [`user-scoped:${userId}`, getUserMachinesSocketRoom(userId)];
             case "account-stored-content-v3":
                 return getAccountStoredContentV3SocketRoom(userId);
             case "all-user-authenticated-connections":

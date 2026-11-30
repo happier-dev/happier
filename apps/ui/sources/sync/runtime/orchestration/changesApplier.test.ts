@@ -117,7 +117,7 @@ describe('changesApplier', () => {
         }
     });
 
-    it('materializes a connected-service page once without Settings reads and preserves the next settings-only refresh', async () => {
+    it('reads the profile once for owned Connected Service changes and skips reads for Team-only source wakes', async () => {
         const reads = { settings: 0, profile: 0, savedSecretResources: 0 };
         const apply = (changes: ApiChangeEntry[]) => applyPlannedChangeActions({
             planned: planSyncActionsFromChanges(changes),
@@ -138,10 +138,13 @@ describe('changesApplier', () => {
             ...buildConnectedServicesAccountChangeV1({ pluginId: 'acme.accounts', localId: `service-${index}` }),
         }));
         expect(await apply(changes)).toMatchObject({ status: 'complete', safeAdvanceCursor: '27' });
-        expect(reads).toEqual({ settings: 0, profile: 1, savedSecretResources: 1 });
-        expect(await apply([buildChange({ cursor: 28, kind: 'account', hint: { settingsVersion: 9 } })]))
+        expect(reads).toEqual({ settings: 0, profile: 1, savedSecretResources: 0 });
+        expect(await apply([buildChange({ cursor: 28, ...buildConnectedServicesAccountChangeV1(undefined, { sharedSource: true }) })]))
             .toMatchObject({ status: 'complete', safeAdvanceCursor: '28' });
-        expect(reads).toEqual({ settings: 1, profile: 2, savedSecretResources: 1 });
+        expect(reads).toEqual({ settings: 0, profile: 1, savedSecretResources: 0 });
+        expect(await apply([buildChange({ cursor: 29, kind: 'account', hint: { settingsVersion: 9 } })]))
+            .toMatchObject({ status: 'complete', safeAdvanceCursor: '29' });
+        expect(reads).toEqual({ settings: 1, profile: 2, savedSecretResources: 0 });
     });
 
     it('checkpoints a hydrated session when its history reader deliberately defers newer content', async () => {
