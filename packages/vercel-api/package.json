@@ -2,7 +2,7 @@
   "name": "@happier-dev/vercel-api",
   "version": "0.0.0",
   "description": "Shared Vercel project-list API for Happier plugins.",
-  "private": true,
+  "private": false,
   "type": "module",
   "sideEffects": false,
   "main": "./dist/index.js",
