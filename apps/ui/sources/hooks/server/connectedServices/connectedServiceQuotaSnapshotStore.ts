@@ -194,7 +194,7 @@ function hasPollingDemand(key: string, entry: InternalEntry): boolean {
     return entry.pollRetainCount > 0 || (entry.refreshing && (listenersByKey.get(key)?.size ?? 0) > 0);
 }
 
-function reconcilePolling(key: string, initialReadCompleted = false): void {
+function reconcilePolling(key: string, initialReadCompleted?: boolean): void {
     const entry = entries.get(key);
     if (!entry) return;
     const ctx = entry.pollContext;
@@ -204,9 +204,15 @@ function reconcilePolling(key: string, initialReadCompleted = false): void {
         entry.observation = null;
         return;
     }
+    const resolvedInitialReadCompleted = initialReadCompleted ?? Boolean(
+        entry.view.read
+        && entry.view.snapshot
+        && entry.view.error === null
+        && Date.now() <= entry.view.snapshot.fetchedAt + entry.view.snapshot.staleAfterMs,
+    );
     if (!entry.observation) entry.observation = observeUsageProjection({
         serverId: ctx.serverBasis.serverId,
-        initialReadCompleted,
+        initialReadCompleted: resolvedInitialReadCompleted,
         read: () => { entry.loadAttempted = true; return runLoad(key, ctx); },
         busy: () => Boolean(entry.loadPromise || entry.refreshPromise),
         nextReadAtMs: () => entry.nextFetchAtMs,

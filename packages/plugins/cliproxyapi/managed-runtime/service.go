@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -107,12 +108,22 @@ func newGateway(
 		consumers = newConsumerAccessOwner(config, manager)
 		downstreamAuth = consumers.middleware()
 	}
+	var modelsRegisteredLatch atomic.Bool
 	middleware := []gin.HandlerFunc{
 		StrictServingMiddleware(routes),
 		downstreamAuth,
 		ManagedHealthIdentityMiddleware(
 			managedHealthIdentity(config, runtimeIdentity),
-			func() bool { return managedModelsRegistered(config) },
+			func() bool {
+				if modelsRegisteredLatch.Load() {
+					return true
+				}
+				if managedModelsRegistered(config) {
+					modelsRegisteredLatch.Store(true)
+					return true
+				}
+				return false
+			},
 		),
 	}
 	middleware = append(middleware, managedWireMiddleware(config.RuntimeDir, config.WireProjection))

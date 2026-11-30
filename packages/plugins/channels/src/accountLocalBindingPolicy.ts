@@ -760,17 +760,27 @@ export async function readConversationConnectionManagementRows(input: Readonly<{
 export async function readConversationConnectionManagementPage(input: Readonly<{
   collection: Pick<ChannelStateBindingCollection, 'query'>;
   connectionId?: string;
+  connectionIds?: readonly string[];
   cursor?: string;
   limit?: number;
   signal?: AbortSignal;
   assertCurrent?: () => void;
 }>): Promise<Readonly<{ connections: readonly ConversationConnectionManagementRow[]; nextCursor?: string }>> {
     assertCurrent(input, 'channels_connection_update');
+    if (input.connectionIds !== undefined && input.connectionIds.length === 0) {
+      return { connections: [] };
+    }
     const page = await input.collection.query({
-      ...(input.connectionId === undefined
-        ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection] }
-        : { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
-          prefix: [input.connectionId, null, CHANNEL_STATE_RECORD_KIND.connection] }),
+      ...(input.connectionIds !== undefined
+        ? (input.connectionIds.length === 1
+          ? { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefix: [input.connectionIds[0]!, null, CHANNEL_STATE_RECORD_KIND.connection] }
+          : { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefixes: input.connectionIds.map(id => [id, null, CHANNEL_STATE_RECORD_KIND.connection]) })
+        : input.connectionId === undefined
+          ? { index: CHANNEL_STATE_INDEX_ID.byKind, prefix: [CHANNEL_STATE_RECORD_KIND.connection] }
+          : { index: CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+            prefix: [input.connectionId, null, CHANNEL_STATE_RECORD_KIND.connection] }),
       order: 'asc',
       limit: input.limit ?? PLUGIN_COLLECTION_QUERY_MAX_ROWS_V1,
       ...(input.cursor === undefined ? {} : { cursor: input.cursor }),

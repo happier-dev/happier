@@ -493,4 +493,35 @@ describe('connectedServiceQuotaSnapshotStore', () => {
             'effect:quota_refresh',
         ]);
     });
+
+    it('reuses a fresh cached snapshot across release and re-retain without refetching', async () => {
+        const { buildQuotaSnapshotScopeKey, retainQuotaSnapshotPolling } = await import('./connectedServiceQuotaSnapshotStore');
+        const now = Date.now();
+        const ctx = {
+            credentials: { token: 't', secret: 's' },
+            credentialScope: 'scope-fresh',
+            serverBasis: { serverId: 'server-a', generation: 3 },
+            serviceId: 'openai-codex',
+            profileId: 'work',
+            resolveAccountMode: async () => 'plain' as const,
+            assertOperationAllowed: async () => {},
+        } as const;
+        getConnectedServiceQuotaSnapshotPlainSpy.mockResolvedValue({
+            metadata: { fetchedAt: now, staleAfterMs: 30 * 60_000, status: 'ok' },
+            snapshot: buildSnapshot(now),
+        });
+        const key = buildQuotaSnapshotScopeKey(ctx.credentialScope, ctx.serviceId, ctx.profileId);
+
+        const releaseFirst = retainQuotaSnapshotPolling(key, ctx);
+        await flushAsyncTurns();
+        expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
+
+        releaseFirst();
+
+        const releaseSecond = retainQuotaSnapshotPolling(key, ctx);
+        await flushAsyncTurns();
+        expect(getConnectedServiceQuotaSnapshotPlainSpy).toHaveBeenCalledTimes(1);
+
+        releaseSecond();
+    });
 });

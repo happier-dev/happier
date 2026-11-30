@@ -435,7 +435,7 @@ function useLegacyFacts(serviceId: ConnectedServiceId, profileId: string, billed
     // reader owns negotiation/currentness; "Use one" mounts its own Action only
     // when the account actually reports a usable reset.
     const profiles = React.useMemo(() => [{ serviceId, profileId }], [serviceId, profileId]);
-    const quota = useConnectedServiceQuotaSnapshots(profiles);
+    const quota = useConnectedServiceQuotaSnapshots(profiles, { fetchPolicy: 'cache_only' });
     const key = quota.profiles[0]?.key;
     const pinnedByKey = useSetting('connectedServicesQuotaPinnedMeterIdsByKey');
     const pinnedMeterIds = pinnedByKey[connectedServiceProfileKey({ serviceId, profileId })] ?? [];

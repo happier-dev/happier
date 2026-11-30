@@ -69,7 +69,10 @@ export async function resolveManagedProviderPurposeBindingSnapshot(input: Readon
   }
 
   const seenPurposes = new Set<string>();
-  const bindings: QualifiedConnectedAccountPurposeBindingV1[] = [];
+  const validatedIntents: Array<Readonly<{
+    intent: QualifiedConnectedAccountPurposeBindingV1;
+    serviceRef: PluginContributionIdentityV1;
+  }>> = [];
   for (const intent of intents.bindings) {
     if (
       intent.purpose.consumer.pluginId !== input.implementationIdentity.pluginId
@@ -92,26 +95,31 @@ export async function resolveManagedProviderPurposeBindingSnapshot(input: Readon
     ) {
       throw new Error('managed_provider_purpose_binding_service_invalid');
     }
-    const resolved = await input.resolveBindingIntent({
-      purpose: intent.purpose,
-      target: intent.target,
-      serviceRefs: [declaration.service],
-      signal,
-    });
-    signal.throwIfAborted();
-    if (bindingKey(resolved) !== bindingKey(intent)) {
-      throw new Error('managed_provider_purpose_binding_owner_mismatch');
-    }
-    bindings.push(resolved);
+    validatedIntents.push({ intent, serviceRef: declaration.service });
   }
+  const bindings = await Promise.all(
+    validatedIntents.map(async ({ intent, serviceRef }) => {
+      const resolved = await input.resolveBindingIntent({
+        purpose: intent.purpose,
+        target: intent.target,
+        serviceRefs: [serviceRef],
+        signal,
+      });
+      signal.throwIfAborted();
+      if (bindingKey(resolved) !== bindingKey(intent)) {
+        throw new Error('managed_provider_purpose_binding_owner_mismatch');
+      }
+      return resolved;
+    }),
+  );
   if (connectedAccounts.some((declaration) => (
     declaration.required === true
     && !bindings.some((binding) => binding.purpose.purpose === declaration.purpose)
   ))) {
     throw new Error('managed_provider_required_purpose_binding_missing');
   }
-  return QualifiedConnectedAccountPurposeBindingsV1Schema.parse({
+  return {
     v: 1,
     bindings,
-  });
+  };
 }

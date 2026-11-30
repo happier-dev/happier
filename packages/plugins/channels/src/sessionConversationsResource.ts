@@ -177,9 +177,8 @@ async function fetchChannelsSessionConversationsSnapshot(
   const [connections, frontierRows, deliveries] = await Promise.all([
     includeLastDeliveries
       ? readConversationConnectionManagementRows({ collection, signal }).then(page => page.connections)
-      : Promise.all(uniqueConnectionIds.map(connectionId =>
-        readConversationConnectionManagementPage({ collection, connectionId, signal })))
-        .then(pages => pages.flatMap(page => page.connections)),
+      : readConversationConnectionManagementPage({ collection, connectionIds: uniqueConnectionIds, signal })
+        .then(page => page.connections),
     Promise.all(bindings.map(binding => collection.get(
       createConversationSessionProjectionFrontierRowId(binding.bindingId), { signal },
     ))),

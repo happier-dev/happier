@@ -85,8 +85,19 @@ type RequestAuthFailureOutcome struct {
 	Status FailureStatus `json:"status"`
 }
 
+var managedStripHeaderNamesLower = func() map[string]struct{} {
+	seen := make(map[string]struct{})
+	for _, family := range managedFamilies {
+		for _, name := range family.StripHeaderNames {
+			seen[strings.ToLower(name)] = struct{}{}
+		}
+	}
+	return seen
+}()
+
 type leaseRoundTripperProvider struct {
 	entries                map[string]AuthEntry
+	allowedHostsByEntryID  map[string]map[string]struct{}
 	broker                 RequestAuthBroker
 	base                   http.RoundTripper
 	consumerAccessRequired bool
@@ -104,6 +115,7 @@ func newLeaseRoundTripperProvider(
 		base = http.DefaultTransport
 	}
 	byID := make(map[string]AuthEntry, len(entries))
+	allowedHostsByEntryID := make(map[string]map[string]struct{}, len(entries))
 	for _, entry := range entries {
 		if entry.ID == "" {
 			return nil, fmt.Errorf("auth entry id is required")
@@ -112,8 +124,20 @@ func newLeaseRoundTripperProvider(
 			return nil, fmt.Errorf("auth entry id %q is duplicated", entry.ID)
 		}
 		byID[entry.ID] = entry
+		hosts := make(map[string]struct{}, len(entry.AllowedHTTPSOrigins))
+		for _, origin := range entry.AllowedHTTPSOrigins {
+			if parsed, err := parseAllowedHTTPSOrigin(origin); err == nil {
+				hosts[parsed.Host] = struct{}{}
+			}
+		}
+		allowedHostsByEntryID[entry.ID] = hosts
 	}
-	return &leaseRoundTripperProvider{entries: byID, broker: broker, base: base}, nil
+	return &leaseRoundTripperProvider{
+		entries:               byID,
+		allowedHostsByEntryID: allowedHostsByEntryID,
+		broker:                broker,
+		base:                  base,
+	}, nil
 }
 
 func (p *leaseRoundTripperProvider) RoundTripperFor(auth *coreauth.Auth) http.RoundTripper {
@@ -126,6 +150,7 @@ func (p *leaseRoundTripperProvider) RoundTripperFor(auth *coreauth.Auth) http.Ro
 	}
 	return &leaseRoundTripper{
 		entry:                  entry,
+		allowedHosts:           p.allowedHostsByEntryID[entry.ID],
 		broker:                 p.broker,
 		base:                   p.base,
 		consumerAccessRequired: p.consumerAccessRequired,
@@ -134,6 +159,7 @@ func (p *leaseRoundTripperProvider) RoundTripperFor(auth *coreauth.Auth) http.Ro
 
 type leaseRoundTripper struct {
 	entry                  AuthEntry
+	allowedHosts           map[string]struct{}
 	broker                 RequestAuthBroker
 	base                   http.RoundTripper
 	consumerAccessRequired bool
@@ -147,7 +173,14 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	if request == nil {
 		return nil, fmt.Errorf("upstream request is missing")
 	}
-	if err := requireAllowedHTTPSOrigin(request.URL, t.entry.AllowedHTTPSOrigins); err != nil {
+	if len(t.allowedHosts) > 0 {
+		if request.URL == nil || request.URL.Scheme != "https" || request.URL.User != nil || request.URL.Opaque != "" {
+			return nil, fmt.Errorf("managed upstream origin is not authorized")
+		}
+		if _, ok := t.allowedHosts[request.URL.Host]; !ok {
+			return nil, fmt.Errorf("managed upstream origin is not authorized")
+		}
+	} else if err := requireAllowedHTTPSOrigin(request.URL, t.entry.AllowedHTTPSOrigins); err != nil {
 		return nil, err
 	}
 	if err := t.requireAdmittedConsumer(request.Context()); err != nil {
@@ -174,13 +207,9 @@ func (t *leaseRoundTripper) roundTrip(request *http.Request, allowAuthRetry bool
 	outbound.Header = request.Header.Clone()
 	// Strip SDK-derived credential headers using the plugin's family owner,
 	// including stale headers from another family on a reused request.
-	for _, family := range managedFamilies {
-		for _, name := range family.StripHeaderNames {
-			for wireName := range outbound.Header {
-				if strings.EqualFold(wireName, name) {
-					delete(outbound.Header, wireName)
-				}
-			}
+	for wireName := range outbound.Header {
+		if _, strip := managedStripHeaderNamesLower[strings.ToLower(wireName)]; strip {
+			delete(outbound.Header, wireName)
 		}
 	}
 	for name, value := range lease.Headers {

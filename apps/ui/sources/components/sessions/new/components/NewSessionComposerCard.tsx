@@ -31,6 +31,7 @@ import { useNewSessionBackgroundLaunchStatus } from './useNewSessionBackgroundLa
 import type { GlassSurfaceGroup } from '@/components/ui/glass/glassMaterial';
 
 const isEmptyComposerText = (text: string): boolean => text.length === 0;
+const EMPTY_COMPOSER_DECORATIONS: ReadonlyArray<never> = [];
 
 /**
  * The New Session composer card: the real `AgentInput` in new-session mode with its attachments,
@@ -166,6 +167,11 @@ export function NewSessionComposerCard(input: Readonly<{
         viewportHeight: windowHeight,
     });
 
+    const extraActionChips = React.useMemo(
+        () => [workflowStart.chip, ...actionChips],
+        [workflowStart.chip, actionChips],
+    );
+
     return (
         <View
             style={{
@@ -215,7 +221,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         onComposerActionBarLayoutChange={props.composerDocument?.onComposerActionBarLayoutChange}
                         panelHostRef={embeddedHost?.composerPanelRef}
                         inputPersistence={props.composerDocument?.inputPersistence}
-                        composerDecorations={props.composerDocument?.composerDecorations ?? []}
+                        composerDecorations={props.composerDocument?.composerDecorations ?? EMPTY_COMPOSER_DECORATIONS}
                         composerInputLock={props.composerDocument?.composerInputLock ?? null}
                         onSend={handleSend}
                         newSessionAfterSendMode={props.newSessionAfterSendMode}
@@ -231,7 +237,7 @@ export function NewSessionComposerCard(input: Readonly<{
                         placeholder={props.inputPlaceholder ?? t('session.inputPlaceholder')}
                         autocompleteKinds={props.emptyAutocompleteKinds}
                         autocompleteSuggestions={props.emptyAutocompleteSuggestions}
-                        extraActionChips={[workflowStart.chip, ...actionChips]}
+                        extraActionChips={extraActionChips}
                         attachmentRowItems={projectedAttachmentRowItems}
                         inputMaxHeight={props.sessionPromptInputMaxHeight}
                         maxPanelHeight={maxPanelHeight}

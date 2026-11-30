@@ -108,6 +108,58 @@ describe('resolveManagedProviderPurposeBindingSnapshot', () => {
     });
   });
 
+  it('resolves independent purpose binding intents concurrently in one wave', async () => {
+    const requiredIntent = {
+      purpose: purpose('required-upstream'),
+      target: accountTarget(requiredService, 'work'),
+    };
+    const optionalIntent = {
+      purpose: purpose('optional-upstream'),
+      target: accountTarget(optionalService, 'personal'),
+    };
+    let inFlight = 0;
+    let maxConcurrency = 0;
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const resolveBindingIntent = vi.fn<ResolveManagedProviderPurposeBindingIntent>(
+      async (input) => {
+        inFlight += 1;
+        maxConcurrency = Math.max(maxConcurrency, inFlight);
+        if (input.purpose.purpose === 'required-upstream') {
+          await firstGate;
+        } else {
+          releaseFirst();
+        }
+        inFlight -= 1;
+        return { purpose: input.purpose, target: input.target };
+      },
+    );
+
+    const snapshotPromise = resolveManagedProviderPurposeBindingSnapshot({
+      implementationIdentity,
+      connectedAccounts,
+      purposeBindingIntents: {
+        v: 1,
+        bindings: [requiredIntent, optionalIntent],
+      },
+      resolveBindingIntent,
+    });
+    // Fail fast if sequential execution deadlocks waiting for releaseFirst.
+    const result = await Promise.race([
+      snapshotPromise,
+      new Promise<'timed_out'>((resolve) => setTimeout(() => {
+        releaseFirst();
+        resolve('timed_out');
+      }, 50)),
+    ]);
+
+    expect(result).toEqual({
+      v: 1,
+      bindings: [requiredIntent, optionalIntent],
+    });
+    expect(maxConcurrency).toBe(2);
+  });
+
   it('fails closed when C resolves a different target', async () => {
     const intent = {
       purpose: purpose('required-upstream'),

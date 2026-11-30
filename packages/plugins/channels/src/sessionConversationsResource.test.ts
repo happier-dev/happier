@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import {
   CHANNEL_STATE_COLLECTION,
+  CHANNEL_STATE_INDEX_ID,
   CHANNEL_STATE_RECORD_KIND,
 } from './collections.js';
 import {
@@ -816,5 +817,33 @@ describe('Channels Session conversations Resource', () => {
     } finally {
       await observation.dispose();
     }
+  });
+
+  it('batches multi-connection management lookups into one prefixed query for composer control state', async () => {
+    const state = createWatchableCollection();
+    const deliveries = createWatchableCollection();
+    for (const index of [1, 2, 3]) {
+      const connectionId = `connection-${index}`;
+      await state.put(createCurrentConversationConnectionFixture({
+        connectionId,
+        authority: CONNECTION_AUTHORITY,
+      }), { expectedRevision: 'absent' });
+      const binding = sessionBindingRecord(`binding-${index}`, 'session-multi');
+      binding['connection-id'] = connectionId;
+      await state.put(binding, { expectedRevision: 'absent' });
+    }
+    const storage = accountStorageFor(state, deliveries);
+    const stateQuerySpy = vi.spyOn(state, 'query');
+    const result = await SESSION_CONVERSATIONS_CONTROL_STATE_RESOURCE_RUNTIME.read(createTestResourceInvocationContext({
+      signal: new AbortController().signal,
+      context: { kind: 'session' as const, sessionId: 'session-multi' },
+      accountStorage: storage,
+    }));
+
+    expect(ComposerControlStateV1Schema.parse(JSON.parse(resourceText(result)))).toBeTruthy();
+    const connectionQueries = stateQuerySpy.mock.calls.filter(([query]) =>
+      query.index === CHANNEL_STATE_INDEX_ID.byConnectionBindingV2,
+    );
+    expect(connectionQueries).toHaveLength(1);
   });
 });

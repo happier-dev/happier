@@ -1477,7 +1477,7 @@ export function createRuntimeProviderServices(input: Readonly<{
       // independent row fact and must never turn that catalog into a failed
       // projection, even when health resolution, admission, or transport fails.
       catalogUsable = true;
-      if (!isProviderFeatureEnabled()) return null;
+      if (!isProviderFeatureEnabled() || catalog.value.request.managedSources) return null;
       const health = await resolveSaved(identity, 'health', {
         ...operationScope,
         ...(resolvedAccountSettingsBasis
