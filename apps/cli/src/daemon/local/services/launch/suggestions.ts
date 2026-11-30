@@ -171,7 +171,7 @@ function targetFromWorkspaceFileAssetCandidate(
         ...(candidate.workspaceId ? { workspaceId: candidate.workspaceId } : {}),
         ...(candidate.cwd ? { cwd: candidate.cwd } : {}),
         title: candidate.title,
-        subtitle: candidate.mediaType,
+        ...(candidate.mediaType !== undefined ? { subtitle: candidate.mediaType } : {}),
         kind: candidate.kind ?? 'workspace_file_asset',
         confidence: candidate.confidence ?? 'medium',
         state: 'unavailable',
@@ -187,6 +187,8 @@ function targetFromInventoryEntry(
     declarationTitle?: string,
 ): LocalServiceLaunchTargetV1 {
     const attributedSessionId = entry.provenance?.session?.id;
+    const kind = entry.classification?.kind;
+    const commandPreview = entryCommandPreview(entry);
     if (entry.state !== 'listening') {
         return {
             id: `inventory:${entry.id}`,
@@ -199,8 +201,8 @@ function targetFromInventoryEntry(
             ...(attributedSessionId ? { sessionId: attributedSessionId } : {}),
             title: declarationTitle ?? entryTitle(entry),
             subtitle: addressLabel(entry),
-            kind: entry.classification?.kind,
-            commandPreview: entryCommandPreview(entry),
+            ...(kind !== undefined ? { kind } : {}),
+            ...(commandPreview !== undefined ? { commandPreview } : {}),
             confidence: entry.confidence,
             state: 'unavailable',
             unavailableReason: entry.state === 'stale' ? 'stale_service' : 'service_not_listening',
@@ -222,6 +224,7 @@ function targetFromInventoryEntry(
         actions.push('terminate_detected');
     }
 
+    const cwd = entry.provenance?.process?.cwd;
     return {
         id: `inventory:${entry.id}`,
         source: 'inventory_entry',
@@ -233,9 +236,9 @@ function targetFromInventoryEntry(
         ...(attributedSessionId ? { sessionId: attributedSessionId } : {}),
         title: declarationTitle ?? entryTitle(entry),
         subtitle: addressLabel(entry),
-        kind: entry.classification?.kind,
-        cwd: entry.provenance?.process?.cwd,
-        commandPreview: entryCommandPreview(entry),
+        ...(kind !== undefined ? { kind } : {}),
+        ...(cwd !== undefined ? { cwd } : {}),
+        ...(commandPreview !== undefined ? { commandPreview } : {}),
         confidence: entry.confidence,
         state: 'available',
         actions,

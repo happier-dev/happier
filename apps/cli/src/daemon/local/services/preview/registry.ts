@@ -86,18 +86,20 @@ export type UnregisterLocalServicePreviewResult =
 
 export function buildLocalServicePreviewBrowserTarget(resource: RegisterLocalServicePreviewInput): BrowserLocalServicePreviewTargetV1 {
     if (resource.browserTarget) return resource.browserTarget;
+    const { sessionId, serviceTarget } = resource;
+    const { title, addressLabel, folderLabel, iconToken, tone } = resource.display;
     return {
         kind: "localServicePreview",
         targetId: resource.previewId,
-        sessionId: resource.sessionId,
+        ...(sessionId !== undefined ? { sessionId } : {}),
         machineId: resource.machineId,
-        serviceTarget: resource.serviceTarget,
+        ...(serviceTarget !== undefined ? { serviceTarget } : {}),
         display: {
-            title: resource.display.title,
-            addressLabel: resource.display.addressLabel,
-            folderLabel: resource.display.folderLabel,
-            iconToken: resource.display.iconToken,
-            tone: resource.display.tone,
+            title,
+            addressLabel,
+            ...(folderLabel !== undefined ? { folderLabel } : {}),
+            ...(iconToken !== undefined ? { iconToken } : {}),
+            ...(tone !== undefined ? { tone } : {}),
         },
     };
 }

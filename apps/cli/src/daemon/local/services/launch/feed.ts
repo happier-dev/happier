@@ -367,9 +367,13 @@ export function createLocalServiceLauncherFeed(
                         || a.id.localeCompare(b.id))[0];
                     const listener = entry ? inventoryTargets.get(entry.id) : undefined;
                     if (!entry || !listener) return target;
+                    const { subtitle, kind, commandPreview } = listener;
+                    // Missing presentation fields must remain absent when the client echoes the snapshot.
                     return { ...target,
                         sourceClass: { kind: 'managed_service' as const, managedServiceId: handle.instanceId, inventoryEntryId: entry.id },
-                        subtitle: listener.subtitle, kind: listener.kind, commandPreview: listener.commandPreview,
+                        ...(subtitle !== undefined ? { subtitle } : {}),
+                        ...(kind !== undefined ? { kind } : {}),
+                        ...(commandPreview !== undefined ? { commandPreview } : {}),
                     };
                 });
             if (bindingsOnly) return { v: 1, machineId: input.machineId, updatedAt: snapshot.updatedAt, targets: sortTargets(managed) };

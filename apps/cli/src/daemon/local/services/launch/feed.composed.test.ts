@@ -1,7 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
+import { DaemonLocalServiceInventoryWatchRequestV1Schema } from '@happier-dev/protocol/local/services/inventory/v1';
 import { LocalServiceLauncherSnapshotV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 
 import { createLocalServiceInventoryRegistry } from '../inventory/registry';
+import { createLocalServiceInventoryRoutes } from '../inventory/routes';
 import type { NormalizedLocalServiceInventoryEntry } from '../inventory/scanner';
 import { createLocalServicePreviewRegistry, previewIdForInventoryEntry, registerLocalServicePreview } from '../preview/registry';
 import { createLocalServiceLauncherFeed } from './feed';
@@ -312,9 +314,13 @@ describe('createLocalServiceLauncherFeed', () => {
             const root = owner.readProcessRoots()[0];
             if (!root) throw new Error('Managed native process root is missing');
             const port = Number(new URL(handle.snapshot().baseUrl!).port);
-            const direct = inventoryEntry({ id: 'owned-loopback', port, provenance: {
-                process: { pid: root.pid, lineagePids: [root.pid], command: 'http server', cwd: process.cwd(), redacted: true },
-            } });
+            const direct = inventoryEntry({ id: 'owned-loopback', port,
+                classification: { confidence: 'medium', lowSignal: false, signals: [] },
+                provenance: {
+                    process: { pid: root.pid, lineagePids: [root.pid], command: 'unknown', cwd: process.cwd(), redacted: true },
+                    workspace: { path: process.cwd(), association: 'process_tree' },
+                },
+            });
             const child = inventoryEntry({ id: 'owned-wildcard', port,
                 address: { kind: 'wildcard', host: '0.0.0.0', family: 'ipv4' },
                 provenance: { process: { pid: root.pid + 1, lineagePids: [root.pid + 1, root.pid],
@@ -356,9 +362,42 @@ describe('createLocalServiceLauncherFeed', () => {
                 .map(row => row.id)).toEqual([handle.serviceId, 'inventory:unrelated']);
             const bindings = LocalServiceLauncherSnapshotV1Schema.parse(await feed.getSnapshot({ projection: 'managed_bindings' }));
             expect(bindings.targets).toEqual([snapshot.targets[0]]);
-            // The native listener may belong only to a descendant, with no direct-root binding.
-            inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine-a', generatedAt: 3_000,
-                refreshState: 'idle', entries: [child, unrelated], diagnostics: [] });
+            const parked = Promise.withResolvers<'parked'>();
+            const routes = createLocalServiceInventoryRoutes({ registry: inventoryRegistry,
+                onWatcherCountChanged: count => { if (count === 1) parked.resolve('parked'); } });
+            const request = { scope: 'machine' as const };
+            const readSnapshot = () => feed.getSnapshot({ ...request, discovery: 'cached' });
+            const first = await routes.watchLauncherSnapshot({ targets: [], readSnapshot });
+            expect(first.changed).toBe(true);
+            if (!first.changed) throw new Error('Initial launcher watch returned no snapshot');
+            const baseline = DaemonLocalServiceInventoryWatchRequestV1Schema.parse(JSON.parse(JSON.stringify({
+                machineId: 'machine-a', launcherProjection: { request, targets: first.snapshot.targets },
+            }))).launcherProjection!;
+            expect(baseline.targets[0]?.sourceClass).toMatchObject({ inventoryEntryId: direct.id });
+            const cancellation = new AbortController();
+            let previewInvalidations = 0;
+            const watch = routes.watchLauncherSnapshot({ ...baseline, readSnapshot, signal: cancellation.signal }).then(result => {
+                // The launcher's shared store invalidates previews for every changed watch reply.
+                if (result.changed) previewInvalidations++;
+                return result;
+            });
+            try {
+                expect(await Promise.race([parked.promise, watch])).toBe('parked');
+                expect(routes.watcherCount()).toBe(1);
+                expect(previewInvalidations).toBe(0);
+                // The native listener may belong only to a descendant, with no direct-root binding.
+                inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine-a', generatedAt: 3_000,
+                    refreshState: 'idle', entries: [child, unrelated], diagnostics: [] });
+                const reply = await watch;
+                expect(reply).toMatchObject({ changed: true, snapshot: { targets: [
+                    expect.objectContaining({ sourceClass: expect.objectContaining({ inventoryEntryId: child.id }) }),
+                    expect.objectContaining({ id: 'inventory:unrelated' }),
+                ] } });
+                expect(previewInvalidations).toBe(1);
+            } finally {
+                cancellation.abort();
+                await watch;
+            }
             const descendantSnapshot = LocalServiceLauncherSnapshotV1Schema.parse(await feed.getSnapshot());
             expect(descendantSnapshot.targets.map(target => target.id)).toEqual([handle.serviceId, 'inventory:unrelated']);
             expect(descendantSnapshot.targets[0]?.sourceClass).toMatchObject({ inventoryEntryId: child.id });
@@ -403,6 +442,7 @@ describe('createLocalServiceLauncherFeed', () => {
                 // is not the previously correlated cached observation.
                 inventoryRegistry.replaceSnapshot({ v: 1, machineId: 'machine-a', generatedAt: 7_000,
                     refreshState: 'idle', entries: [{ ...direct, lastSeenAt: 7_000, provenance: {
+                        ...direct.provenance,
                         process: { ...direct.provenance!.process!, processStartTimeMs: 7_000 },
                     } }], diagnostics: [] });
                 expect((await feed.getSnapshot()).targets.map(target => target.id)).toEqual([
