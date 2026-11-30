@@ -76,12 +76,7 @@ repairing Agent-native data. If it is missing, the dialog stays open and asks yo
 **Transfer session data** on; the source session is not stopped by that failed preflight.
 Workspace copying is also off in this mode, so the target must already have the files it needs.
 
-Both daemons must support the same no-transfer handoff protocol. Otherwise the toggle stays
-on and disabled with an update hint. Update both daemons, or keep ordinary transfer enabled
-when both running daemons support it.
-Mixing a 0.2 daemon and a 0.3 daemon does not enable no-transfer handoff merely because each
-version has a transfer toggle. Agents without an existing-state resolver must use transfer.
-Claude and Codex have development existing-state resolvers; OpenCode continues to use transfer.
+Both daemons must support the same no-transfer handoff protocol; otherwise the toggle stays on and disabled with an update hint. Mixing a 0.2 daemon and a 0.3 daemon does not enable no-transfer handoff. Agents that cannot verify existing native session state on the target must keep transfer enabled (in 0.3 development, Claude and Codex support no-transfer handoff, while OpenCode continues to use transfer).
 
 The toggle is hidden for a move to another directory on the same machine. That move keeps
 its ordinary transfer behavior; it does not automatically infer that no transfer is needed.
@@ -187,11 +182,11 @@ it can outlive the handoff. "Copy once" ends when the copy lands. The synced mod
 you stop it.
 
 <Callout type="info">
-Workspace sync is new on the 0.3 development line. It needs the managed sync engine component
-installed on both machines; where that component is unavailable, workspace sync reports
+Workspace sync is new on the 0.3 development line. It needs the managed workspace-sync
+component installed on both machines; where that component is unavailable, workspace sync reports
 **Component Unavailable**. The selected workspace action stops, but you can choose **Don't move
 files** and still move the session. See
-[The sync engine, and its licence](#the-sync-engine-and-its-licence).
+[The sync component, and its licence](#the-sync-component-and-its-licence).
 </Callout>
 
 ### Choosing what happens to the workspace
@@ -315,9 +310,9 @@ destination; handing the session back to the original machine does not silently 
 
 ## Conflicts
 
-A conflict is one path that changed on both sides in a way the engine will not decide for
-you. Conflicts are surfaced on the session and open a details view built around the decision
-you have to make.
+A conflict is a path that changed on both sides in a way Happier will not decide for
+you. Conflicts surface on the session and open a details view built around the decision
+you need to make.
 
 The view identifies the linked machines and their current folders, then the paths needing
 attention. Each link retains its own mode, content selection and status. Conflict pages can
@@ -364,7 +359,7 @@ an update rather than falling back to the older deletion behavior.
 
 At the bottom of the view, a closed **Details** disclosure holds the raw material for a
 support conversation: relationship and machine identifiers, the live folder paths on each
-side, and the engine's own mode, state and error code. Open it and everything in it is
+side, and the sync mode, state, and error code. Open it and everything in it is
 selectable and copyable. It stays out of the way until you ask for it.
 
 ## How the files travel
@@ -376,7 +371,7 @@ broker choice anywhere in the product, because those are implementation details 
 automatic path. If that path is unavailable, the relationship pauses and says so; it never
 quietly falls back to a slower or less private route.
 
-## The sync engine, and its licence
+## The sync component, and its licence
 
 Happier's own source is MIT-licensed, and that does not change.
 
@@ -386,66 +381,40 @@ packages, installers or release archives. Happier installs it the same way it in
 other managed runtime components: a pinned version, verified before it runs, and refused if
 the version, build identity, signature or checksums do not match what Happier expects.
 
-The engine artifact is **mixed MIT + SSPL** — not MIT-only — and its release carries the
+The sync artifact is **mixed MIT + SSPL** — not MIT-only — and its release carries the
 Mutagen licence, the SSPL text, third-party notices, and its exact provenance: fork commit,
 source tag, build tags and checksums. If your organization cares how SSPL-covered components
 reach your machines, read those terms yourself; this page describes how Happier is put
 together and is not legal advice.
 
-## Data from the retired replication engine
+## Upgrading from 0.2 workspace replication
 
-In current 0.3 development builds, data left by the retired 0.2 workspace replication
-engine stays unchanged in its original folder. It does not prevent daemon startup or a
-new workspace link. The new engine never executes, imports or renames that data, so a
-later downgrade can still find the old files. This is development behavior, not a
-claim about an already published release.
-
-Disk preservation does not enable retired workspace transfers. If one machine still runs a Happier version that
-offers the retired workspace transfer, a handoff that tries to use it fails with an
-update-required error and moves nothing. Update Happier on both machines, or choose
-**Don't move files** — the session itself still moves.
-
-No old-state cleanup is required to use new sync. Existing quarantine folders created
-by earlier development builds also remain untouched; Happier does not automatically
-restore or delete them. Keeping these files does not run the retired engine alongside
-the new one or make old relationships into new links.
+In 0.3 development builds, files left by the retired 0.2 workspace replication stay untouched in their original folder so downgrading remains safe, without blocking daemon startup or new workspace links. If one machine still runs a version that only offers the retired transfer, a workspace handoff fails with an update-required error and moves nothing; update both machines or choose **Don't move files** to move only the session. No manual cleanup of older workspace-transfer files is required.
 
 ## Session handoff settings
 
-Defaults live in **Settings → Session → Session handoff**:
+In 0.3 development, open **Settings → Session handoff** under **Sessions & behavior**. You can also reach **Session handoff** from **Settings → Sessions → Resume and handoff**. The settings include:
 
-- the default workspace sync mode
+- the default workspace sync mode (**Keep updated** by default)
 - under Advanced, the advanced sync behavior and workspace content selection
-- the ignored-file mode and its include globs
-- the default target mode for direct-session handoff
+- the ignored-file mode (**Exclude ignored files** by default) and its include globs
+- the default target mode for direct-session handoff (**Keep direct** by default)
 
 The handoff modal always lets you override them for one handoff.
 
-Related guide:
-
-- [Session settings](/sessions/session-settings)
+Related guide: [Session settings](/sessions/session-settings).
 
 ## Connected services and handoff
 
-Connected services are often the easiest way to make handoff work across machines.
-
-Why:
+Connected services are often the easiest way to make handoff work across machines:
 
 - the credential lives in your Happier account
-- compatible backends can reuse that credential on another machine
-- you do not need to depend only on the target machine’s native CLI login state
+- compatible agents can reuse that credential on another machine
+- you do not need to depend only on the target machine's native CLI login state
 
-This is especially useful when you want to move a session between:
+This is especially useful when moving a session between two laptops/desktops, a host machine and a VM, or different machine homes attached to the same account. Connected services do not replace every machine-local auth requirement, but they are the preferred path for cross-machine continuity when the agent supports them.
 
-- two laptops/desktops
-- a host machine and a VM
-- different machine homes attached to the same account
-
-Connected services do not replace every machine-local auth requirement, but they are the preferred path for cross-machine continuity when the backend supports them.
-
-Related guide:
-
-- [Connected services](/accounts/connected-services)
+Related guide: [Connected services](/accounts/connected-services).
 
 ## Agent authentication and handoff
 
@@ -469,7 +438,7 @@ When you start handoff, Happier shows a progress modal that moves through three 
 — **Preparing**, **Moving**, **Ready** — while it prepares the target machine, moves the
 session state, resumes the session there, and updates ownership.
 
-Technical phases, byte counts and engine terminology stay under Details, where you can open
+Technical phases, byte counts, and sync details stay under **Details**, where you can open
 them if you need them.
 
 After completion:
@@ -490,13 +459,13 @@ Examples:
 - move from a host machine to a VM
 - move from one dedicated Happier home to another
 
-### Keep a direct session provider-backed, but move it
+### Keep a direct session agent-backed, but move it
 
-Use Keep direct when the provider-backed ownership model is still what you want and the provider supports direct handoff.
+Use **Keep direct** when the agent-backed ownership model is still what you want and the agent supports direct handoff.
 
 ### Convert a direct session into a Happier session
 
-Use Convert to Happier when you started from a provider-native session but now want Happier to own the transcript and future continuity.
+Use **Convert to Happier** when you started from an agent-native session but now want Happier to own the transcript and future continuity.
 
 ### Move the session but leave the destination workspace alone
 
@@ -514,7 +483,7 @@ Usually one of these is true:
 
 - the machine is offline
 - the machine is the current owner
-- the Agent does not support handoff for this session
+- the agent does not support handoff for this session
 
 ### Handoff will not start with a workspace action selected
 
@@ -524,10 +493,10 @@ Choose a narrower folder, or choose **Don't move files**.
 
 ### Workspace sync says the component is unavailable
 
-The managed sync engine is not installed for that machine's platform. The session, the
+The managed sync component is not installed for that machine's platform. The session, the
 handoff, and everything unrelated to workspace sync remain available, but the selected workspace
 action cannot continue. Retry after the component is available, or choose **Don't move files**
-to move only the session. See [The sync engine, and its licence](#the-sync-engine-and-its-licence).
+to move only the session. See [The sync component, and its licence](#the-sync-component-and-its-licence).
 
 ### A workspace action fails and asks for an update
 
@@ -540,11 +509,11 @@ the session.
 
 The action can be unavailable when:
 
-- the provider does not support handoff
-- the session lacks the required provider resume/state information
+- the agent does not support handoff
+- the session lacks the required agent resume/state information
 - the selected server/build disabled the handoff feature
 
-## Related guides
+## Related
 
 - [Happier and direct sessions](/sessions/direct-sessions)
 - [Session settings](/sessions/session-settings)

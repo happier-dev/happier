@@ -3,316 +3,85 @@ title: Happier and direct sessions
 description: Browse Agent sessions, open them directly in Happier, and decide when to keep them direct or sync them into Happier.
 ---
 
-Happier supports two user-facing session modes:
+Browse existing agent sessions on your machines, open them directly in Happier without importing their transcript, and decide when to keep them direct or bring them under Happier management.
 
-- **Happier**: the session is managed by Happier and available across your devices
-- **Direct**: the session stays linked to the Agent on a specific machine
+## Availability
 
-This page explains how to choose between them, how Agent-session browsing works, and when linked or imported takeover is available.
+Direct sessions are on by default. In 0.3 development, the switch is **Settings → Features → External Sessions**. In released 0.2, look for **Direct sessions** under **Features**. Available agents depend on the sources your machine supports, including Codex, Claude, and OpenCode.
 
-## The difference in one sentence
+## Happier vs Direct sessions
 
-- **Happier** sessions use Happier as the source of truth.
-- **Direct** sessions use the Agent on your machine as the source of truth.
+Both modes have durable history; the difference is which system is the source of truth:
 
-That distinction matters more than “is this session saved somewhere?” because both modes can have durable history.
+- **Happier sessions:** Happier owns the transcript and metadata. Use this for cross-device continuity, sharing, and sessions that remain readable even when the machine goes offline.
+- **Direct sessions:** The agent on your machine remains the source of truth. Happier reads the agent's own session store (Codex homes/rollout files, Claude project/session logs, or OpenCode server APIs) without duplicating the transcript into Happier. Because the session is **machine-bound**, live follow, transcript refresh, and takeover pause whenever that machine is offline. Unread attention can still reflect agent-observed direct-session progress; see [Session read and unread state](/organize/session-read-state).
 
-## Happier sessions
+## Browse and open agent sessions
 
-Use **Happier** when you want Happier to own the session experience.
+With **External Sessions** enabled:
 
-Happier sessions are best when you want:
+1. In 0.3 development, choose **Browse external sessions** in Sessions. In released 0.2, open the **Direct** tab and choose **Browse provider sessions**.
+2. Select a **machine**, an **agent**, and a **source** (such as your user home or a connected-service source).
+3. Search or scan the list and open the session you want.
 
-- the same session visible across devices
-- Happier-native resume and sharing workflows
-- a session that keeps working even after it stops being an Agent-only session
-- Happier-managed metadata, controls, and long-term continuity
+Each row shows an extracted title (or first meaningful prompt / fallback ID), relative activity time, path context when available, and an agent-dependent activity state (**Running**, **Recent**, or **Idle**).
 
-In practice:
+## Browse sessions to fill Resume ID
 
-- new messages are committed into Happier
-- Happier becomes the canonical transcript for the session
-- the session behaves like the rest of your normal Happier session list
+Agent-session browsing also powers the browse icon in the **Resume ID** field when starting a new session. That picker is locked to your selected machine, agent, and auth/source context so you cannot pick a session from the wrong machine or home.
 
-## Direct sessions
+- **Resume inactive sessions** resumes an existing Happier session: [Resume inactive sessions](/sessions/session-resume).
+- **Resume ID** starts a new Happier session attached to an existing agent session ID: [Resume an Agent session (Resume ID)](/sessions/resume-provider-sessions).
 
-Use **Direct** when you want to work with an existing Agent session without importing it into Happier first.
+## Choose Happier or Direct when starting a new session
 
-Direct sessions are best when you want:
+When **External Sessions** is enabled and the selected agent supports it, the new-session screen lets you choose **Happier** (Happier-managed from the start) or **Direct** (agent-backed from the start).
 
-- to browse sessions that already exist in Codex, Claude, or OpenCode
-- to follow a running Agent session from Happier
-- to open an Agent session without duplicating its transcript into Happier
-- to keep the Agent’s own logs or server state as the canonical source of truth
+## Take over or import a direct session
 
-In practice:
+When you open a direct session, Happier may offer **Take over**. Available choices depend on the agent, session state, and whether Happier can verify that no other writer is still changing the session. If safety cannot be established, takeover stays unavailable and the session remains read-only—stop the external CLI when prompted and choose **Re-check** (there is no "take over anyway" override).
 
-- Happier links to the Agent session
-- the transcript is read from the Agent on the target machine
-- the session is **machine-bound**
-- if that machine goes offline, the direct session is unavailable until it comes back
-- unread attention can come from Agent-observed direct-session progress, not only from the Happier transcript cursor
-
-For details, see [Session read and unread state](/organize/session-read-state).
-
-## How to browse Agent sessions
-
-When the **Direct sessions** experimental feature is enabled:
-
-1. Open the **Direct** tab in the session list
-2. Choose **Browse Agent sessions**
-3. Select:
-   - a machine
-   - an Agent
-   - a source (for example your user home or a connected-service-backed source)
-4. Search or scan the available Agent sessions
-5. Open the session you want
-
-The browse modal shows:
-
-- Agent session title when Happier can extract one
-- relative activity time
-- full path/context when available
-- activity state such as **Running**, **Recent**, or **Idle**
-
-## Browse sessions to resume (Resume ID)
-
-Happier also uses Agent-session browsing to help you fill **Resume ID** when you start a new session.
-
-This is a separate workflow from “resume inactive sessions”:
-
-- **Resume inactive sessions** resumes an existing Happier session. See [Resume inactive sessions](/sessions/session-resume).
-- **Resume ID** starts a new Happier session by resuming an existing Agent session id. See [Resume an Agent session (Resume ID)](/sessions/resume-provider-sessions).
-
-When the selected Agent supports browsing sessions, the Resume ID input shows a browse icon. The picker is locked to the machine/Agent/auth context you selected so you do not accidentally pick a session from a different machine or Agent home.
-
-## What “listing Agent sessions” actually means
-
-Happier does not invent those sessions.
-
-Instead, it reads the Agent’s own session store on the selected machine:
-
-- **Codex**: Agent homes and rollout/session files
-- **Claude**: Agent project/session logs
-- **OpenCode**: the OpenCode server’s own session APIs and events
-
-That is why direct sessions are useful for:
-
-- sessions started outside Happier
-- sessions started locally in a terminal
-- Agent histories you want to inspect before deciding whether to sync them
-
-## Starting a new session: Happier or Direct
-
-The new-session screen now lets you choose the storage mode for supported Agents.
-
-- Choose **Happier** when you want a normal Happier-native session from the start
-- Choose **Direct** when you want the Agent session to stay Agent-backed from the start
-
-The chip is available only when:
-
-- the Agent supports direct sessions in Happier
-- the `sessions.direct` feature is enabled
-
-Direct support currently focuses on Agents where Happier can reliably browse and follow Agent-native sessions.
-
-## Takeover depends on Agent and session safety
-
-When you open a direct session, Happier may offer **Take over**. The available choices depend on the Agent, the current session state, and whether Happier can prove that another writer will not keep changing the session. If that safety cannot be established, the affected takeover choice stays unavailable and the session remains read-only.
-
-Stop the external CLI when prompted and use **Re-check**. There is no “take over anyway” option.
-
-### Continue linked
-
-Choose **Continue linked** when it is available and you want Happier to control the session without importing its history.
-
-- The Agent transcript remains the source of truth.
-- The session stays linked to its machine.
-- Happier disables managed input if it later detects another external writer.
-
-Some Agents cannot offer this mode because they cannot safely prevent or detect a competing writer.
-
-### Import and take over
-
-Choose **Import and take over** when it is available and you want to convert the session into a Happier-managed session.
-
-- Happier imports the Agent history through a recoverable operation.
-- The session changes to **Happier** only after the required safety and authority checks succeed.
-- Happier becomes the canonical transcript for future work.
-
-Use this for long-term Happier continuity instead of an Agent-linked transcript.
+- **Continue linked:** Happier controls the session while keeping the agent transcript as the source of truth on that machine. Happier disables managed input if it later detects another external writer. Some agents cannot offer this mode when they cannot safely detect or prevent competing writers.
+- **Import and take over:** Happier imports the agent history through a recoverable operation and converts the session to **Happier** once safety and authority checks succeed. Use this for long-term Happier continuity and sharing.
 
 ### If import or takeover is interrupted
 
-Import and takeover are durable, recoverable operations rather than one uninterrupted step. After a restart or interruption, the progress card can show **Awaiting your resume** and may ask you to:
+Import and takeover are durable, recoverable operations. After a restart or interruption, the progress card can show **Awaiting your resume** with options to **Resume** or **Retry**, **Cancel** while cancellation is safe, or **Discard partial session** if an initial import published only an incomplete session.
 
-- **Resume** or **Retry** after a restart, interruption, or temporary failure
-- **Cancel** while cancellation is safe
-- **Discard partial session** when an initial import has published only an incomplete session
-
-Happier never resumes effectful work merely because the app reconnects or you reopen the session. If an Agent fails to start after the session has already become Happier-managed, the session remains hosted but offline and offers **Retry start**; it does not silently return control to the external session.
-
-If Happier cannot reconcile the saved operation with the current session, it shows **Reconciliation required** instead of guessing. If the source changes or disappears, an initial partial import stays incomplete and unshareable. A failed update to an already complete snapshot keeps the last complete snapshot available and leaves the unfinished additions unpublished.
+Happier never resumes effectful work automatically on reconnect. If an agent fails to start after the session has already become Happier-managed, the session stays hosted (offline) and offers **Retry start** rather than silently returning control to the external session. If Happier cannot reconcile the saved operation, it shows **Reconciliation required** instead of guessing; a failed update to an already-complete snapshot preserves the last complete snapshot.
 
 ### Sharing after import
 
-A direct session cannot be shared until it has a complete published import. Sharing can also be temporarily unavailable with `metadata_privacy_upgrade_required` when the session still uses an older metadata privacy layout. The session owner must complete the privacy upgrade, then try sharing again; Happier does not expose the older private metadata to recipients in the meantime.
-
-## Common workflows
-
-### I started a Codex or Claude session outside Happier and want to monitor it
-
-Use **Browse Agent sessions** → open it as **Direct**.
-
-This is the lowest-friction path because Happier does not need to import the transcript first.
-
-### I want to continue working from my phone or another device
-
-If the session should remain Agent-backed and the machine stays online, keep it **Direct**.
-
-If you want Happier to own the session moving forward, use **Import and take over** when that choice is available.
-
-### I only want to inspect the transcript
-
-Open it as **Direct**.
-
-This is useful when you want visibility without changing the session’s ownership model.
-
-### I want a session that feels fully native to Happier
-
-Start it as **Happier**, or open it direct first and then use **Import and take over** when that choice is available.
+A direct session cannot be shared until it has a complete published import. If the session still uses an older metadata privacy layout, sharing stays blocked until the owner completes the privacy upgrade so older private metadata is never exposed to recipients.
 
 ## Handing off direct sessions between machines
 
-Direct sessions can also participate in **session handoff** when the Agent supports it.
+When the agent supports handoff, you can move a direct session to another machine and choose:
 
-When you hand off a direct session, Happier lets you choose one of two target modes:
+- **Keep direct:** the target machine continues following the agent-backed session.
+- **Convert to Happier:** Happier takes ownership of the transcript and future continuity.
 
-- **Keep direct**
-- **Convert to Happier**
-
-### Keep direct
-
-Choose **Keep direct** when you want the target machine to keep following the Agent-backed session.
-
-This is the right choice when:
-
-- you still want the Agent to remain the source of truth
-- the Agent supports direct handoff for that session
-- you mainly want to move ownership to a different machine
-
-### Convert to Happier
-
-Choose **Convert to Happier** when you want to stop treating the Agent session as the canonical source of truth.
-
-This is the right choice when:
-
-- you started from an Agent-native session
-- you now want Happier to own the session moving forward
-- you want future continuity to behave like a normal Happier-managed session
-
-For the full cross-machine workflow, see [Session handoff](/sessions/session-handoff).
-
-## What happens when the machine is offline
-
-For **Direct** sessions:
-
-- the transcript cannot be refreshed
-- live follow/tail stops
-- takeover is unavailable until the machine reconnects
-
-For **Happier** sessions:
-
-- Happier still has the transcript
-- the session remains visible in Happier as a normal Happier session
+See [Session handoff](/sessions/session-handoff).
 
 ## Subagents in direct sessions
 
-Direct sessions support two different agent states in the UI:
+- **Observe-only direct sessions:** Happier can show agent transcripts and side work, but subagent launch, send, and stop controls stay unavailable until the session is locally controlled.
+- **Locally controlled direct sessions:** the full Happier control surface—subagent launch, steering/send, and stop/cancel—returns.
+- **Inactive resumable Happier sessions:** unlike an observe-only direct session, Happier can resume the session first and then start a subagent when its machine is reachable.
 
-- **observe-only** direct sessions
-- **locally controlled** direct sessions
+## Common workflows
 
-This matters for the Agents surface.
-
-### Observe-only direct sessions
-
-When Happier is only following the Agent session and the local runner is not active yet:
-
-- the session can still show agent transcripts and agent history
-- Agent-backed side work can still be visible
-- Subagent launch/send/stop controls stay unavailable
-
-This avoids showing controls that cannot actually be honored from Happier yet.
-
-### Locally controlled direct sessions
-
-Once the direct session is locally controlled again, the full Happier control surface can come back:
-
-- Subagent launch
-- steering/send
-- stop/cancel actions
-
-### Inactive but resumable Happier sessions
-
-This is different from a linked direct session.
-
-For an inactive Happier session that is still resumable and whose machine is reachable, Happier can resume the session first and then start a Subagent from the Agents surface.
-
-## Titles, activity states, and Agent-specific detail
-
-Happier tries to show Agent sessions with a useful title instead of a raw Agent id.
-
-Depending on the Agent and session contents, Happier may show:
-
-- an extracted session title
-- the first meaningful prompt/content line
-- path/context information
-- a fallback id when no better title exists
-
-Activity state is Agent-dependent:
-
-- **Running** means Happier has a strong signal that the Agent session is active
-- **Recent** usually means recent Agent activity was detected
-- **Idle** means the session exists but does not appear active now
-
-The quality of that signal depends on what the Agent exposes.
+- **Monitor a session started outside Happier:** browse external sessions and open one as **Direct** without importing first.
+- **Continue from your phone or another device:** keep it **Direct** if the machine stays online and agent-backed, or choose **Import and take over** when you want Happier to own it.
+- **Inspect a transcript only:** open it as **Direct** without changing ownership.
 
 ## Agent notes
 
-### Codex
+- **Codex:** direct browsing includes your normal Codex home and supported connected-service homes. See [Codex](/agents/codex).
+- **Claude:** Happier browses and opens Claude sessions from the owning machine; titles and continuity depend on Claude's session logs. See [Claude](/agents/claude).
+- **OpenCode:** Happier browses server-backed OpenCode sessions directly from the OpenCode server. See [OpenCode](/agents/opencode).
 
-- Direct browsing can include your normal Codex home plus supported connected-service-backed homes
-- Happier can follow Agent-backed Codex transcripts directly
-- direct sessions are useful for sessions created outside Happier
-
-See also: [Codex](/agents/codex)
-
-### Claude
-
-- Happier can browse and open Claude Agent sessions directly from the machine that owns them
-- titles and transcript continuity depend on what the Claude session logs expose
-
-See also: [Claude](/agents/claude)
-
-### OpenCode
-
-- Happier can browse server-backed OpenCode sessions directly
-- direct control is especially natural when the OpenCode server is already the source of truth
-
-See also: [OpenCode](/agents/opencode)
-
-## Privacy and storage model
-
-The important mental model is:
-
-- **Happier** = transcript managed by Happier
-- **Direct** = transcript managed by the Agent on the machine
-
-Direct sessions are not the same as “unsaved”.
-They simply are not synced into Happier until you complete an import or **Import and take over** operation.
-
-## Related guides
+## Related
 
 - [Session handoff](/sessions/session-handoff)
 - [Resume inactive sessions](/sessions/session-resume)

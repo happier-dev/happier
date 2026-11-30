@@ -11,11 +11,16 @@ Happier does not replace your coding agent. It drives the one you already use �
 Claude Code, Codex, OpenCode, Gemini, Cursor, Copilot and a dozen more — and
 gives it a remote control.
 
+Your devices and machines stay in sync through a **Home** (also called a **relay**
+or **server**): the sync service that holds your Account and synchronizes session
+state. A Home never runs your coding agent—the agent stays on your computer beside
+your code.
+
 ## What you need
 
 <Callout type="info">
   This Home-aware setup journey is in the current unreleased 0.3 checkout.
-  Stable 0.2 still uses the Relay-oriented setup and URL flags shipped with
+  Stable 0.2 still uses the relay-oriented setup and URL flags shipped with
   that release.
 </Callout>
 
@@ -30,8 +35,9 @@ Four things. Three are quick; the first is the one people miss.
    that step and install one later. Installation does not sign the agent in:
    its own authentication must also be ready before it can code.
 3. **A Home you can join**, found through your selected sign-in service or
-   supplied as a saved Home, HTTPS address, or strict descriptor. If discovery
-   finds none, first setup can create a local Personal Home for you.
+   supplied as a saved Home, an HTTPS address, or a **strict descriptor** (a
+   connection description that pins a Home's stable identity and connection details).
+   If discovery finds none, first setup can create a local Personal Home for you.
 4. **About ten minutes**, and a phone or second browser tab when approval is required.
 
 You do **not** need a server of your own, Node.js or npm, or a custom app build.
@@ -92,7 +98,7 @@ through your selected sign-in service (recommended, with Happier Cloud as the
 default service), connect to an existing saved, HTTPS, or descriptor Home,
 create a Personal Home on this computer, or exit. An explicit Home flag skips
 those menus. Once a Home is selected, setup registers this machine, installs the
-background service, and checks your Agent CLIs.
+service, and checks your Agent CLIs.
 
 The Home hosts your Account and synchronizes conversation and session state.
 It does not run the coding agent: that process stays on this computer, beside
@@ -125,7 +131,7 @@ around it. The full flag set is
   nothing; `--non-interactive` and no-TTY setup always write nothing.
 </Callout>
 
-An Iroh-only Home does not need a public address. Use its strict descriptor so
+An **Iroh-only Home** (a Home reached over peer-to-peer Iroh networking instead of a public HTTPS URL) does not need a public address. Use its strict descriptor so
 setup can reach the exact Home and verify its stable identity before storing a credential.
 
 When first setup offers **Create a Personal Home on this computer**, it delegates to the
@@ -136,7 +142,7 @@ computer. These commands are in the current unreleased 0.3 checkout.
 ## 4. Start your first session
 
 In the app, choose **New session**, select the connected computer and project,
-then choose an agent and start the session. The background service on that
+then choose an agent and start the session. The daemon on that
 computer must still be running and reachable; the app controls the session, but
 the agent process runs beside your repository on the selected computer.
 
@@ -164,7 +170,7 @@ This reads your account, Home registration, automatic startup and CLI channel,
 and changes nothing. It is the first thing to run whenever something looks
 wrong later — see [Check your setup](/getting-started/check-your-setup).
 
-## Where to go next
+## Related
 
 - [Get the apps](/getting-started/get-the-apps) — every client, and which to start with.
 - [Set up with your coding agent](/getting-started/agent-setup) — let Claude Code, Codex or another agent walk you through this page.

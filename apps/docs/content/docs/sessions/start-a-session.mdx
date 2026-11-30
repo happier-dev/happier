@@ -3,462 +3,226 @@ title: Start a new session
 description: Choose the machine and folder, attach files, browse Resume IDs, and tune session-only controls from one consistent new-session flow across desktop, web, and mobile.
 ---
 
-The new-session flow is the place where you decide the session context before the first message is sent.
+Start a coding session on any connected machine with the right folder, agent, files, and session-only overrides from one flow across desktop, web, and mobile.
 
-That includes:
+Large pickers and browsers open **inside the current new-session flow** rather than kicking you out of it. Smaller chip controls stay close to the composer on desktop and expand into wider touch-friendly pickers on phones and mobile web.
 
-- which machine the session should run on
-- which folder or checkout it should use
-- whether you want to attach local files before the first message
-- whether you want to resume an existing provider session by **Resume ID**
-- which session-only controls should apply, such as **MCP**, model/engine, profile, and permission-related choices
+The new-session composer follows the same input rules as a running session: if **Enter to Send** is enabled in [Session settings](/sessions/session-settings), Enter starts the session when the first message is ready, while Shift+Enter inserts a new line on web and on iOS/iPadOS with a physical keyboard.
 
-The important product rule is simple:
+## Choosing the machine and folder
 
-- large pickers and browsers open **inside the current new-session flow**
-- smaller chip controls stay close to the composer on desktop and expand into wider touch-friendly pickers on phones and mobile web
-- opening those controls does **not** mean your new session was canceled
+The normal start flow takes four steps:
 
-The new-session composer follows the same input rules as the normal session composer. If **Enter to Send** is enabled in [Session settings](/sessions/session-settings), Enter starts the session when the first message is ready to send. Shift+Enter still inserts a new line on web and on iOS/iPadOS with a physical keyboard.
+1. Choose the **machine** where the agent should run.
+2. Confirm or change the **folder** (checkout or project path).
+3. Review any session-only chips such as **MCP**, model, profile, permissions, or **Resume ID**.
+4. Send the first message.
 
-## Send and start another
+The selected path becomes the main project context for the session. It determines the default workspace the agent sees, path-sensitive setup such as project review comments, and workspace-relative upload paths for attachments.
 
-Hold the send button (or press `Mod+Shift+Enter`) and choose **Send and start another** to start several sessions in a row. The session keeps starting in the background, a fresh draft opens, and the composer stays ready for the next prompt. A line in the composer tells you when the session has started, with **Open** to go to it.
+### Typing a path vs browsing
 
-To make this the default, choose **Stay and start another** under **After sending** in [Session settings](/sessions/session-settings). The same menu and shortcut then offer **Send and open session** for one message.
+- **Type the path** when you already know the exact absolute path or want to paste it quickly.
+- **Open the folder browser** when you want to inspect the selected machine's folders visually before starting.
 
-If a background start fails, the composer says why and offers **Continue editing**; your prompt stays in its draft. A session that needs a temporary computer stays on its own draft instead, so you can follow and stop the machine setup.
-
-## Keep writing after you send
-
-On phones and tablets, the pin in the composer's status row keeps the keyboard open after you send. **Keep composer focused after sending** in [Session settings](/sessions/session-settings) is the same choice; with a hardware keyboard it is on by default. Tapping the transcript still closes the keyboard.
-
-On iOS and Android, flick up or down over an empty composer to step through your previous messages, as the arrow keys do on a hardware keyboard; a small counter shows where you are. Keep flicking to go further. A slow drag scrolls a long recalled message instead. Tap into the message or start typing to stop browsing; once the composer is empty again, flicking works again. A new-session composer recalls your recent prompts from any session.
-
-## Docked composer in development
-
-The 0.3 development UI adds a **Docked** presentation on web, desktop, iOS, and Android. It keeps
-one New composer open while you use other pages. Opening New again focuses the
-current draft; **Start another** creates a fresh draft. Navigating underneath
-preserves the chosen machine, folder, prompt, and source context. Tapping outside
-keeps the composer open and dismisses its keyboard on phones. Android Back closes
-the dock while its input has focus; otherwise Back belongs to the page.
-
-On a desktop, the card sits at the bottom center of the page, between the
-sidebar and any open side panel, at the same width and height as a session's
-composer, so the draft is already where the session continues after you send it.
-Its status row carries Start another, Delete draft, Collapse, and Close as icons.
-Collapse folds the card into a **New session** pill at the bottom center, with a
-dot while the draft has text; the pill or New again unfolds it with the draft and
-focus kept. Drag either side edge to narrow or widen the card around its center,
-up to the width of the page; the width is kept on that device, shrinks to fit
-when a side panel opens or the window narrows, and a double-click on an edge
-returns it to the session composer's width. On phones the card stays full width above the
-tab bar.
-
-Sending from Docked leaves you on the current page, renews the draft, and offers
-**Open** for the created session. Docked is the default presentation for
-accounts that have not chosen one; an explicit Auto, Screen, or Modal choice
-is kept and retains its existing behavior.
-
-The separate New backdrop preference offers Subtle, Soft, Medium, and Rich, with
-Soft as the default. It changes New's backdrop, independently
-of the Home picture treatment. Phone Modals use the same short backdrop band as
-Docked. iOS uses masked blur; Android uses dimming, and Reduce Transparency
-removes blur and the soft picture. These additions are development-source behavior,
-not a released-client availability claim.
+The folder browser always uses the machine you selected and opens as an in-place surface inside the active flow—even when the new-session flow is already inside a modal or sheet—so your draft stays intact.
 
 ## What the new-session flow controls
 
 Think of session start as three layers:
 
-### 1. Where the session runs
+1. **Where the session runs:** the **machine** and the **folder / checkout / path**.
+2. **Extra context for the first message:** **attachments**, saved **review comments** for the selected path, or a **Resume ID** to reconnect to an existing agent session.
+3. **Session-only behavior:** composer chips for **MCP**, **agent and model**, **profile**, and **permissions / modes** when supported by the selected agent.
 
-You choose:
-
-- the **machine**
-- the **folder / checkout / path**
-
-That path becomes the main project context for the session.
-
-It affects things such as:
-
-- the default workspace the agent sees
-- path-sensitive setup such as project review comments
-- workspace-relative upload paths when you use attachments
-
-If you already know the path, you can type it directly.
-
-If not, use the **folder browser** from the path field.
-
-#### Start in a sandbox
-
-In unreleased 0.3 development, a Machine that supports local sandbox placement
-can start Sessions in a separate managed Machine. On the host, open
-**Security**, choose **Isolation**, and add a sandbox for sessions. Follow the
-setup for an offered sandbox kind, such as **Docker Sandboxes**, and review
-the preset before using it. The host needs to be online and you need permission
-to manage its isolation settings.
-
-In New Session, review the placement and **Project files** choices before
-sending. They show where the Agent will run and how it will get its starting
-files. With **Copy once**, the sandbox works on a separate copy. Open the
-host's **Sandboxes** tab to inspect a sandbox's state and see whether it is
-kept for reuse or tied to the work that created it.
-
-### 2. What extra context goes into the first message
-
-Before the session starts, you can also add context such as:
-
-- **attachments**
-- **review comments** when they exist for the selected path
-- a **Resume ID** if you want the new Happier session to reopen an existing provider session
-
-### 3. How this one session should behave
-
-The composer chips let you adjust session-specific controls such as:
-
-- **MCP**
-- **model / engine**
-- **profile**
-- **permissions / modes** when supported by the selected backend
-
-These controls are contextual:
-
-- they reflect the machine, backend, and path you already selected
-- changes apply to the session you are about to start
-- they do not silently rewrite your saved global defaults unless you explicitly edit those defaults in Settings
-
-## Bot drafts in development
-
-<Callout type="info">
-  Bot creation is being integrated into the 0.3 development line. This is not a
-  released New bot workflow; its visual controls and integrated checks are still in progress.
-</Callout>
-
-Bot drafts reuse ordinary session creation. An explicit name stays with the draft
-when you reopen it and Send. Leaving the name empty keeps automatic naming; the
-“New bot” placeholder is never saved as its name. Opening or editing the draft does
-not start the Agent. Only an explicit Send requests creation on the selected machine.
-
-New Bot drafts default to the selected machine's home folder, including a dedicated
-machine's own home after it joins. The ordinary folder chip remains available for
-any folder or Project. Session home-folder labels read **No folder**; this means the
-real home directory, not a private Bot directory. Ordinary session drafts keep their
-recent-folder default.
-
-Instructions remain local while you edit. Saving creates a reusable PromptDoc;
-Send saves any still-unsaved Instructions before requesting the session. A failed
-session start keeps that document and its selected reference with the draft. An
-untouched blank draft creates no Instructions document.
-
-The development **Ask Happier** command opens an ordinary Bot draft named
-**Happier**, with an editable built-in guide selected as Instructions. That
-explicit Start creates the guide in your Prompt Library; viewing an offer or
-release note does not. You can edit the name and question before Send, and
-opening the draft does not start the Agent.
-
-A Start before sign-in retains the authoring choice for the selected Home's
-normal sign-in continuation, without creating an anonymous session. Selected
-release notes and limited current-screen context can seed the same draft.
-The offer, showcase and changelog buttons are still being integrated; this does
-not establish their released availability.
-
-## Choosing the machine and folder
-
-The most common start flow is:
-
-1. choose the machine
-2. confirm or change the folder
-3. review any session-only chips such as MCP or Resume ID
-4. send the first message
-
-### Start without choosing a folder
-
-<Callout type="info">
-  Folderless sessions are planned for the 0.3 development line. The workflow below is
-  being implemented and awaits integrated verification; it is not a released feature.
-</Callout>
-
-The planned workflow keeps the machine choice and lets you remove the folder:
-
-1. Choose an online machine and your Agent.
-2. Open the folder picker and choose **No folder**. On a keyboard, **Delete** or
-   **Backspace** on the focused folder chip does the same; **Remove folder** is also
-   available from its action menu. The trailing × is a pointer or keyboard shortcut.
-3. Send your first message. **Add folder** lets you restore a folder before sending.
-
-Removing the folder preserves your prompt, attachments, machine, Agent, model, profile,
-permissions and MCP choices. Checkout controls disappear until you restore a folder.
-This choice applies to normal machine targets, not Temporary computers, whose endpoint
-chooses the working folder.
-
-Happier will create a separate working folder under `session-directories` in the selected
-daemon's server-specific data directory. You do not need to choose its path. Session info
-will show **Folder** with a disclosure to reveal and copy the path. The session will appear under
-**Chats**; Files, terminal and attachments still use that real folder. Git will appear
-only if the folder becomes a repository.
-
-<Callout type="warn">
-  A private folder is a working directory, not a sandbox. The Agent runs with the
-  daemon's OS-user permissions and can access other files that user can access.
-  Folder permissions protect against other OS users, not other Agents running as
-  the same user. Claude's existing folder-trust choice still applies.
-</Callout>
-
-The planned folder survives daemon restarts and archiving. Deleting the session stops its
-tracked process and removes its private files; archiving keeps them. If the machine is
-offline when you delete, cleanup stays pending until its daemon reconnects. See
-[resume](/sessions/session-resume#resume-a-folderless-session),
-[forking](/sessions/session-forking#fork-a-folderless-session) and
-[handoff](/sessions/session-handoff#handoff-a-folderless-session) for continuity rules.
-
-### Typing a path vs browsing
-
-Use manual entry when:
-
-- you already know the exact absolute path
-- you want to paste it quickly
-
-Use the folder browser when:
-
-- you want to inspect the machine’s folders first
-- you are not sure of the exact path
-- you want to confirm the folder visually before starting
-
-The folder browser opens as a dedicated in-place browser surface, not as a separate “leave this flow and come back later” workflow.
-
-That matters especially on desktop and mobile web, because it keeps the new-session context visible and reduces the feeling that the whole session setup disappeared.
-
-### What the folder browser is scoped to
-
-The browser always uses the machine you already selected.
-
-If the current new-session flow is already running inside another modal or contained sheet, the folder browser still opens inside that same active flow.
+These controls are contextual: they reflect the machine, agent, and path you selected, apply only to the session you are about to start, and do not rewrite your saved global defaults in Settings.
 
 ## Attachments before the first message
 
-You can add attachments directly in the new-session composer before the session exists.
+You can add attachments—screenshots, logs, PDFs, docs, or images—directly in the new-session composer before the session exists:
 
-This is useful for:
-
-- screenshots
-- logs
-- PDFs or docs
-- images you want the agent to inspect in the very first prompt
-
-Important behavior:
-
-- attachments stay as **draft state** while you keep working in the same new-session flow
-- you can still open other setup controls, then come back and send
-- opening image previews does not kick you out of the current new-session flow
+- Attachments stay as **draft state** while you open other setup controls and come back to send.
+- Opening image previews keeps you inside the current new-session flow.
 
 For the full attachment model, see [Attachments & image previews](/apps/attachments).
 
-## Resume an existing provider session with Resume ID
+## Resume an existing agent session with Resume ID
 
-If the selected backend supports it, the Resume ID field can show a **browse** button.
+If the selected agent supports it, the **Resume ID** field shows a **browse** button. Use it when you already have an agent session outside Happier and want a **new Happier session** to reconnect to it.
 
-Use that when:
+You can paste the Resume ID manually or browse existing agent sessions and pick one. The browser opens in place, fills the Resume ID field, and is intentionally locked to your selected machine, agent, and auth/source context so you cannot pick a session from the wrong machine or agent home.
 
-- you already have a provider session outside Happier
-- you want to start a **new Happier session** that reconnects to that provider session
+For the full workflow, see [Resume an Agent session (Resume ID)](/sessions/resume-provider-sessions).
 
-You can either:
+## MCP and other session chips
 
-- paste the Resume ID manually, or
-- browse existing provider sessions and pick one
-
-The Resume ID browser follows the same design as the path browser:
-
-- it opens as an in-place browser surface
-- it keeps you inside the current new-session flow
-- picking a session fills the Resume ID field and returns you to session start
-
-The browser is intentionally locked to the current session context:
-
-- selected machine
-- selected provider/backend
-- selected auth/source context when the provider supports more than one source
-
-That prevents choosing a session that belongs to the wrong machine, wrong provider, or wrong provider home.
-
-For the full Resume ID workflow, see [Resume an Agent session (Resume ID)](/sessions/resume-provider-sessions).
-
-## MCP and the other session chips
-
-The chips under the composer are session-start controls.
-
-Some are broad defaults you may already know from Settings. In the new-session flow, they become **context-aware overrides** for the session you are about to start.
+The chips under the composer act as **context-aware overrides** for the session you are about to start.
 
 ### MCP
 
-The **MCP** chip shows the current MCP count for the selected context.
-
-Use it when you want to:
-
-- confirm which Happier-managed MCP servers are included by default
-- remove one default server for this session only
-- add another Happier-managed MCP server for this session only
-- see provider-native detected MCP entries for the current backend/context
-
-Changing the MCP chip affects this upcoming session, not every future session.
+The **MCP** chip shows the current MCP count for the selected context. Use it to confirm which Happier-managed MCP servers are included by default, add or remove servers for this session only, or inspect agent-native detected MCP entries. Changing the MCP chip affects only this upcoming session.
 
 For the full MCP model, see [MCP servers](/extending/mcp-servers).
 
 ### Other chips
 
-Other chips such as model/engine, profile, and permission-related controls follow the same general rule:
-
-- they stay close to the composer
-- they reflect the current backend and machine context
-- they act as session-start choices, not global settings edits
-
-The model/engine picker can also show live provider model lists, static provider catalogs, model-specific controls, and favorite model shortcuts.
+Other chips—agent and model, profile, and permission or mode controls—stay close to the composer, reflect the current agent and machine context, and apply only to the session being started. The model picker can show live model lists, static catalogs, model-specific controls, and favorite model shortcuts.
 
 For the full guide, see [Model and engine selection](/agents/model-and-engine-selection).
 
+### Composer action chips
+
+The composer also includes action chips for context that becomes part of the first turn:
+
+- **Attachments** bring local files from your device into the new session.
+- **Link file** picks files from the selected machine and path and inserts workspace-relative links where possible.
+- **Review comments** appears when the selected machine and path have saved review-comment drafts. Review comments are included by default when matching drafts exist; turning the chip off detaches them from this session without deleting the saved drafts.
+
+On wider screens, these actions stay visible as chips near the composer; on narrower screens, chip rows scroll horizontally or collapse into the action menu while keeping the text box available.
+
 ### Starting from a shortcut
 
-Some entry points open the same new-session flow with contextual launch selections already filled in.
+Some entry points open the new-session flow with launch selections already filled in. The project **+** action can seed the flow from the newest session in that project, and **New session with same setup** on Session info seeds it from the exact session you are viewing.
 
-The project **+** action can seed the flow from the newest session in that project, and **New session with same setup** on Session info can seed it from the exact session you are viewing.
-
-Those shortcuts keep draft prompt content, then replace launch selections such as machine, folder, backend, model, permissions, mode, MCP, connected services, and provider options with the shortcut source.
+Shortcuts keep your typed draft prompt and replace launch selections (machine, folder, agent, model, permissions, mode, MCP, connected services, and agent options) with the shortcut source.
 
 For the full guide, see [New session shortcuts](/sessions/new-session-shortcuts).
 
-### Share a Bot template in 0.3 development
+## Send and start another
 
-In the Bot's **Session info**, open **Template** and choose **Give a copy…**.
-Review the instructions, memory rules, skills and setup requirements the copy
-will carry. The recipient starts their own Bot on a Machine they choose.
-The template excludes your learned memory, conversations, workspace files,
-Machine and sign-ins.
+Hold the send button (or press `Mod+Shift+Enter`) and choose **Send and start another** to start several sessions in a row. The session starts in the background, a fresh draft opens, and a line in the composer notifies you when the session is ready with **Open** to jump to it.
 
-Enter a release version and notes, then choose **Share…**. Review who can
-make a copy before sharing. To prepare a Store listing, use **Publish…** and
-review it in the publisher. Draft edits stay private until you release them.
+To make this the default, choose **Stay and start another** under **After sending** in [Session settings](/sessions/session-settings). The same menu and shortcut then offer **Send and open session** for one message.
 
-### Make your own Bot from a template
+If a background start fails, the composer explains why and offers **Continue editing** with your prompt kept in its draft. A session that needs a temporary computer stays on its own draft instead so you can follow or stop machine setup.
 
-**Availability:** This flow is in the unreleased 0.3 development checkout and
-requires matching development app, Home and daemon components. Setup and update
-integration is still being validated; this is not a stable-release feature.
+## Keep writing after you send
 
-Open a released Bot template to review its instructions, memory rules and skills.
-You can download carried skill files before choosing **Make my own**. Choose the
-machine, backend, folder and permissions in the ordinary new-session controls,
-then review the template's needs. Found software shows its observed version;
-other software needs offer **Install** and, when optional, **Skip**. An unknown
-software state means Happier has no current result for the chosen machine.
-Use **Connect** for your accounts and supply the requested MCP inputs or saved
-keys. Required connections and inputs must be complete before **Create Bot**.
-Optional skips show what will be unavailable.
+On phones and tablets, the pin in the composer's status row keeps the keyboard open after you send. **Keep composer focused after sending** in [Session settings](/sessions/session-settings) controls the same behavior (on by default with a hardware keyboard). Tapping the transcript still closes the keyboard.
 
-Its copied content belongs to your new Bot; credentials and the author's private
-conversation are not copied. A failed copy or setup can leave the Bot and some
-resources created. Read the operation result before retrying; a created Bot alone
-does not prove that setup or its first start succeeded.
-
-The Bot's first greeting introduces it and offers the template's first task when
-one is included. That greeting uses read-only permissions. It does not start the
-task automatically or change the permissions you chose for the Session.
-
-Later, use **Review updates** from the Bot's template information to compare your
-accepted version with the author's release. Review the instruction result, skill
-files and any new setup needs before **Update Bot**. Conflicting text keeps your
-edits by default; **Both** keeps your text followed by the author's alternative.
-You can edit the resulting instructions. Learned memory stays unchanged, and
-the accepted version changes only after the selected update succeeds. If some
-changes fail, the result lists what was applied, kept and remains to review.
-
-**Skip this version** hides that offer while allowing later versions.
-**Stop following** keeps the Bot, copied content and source information. Direct
-shared copies can report their last accepted version to the template owner;
-this does not share the Bot's name, conversation or contents. Store copies do
-not send these reports.
-
-A Plain Account cannot copy or follow updates through a signed-in link to an
-encrypted template. Ask the author to publish the template to the Store; Store
-templates work with either Account mode.
-
-### Composer action chips
-
-The composer also includes action chips for context that can become part of the first turn:
-
-- **Attachments** bring local files from your device into the new session
-- **Link file** lets you pick files from the selected machine + path and inserts workspace-relative links where possible
-- **Review comments** appears when the selected machine + path has saved review-comment drafts
-
-On wider screens, these actions can stay visible as chips near the composer. On narrower screens, chip rows can scroll horizontally or collapse into the action menu while keeping the text box available.
-
-Review comments are included by default when matching drafts exist. Turning the **Review comments** chip off detaches them from this new session without deleting the saved drafts.
+On iOS and Android, flick up or down over an empty composer to step through your previous prompts across sessions, just like arrow keys on a hardware keyboard. A small counter shows your position; a slow drag scrolls a long recalled message instead. Tap into the message or start typing to stop browsing.
 
 ## Desktop vs mobile behavior
 
-Happier keeps the same overall workflow across desktop, web, and mobile, but the presentation adapts to the screen.
+Happier keeps the same start workflow across desktop, web, and mobile while adapting the layout:
 
-### Desktop and large screens
-
-On larger layouts:
-
-- the new-session flow stays more compact
-- smaller controls open as anchored pickers near the composer
-- larger browsers such as folder selection or Resume ID browsing open as dedicated modal surfaces
-
-### Phones and mobile web
-
-On smaller layouts, the flow becomes more touch-friendly:
-
-- the composer stays bottom-anchored while you draft the first message
-- when the software keyboard opens on mobile web, the composer lifts so it stays usable
-- larger browsers use wider, roomier modal surfaces
-- chip pickers become wider so they are easier to scan and tap
-
-In practice, that means the mobile layout should still feel like one continuous start flow rather than a chain of fragile nested popovers.
+- **Desktop and large screens:** compact flow, anchored pickers near the composer for smaller controls, and dedicated modal surfaces for larger browsers (folder selection, Resume ID).
+- **Phones and mobile web:** bottom-anchored composer that lifts with the software keyboard on mobile web, roomier modal surfaces for browsers, and wider chip pickers for easier tapping.
 
 ## Common session-start patterns
 
 ### Start from a project folder with local files
 
-Use this when you want the agent to start with the exact project context:
+1. Choose the machine.
+2. Choose the folder or worktree.
+3. Attach screenshots, logs, or documents if needed.
+4. Send the first message.
 
-1. choose the machine
-2. choose the folder or worktree
-3. attach screenshots, logs, or documents if needed
-4. send the first message
+### Reopen an existing agent session inside a new Happier session
 
-This is the best fit for repo work, debugging, or review follow-up.
-
-### Reopen an existing provider session inside a new Happier session
-
-Use this when the provider session already exists outside Happier:
-
-1. choose the machine and backend
-2. open **Resume ID**
-3. browse existing sessions or paste the id manually
-4. start the session
+1. Choose the machine and agent.
+2. Open **Resume ID**.
+3. Browse existing sessions or paste the ID manually.
+4. Start the session.
 
 ### Temporarily add or remove MCP tools for one session
 
-Use this when the next task needs a slightly different tools surface:
+1. Open the **MCP** chip.
+2. Include or exclude the relevant servers.
+3. Start the session. Your saved MCP defaults stay unchanged.
 
-1. open the **MCP** chip
-2. include or exclude the relevant servers
-3. start the session
+## Unreleased 0.3 session-start features
 
-Your saved MCP defaults stay unchanged.
+<Callout type="info">
+  The features in this section are in the unreleased 0.3 development checkout and
+  are not released-client availability claims.
+</Callout>
 
-## Important things to know
+### Docked composer
 
-- Opening a folder browser, Resume ID browser, or image preview is still part of the same new-session flow.
-- Session-start controls are contextual. Changing machine, path, backend, or auth can change what other controls show.
+The 0.3 development UI adds a **Docked** presentation on web, desktop, iOS, and Android that keeps one New composer open while you navigate other pages. Opening New again focuses the current draft; **Start another** creates a fresh draft. Navigating underneath preserves the chosen machine, folder, prompt, and source context. Tapping outside keeps the composer open and dismisses its keyboard on phones; Android Back closes the dock while its input has focus.
+
+On desktop, the card sits at the bottom center between the sidebar and any open side panel, matching a session composer's width and height. Its status row carries Start another, Delete draft, Collapse, and Close icons. Collapse folds the card into a **New session** pill (with a dot while the draft has text). Tap the pill to reopen and focus the draft. Drag either side edge to resize the card (saved per device) or double-click an edge to reset its width. The card fits within the active page column. On phones, it stays full width above the tab bar.
+
+Sending from Docked leaves you on the current page, renews the draft, and offers **Open** for the created session. Docked is the default presentation for accounts that have not chosen one; an explicit Auto, Screen, or Modal choice keeps its existing behavior.
+
+The separate New backdrop preference offers Subtle, Soft (default), Medium, and Rich independently of the Home picture treatment. Phone Modals share the short backdrop band; iOS uses masked blur, Android uses dimming, and Reduce Transparency removes blur and the soft picture.
+
+### Start in a sandbox
+
+In unreleased 0.3 development, a machine that supports local sandbox placement can start sessions in a separate managed machine. On the host, open **Security**, choose **Isolation**, and add a sandbox for sessions. Follow the setup for an offered sandbox kind, such as **Docker Sandboxes**, and review the preset before using it. The host must be online and you need permission to manage its isolation settings.
+
+In New Session, review the placement and **Project files** choices before sending. With **Copy once**, the sandbox works on a separate copy. Open the host's **Sandboxes** tab to inspect a sandbox's state and see whether it is kept for reuse or tied to the work that created it.
+
+### Start without choosing a folder
+
+<Callout type="info">
+  Folderless sessions are planned for the 0.3 development line and are not a released feature.
+</Callout>
+
+The planned workflow keeps the machine choice and lets you remove the folder:
+
+1. Choose an online machine and your agent.
+2. Open the folder picker and choose **No folder**. You can also use the suggestion's **×** button, press **Delete** or **Backspace** on the focused folder chip, or choose **Remove folder** from its action menu.
+3. Send your first message. **Add folder** restores a folder before sending.
+
+Removing the folder preserves your prompt, attachments, machine, agent, model, profile, permissions, and MCP choices, while hiding checkout controls until you restore a folder. This applies to normal machine targets, not Temporary computers.
+
+Happier creates a dedicated private working folder in the selected daemon's data directory for that Home. Session info shows **Folder** with a disclosure to reveal and copy the path. The session appears under **Chats**; Files, terminal, and attachments use that folder, and Git appears only if the folder becomes a repository.
+
+<Callout type="warn">
+  A private folder is a working directory, not a sandbox. The agent runs with the
+  daemon's OS-user permissions and can access other files that user can access.
+  Folder permissions protect against other OS users, not other agents running as
+  the same user. Claude's existing folder-trust choice still applies.
+</Callout>
+
+The private folder survives daemon restarts and archiving. Deleting the session stops its tracked process and removes its private files; if the machine is offline when you delete, cleanup waits until the daemon reconnects. See [resume](/sessions/session-resume#resume-a-folderless-session), [forking](/sessions/session-forking#fork-a-folderless-session), and [handoff](/sessions/session-handoff#handoff-a-folderless-session) for continuity rules.
+
+### Bot drafts
+
+<Callout type="info">
+  Bot creation is being integrated into the 0.3 development line and is not a released workflow.
+</Callout>
+
+Bot drafts reuse ordinary session creation. An explicit name stays with the draft when you reopen it and Send; leaving the name empty keeps automatic naming (the "New bot" placeholder is never saved). Opening or editing the draft does not start the agent—only an explicit Send creates the session on the selected machine.
+
+New Bot drafts default to the selected machine's home folder (labeled **No folder**, meaning the real home directory rather than a private Bot directory), while ordinary session drafts keep their recent-folder default. You can still choose any folder or Project with the folder chip.
+
+Instructions remain local while you edit. Saving creates a reusable Prompt Library document; Send saves any unsaved Instructions before requesting the session, and a failed start keeps that document attached to the draft. An untouched blank draft creates no document.
+
+The development **Ask Happier** command opens an ordinary Bot draft named **Happier** with an editable built-in guide as Instructions. Opening it from a release note also prefills an editable message with that note's context. Starting creates the guide in your Prompt Library. Viewing an offer or release note leaves the library as it is. Starting before sign-in keeps your authoring choice for normal sign-in continuation without creating an anonymous session.
+
+### Share a Bot template
+
+In a Bot's **Session info**, open **Template** and choose **Give a copy…**. Review the instructions, memory rules, skills, and setup requirements the copy will carry. The recipient starts their own Bot on a machine they choose; the template excludes your learned memory, conversations, workspace files, machine, and sign-ins.
+
+Enter a release version and notes, then choose **Share…** (review who can make a copy before sharing) or **Publish…** to prepare a Store listing. Draft edits stay private until you release them.
+
+### Make your own Bot from a template
+
+**Availability:** Unreleased 0.3 development checkout requiring matching development app, Home, and daemon components.
+
+Open a released Bot template to review its instructions, memory rules, and skills (you can download carried skill files before choosing **Make my own**). Choose the machine, agent, folder, and permissions in the ordinary new-session controls, then review the template's needs:
+
+- Found software shows its observed version; missing software offers **Install** (and **Skip** when optional). An unknown state means Happier has no current check result for the chosen machine.
+- Use **Connect** for your accounts and supply requested MCP inputs or saved keys. Required connections and inputs must be complete before **Create Bot**.
+
+Copied content belongs to your new Bot; credentials and the author's private conversation are not copied. A failed copy or setup can leave the Bot and some resources created—read the operation result before retrying. The Bot's first greeting runs with read-only permissions and does not start the template's first task automatically or change your chosen session permissions.
+
+Later, use **Review updates** from the Bot's template information to compare your accepted version with the author's release. Conflicting text keeps your edits by default (**Both** keeps yours followed by the author's alternative). Review or edit the selections, then choose **Update Bot**. Learned memory stays unchanged. If only some changes apply, the result shows what applied and what still needs attention. The accepted version updates after the selected changes succeed. **Skip this version** hides that offer while allowing later versions. **Stop following** keeps the Bot and copied content. Direct shared copies can report their last accepted version to the template owner (without sharing the Bot's name, conversation, or contents). Store copies do not.
+
+A Plain Account cannot copy or follow updates through a signed-in link to an encrypted template—ask the author to publish the template to the Store, where templates work with either Account mode.
+
+## Session-start rules and limits
+
+- Opening a folder browser, Resume ID browser, or image preview stays inside the same new-session flow.
+- Session-start controls are contextual: changing machine, path, agent, or auth can change what other controls show.
 - Draft attachments are temporary until you send the first message.
 - MCP chip changes are session-only overrides unless you separately edit MCP settings.
-- Resume ID browsing is intentionally scoped so the chosen session can actually be resumed in the current context.
+- Resume ID browsing is scoped to the selected machine, agent, and auth context so the chosen session can actually be resumed.
 
-## Related guides
+## Related
 
 - [Projects & worktrees](/organize/projects-and-worktrees)
 - [Attachments & image previews](/apps/attachments)

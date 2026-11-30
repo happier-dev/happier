@@ -3,34 +3,25 @@ title: Onboarding
 description: Connect your devices and machines to a Home, or create a Personal Home of your own.
 ---
 
-> **Availability:** This Home-aware setup and Personal Home journey is in the current unreleased 0.3 checkout. Stable 0.2 keeps its released Relay-oriented onboarding.
+Connect your devices and machines to an existing Home, or create a Personal Home of your own, so you can start and steer coding agent sessions from any client.
+
+<Callout type="info">
+  This Home-aware setup and Personal Home journey is in the current unreleased 0.3 checkout. Stable 0.2 keeps its released relay-oriented onboarding.
+</Callout>
+
+A **Home** (also called a **relay** or **server**) hosts your Account and synchronized session state. Coding agents still run on the computer that owns each session; choosing Happier Cloud for sign-in or discovery does not move execution into the cloud.
 
 Happier follows this high-level flow:
 
 1. **Choose a Home** where your Account, credentials, sessions, settings, and data live.
 2. **Sign in to that Home directly.** Optional account sign-in can help you find linked Homes; it does not replace the Home's own authentication.
-3. **Use the desktop app or web client as your control panel.** Both can start
-   and drive sessions; desktop can also install and manage the local background
-   service.
+3. **Use the desktop app or web client as your control panel.** Both can start and drive sessions; desktop can also install and manage the local service and daemon.
 4. **Get a machine ready**:
-   - **This computer**: configure the local background service from the app.
+   - **This computer**: configure the local service from the app.
    - **Remote machine**: bootstrap it over SSH from the app, and optionally save the SSH target as a reusable Remote host.
 5. **Optionally configure public ingress** for an operator-managed server. Personal Homes can use Iroh without a public address.
 
-The Home hosts the Account and synchronized session state. Coding Agents still
-run on the computer that owns each session; choosing Happier Cloud for sign-in
-or discovery does not move that execution into the cloud.
-
-In this development checkout, machine reachability, administrator access and
-Agent isolation are separate facts. Registering a machine or starting its
-service does not prove isolated Agent execution. Linux isolation and per-member
-execution are still being integrated; macOS and Windows report isolation as
-unavailable. Personal/adopted computers retain isolation off by default, and an
-existing computer needs explicit review before workspace ownership changes.
-Happier plugins are trusted code; Agent isolation does not sandbox them. Review
-[shared-machine limits](/accounts/session-sharing) before inviting another person.
-
-User guide: [Relay access](/apps/relay-access).
+For network and ingress options, see [Relay access](/apps/relay-access).
 
 ## Choose your setup
 
@@ -43,8 +34,8 @@ your coding Agents.
 2. On a supported desktop, Personal Home setup is local-first; a named account is optional. Later, choose **Find your Homes** from the connection controls to discover Homes linked to your account.
 3. Sign in using an offered method. An explicit Home remains the destination; without one, a preferred or sole linked Home opens automatically, and multiple Homes without a preference require a choice.
 4. Open the **Setup wizard** and choose **Set up this computer**.
-   - This configures the local background service against the Home you selected.
-   - If the app detects Home drift later, it shows a repair action instead of silently leaving the background service on another Home.
+   - This configures the local service against the Home you selected.
+   - If the app detects Home drift later, it shows a repair action instead of silently leaving the service on another Home.
    - To restore access with a recovery key, choose **Use a key** on Welcome.
 
 Optional CLI path:
@@ -56,17 +47,12 @@ curl -fsSL https://happier.dev/install | bash
 happier setup
 ```
 
-The app-first setup is the recommended control-panel flow. The CLI is the
-terminal equivalent. With no usable active Home, `happier setup` first offers
-to find linked Homes through the selected sign-in service (recommended),
-connect to an existing Home, create a Personal Home on this computer, or exit.
-The existing-Home path then accepts a saved Home, HTTPS address, or Home
-descriptor file. Passing `--home`, `--home-url`, or
-`--home-descriptor-file <path|->` skips the Home-selection menus. A Home that
-recommends account sign-in still lets you choose direct authentication before
-contacting the optional service. Setup performs any required
-interactive approval, registers the machine, and reconciles the service;
-`happier setup plan` only previews the steps.
+The app-first setup is the recommended control-panel flow; the CLI is the terminal equivalent:
+
+- With no usable active Home, `happier setup` offers to find linked Homes through your selected sign-in service (recommended), connect to an existing Home (saved Home, HTTPS address, or Home descriptor file), create a Personal Home on this computer, or exit.
+- Passing `--home`, `--home-url`, or `--home-descriptor-file <path|->` skips the Home-selection menus.
+- A Home that recommends account sign-in still lets you choose direct authentication before contacting the optional service.
+- Setup performs any required interactive approval, registers the machine, and reconciles the service; run `happier setup plan` to preview the steps without making changes.
 
 If account sign-in connects an encrypted Home but this computer still needs its
 encryption material, setup continues through device pairing. To resume that
@@ -116,11 +102,11 @@ Create a Personal Home locally or over SSH, while keeping agent machines separat
 
 3. Optionally run `happier home link-account` so your selected sign-in service can discover the Home later. The sign-in service never carries normal Home traffic.
 
-4. In the desktop app, decide which machine should run the background service:
+4. In the desktop app, decide which machine should run the daemon:
    - **This computer**: use the **Setup wizard** → **Set up this computer**.
    - **Another machine**: use **Add machine over SSH** from the Machines settings screen or save a reusable Remote host first.
 
-If you need a CLI fallback for a background-service host, connect it to the existing Home:
+If you need a CLI fallback for a machine running the service, connect it to the existing Home:
 
 ```bash
 happier setup --home <saved-home> --skip-providers
@@ -138,13 +124,13 @@ If you want to use a strict Iroh-only descriptor on a fresh machine, pass `--hom
 
 ### Option C — Generic/operator server runtime
 
-Operators can still deploy the generic server runtime with `happier relay host install`, Docker, or the runner. This is an advanced hosting path: it does not create an account, close signup, enroll a device, or convert the runtime into a Personal Home. Optional LAN, Tailscale, Cloudflare, and public HTTPS ingress remain documented under [Relay access](/apps/relay-access).
+Operators can deploy the generic server runtime with `happier relay host install`, Docker, or the runner. This is an advanced hosting path: it does not create an account, close signup, enroll a device, or convert the runtime into a Personal Home. Optional LAN, Tailscale, Cloudflare, and public HTTPS ingress are documented under [Relay access](/apps/relay-access).
 
-Every client must be able to reach an operator-managed server. Tailscale
-requires both devices on the same tailnet and a server actually published with
-Tailscale Serve or listening on a reachable Tailscale address. LAN access
-requires a non-loopback listener and firewall access. A server bound to
-`localhost` inside a VM is local to that VM, not to the Mac or PC hosting it.
+Every client must be able to reach an operator-managed server:
+
+- **Tailscale:** both devices must be on the same tailnet, and the server must be published with Tailscale Serve or listening on a reachable Tailscale address.
+- **LAN:** the server needs a non-loopback listener and firewall access.
+- **Local VMs:** a server bound to `localhost` inside a VM is reachable only inside that VM, not from the Mac or PC hosting it.
 
 ### One box that hosts a Home and runs Agents
 
@@ -160,7 +146,7 @@ The older `--install-relay-runtime` machine option remains an advanced compatibi
 Recommended for first setup:
 
 - Check the Home identity before approving a new machine or device.
-- Use the desktop app as the main control panel for background-service setup and repair actions.
+- Use the desktop app as the main control panel for service setup and repair actions.
 
 ## Multiple Homes (personal + company)
 
@@ -177,7 +163,7 @@ happier --server company auth login
 happier --server company service start
 ```
 
-### CLI: run multiple background services on one machine (one per Home)
+### CLI: run multiple services on one machine (one per Home)
 
 ```bash
 happier --server personal service install --instance personal
@@ -191,6 +177,23 @@ happier service list
 happier --server personal service status --instance personal
 happier --server company service status --instance company
 ```
+
+## Shared-machine isolation (0.3 development)
+
+In the 0.3 development checkout, machine reachability, administrator access, and agent isolation are separate facts. Registering a machine or starting its service does not prove isolated agent execution:
+
+- Linux isolation and per-member execution are still being integrated; macOS and Windows report isolation as unavailable.
+- Personal and adopted computers keep isolation off by default, and an existing computer needs explicit review before workspace ownership changes.
+- Happier plugins are trusted code; agent isolation does not sandbox them.
+
+Review [shared-machine limits](/accounts/session-sharing) before inviting another person.
+
+## When it goes wrong
+
+- **The local service drifted to another Home:** use the repair action in the desktop app, or run `happier doctor repair` instead of repeating first-time setup.
+- **Encrypted Home needs its recovery key on a new machine:** run `happier --server <saved-home> auth login --recover-account-material`. Do not pass `--force`, which clears stored authentication state.
+- **Service setup fails or is cancelled after opening a pairing link:** the Home stays saved. Choose **Retry** to repeat setup without generating a new link.
+- **An operator-managed server is unreachable from another device:** confirm it is not bound to `localhost`, check firewall rules, and verify Tailscale Serve or tailnet membership when using Tailscale.
 
 ## Related
 

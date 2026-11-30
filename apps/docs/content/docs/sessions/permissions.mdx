@@ -3,165 +3,28 @@ title: Permissions
 description: Choose how much access your agent has (CLI + app), and how changes apply mid-session.
 ---
 
-## What permissions control
+Control how much autonomy an agent has to edit files, run commands, and call Happier Actions—both when starting from the CLI and mid-session in the app.
 
-Permissions express **how much autonomy you want Happier to request** when an agent uses tools such as file edits or commands. The exact approval and sandbox behavior depends on the selected Agent and runtime.
-
-You can set permissions in two places:
-
-- **CLI**: when starting a session
-- **App UI**: per-session (and as defaults for new sessions)
-
-Happier stores your choice in the session so it stays consistent when you open the same session on another device.
+Permissions express **how much autonomy you want Happier to request** when an agent uses tools. The exact approval and sandbox behavior depends on the selected agent and runtime. Happier stores your choice in the session so it stays consistent across every device where you open that session.
 
 ## Permission modes
 
-These are the modes you may see in the CLI and/or the app:
+These are the modes you see in the CLI and the app:
 
 - **Read-only** (`read_only`): requests a read-only posture and denies write-like actions when Happier is the approver.
-- **Default** (`default`): uses the Agent's normal behavior.
-- **Auto** (`auto`): requests automatic tool use according to the Agent's closest supported policy.
-- **YOLO** (`yolo`): skips approvals as much as the Agent allows (full speed, least safe).
+- **Default** (`default`): uses the agent's normal behavior.
+- **Auto** (`auto`): requests automatic tool use according to the agent's closest supported policy.
+- **YOLO** (`yolo`): skips approvals as much as the agent allows (full speed, least safe).
 
-In 0.3 development builds, Happier applies the **Read-only** ceiling to Happier
-Actions for every Agent. An Agent can read through Happier tools. To write
-through them, such as saving a Workflow draft, choose a write-capable permission
-mode. Your Action approval settings still apply in that mode.
+Not every agent realizes each intent the same way. **Auto** does **not** universally confine writes to the workspace; check the [Agent notes](#agent-notes) below for the runtime you use.
 
-Not every Agent realizes each intent the same way. Auto does **not** universally mean that writes are confined to the workspace; consult the Agent notes below for the behavior of the runtime you use.
+In 0.3 development builds:
 
-For Codex App Server in development builds, Read-only also disables network access for sandboxed commands and approval-based escalation. See [Codex permissions and modes](/agents/codex#permissions-and-modes) for backend differences.
+- Happier applies the **Read-only** ceiling to Happier Actions for every agent. An agent can read through Happier tools; to write through them (such as saving a Workflow draft), choose a write-capable permission mode. Your Action approval settings still apply in that mode.
+- For Codex App Server, **Read-only** also disables network access for sandboxed commands and approval-based escalation. See [Codex permissions and modes](/agents/codex#permissions-and-modes).
+- A session in a supported agent's **Plan** mode can read through Happier Actions even with Default permission, and can switch its own mode or update its native goal subject to each Action's rules. Session MCP refuses other write-like Actions (such as saving a Workflow draft or changing another session's mode) as exceeding the session's permission ceiling. Read-only permission permits reads and refuses those session controls too.
 
-Legacy note:
-
-- some older sessions and compatibility paths may still carry `plan` in permission metadata
-- in current Happier builds, **Plan** is treated as a **session mode**, not a normal permission choice
-- when Happier sees legacy `permissionMode=plan`, it maps that to **Mode = Plan** for compatible providers
-
-In 0.3 development, an effective `plan` permission lets the Agent read through
-Happier Actions. It can also switch the mode of its own Session, set that
-Session's native goal, or clear it, subject to each Action's usual rules.
-Other write-like Actions, such as saving a Workflow draft or changing another
-Session's mode, receive `permission_exceeds_ceiling` through both direct calls
-and native tool approval.
-
-## Session modes
-
-Some providers expose **session modes** (for example, `plan` vs `build` or `default` vs `plan`).
-
-Session modes are **separate from permissions**:
-
-- **Permissions** control approvals and safety boundaries.
-- **Session modes** control the agent’s operating mode (provider-defined).
-
-Important distinction:
-
-- changing **Mode** changes the current session
-- starting a **Plan** subagent launches parallel work in the Agents surface
-
-Those are intentionally different features.
-
-For the full user-facing guide, see [Session modes](/sessions/session-modes).
-
-### CLI usage
-
-Start a session with a session mode:
-
-```bash
-happier claude --agent-mode plan
-happier codex --agent-mode plan
-happier opencode --agent-mode plan
-happier kilo --agent-mode plan
-```
-
-### App UI usage
-
-In a session, open the input settings and pick a value from the **Mode** section when it’s available for the current provider.
-
-If the provider does not support session modes, the Mode control is not shown.
-
-When session modes are available, Happier also supports returning to the provider default mode. In the app this appears as the default/no-override option.
-
-### Important: Plan mode does not bypass permissions
-
-Plan mode changes how the provider behaves. It does **not** mean “auto-approve everything”.
-
-In current Happier builds:
-
-- you can be in **Mode = Plan** and still receive permission prompts
-- your selected **permission mode** still matters when the provider/runtime asks for approval
-- when you exit plan mode, Happier returns the session to the normal working mode for that provider
-
-### Exiting plan mode
-
-When a provider asks to exit plan mode, Happier surfaces that as a **user-action request**, not as a generic permission prompt.
-
-Typical actions are:
-
-- **Approve Plan**: exit plan mode and continue
-- **Request changes**: stay in plan mode and ask the provider to revise the plan
-- provider-specific approval variants such as **Accept Edits** or **Bypass All Permissions**
-
-Claude is the clearest example:
-
-- **Approve Plan** returns the session to **Mode: Build**
-- **Approve Plan (Accept Edits)** returns to build mode with a safer edit-friendly permission mode
-- **Approve Plan (Bypass All Permissions)** returns to build mode with a YOLO-style permission mode
-
-Those approval variants affect what happens **after** plan mode ends. They do not mean that plan mode itself bypasses approval prompts.
-
-## Resume support
-
-Resume is now a **session-level eligibility decision** in Happier, not a normal runtime-probing flow.
-
-In practice, Happier decides resumability from:
-
-- the session’s agent/provider
-- whether the session has a valid stored provider resume id
-- your account/backend settings
-
-For Codex specifically:
-
-- resume depends on the session metadata and the selected backend path
-- **App Server** is the default resumable path in Happier
-- if Codex is set to plain `mcp`, fresh sessions can still run there, but vendor resume is not available on that path
-- explicit resume remains **fail-closed**: Happier errors instead of silently starting a fresh session
-
-For the user-facing workflow, see [Resume inactive sessions](/sessions/session-resume).
-
-## Model selection
-
-Some providers let you choose **which model** runs your session.
-
-If model selection is available, you can set it from:
-
-- **CLI**: when starting the session
-- **App UI**: from the input settings inside a session
-
-### CLI usage
-
-```bash
-happier gemini --model gemini-2.5-pro
-```
-
-### App UI usage
-
-In a session, open the input settings and pick a model from the **Model** section.
-
-For ACP providers that advertise supported models, Happier will show the provider’s live list.
-Availability of **custom model id** entry depends on the selected Agent or Provider connection.
-
-### Model apply behavior (what happens after you change it)
-
-Model changes are capability-driven and provider-specific:
-
-- **Claude**: applies on the next prompt (no session restart required).
-- **Codex (MCP)**: model is decided when the MCP session starts; changing model means starting a new MCP session.
-- **Codex/OpenCode/Kilo/Auggie (ACP)**: Happier applies model changes live when `session/set_model` is supported; otherwise it falls back to provider config options when available.
-- **Devin (ACP)**: Happier reads the live model choices from Devin's `model` config option and applies a change with `session/set_config_option`.
-- **Gemini (ACP)**: model changes may require recreating the underlying ACP process; Happier preserves context using replay/history so the session still continues.
-
-For the full guide to engine picking, dynamic/static model lists, custom model ids, model-specific options, and favorite models, see [Model and engine selection](/agents/model-and-engine-selection).
+**Legacy note:** Older sessions and compatibility paths may still carry `plan` in permission metadata. In current Happier builds, **Plan** is a **session mode** rather than a permission mode, and legacy `plan` permission metadata maps to **Mode = Plan** for compatible agents.
 
 ## CLI usage
 
@@ -173,14 +36,11 @@ happier codex --permission-mode auto
 happier claude --permission-mode yolo
 ```
 
-For new sessions, prefer:
+For new sessions, use `--permission-mode` for approval behavior and `--agent-mode plan` when you want to start the session in plan mode.
 
-- `--permission-mode ...` for approval behavior
-- `--agent-mode plan` when you want to start the session itself in plan mode
+### Aliases
 
-### Aliases (you can use the words you already know)
-
-The preferred cross-Agent input vocabulary is `read_only`, `default`, `auto`, and `yolo`. The CLI also accepts older Happier spellings and Agent-native aliases:
+The preferred cross-agent values are `read_only`, `default`, `auto`, and `yolo`. The CLI also accepts older Happier spellings and agent-native aliases:
 
 | You pass | You get |
 | --- | --- |
@@ -189,268 +49,120 @@ The preferred cross-Agent input vocabulary is `read_only`, `default`, `auto`, an
 | `auto`, `workspace_write`, `workspace-write`, `safe-yolo`, `safe`, `workspace`, `auto-edit`, `acceptEdits`, `accept-edits` | Auto |
 | `yolo`, `full`, `full-access`, `danger`, `danger-full-access`, `bypass`, `dont-ask`, `bypassPermissions`, `bypass-permissions` | YOLO |
 
-Older clients and stored session metadata can still use the compatible `read-only`,
-`safe-yolo`, `acceptEdits`, and `bypassPermissions` wire spellings. Happier normalizes
-all of these through the same permission-intent parser before applying an Agent's
-own policy. Legacy `plan` permission metadata is handled as described above.
-
-If you pass an unknown value, Happier prints the supported list and examples.
+Older clients and stored session metadata can still use `read-only`, `safe-yolo`, `acceptEdits`, and `bypassPermissions`; Happier normalizes all of them before applying an agent's policy. Passing an unknown value prints the supported list and examples.
 
 ## App UI usage
 
 ### Change permissions for the current session
 
-In a session, open the **permission chip** (shield) and pick a mode.
-
-The picker shows a short description of each mode. Agent/runtime behavior can
-still narrow or reinterpret the selected intent, as described in the Agent notes.
-
-### Action approvals are separate
-
-Action approvals are configured independently from permission modes.
-
-Use **Settings → Actions** when you want to choose, per action and per surface, whether Happier should:
-
-- make the action available at all
-- route the action through an approval request before it executes
-
-That same approval model applies across the main action surfaces, including:
-
-- the session agent surface
-- the CLI surface
-- the external MCP surface
-- voice surfaces
-
-For the broader model, see [Happier tools & actions](/extending/happier-tools) and [Inbox and approvals](/sessions/inbox-and-approvals).
-
-In **unreleased 0.3 development source**, a Session action that needs approval
-also needs its originating daemon or Agent Session to run it. A standalone CLI
-request without that origin cannot apply the change after approval. The CLI
-states the prerequisite when it requests approval, including on stderr with
-JSON output. Approving such a request settles it as failed with
-`approval_origin_unavailable` and a "Cannot run: origin unavailable" message.
-Request the action again from the originating Session; approving the old
-request again does not retry the change.
-
-### Agent HTML network in development
-
-In **unreleased 0.3 development source**, **Network for agent HTML** is an
-Account setting (`agentHtmlNetworkPolicy`), separate from Agent permissions and
-Action availability. It controls new caller-authored HTML in the agent's own
-Session:
-
-- **Allowed** (default) honors the declared network policy.
-- **Ask** requires approval when creation requests network access.
-- **Off** creates a no-network visual and reports `agent_html_network_off` when
-  requested network was removed.
-
-An unavailable or malformed setting fails closed to Ask. No network declaration
-means no network; `networkOrigins` names exact allowed origins and
-`network: 'open'` requests open network. Changing this preference does not rewrite saved
-visuals. Widening an existing Session visual's network reach defaults to approval
-through the existing Actions policy, including explicit per-Action user choices.
-An unchanged network declaration does not add a confirmation to a person's
-reversible visual edit; explicit per-Action Ask preferences still apply.
-
-Network approval is not permission to call host Actions or read Resources.
-Every bridge request is checked using the current viewer's ordinary authority.
-In unreleased 0.3 builds, HTML that someone else wrote or can change defaults to
-no host Actions or Resources: agent HTML from a Session you do not own, HTML
-widgets on a Project dashboard, Work Board or page area that another person
-shares with you, and HTML widgets on your own dashboards, Work Boards and page
-areas, or from your saved widgets, once other people can edit them or have edited
-them. A view-only or public-link share leaves your own HTML as it is, unless
-someone else edited it before. Copying someone else's HTML into your own new
-widget makes it yours. Static HTML still shows. In **Settings → Actions**, open the exact Action or qualified
-Resource target and set **HTML others can change** deliberately. The grant uses your own authority, never the author's credentials.
-Actions can use Ask first; Resources have no Ask continuation, so Ask refuses
-the read or subscription without opening a prompt. Choose Allowed explicitly
-for a Resource you intend that HTML to use. These choices do not grant missing
-Session access or override an Action that is disabled elsewhere.
-Installed plugins remain trusted installed code with their manifest/grant
-admission; an explicit widget override can narrow, never widen, that ceiling.
-For a public Session share, network off applies only to viewers of that share
-and leaves the Session visuals unchanged. For an Artifact public link, network
-off is saved on the Artifact copy before link creation and also applies to its
-private previews; the source Session visual is unchanged. See
-[Artifact sharing](/organize/artifacts#share-access) for recovery if link creation
-fails after that policy save.
+In a session, open the **permission chip** (shield) and pick a mode. The picker shows a short description of each mode; agent and runtime behavior can still narrow or reinterpret the selected intent.
 
 ### Set defaults for new sessions
 
-Go to **Settings → Session → Permissions** and set your default permission mode per backend choice.
+Open **Settings → Permissions** (under **Sessions & behavior**) to manage your defaults in one place:
 
-The defaults screen is designed around two separate concerns:
-
-- **Default permissions** for each enabled backend choice
-- **Apply permission changes** for running sessions
-
-That split matters because those settings solve different problems.
-
-## Dedicated Permissions screen
-
-In the app, the **Permissions** screen is the central place for session-permission defaults.
-
-Open:
-
-1. **Settings**
-2. **Session**
-3. **Permissions**
-
-### Default permissions
-
-The **Default permissions** section shows one row per enabled backend choice.
-
-Important details:
-
-- the list is **dynamic**
-- it is generated from the resolved backend catalog
-- it is not hardcoded to specific providers in the UI
-
-This means:
-
-- if you enable a new backend, it can appear automatically
-- if a backend is unavailable in your current account/build, it should not appear
-- configured **Custom ACP** backends can appear here alongside built-in providers
-
-### Apply permission changes
-
-The **Apply permission changes** section is a separate dropdown.
-
-It controls when a permission change should take effect:
-
-- **Immediate**: publish the new permission mode to the session right away
-- **Next prompt**: arm the change locally and publish it when you send the next message
-
-This is useful because some users want a running agent to react immediately, while others want the next turn to be the first one that uses the new permission mode.
-
-### Prompt surface
-
-The same screen also lets you choose where permission requests should appear:
-
-- in the composer, or
-- in the transcript
-
-That setting changes the UI surface for approvals. It does not change the underlying permission decision.
+- **Default permissions:** open an enabled agent's row to see available modes and their explanations.
+- In 0.3 development, **During a session** offers **Immediately** to publish the change to the running session or **Next message** to keep it local until you send.
+- **Prompt surface:** choose **Near composer** or the transcript to place permission prompts. Placement affects where you see the decision.
+- **Transcript-storage defaults:** when your server and build support transcript-storage choices, set the default storage mode per agent here.
 
 ### Remembering approvals for the current session
 
-When Happier shows a permission prompt, some providers can also offer scoped “don’t ask again” choices.
-
-Examples:
-
-- **don’t ask again for this tool**
-- **don’t ask again for this command**
-
-These choices update the current session’s allowlist so later matching requests do not prompt again in that same session.
-
-Important details:
-
-- this is **session-scoped**, not a permanent global policy
-- command-scoped approvals are narrower than tool-scoped approvals
-- if the provider/runtime does not support a matching allowlist update, Happier falls back to normal prompting
+When Happier shows a permission prompt, some agents offer scoped "don't ask again" choices—such as **don't ask again for this tool** or **don't ask again for this command**. These update the current session's allowlist only (not a permanent global policy), with command-scoped approvals narrower than tool-scoped ones. If the runtime does not support allowlist updates, Happier falls back to normal prompting.
 
 ### Push notifications for permission and user-action requests
 
-When push notifications are enabled for the account, Happier can also notify you when a session is blocked on either:
+When push notifications are enabled, Happier can notify you when a session is blocked on a **permission request** or a **user-action request** (such as **AskUserQuestion** or **Exit Plan Mode**):
 
-- a **permission request**, or
-- a **user-action request** such as **AskUserQuestion** or **Exit Plan Mode**
+- Notifications can show the requested tool or request type and a short detail hint (file or command).
+- Mobile actions expose `Allow` / `Deny` for permission requests and `Answer` for user-action requests.
+- `Allow` or `Deny` opens the app, sends the response when the target server is already active or saved on the device, and returns you to the session. `Answer` opens the exact session in context.
+- If a notification targets a server that is not already trusted on the device, Happier routes you through the add/switch flow instead of auto-approving.
 
-Current mobile behavior:
+### Action approvals are separate
 
-- the notification can show the requested tool or request type
-- it may include a short detail hint, such as a file hint or command name
-- it can expose:
-  - `Allow` / `Deny` for permission requests
-  - `Answer` for user-action requests
+Action approvals are configured independently from permission modes. Use **Settings → Actions** to choose, per Action and per surface (session agent, CLI, external MCP, voice), whether an Action is available or requires approval before running. See [Happier tools & actions](/extending/happier-tools) and [Inbox and approvals](/sessions/inbox-and-approvals).
 
-Pressing `Allow` or `Deny` opens the app, sends the response when the target server is already active or already saved on the device, and then returns you to the session.
+In **unreleased 0.3 development source**, a session Action that needs approval also needs its originating daemon or agent session to run it. A standalone CLI request without that origin cannot apply the change after approval (the CLI warns when requesting approval, including on stderr with JSON output). Approving such a request settles it as failed with a "Cannot run: origin unavailable" message; request the Action again from the originating session rather than re-approving the old request.
 
-Pressing `Answer` opens the app on the exact session so you can answer in context.
+### Agent HTML network in development
 
-If the notification targets a server that is not already trusted on the device, Happier routes you through the safer add/switch flow instead of auto-approving on an unknown server.
+In **unreleased 0.3 development source**, **Network for agent HTML** is an Account setting separate from agent permissions and Action availability. It controls new caller-authored HTML in the agent's own session:
 
-### Transcript-storage defaults
+- **Allowed** (default) honors the declared network policy.
+- **Ask** requires approval when creation requests network access.
+- **Off** creates a no-network visual and reports that requested network access was removed.
 
-When your current server/build supports transcript-storage choices, the Permissions screen can also show the default storage mode for new sessions per backend choice.
+With no network declaration, a visual has no network access. A visual can request specific origins or open access. An unavailable or malformed setting fails closed to **Ask**. Changing this preference leaves saved visuals as they are. Widening an existing session visual's network reach defaults to approval through Actions policy. A person's reversible edit can keep the existing declaration without a new confirmation.
 
-That lives here because it affects the default safety / persistence posture of new sessions.
+Network approval is not permission to call host Actions or read Resources—every bridge request uses the current viewer's ordinary authority. HTML that someone else wrote or can change defaults to no host Actions or Resources (including agent HTML in sessions you do not own, or shared/co-edited widgets on dashboards, Work Boards, and page areas; copying someone else's HTML into your own new widget makes it yours). Static HTML still shows. In **Settings → Actions**, open the exact Action or Resource target and set **HTML others can change** deliberately: Actions can use **Ask first**, while Resources require **Allowed** (Ask refuses reads and subscriptions without opening a prompt). Installed plugins keep their manifest/grant admission; a widget override can narrow, never widen, that ceiling.
 
-### When does a change apply?
+For a public session share, network off applies only to viewers of that share. For an Artifact public link, network off is saved on the Artifact copy before link creation and applies to its private previews while leaving the source session visual unchanged. See [Artifact sharing](/organize/artifacts#share-access) for recovery if link creation fails.
 
-In **Settings → Session**, you can control *when* a permission change takes effect:
+## Session modes
 
-- **Immediate**: publish the new permission mode to the session right away (best when you want the running agent to react without sending a new message).
-- **Next prompt**: apply the new mode to the next message you send, and publish it after that message is committed (best when you want the change to “arm” for the next request without touching the current running turn).
+Some agents expose **session modes** (for example, `plan` vs `build`, or `default` vs `plan`). Session modes are separate from permissions:
 
-If you select **Next prompt** and then **don’t send a message**, the change stays local to your device until you send one.
+- **Permissions** control approvals and safety boundaries.
+- **Session modes** control the agent's operating mode (agent-defined).
+- Changing **Mode** updates the current session, whereas starting a **Plan** subagent launches parallel work in the Agents surface.
 
-## What the dropdown rows show
+Start with a session mode from the CLI:
 
-In current app builds, permission dropdown rows show the current selection directly in the row itself.
+```bash
+happier claude --agent-mode plan
+happier codex --agent-mode plan
+happier opencode --agent-mode plan
+happier kilo --agent-mode plan
+```
 
-That means you can usually see:
+In the app, pick a value from the **Mode** section of input settings when the active agent supports modes (including a default/no-override option).
 
-- the selected mode label on the right, and
-- the explanation for the selected option as the row subtitle
+**Plan mode does not bypass permissions:** you can be in **Mode = Plan** and still receive permission prompts. When an agent asks to exit plan mode, Happier surfaces a **user-action request** (**Approve Plan**, **Request changes**, or agent-specific approval variants such as Claude's **Approve Plan (Accept Edits)** or **Approve Plan (Bypass All Permissions)**, which affect permissions *after* exiting plan mode).
 
-without reopening the dropdown.
+For the full guide, see [Session modes](/sessions/session-modes).
 
-## Provider notes (what to expect)
+## Related session controls
 
-### Codex (App Server default, ACP optional, MCP for fresh sessions)
+### Resume eligibility
 
-Codex can run via different backends:
+Resumability is decided from the session's agent, whether a valid stored agent resume ID exists, and your account/agent settings. For Codex, **App Server** is the default resumable path; plain `mcp` supports fresh sessions only, and explicit resume fails closed rather than silently starting a fresh session. See [Resume inactive sessions](/sessions/session-resume).
 
-- **App Server**: the default backend in Happier and the normal resume path when the session has valid Codex resume metadata
-- **ACP**: still available when you explicitly switch Codex to ACP mode; resume can also work there
-- **MCP**: still usable for normal fresh sessions, but plain MCP is not a vendor-resume path in current Happier builds
+### Model selection
 
-In Happier, **permissions remain the primary control** for Codex. Happier maps your selected permission intent to the closest backend-native policy for the active Codex backend.
+When an agent supports model selection, set it with `--model` from the CLI (for example `happier gemini --model gemini-2.5-pro`) or from the **Model** section of input settings in the app. How changes apply depends on the agent:
 
-Model IDs can also vary by Codex build and account. If model selection isn’t shown in the app for your Codex session, you can still set it via the CLI (when supported by your installed Codex backend).
+- **Claude:** applies on the next prompt (no restart).
+- **Codex (MCP):** requires starting a new MCP session.
+- **Codex / OpenCode / Kilo / Auggie / Devin (ACP):** applies live when the agent supports live model/config updates.
+- **Gemini (ACP):** may recreate the ACP process while preserving context through replay/history.
 
-The selected intent is portable, while its realization depends on the active Codex backend's approval and sandbox policies.
+For the full guide, see [Model and engine selection](/agents/model-and-engine-selection).
+
+## Agent notes
+
+### Claude
+
+Claude supports both normal Happier **permission modes** and **Mode = Plan**. While in plan mode, Claude can still request permissions and Happier surfaces **Exit Plan Mode** as a user-action request with plan-specific approval choices.
+
+### Codex
+
+Codex can run via **App Server** (default, resumable), **ACP** (optional, resumable), or **MCP** (fresh sessions only). Permissions remain the primary control: Happier maps your selected permission intent to the closest native approval and sandbox policy for the active Codex backend. If model selection is not shown in the app for your Codex session, you can still set it via the CLI when supported.
 
 ### Devin (experimental)
 
-Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. Happier maps explicit permission choices to Devin's advertised modes:
+Devin sessions and execution runs use the installed, machine-authenticated Devin CLI through `devin acp`. Happier maps permission choices to Devin's modes: **Default** (no override), **Read only** (`ask`), **Auto** (`smart`), **YOLO** (`bypass`), and **Plan** (`plan`).
 
-- **Default** sends no permission override, so Devin keeps the user's configured permission behavior.
-- **Read only** uses `ask`.
-- **Auto** uses `smart`.
-- **YOLO** uses `bypass`.
-- **Plan** uses `plan`.
+Happier can resume Devin sessions and switch live models reported by the CLI. Because the current Devin ACP server does not accept MCP servers via the standard launch field, Happier merges session-selected MCP servers with your `mcp_config.json` into a temporary config root (`XDG_CONFIG_HOME` on macOS/Linux or `APPDATA` on Windows), links other Devin/Cognition config entries into it, and removes it when the session closes without modifying your MCP files. If linking fails or a project MCP server shadows a session-selected server name, Happier stops before launch with an actionable error.
 
-Happier can resume Devin sessions and switch among the live model choices reported by the CLI. The current Devin ACP server does not start servers from ACP's standard `mcpServers` launch field and exposes no direct per-process MCP flag, so Happier materializes the selected servers through Devin's native MCP configuration instead. For each session or execution run, Happier merges the selected servers with the user's existing `mcp_config.json` into a protected temporary platform config root (`XDG_CONFIG_HOME` on macOS/Linux or `APPDATA` on Windows), links other Devin and Cognition config entries into that root, and removes the root when the session closes. If linking fails, Happier stops the launch instead of copying provider state into a stale snapshot. Happier does not modify the user's MCP files. Devin still loads non-colliding project and project-local MCP servers normally; if one shadows a session-selected server name, Happier stops before launch with an actionable error instead of silently running the project definition.
+### Pi
 
-## Related guides
+Pi uses an explicit tool allowlist for **Read-only** (and compatible legacy `plan` permission metadata). For **Auto**, **Default**, and **YOLO**, Happier does not pass Pi's `--tools` option, so Pi retains its full native catalog (including platform shell and installed extensions/subagents). **Auto** is therefore not a workspace-confinement boundary for Pi. Unknown permission values fail closed to the read-tool allowlist.
+
+## Related
 
 - [ACP backends](/agents/acp-backends)
 - [Model and engine selection](/agents/model-and-engine-selection)
 - [Profiles](/agents/profiles)
 - [Session modes](/sessions/session-modes)
 - [Session settings](/sessions/session-settings)
-
-### Claude
-
-Claude supports both:
-
-- normal Happier **permission modes**, and
-- a provider-specific **Mode = Plan**
-
-While Claude is in plan mode:
-
-- Claude can still ask for permissions
-- Happier still surfaces permission prompts normally
-- **Exit Plan Mode** is surfaced as a user-action request with plan-specific approval choices
-
-### Pi
-
-Pi uses an explicit tool allowlist for Read-only (and compatible legacy Plan
-permission metadata). For Auto, Default, and YOLO, Happier does not pass Pi's
-`--tools` option, so Pi retains its full native catalog, including its platform
-shell and installed extension/custom tools such as subagents. Auto is therefore
-not a workspace-confinement boundary for Pi. Unknown permission values fail
-closed to the read-tool allowlist.
