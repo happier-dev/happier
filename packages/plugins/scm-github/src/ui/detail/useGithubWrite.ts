@@ -24,7 +24,7 @@ export type GithubWriteControllerV1<T extends GithubMutationResultV1 = GithubMut
   action: PluginUiActionReference;
   outcome: GithubMutationOutcomeV1 | null;
   pending: boolean;
-  controllerFor: (payload: JsonValue | null, onApplied?: (result: T) => void) => PluginUiActionControlController;
+  controllerFor: (payload: JsonValue | (() => JsonValue | null) | null, onApplied?: (result: T) => void) => PluginUiActionControlController;
   /** Automation and binding consumers awaiting host-owned interaction support. */
   run: (payload: JsonValue, signal?: AbortSignal) => Promise<T | null>;
 }>;
@@ -57,8 +57,8 @@ export function useGithubWrite<T extends GithubMutationResultV1>(
     onObserved(settled, outcome, localId);
     return parsed;
   }, [localId, onObserved, parseResult]);
-  const controllerFor = React.useCallback((payload: JsonValue | null, onApplied?: (result: T) => void): PluginUiActionControlController => ({
-    prepare: options => prepare(payload, options.signal),
+  const controllerFor = React.useCallback((payload: JsonValue | (() => JsonValue | null) | null, onApplied?: (result: T) => void): PluginUiActionControlController => ({
+    prepare: options => prepare(typeof payload === 'function' ? payload() : payload, options.signal),
     onSettled: execution => {
       const parsed = settle(projectPluginActionControlExecutionV1(execution, text));
       if (parsed?.kind === 'applied') onApplied?.(parsed);

@@ -445,41 +445,27 @@ function BitbucketReviewPublicationControls({
       pending: status === 'loading', loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
   });
 
-  const selected = proposals.filter((proposal) => selectedIds.includes(proposal.id));
+  const selected = React.useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return proposals.filter((proposal) => idSet.has(proposal.id));
+  }, [proposals, selectedIds]);
   const revision = input.observation.snapshot.reviewRevision;
-  const entries = selected.flatMap((proposal) => typeof proposal.body !== 'string' ? [] : [{
-    happierCommentId: proposal.id,
-    expectedServerRevision: proposal.serverRevision,
-    anchor: proposal.anchor,
-    snapshot: proposal.snapshot,
-    body: proposal.body,
-  }]);
+  const entries = React.useMemo(() => selected.map(buildReviewCommentPublicationEntryV1), [selected]);
+  const selectedFindings = React.useMemo(
+    () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [selected],
+  );
   const trimmedSummary = summary.trim();
-  const target = bitbucketReviewPublicationTarget(input, null);
-  const plan: ReviewCommentPublicationPlanV1 | null = target === null || revision === undefined || trimmedSummary === ''
-    ? null
-    : {
-      target,
-      baseRevision: revision.baseSha,
-      headRevision: revision.headSha,
-      entries,
-      // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
-      verdict: { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1({
-        verdict: { kind: verdict, body: trimmedSummary },
-        headRevision: revision.headSha,
-        findings: selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
-        reviewId: input.admittedReview?.reviewId,
-        quality,
-        walkthrough: includeWalkthrough ? walkthrough : undefined,
-      })) },
-    };
-  const single = target === null || revision === undefined || entries.length !== 1 ? null : {
+  const target = React.useMemo(() => bitbucketReviewPublicationTarget(input, null), [input]);
+  const canSubmit = target !== null && revision !== undefined && trimmedSummary !== '';
+  const single = React.useMemo(() => (target === null || revision === undefined || entries.length !== 1 ? null : {
     target,
     baseRevision: revision.baseSha,
     headRevision: revision.headSha,
     entries,
     verdict: null,
-  } satisfies ReviewCommentPublicationPlanV1;
+  } satisfies ReviewCommentPublicationPlanV1), [entries, revision, target]);
   const complete = (execution: PluginActionExecution<unknown>) => completeTriagePostMutationIfNeeded(
     completeMutation, execution, bitbucketReviewPublicationMayHaveChangedProviderStateV1,
   );
@@ -521,9 +507,24 @@ function BitbucketReviewPublicationControls({
         />
       ) : null}
       <Row gap="small">
-        <Action.Control title={text('plugins.bitbucket.ui.mutations.review.submit', 'Submit review')} disabled={plan === null} action={SUBMIT_REVIEW_ACTION} controller={{
+        <Action.Control title={text('plugins.bitbucket.ui.mutations.review.submit', 'Submit review')} disabled={!canSubmit} action={SUBMIT_REVIEW_ACTION} controller={{
             prepare() {
-              if (plan === null) return null;
+              if (!canSubmit || target === null || revision === undefined) return null;
+              const plan: ReviewCommentPublicationPlanV1 = {
+                target,
+                baseRevision: revision.baseSha,
+                headRevision: revision.headSha,
+                entries,
+                // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
+                verdict: { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1({
+                  verdict: { kind: verdict, body: trimmedSummary },
+                  headRevision: revision.headSha,
+                  findings: selectedFindings,
+                  reviewId: input.admittedReview?.reviewId,
+                  quality,
+                  walkthrough: includeWalkthrough ? walkthrough : undefined,
+                })) },
+              };
               setSubmitExecution({ status: 'pending' });
               return { input: { v: 1, instance, localRef, lastKnownLocator: input.observation.locator, publicationPlan: plan } };
             },

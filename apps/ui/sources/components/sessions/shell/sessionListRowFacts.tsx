@@ -121,7 +121,7 @@ type SessionRowItem = Extract<SessionListIndexItem, { type: 'session' }>;
 export type SessionListRowContextChoices = Omit<SessionListRowContextInput, 'projectDisplayByKey' | 'groupProjectByGroupKey'>;
 
 /** A Session row that reads its own reachable display and Project context from the row facts. */
-export function SessionListSessionRowWithFacts(props: Readonly<
+export const SessionListSessionRowWithFacts = React.memo(function SessionListSessionRowWithFacts(props: Readonly<
     Omit<SessionListRowViewModelBoundaryProps, 'pluginDetails' | 'reachableSessionDisplay' | 'selectedSessionId' | 'selectedSessionServerId'
         | 'unscopedSelectionIsUnique' | keyof SessionListSelectedRowContextInput> & {
         item: SessionRowItem;
@@ -147,35 +147,46 @@ export function SessionListSessionRowWithFacts(props: Readonly<
         };
     }, [item, rowContextChoices]), areShallowEqual);
     return <SessionListRowViewModelBoundary {...boundaryProps} {...selected} />;
-}
+});
 
 /**
  * A list cell's row order: whether the row below it is the selected Session (the cell then drops its
  * separator) is read from the row facts, so only the cell above the old and the new selection redraws.
  */
-export function SessionListRowOrderWithFacts(props: React.PropsWithChildren<Readonly<{
+export const SessionListRowOrderWithFacts = React.memo(function SessionListRowOrderWithFacts(props: React.PropsWithChildren<Readonly<{
     followed: boolean;
-    next: SessionListRowSessionAddress | null;
+    next?: SessionListRowSessionAddress | null;
+    nextSessionId?: string | null;
+    nextServerId?: string | null;
 }>>): React.ReactElement {
-    const { next } = props;
+    const nextSessionId = props.nextSessionId !== undefined ? props.nextSessionId : (props.next?.sessionId ?? null);
+    const nextServerId = props.nextServerId !== undefined ? props.nextServerId : (props.next?.serverId ?? null);
     const precedesSelected = useSessionListRowFactsSelection(
-        React.useCallback((facts: SessionListRowFacts) => next !== null && isSelectedSessionRow(facts.selection, next), [next]),
+        React.useCallback(
+            (facts: SessionListRowFacts) => nextSessionId !== null && isSelectedSessionRow(facts.selection, { sessionId: nextSessionId, serverId: nextServerId }),
+            [nextSessionId, nextServerId],
+        ),
         Object.is,
     );
     return <CollectionRowOrder followed={props.followed} precedesSelected={precedesSelected}>{props.children}</CollectionRowOrder>;
-}
+});
 
-const selectProjectHeaderViewModelByGroupKey = (facts: SessionListRowFacts) => facts.projectHeaderViewModelState.projectHeaderViewModelByGroupKey;
-
-/** A group header that reads the Project header view models from the row facts. */
-export function SessionListHeaderItemWithFacts(
-    props: Omit<React.ComponentProps<typeof SessionListHeaderItem>, 'projectHeaderViewModelByGroupKey'>,
+/** A group header that reads only its own Project header view model from the row facts. */
+export const SessionListHeaderItemWithFacts = React.memo(function SessionListHeaderItemWithFacts(
+    props: Omit<React.ComponentProps<typeof SessionListHeaderItem>, 'projectHeaderViewModelByGroupKey' | 'projectHeaderViewModel'>,
 ): React.ReactElement {
-    const projectHeaderViewModelByGroupKey = useSessionListRowFactsSelection(selectProjectHeaderViewModelByGroupKey, Object.is);
+    const groupKey = props.item.headerKind === 'project' ? String(props.item.groupKey ?? '').trim() : null;
+    const projectHeaderViewModel = useSessionListRowFactsSelection(
+        React.useCallback(
+            (facts: SessionListRowFacts) => (groupKey === null ? undefined : facts.projectHeaderViewModelState.projectHeaderViewModelByGroupKey.get(groupKey)),
+            [groupKey],
+        ),
+        Object.is,
+    );
     return (
         <SessionListHeaderItem
             {...props}
-            projectHeaderViewModelByGroupKey={projectHeaderViewModelByGroupKey}
+            projectHeaderViewModel={projectHeaderViewModel}
         />
     );
-}
+});

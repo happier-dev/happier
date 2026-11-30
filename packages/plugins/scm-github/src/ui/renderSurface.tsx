@@ -898,7 +898,7 @@ function ExactWrite({
   operation: keyof GithubRepositoryCapabilitiesV1['operations'];
 } & (
   | { primaryWrite: TriageDetailPrimaryWriteV1; payload: unknown }
-  | { primaryWrite?: undefined; payload: GithubWritePayloadV1 | null }
+  | { primaryWrite?: undefined; payload: GithubWritePayloadV1 | (() => GithubWritePayloadV1 | null) | null }
 )>): React.ReactElement {
   const text = usePluginTranslation();
   const capabilityReason = primaryWrite === undefined ? githubOperationCapabilityReason(text, capabilities, operation) : primaryWrite.disabledReason;

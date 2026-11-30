@@ -368,7 +368,10 @@ export function GitlabMergeRequestPublicationControls({
   const [summary, setSummary] = React.useState('');
   const [acknowledgement, setAcknowledgement] = React.useState<readonly string[] | null>(null);
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal);
+  const { quality, walkthrough } = useHappierReviewPublicationEvidence(
+    open ? input.admittedReview?.reviewId : undefined,
+    open ? input.admittedReview?.roundOrdinal : undefined,
+  );
 
   React.useEffect(() => {
     setAcknowledgement(null);
@@ -401,39 +404,55 @@ export function GitlabMergeRequestPublicationControls({
     open, continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
       pending: proposals.status === 'loading', loadMore: proposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
   });
-  const selected = proposals.proposals.filter((proposal) => selectedIds.includes(proposal.id));
+  const selected = React.useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
+  }, [proposals.proposals, selectedIds]);
   const summaryBody = summary.trim();
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  const publication = verdict === 'none' || !headRevision || summaryBody === ''
-    ? null : { kind: verdict, summary: buildReviewPublicationSummaryV1({
+  const selectedFindings = React.useMemo(
+    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
+    [open, selected],
+  );
+  const publication = React.useMemo(() => {
+    if (!open || verdict === 'none' || !headRevision || summaryBody === '') return null;
+    return {
+      kind: verdict,
+      summary: buildReviewPublicationSummaryV1({
         verdict: { kind: verdict, body: summaryBody },
         headRevision,
-        findings: selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+        findings: selectedFindings,
         reviewId: input.admittedReview?.reviewId,
         quality,
         walkthrough: includeWalkthrough ? walkthrough : undefined,
-      }) };
-  const verdictValue: GitlabMergeRequestReviewPublicationInputV1['publicationPlan']['verdict'] = publication === null
-    ? null
-    : { kind: publication.kind, body: serializeReviewPublicationSummaryForForgeV1(publication.summary) };
+      }),
+    };
+  }, [headRevision, includeWalkthrough, input.admittedReview?.reviewId, open, quality, selectedFindings, summaryBody, verdict, walkthrough]);
   const verdictNeedsBody = verdict !== 'none' && summaryBody === '';
   const publish = reviewPublicationPublish(text, { proposalCount: proposals.proposals.length, entryCount: selected.length });
-  const submitPayload = publish.blocked ? null : buildGitlabMergeRequestReviewPublicationInputV1(
-    input,
-    selected,
-    verdictValue,
-  );
-  const acknowledgedPayload = acknowledgement === null
-    ? null
-    : buildGitlabMergeRequestReviewPublicationInputV1(
+  // Validate the invariant target/entries/revision once per open/selection/verdict change — never per Summary keystroke.
+  const basePlanValid = React.useMemo(() => {
+    if (!open || publish.blocked || !headRevision || (selected.length === 0 && verdict === 'none')) return false;
+    return buildGitlabMergeRequestReviewPublicationInputV1(
       input,
       selected,
-      verdictValue,
-      acknowledgement,
-    );
+      verdict === 'none' ? null : { kind: verdict, body: 'summary' },
+    ) !== null;
+  }, [headRevision, input, open, publish.blocked, selected, verdict]);
+  const canSubmit = basePlanValid && !verdictNeedsBody;
+  const buildSubmitPayload = (ack?: readonly string[]) => {
+    if (!canSubmit) return null;
+    const verdictValue: GitlabMergeRequestReviewPublicationInputV1['publicationPlan']['verdict'] = publication === null
+      ? null
+      : { kind: publication.kind, body: serializeReviewPublicationSummaryForForgeV1(publication.summary) };
+    return buildGitlabMergeRequestReviewPublicationInputV1(input, selected, verdictValue, ack);
+  };
 
-  const submitControl = (payload: NonNullable<typeof submitPayload>): PluginUiActionControlController => ({
+  const submitControl = (ack?: readonly string[]): PluginUiActionControlController => ({
     prepare() {
+      const payload = buildSubmitPayload(ack);
+      if (payload === null) return null;
       setSubmitExecution({ status: 'pending' });
       return { input: payload };
     },
@@ -452,7 +471,7 @@ export function GitlabMergeRequestPublicationControls({
   });
 
   // Why Publish cannot run, from the same facts the plan above is built from.
-  const blocked: ReviewPublicationBlockedCause | null = submitPayload !== null && !verdictNeedsBody && acknowledgement === null
+  const blocked: ReviewPublicationBlockedCause | null = canSubmit && acknowledgement === null
     ? null
     : proposals.status === 'loading' ? 'proposalsLoading'
     : proposals.status === 'failed' ? 'proposalsFailed'
@@ -495,8 +514,8 @@ export function GitlabMergeRequestPublicationControls({
         walkthrough={walkthroughOffered && walkthrough
           ? { included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount: walkthrough.length }
           : null}
-        preview={submitPayload?.publicationPlan.verdict && publication ? publication.summary : null}
-        inlineCommentCount={submitPayload?.publicationPlan.entries.length ?? selected.length}
+        preview={canSubmit && publication ? publication.summary : null}
+        inlineCommentCount={selected.length}
         // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
         actions={<Action.Control
           title={publish.title}
@@ -506,11 +525,11 @@ export function GitlabMergeRequestPublicationControls({
             pluginId: GITLAB_PLUGIN_ID,
             localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
           }}
-          controller={submitPayload === null ? { prepare: () => null, onSettled() {} } : submitControl(submitPayload)}
+          controller={!canSubmit ? { prepare: () => null, onSettled() {} } : submitControl()}
         />}
       />
       <PublicationOutcome execution={submitExecution} />
-      {acknowledgedPayload === null ? null : (
+      {acknowledgement === null || !canSubmit ? null : (
         <Action.Control
           title={text(
             'plugins.gitlab.ui.publication.continueWithoutDrafts',
@@ -521,7 +540,7 @@ export function GitlabMergeRequestPublicationControls({
             pluginId: GITLAB_PLUGIN_ID,
             localId: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
           }}
-          controller={submitControl(acknowledgedPayload)}
+          controller={submitControl(acknowledgement)}
         />
       )}
     </Stack>

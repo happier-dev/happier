@@ -49,7 +49,8 @@ type SessionListHeaderItemProps = Readonly<{
     /** A Project label directly under its section's label (no rows between): it sits tight to that label. */
     firstInSection?: boolean;
     collapsedKeys: Readonly<Record<string, boolean>>;
-    projectHeaderViewModelByGroupKey: ReadonlyMap<string, SessionListProjectHeaderViewModel>;
+    projectHeaderViewModel?: SessionListProjectHeaderViewModel;
+    projectHeaderViewModelByGroupKey?: ReadonlyMap<string, SessionListProjectHeaderViewModel>;
     onOpenProject: (workspaceRefId: string, serverId?: string) => void;
     onCreateSessionFromWorkspaceScope: CreateSessionFromWorkspaceScopeHandler;
     onAddFolderToWorkspace: (item: Extract<SessionListIndexItem, { type: 'header' }>) => void;
@@ -120,13 +121,14 @@ const SessionListGroupHeaderItem = React.memo((rawProps: SessionListHeaderItemPr
     }, [router]);
     // The accepted baseline from the header VM (explicit null = none), and its Machine's reachability (P5 U5).
     const headerViewModel = props.item.headerKind === 'project'
-        ? props.projectHeaderViewModelByGroupKey.get(props.item.groupKey ?? '') : undefined;
+        ? (props.projectHeaderViewModel ?? props.projectHeaderViewModelByGroupKey?.get(props.item.groupKey ?? '')) : undefined;
     const faviconSource = headerViewModel ? headerViewModel.scopeHint : undefined;
     const faviconSourceReachable = useWorkspaceFaviconSourceReachable(faviconSource, props.workspaceFaviconsEnabled === true);
 
     const headerViewState = props.item.headerKind === 'folder' ? null : resolveSessionListHeaderViewState({
         item: props.item,
         collapsedKeys: props.collapsedKeys,
+        projectHeaderViewModel: headerViewModel,
         projectHeaderViewModelByGroupKey: props.projectHeaderViewModelByGroupKey,
         translateServerHeader: (server) => t('sessionsList.serverHeader', { server }),
     });

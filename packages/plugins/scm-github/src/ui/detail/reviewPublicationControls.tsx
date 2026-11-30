@@ -18,7 +18,7 @@ import {
 } from '../../triage/mutations/contracts.js';
 import type { GithubRepositoryCapabilitiesV1 } from '../../triage/capabilities.js';
 import {
-  buildGithubIssueCommentInputV1, buildGithubPullRequestThreadReplyInputV1,
+  buildGithubIssueCommentInputV1, buildGithubPullRequestTargetInputV1, buildGithubPullRequestThreadReplyInputV1,
   buildGithubPullRequestReviewPublicationInputV1,
   type GithubMutationResultV1,
 } from './mutations.js';
@@ -30,7 +30,9 @@ type PublicationWriteControlProps = Readonly<{
   localId: string;
   payload: NonNullable<ReturnType<typeof buildGithubIssueCommentInputV1>>
     | NonNullable<ReturnType<typeof buildGithubPullRequestThreadReplyInputV1>>
-    | NonNullable<ReturnType<typeof buildGithubPullRequestReviewPublicationInputV1>> | null;
+    | NonNullable<ReturnType<typeof buildGithubPullRequestReviewPublicationInputV1>>
+    | (() => NonNullable<ReturnType<typeof buildGithubPullRequestReviewPublicationInputV1>> | null)
+    | null;
   title: string;
   titleKey?: string;
   variant?: 'primary' | 'secondary';
@@ -204,7 +206,10 @@ export function PullRequestReviewPublicationWrite({
   const [selectedIds, setSelectedIds] = useReviewPublicationSelection(proposals);
   const [verdictBody, setVerdictBody] = React.useState('');
   const [includeWalkthrough, setIncludeWalkthrough] = React.useState(true);
-  const { quality, walkthrough } = useHappierReviewPublicationEvidence(input.admittedReview?.reviewId, input.admittedReview?.roundOrdinal);
+  const { quality, walkthrough } = useHappierReviewPublicationEvidence(
+    open ? input.admittedReview?.reviewId : undefined,
+    open ? input.admittedReview?.roundOrdinal : undefined,
+  );
   const draftFindings = React.useMemo(
     () => proposals.map((proposal) => ({ id: proposal.id, title: reviewPublicationFindingTitle(proposal) })),
     [proposals],
@@ -229,58 +234,67 @@ export function PullRequestReviewPublicationWrite({
     open, continuation: { title: text('plugins.github.ui.loadMoreComments', 'Load more comments'),
       pending: proposalRead === 'loading', loadMore: publicationProposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary: setVerdictBody,
   });
-  const selected = React.useMemo(
-    () => proposals.filter(proposal => selectedIds.includes(proposal.id)),
-    [proposals, selectedIds],
-  );
+  const selected = React.useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return proposals.filter(proposal => idSet.has(proposal.id));
+  }, [proposals, selectedIds]);
   const publish = reviewPublicationPublish(text, { proposalCount: proposals.length, entryCount: selected.length });
-  const publication = React.useMemo(() => {
-    if (proposalRead !== 'ready') return null;
-    const revision = input.observation.snapshot.reviewRevision;
-    if (revision === undefined) return null;
-    const entries = selected.map(buildReviewCommentPublicationEntryV1);
-    const authoredBody = verdictBody.trim();
-    if (authoredBody === '') return null;
-    const summary = buildReviewPublicationSummaryV1({
+  const revision = input.observation.snapshot.reviewRevision;
+  const authoredBody = verdictBody.trim();
+  const entries = React.useMemo(
+    () => (open && proposalRead === 'ready' ? selected.map(buildReviewCommentPublicationEntryV1) : []),
+    [open, proposalRead, selected],
+  );
+  const selectedFindings = React.useMemo(
+    () => (open ? selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []) : []),
+    [open, selected],
+  );
+  const summaryPreview = React.useMemo(() => {
+    if (!open || proposalRead !== 'ready' || revision === undefined || authoredBody === '') return null;
+    return buildReviewPublicationSummaryV1({
       verdict: { kind: verdict, body: authoredBody },
       headRevision: revision.headSha,
-      findings: selected.flatMap(proposal => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+      findings: selectedFindings,
       reviewId: input.admittedReview?.reviewId,
       quality,
       walkthrough: includeWalkthrough ? walkthrough : undefined,
     });
-    const plan = parseReviewCommentPublicationPlanV1({
-      target: Object.freeze({
-        providerId: 'github',
-        ...githubReviewPublicationCredential(input.instance.binding),
-        subtarget: null,
-        entryRef: Object.freeze({
-          sourceId: `${GITHUB_PLUGIN_ID}/github-forge`,
-          kindId: input.observation.entryRef.kindId,
-          collisionScope: input.observation.entryRef.collisionScope,
-          entryId: input.observation.entryRef.entryId,
-        }),
-      }),
-      baseRevision: revision.baseSha,
-      headRevision: revision.headSha,
-      entries: Object.freeze(entries),
-      verdict: Object.freeze({ kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(summary) }),
-    });
-    return { plan, summary };
-  }, [includeWalkthrough, input, proposalRead, quality, selected, verdict, verdictBody, walkthrough]);
-  const payload = React.useMemo(
-    () => publication === null || publish.blocked
-      ? null
-      : buildGithubPullRequestReviewPublicationInputV1(input, publication.plan),
-    [input, publication, publish.blocked],
+  }, [authoredBody, includeWalkthrough, input.admittedReview?.reviewId, open, proposalRead, quality, revision, selectedFindings, verdict, walkthrough]);
+  const routeValid = React.useMemo(
+    () => (open && proposalRead === 'ready' && revision !== undefined ? buildGithubPullRequestTargetInputV1(input) !== null : false),
+    [input, open, proposalRead, revision],
   );
+  const preparePayload = React.useMemo(() => {
+    if (!open || summaryPreview === null || revision === undefined || publish.blocked || !routeValid) return null;
+    return () => {
+      const plan = parseReviewCommentPublicationPlanV1({
+        target: Object.freeze({
+          providerId: 'github',
+          ...githubReviewPublicationCredential(input.instance.binding),
+          subtarget: null,
+          entryRef: Object.freeze({
+            sourceId: `${GITHUB_PLUGIN_ID}/github-forge`,
+            kindId: input.observation.entryRef.kindId,
+            collisionScope: input.observation.entryRef.collisionScope,
+            entryId: input.observation.entryRef.entryId,
+          }),
+        }),
+        baseRevision: revision.baseSha,
+        headRevision: revision.headSha,
+        entries: Object.freeze(entries),
+        verdict: Object.freeze({ kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(summaryPreview) }),
+      });
+      return buildGithubPullRequestReviewPublicationInputV1(input, plan);
+    };
+  }, [entries, input, open, publish.blocked, revision, routeValid, summaryPreview, verdict]);
   // Why Publish cannot run, from the same facts the plan above is built from.
   const blocked: ReviewPublicationBlockedCause | null = proposalRead === 'loading' ? 'proposalsLoading'
     : proposalRead === 'failed' ? 'proposalsFailed'
-      : input.observation.snapshot.reviewRevision === undefined ? 'revisionUnknown'
-        : verdictBody.trim() === '' ? 'summaryMissing'
+      : revision === undefined ? 'revisionUnknown'
+        : authoredBody === '' ? 'summaryMissing'
           : publish.blocked ? 'noFindingChecked'
-            : payload === null ? 'planRejected'
+            : preparePayload === null ? 'planRejected'
               : null;
   if (!open) {
     return <ReviewPublicationEntry forgeName="GitHub" proposalCount={proposals.length} selectedCount={selected.length}
@@ -333,12 +347,12 @@ export function PullRequestReviewPublicationWrite({
       walkthrough={walkthrough?.length
         ? { included: includeWalkthrough, onChange: draft.setWalkthroughIncluded, stopCount: walkthrough.length }
         : null}
-      preview={publication?.summary ?? null}
-      inlineCommentCount={publication?.plan.entries.length ?? selected.length}
+      preview={summaryPreview}
+      inlineCommentCount={entries.length}
       // One publish action, named for what the plan posts (UI refinements 2026-11-26 09:26Z).
       actions={<WriteControl
         localId={GITHUB_TRIAGE_MUTATION_ACTION_IDS_V1.pullRequestSubmitReview}
-        payload={payload}
+        payload={preparePayload}
         title={publish.title}
         variant="primary"
         parseResult={parseReviewPublicationResult}

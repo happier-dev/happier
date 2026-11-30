@@ -312,29 +312,47 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
     continuation: { title: text('plugins.triage.detailStory.showMore', 'Read more'),
       pending: proposals.status === 'loading', loadMore: proposals.loadMore }, selection: draftSelection, walkthrough: draftWalkthrough, verdictOptions, setVerdict, setSummary,
   });
-  const selected = proposals.proposals.filter((proposal) => selectedIds.includes(proposal.id));
+  const selected = React.useMemo(() => {
+    if (selectedIds.length === 0) return [];
+    const idSet = new Set(selectedIds);
+    return proposals.proposals.filter((proposal) => idSet.has(proposal.id));
+  }, [proposals.proposals, selectedIds]);
   const body = summary.trim();
   const headRevision = input.observation.snapshot.reviewRevision?.headSha;
-  // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
-  const verdictValue: ReviewCommentPublicationVerdictV1 | null = verdict === 'none' || body === '' || !headRevision
-    ? null
-    : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1({
-      verdict: { kind: verdict, body },
-      headRevision,
-      findings: selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
-      reviewId: input.admittedReview?.reviewId,
-      quality,
-      walkthrough: includeWalkthrough ? walkthrough : undefined,
-    })) };
-  const submitPayload = buildAzureSubmitReviewInputV1(input, selected, verdictValue);
+  const selectedFindings = React.useMemo(
+    () => selected.flatMap((proposal) => proposal.finding ? [{ ...proposal.finding, happierCommentId: proposal.id }] : []),
+    [selected],
+  );
+  // Validate the invariant target/entries/revision once per selection/verdict change — never per Summary keystroke.
+  const baseSubmitValid = React.useMemo(
+    () => buildAzureSubmitReviewInputV1(input, selected, verdict === 'none' ? null : { kind: verdict, body: 'summary' }) !== null,
+    [input, selected, verdict],
+  );
   // Mirrors the public Reviews routing owner: file-scoped proposals stay provider-preflighted;
   // anything without a file belongs in the real user-authored verdict summary.
-  const selectedRequiresVerdict = selected.some((proposal) => !('filePath' in proposal.anchor));
-  const createPayload = selected.length === 1
-    ? buildAzureThreadCommentCreateInputV1(input, selected[0]!)
-    : null;
+  const selectedRequiresVerdict = React.useMemo(
+    () => selected.some((proposal) => !('filePath' in proposal.anchor)),
+    [selected],
+  );
+  const createPayload = React.useMemo(
+    () => (selected.length === 1 ? buildAzureThreadCommentCreateInputV1(input, selected[0]!) : null),
+    [input, selected],
+  );
   const submitControl: PluginUiActionControlController = {
     prepare() {
+      if (!baseSubmitValid) return null;
+      // The shared summary formatter: the person's words, the findings it posts and the round's evidence.
+      const verdictValue: ReviewCommentPublicationVerdictV1 | null = verdict === 'none' || body === '' || !headRevision
+        ? null
+        : { kind: verdict, body: serializeReviewPublicationSummaryForForgeV1(buildReviewPublicationSummaryV1({
+          verdict: { kind: verdict, body },
+          headRevision,
+          findings: selectedFindings,
+          reviewId: input.admittedReview?.reviewId,
+          quality,
+          walkthrough: includeWalkthrough ? walkthrough : undefined,
+        })) };
+      const submitPayload = buildAzureSubmitReviewInputV1(input, selected, verdictValue);
       if (submitPayload === null) return null;
       setSubmitExecution({ status: 'pending' });
       return { input: submitPayload };
@@ -405,7 +423,7 @@ export function AzureReviewPublicationControls({ input }: Readonly<{
         />
       ) : null}
       <Row gap="small">
-        <Action.Control title={text('plugins.azureDevops.ui.publication.submit', 'Submit review')} variant="primary" disabled={submitPayload === null || verdictNeedsBody || (selectedRequiresVerdict && verdict === 'none') || publicationRequiresReload(submitExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview }} controller={submitControl} />
+        <Action.Control title={text('plugins.azureDevops.ui.publication.submit', 'Submit review')} variant="primary" disabled={!baseSubmitValid || verdictNeedsBody || (selectedRequiresVerdict && verdict === 'none') || publicationRequiresReload(submitExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.submitReview }} controller={submitControl} />
         <Action.Control title={text('plugins.azureDevops.ui.publication.createThread', 'Publish as new thread')} variant="secondary" disabled={createPayload === null || publicationRequiresReload(createExecution)} action={{ pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_TRIAGE_MUTATION_ACTION_IDS.threadCommentCreate }} controller={createControl} />
       </Row>
       <PublicationOutcome execution={submitExecution} />

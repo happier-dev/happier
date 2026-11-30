@@ -2197,6 +2197,20 @@ export function useSessionListViewStateFromPaneState(
         workspaceFaviconsEnabled,
     ]);
 
+    const rowContextChoices = React.useMemo(() => ({
+        enabled: sessionListRowContextV1 !== false,
+        identityDisplay: normalizeSessionListIdentityDisplay(sessionListIdentityDisplay),
+        statusWords: sessionListStatusWords === true,
+        faviconsEnabled: workspaceFaviconsEnabled,
+        details: sessionRowDetails,
+    }), [
+        sessionListIdentityDisplay,
+        sessionListRowContextV1,
+        sessionListStatusWords,
+        sessionRowDetails,
+        workspaceFaviconsEnabled,
+    ]);
+
     const renderSessionItem = React.useCallback((
         item: Extract<SessionListIndexItem, { type: 'session' }>,
     ) => {
@@ -2253,13 +2267,7 @@ export function useSessionListViewStateFromPaneState(
                     ? sessionListIdentityDisplay
                     : 'avatar'}
                 draftScope={draftScope}
-                rowContextChoices={{
-                    enabled: sessionListRowContextV1 !== false,
-                    identityDisplay: normalizeSessionListIdentityDisplay(sessionListIdentityDisplay),
-                    statusWords: sessionListStatusWords === true,
-                    faviconsEnabled: workspaceFaviconsEnabled,
-                    details: sessionRowDetails,
-                }}
+                rowContextChoices={rowContextChoices}
                 pinnedSessionKeys={orderingPersistenceState.pinnedKeySet}
                 rowViewport={rowViewport}
                 sessionTags={normalizedShellState.sessionTags}
@@ -2287,6 +2295,7 @@ export function useSessionListViewStateFromPaneState(
         densityViewState.compactMinimal,
         densityViewState.rowHeight,
         draftScope,
+        rowContextChoices,
         rowViewport,
         sessionListRowContextV1,
         sessionListStatusWords,
@@ -2579,8 +2588,11 @@ export function useSessionListViewStateFromPaneState(
         const nextNode = followed ? nodes[params.index + 1]?.kind === 'supporting_sections' ? nodes[params.index + 2] : nodes[params.index + 1] : undefined;
         const next = nextNode ? nodeByIdRef.current.get(nextNode.id) : undefined;
         return (
-            <SessionListRowOrderWithFacts followed={followed}
-                next={next?.type === 'session' ? { sessionId: next.sessionId, serverId: next.serverId ?? null } : null}>
+            <SessionListRowOrderWithFacts
+                followed={followed}
+                nextSessionId={next?.type === 'session' ? next.sessionId : null}
+                nextServerId={next?.type === 'session' ? (next.serverId ?? null) : null}
+            >
                 {item.type === 'workflow_run' ? renderWorkflowRunItemRef.current(item) : renderSessionItemRef.current(item)}
             </SessionListRowOrderWithFacts>
         );

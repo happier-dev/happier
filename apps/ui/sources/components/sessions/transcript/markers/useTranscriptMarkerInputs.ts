@@ -70,14 +70,37 @@ function findLateSettled(
   const { windowMinSeq, windowMaxSeq } = window;
   const windowCovers = window.isWindowMode && windowMinSeq !== null && windowMaxSeq !== null
     ? (seq: number) => seq >= windowMinSeq && seq <= windowMaxSeq : null;
-  const rowSeqs = windowCovers ? null : new Set(Object.values(messagesById ?? {}).map((row) => row.seq));
   const tailMin = tailBoundary?.kind === 'seq' ? tailBoundary.seq : -Infinity;
   const late = new Set<string>();
+  if (windowCovers) {
+    for (const { endSeq, turnId } of turnEnds) {
+      if (endSeq !== null && windowCovers(endSeq)) late.add(turnId);
+    }
+    return late.size > 0 ? late : null;
+  }
+  let neededSeqs: Set<number> | null = null;
   for (const { endSeq, turnId } of turnEnds) {
-    if (endSeq === null) continue;
-    const covered = windowCovers?.(endSeq)
-      ?? (endSeq >= tailMin && (rowSeqs?.has(endSeq) || endSeq === latestNonRenderableSeq));
-    if (covered) late.add(turnId);
+    if (endSeq === null || endSeq < tailMin) continue;
+    if (endSeq === latestNonRenderableSeq) {
+      late.add(turnId);
+    } else {
+      (neededSeqs ??= new Set()).add(endSeq);
+    }
+  }
+  if (neededSeqs && messagesById) {
+    const foundSeqs = new Set<number>();
+    for (const key in messagesById) {
+      const seq = messagesById[key]?.seq;
+      if (seq !== undefined && neededSeqs.has(seq)) {
+        foundSeqs.add(seq);
+        if (foundSeqs.size === neededSeqs.size) break;
+      }
+    }
+    if (foundSeqs.size > 0) {
+      for (const { endSeq, turnId } of turnEnds) {
+        if (endSeq !== null && endSeq >= tailMin && foundSeqs.has(endSeq)) late.add(turnId);
+      }
+    }
   }
   return late.size > 0 ? late : null;
 }
@@ -98,9 +121,10 @@ function useOpenedFacts(
       ? readCommittedCoverage(session.id)
       : null;
   }, []);
+  const turnsUnknown = session.sessionTurns == null;
   React.useLayoutEffect(() => {
     if (!signal || signal.get().presented) rememberPendingRows();
-  });
+  }, [appTranscript, hasTranscriptRows, rememberPendingRows, session.id, signal, turnsUnknown]);
   const capture = React.useCallback(
     (): CapturedOpen => ({
       sessionId: current.current.session.id,
