@@ -62,6 +62,12 @@ export interface StatusMessage {
 export interface ProviderUserPromptMessage {
   type: 'user-message';
   text: string;
+  /**
+   * The host input (Pending localId) the provider attributed this prompt to: a localId when the
+   * prompt is the one the host handed off, `null` when the provider reports it was not, and absent
+   * when the provider does not report attribution.
+   */
+  handoffLocalId?: string | null;
 }
 
 /**

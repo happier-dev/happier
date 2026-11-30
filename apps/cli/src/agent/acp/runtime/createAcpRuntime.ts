@@ -86,7 +86,10 @@ import {
 import type {
   SessionProviderInputConsumer,
 } from '@/agent/runtime/sessionInput/types';
-import { PROVIDER_OBSERVED_USER_PROMPT_META_KEY } from '@/session/shared/providerObservedUserPrompt';
+import {
+  buildProviderObservedUserPromptHandoffMeta,
+  PROVIDER_OBSERVED_USER_PROMPT_META_KEY,
+} from '@/session/shared/providerObservedUserPrompt';
 import { resolveSessionMediaDedupeKey } from '@/session/sessionMedia/sessionMediaDedupeKey';
 import type { SessionMediaPersistResult } from '@/session/sessionMedia/createAgentSessionMediaPersister';
 import { boundSessionMediaEnvelopeEntries } from '@/session/sessionMedia/boundSessionMediaEnvelopeEntries';
@@ -348,6 +351,17 @@ export type AcpRuntimeBackend = Omit<AgentBackend, 'waitForResponseComplete' | '
   sendPromptPayloadWithEvidence?: (
     sessionId: string,
     payload: AgentPromptPayload,
+  ) => Promise<AcpPromptSubmissionEvidence>;
+  /**
+   * Optional: sendPromptWithEvidence for a prompt that submits a host input (Pending localId). A
+   * backend implements it when its provider can attribute the user prompt it later reports
+   * (`user-message.handoffLocalId`) to that input. Used only when the prompt has a localId and no
+   * payload method takes precedence.
+   */
+  sendHostInputPromptWithEvidence?: (
+    sessionId: string,
+    prompt: string,
+    hostInput: Readonly<{ localId: string }>,
   ) => Promise<AcpPromptSubmissionEvidence>;
   /**
    * Optional provider-native ACP session mode change (e.g. "plan" vs "code").
@@ -1807,9 +1821,15 @@ export function createAcpRuntime(params: {
             // text-derived id would collapse legitimate repeats of identical prompt text
             // (e.g. two "continue" injections) into one transcript row. Commit retries reuse
             // the localId captured by this single enqueue, so delivery stays idempotent.
+            // When the provider reports which host input this prompt belongs to, the row records
+            // it; the row's own localId stays occurrence-unique.
             return params.session.sendUserTextMessageCommitted(msg.text, {
               localId: `provider-user-prompt:${randomUUID()}`,
-              meta: { [PROVIDER_OBSERVED_USER_PROMPT_META_KEY]: true, provider: params.provider },
+              meta: {
+                [PROVIDER_OBSERVED_USER_PROMPT_META_KEY]: true,
+                provider: params.provider,
+                ...(msg.handoffLocalId !== undefined ? buildProviderObservedUserPromptHandoffMeta(msg.handoffLocalId) : {}),
+              },
               provenance: observedTranscriptProvenance,
             }).catch((error) => {
               if (!turn.turnAborted) {
@@ -2512,6 +2532,7 @@ export function createAcpRuntime(params: {
     prompt: string,
     callbacks: ProviderPromptSubmissionCallbacks = {},
     metadata?: Record<string, unknown>,
+    hostInputLocalId?: string | null,
   ): Promise<void> => {
     const turn = turnState;
     if (!sessionId) {
@@ -2532,6 +2553,8 @@ export function createAcpRuntime(params: {
         submissionEvidence = await b.sendPromptPayloadWithEvidence(sessionId, { text: prompt, meta: metadata });
       } else if (metadata && b.sendPromptPayload) {
         await b.sendPromptPayload(sessionId, { text: prompt, meta: metadata });
+      } else if (hostInputLocalId && b.sendHostInputPromptWithEvidence) {
+        submissionEvidence = await b.sendHostInputPromptWithEvidence(sessionId, prompt, { localId: hostInputLocalId });
       } else if (b.sendPromptWithEvidence) {
         submissionEvidence = await b.sendPromptWithEvidence(sessionId, prompt);
       } else {
@@ -2936,7 +2959,7 @@ export function createAcpRuntime(params: {
     },
 
     async sendPromptWithMeta(promptParams: ProviderPromptWithMeta): Promise<void> {
-      await sendPromptToProvider(promptParams.text, promptParams, promptParams.meta);
+      await sendPromptToProvider(promptParams.text, promptParams, promptParams.meta, promptParams.localId);
     },
 
     async compactContext(command: string): Promise<void> {

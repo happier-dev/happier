@@ -414,6 +414,9 @@ async function startSharedTerminal() {
     mark: () => messages.length,
     statuses: (mark: number) => since(mark).flatMap((message) => (message.type === 'status' ? [message.status] : [])),
     userRows: (mark: number) => since(mark).flatMap((message) => (message.type === 'user-message' ? [message.text] : [])),
+    userAttributions: (mark: number) => since(mark).flatMap((message) => (
+      message.type === 'user-message' ? [{ text: message.text, handoffLocalId: message.handoffLocalId }] : []
+    )),
     deltas: (mark: number) => since(mark).flatMap((message) => (
       message.type === 'model-output' && message.textDelta ? [message.textDelta] : []
     )),
@@ -466,6 +469,26 @@ describe('Pi shared local control (bridge in a Pi TUI child, shared-terminal hos
     expect(pi.deltas(mark)).toEqual(['echo: ', 'hello from the web']);
     expect(pi.userRows(mark)).toEqual(['hello from the web']);
     expect(pi.statuses(mark)).toEqual(['running', 'idle']);
+  });
+
+  it('attributes identical prompts to the handoff that produced each, and never a terminal prompt', async () => {
+    const pi = await startSharedTerminal();
+    const mark = pi.mark();
+
+    await expect(pi.backend.sendHostInputPromptWithEvidence(pi.sessionId, 'same prompt', { localId: 'pending-a' }))
+      .resolves.toEqual({ kind: 'terminal_handoff' });
+    await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle']), WAIT);
+    pi.tell({ kind: 'type', text: 'same prompt' });
+    await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle', 'running', 'idle']), WAIT);
+    await expect(pi.backend.sendHostInputPromptWithEvidence(pi.sessionId, 'same prompt', { localId: 'pending-b' }))
+      .resolves.toEqual({ kind: 'terminal_handoff' });
+    await vi.waitFor(() => expect(pi.statuses(mark)).toEqual(['running', 'idle', 'running', 'idle', 'running', 'idle']), WAIT);
+
+    expect(pi.userAttributions(mark)).toEqual([
+      { text: 'same prompt', handoffLocalId: 'pending-a' },
+      { text: 'same prompt', handoffLocalId: null },
+      { text: 'same prompt', handoffLocalId: 'pending-b' },
+    ]);
   });
 
   it('mirrors terminal input once as provider user input while the terminal turn runs', async () => {

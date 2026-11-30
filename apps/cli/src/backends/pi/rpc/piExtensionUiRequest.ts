@@ -35,8 +35,17 @@ function readTimeout(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : null;
 }
 
+export type PiExtensionUserInput = Readonly<{
+  text: string;
+  /**
+   * Shared-control bridges report the handoff the input belongs to (`null`: none). Absent when the
+   * marker carries no attribution (the spawned RPC bridge).
+   */
+  handoffLocalId?: string | null;
+}>;
+
 /** Decode the session-bound bridge's submitted extension input, before diagnostic tracing. */
-export function parsePiExtensionUserInput(value: unknown): string | null {
+export function parsePiExtensionUserInput(value: unknown): PiExtensionUserInput | null {
   const request = asRecord(value);
   if (request?.type !== 'extension_ui_request' || request.method !== 'notify' || typeof request.message !== 'string') return null;
   let payload: unknown;
@@ -46,9 +55,10 @@ export function parsePiExtensionUserInput(value: unknown): string | null {
     return null;
   }
   const record = asRecord(payload);
-  return record?.type === PI_BRIDGE_USER_INPUT_MARKER_TYPE && typeof record.text === 'string' && record.text.length > 0
-    ? record.text
-    : null;
+  if (record?.type !== PI_BRIDGE_USER_INPUT_MARKER_TYPE || typeof record.text !== 'string' || record.text.length === 0) return null;
+  if (!('handoffLocalId' in record)) return { text: record.text };
+  // A present but unreadable attribution never names a handoff.
+  return { text: record.text, handoffLocalId: readString(record.handoffLocalId) };
 }
 
 export function parsePiBlockingExtensionUiRequest(value: unknown): PiBlockingExtensionUiRequest | null {

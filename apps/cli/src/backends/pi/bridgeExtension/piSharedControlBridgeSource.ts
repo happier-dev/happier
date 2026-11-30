@@ -28,6 +28,15 @@ export const PI_SHARED_CONTROL_BRIDGE_IMPORTS = 'import { connect } from "node:n
  * The bridge confirms its call to Pi's sendUserMessage. Pi owns command and input preparation,
  * execution, and transcript turns, which the bridge forwards as they occur.
  *
+ * Handoff attribution: a `prompt` may carry the host input's `inputLocalId`. Pi reports no origin on
+ * user messages, so the bridge attributes the next user message to that handoff only on
+ * unambiguous evidence: exactly one `input` event since the handoff, from an extension (its own
+ * sendUserMessage), and the message text equal to the prompt (CRLF to LF, trimmed). Anything else
+ * (terminal or other input in between, text rewritten by templates or input extensions, another
+ * run first) reports `handoffLocalId: null`. Residual risk: a terminal prompt with the same text that
+ * starts its run while this prompt is still in Pi's preparation makes Pi drop this prompt (an
+ * upstream race), and that terminal message can be attributed.
+ *
  * The bridge never touches the terminal: no stdout/stderr writes and no TUI notifications. On a
  * deliberate shutdown it says `bye`; after a close or socket error every handler is inert so the
  * TUI keeps working on its own.
@@ -101,12 +110,18 @@ function readSharedControlUserText(message) {
     .join("\\n");
 }
 
+function normalizeSharedControlHandoffText(text) {
+  return text.replace(/\\r\\n/g, "\\n").trim();
+}
+
 function startSharedControl(pi, ctx, endpoint, sideChannel) {
   let live = true;
   let admitted = false;
   let socket = null;
   let markerCount = 0;
   let compacting = false;
+  // The latest handed-off prompt whose user message has not been seen yet.
+  let pendingHandoff = null;
 
   const goInert = () => {
     live = false;
@@ -142,9 +157,15 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
         respond(command.id, "prompt", false, { error: SHARED_CONTROL_BUSY_ERROR });
         return;
       }
+      const inputLocalId = typeof command.inputLocalId === "string" && command.inputLocalId ? command.inputLocalId : null;
+      // Set before the call: Pi may emit the input event synchronously.
+      pendingHandoff = inputLocalId
+        ? { localId: inputLocalId, text: normalizeSharedControlHandoffText(message), sawOwnInput: false, foreignInput: false }
+        : null;
       try {
         pi.sendUserMessage(message, { expandPromptTemplates: true });
       } catch {
+        pendingHandoff = null;
         respond(command.id, "prompt", false, {
           error: "Unable to confirm delivery to the Pi terminal",
           data: { outcome: SHARED_CONTROL_INDETERMINATE_OUTCOME },
@@ -244,6 +265,14 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
 
   on("message_start", sendOut);
 
+  // Observes only; returning nothing lets Pi continue with the input.
+  on("input", (event) => {
+    const slot = pendingHandoff;
+    if (!slot) return;
+    if (event.source === "extension" && !slot.sawOwnInput) slot.sawOwnInput = true;
+    else slot.foreignInput = true;
+  });
+
   on("message_update", (event) => {
     sendOut(projectSharedControlMessageUpdate(event));
   });
@@ -252,13 +281,20 @@ function startSharedControl(pi, ctx, endpoint, sideChannel) {
     const message = event.message;
     if (message?.role === "user") {
       const text = readSharedControlUserText(message);
+      // The first user message after a handoff decides its attribution.
+      const slot = pendingHandoff;
+      pendingHandoff = null;
       if (text) {
+        const handoffLocalId = slot && slot.sawOwnInput && !slot.foreignInput
+          && normalizeSharedControlHandoffText(text) === slot.text
+          ? slot.localId
+          : null;
         markerCount += 1;
         sendOut({
           type: "extension_ui_request",
           id: "happier-user-input-" + markerCount,
           method: "notify",
-          message: JSON.stringify({ type: SHARED_CONTROL_USER_INPUT_MARKER_TYPE, text }),
+          message: JSON.stringify({ type: SHARED_CONTROL_USER_INPUT_MARKER_TYPE, text, handoffLocalId }),
         });
       }
     }

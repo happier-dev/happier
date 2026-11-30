@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import { createFakeAcpRuntimeBackend } from '@/testkit/backends/acpRuntimeBackend';
 import { createApprovedPermissionHandler } from '@/testkit/backends/permissionHandler';
@@ -1061,5 +1061,84 @@ describe('createAcpRuntime (provider-initiated turns)', () => {
     expect(committedUserMessages[1]!.opts.localId).not.toBe(committedUserMessages[0]!.opts.localId);
     // Provider-observed user prompts are transcript rows, not ACP-forwarded agent messages.
     expect(sent.some((message) => message.type === 'message' && message.message.includes('BACKGROUND BASH'))).toBe(false);
+  });
+
+  it('records the host input a provider attributed an observed prompt to, only when the provider reports it', async () => {
+    const backend = createFakeAcpRuntimeBackend();
+    const committed: Array<{ localId: string; meta?: Record<string, unknown> }> = [];
+    const runtime = createAcpRuntime({
+      provider: 'pi',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({
+        sendUserTextMessageCommitted: async (_text, opts) => { committed.push(opts); },
+      }),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+    await runtime.startOrLoad({ resumeId: null });
+
+    backend.emit({ type: 'user-message', text: 'handed off', handoffLocalId: 'pending-local-1' });
+    backend.emit({ type: 'user-message', text: 'typed in the terminal', handoffLocalId: null });
+    backend.emit({ type: 'user-message', text: 'not reported' });
+    await expect.poll(() => committed.length).toBe(3);
+
+    expect(committed.map((opts) => opts.meta)).toEqual([
+      { providerObservedUserPrompt: true, provider: 'pi', providerObservedUserPromptHandoff: { v: 1, localId: 'pending-local-1' } },
+      { providerObservedUserPrompt: true, provider: 'pi', providerObservedUserPromptHandoff: { v: 1, localId: null } },
+      { providerObservedUserPrompt: true, provider: 'pi' },
+    ]);
+    // The observed row keeps its own occurrence identity; the attribution lives in meta only.
+    for (const opts of committed) expect(opts.localId).toEqual(expect.stringMatching(/^provider-user-prompt:/));
+  });
+});
+
+describe('createAcpRuntime (host input localId on prompt submission)', () => {
+  function startRuntime(backend: ReturnType<typeof createFakeAcpRuntimeBackend>) {
+    return createAcpRuntime({
+      provider: 'test-provider',
+      directory: '/tmp',
+      session: createBasicSessionClientWithOverrides({}),
+      messageBuffer: new MessageBuffer(),
+      mcpServers: {},
+      permissionHandler: createApprovedPermissionHandler(),
+      onThinkingChange: () => {},
+      ensureBackend: async () => backend,
+    });
+  }
+
+  it('passes the dispatch localId to a backend that accepts host input', async () => {
+    const sendHostInputPromptWithEvidence = vi.fn(async () => ({ kind: 'terminal_handoff' as const }));
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'terminal_handoff' as const }));
+    const backend = { ...createFakeAcpRuntimeBackend(), sendHostInputPromptWithEvidence, sendPromptWithEvidence };
+    const runtime = startRuntime(backend);
+    await runtime.startOrLoad({ resumeId: null });
+    const onProviderPromptHandedOff = vi.fn();
+
+    await runtime.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1', meta: { source: 'cli' }, onProviderPromptHandedOff });
+    await runtime.sendPromptWithMeta({ text: 'no localId' });
+
+    expect(sendHostInputPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi', { localId: 'pending-local-1' }]]);
+    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'no localId']]);
+    expect(onProviderPromptHandedOff).toHaveBeenCalledOnce();
+  });
+
+  it('leaves the prompt calls of other backends unchanged', async () => {
+    const sendPromptWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const sendPromptPayloadWithEvidence = vi.fn(async () => ({ kind: 'accepted_without_exact_final_response' as const }));
+    const evidenceOnly = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence };
+    const payload = { ...createFakeAcpRuntimeBackend(), sendPromptWithEvidence, sendPromptPayloadWithEvidence };
+
+    const first = startRuntime(evidenceOnly);
+    await first.startOrLoad({ resumeId: null });
+    await first.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1' });
+    const second = startRuntime(payload);
+    await second.startOrLoad({ resumeId: null });
+    await second.sendPromptWithMeta({ text: 'with meta', localId: 'pending-local-2', meta: { source: 'cli' } });
+
+    expect(sendPromptWithEvidence.mock.calls).toEqual([['sess_main', 'hi']]);
+    expect(sendPromptPayloadWithEvidence.mock.calls).toEqual([['sess_main', { text: 'with meta', meta: { source: 'cli' } }]]);
   });
 });

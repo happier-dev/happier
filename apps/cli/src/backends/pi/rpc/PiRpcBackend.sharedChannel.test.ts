@@ -32,7 +32,7 @@ import {
   type PiRpcChannelOpenSpec,
 } from './piRpcChannel';
 
-type BridgeCommand = Readonly<{ id: string; type: string; message?: string }>;
+type BridgeCommand = Readonly<{ id: string; type: string; message?: string; inputLocalId?: string }>;
 type BridgeReply = Readonly<{ success: boolean; data?: unknown; error?: string }>;
 type BridgeRecord = Record<string, unknown>;
 /**
@@ -243,6 +243,40 @@ describe('PiRpcBackend over an attached shared-terminal channel', () => {
 
     await expect(backend.startSession()).rejects.toThrow(/did not report a session id/);
     expect(fake.commands.flat().map((command) => command.type)).not.toContain('new_session');
+  });
+
+  it('sends the host input localId with a web prompt to the terminal only when the runtime supplies one', async () => {
+    const fake = createFakeAttachedPi('pi-terminal-session');
+    const { backend } = createAttachedBackend(fake);
+    const { sessionId } = await backend.startSession();
+
+    await expect(backend.sendHostInputPromptWithEvidence(sessionId, 'from the web', { localId: 'pending-local-1' }))
+      .resolves.toEqual({ kind: 'terminal_handoff' });
+    await flushIo();
+    await expect(backend.sendPromptWithEvidence(sessionId, 'without host input')).resolves.toEqual({ kind: 'terminal_handoff' });
+
+    const [tagged, plain] = promptCommands(fake);
+    expect(tagged).toMatchObject({ type: 'prompt', message: 'from the web', inputLocalId: 'pending-local-1' });
+    expect(plain).toMatchObject({ type: 'prompt', message: 'without host input' });
+    expect(plain).not.toHaveProperty('inputLocalId');
+  });
+
+  it('forwards the attribution the bridge gave each observed prompt', async () => {
+    const fake = createFakeAttachedPi('pi-terminal-session');
+    const { backend, messages } = createAttachedBackend(fake);
+    await backend.startSession();
+
+    fake.emitOut(userInputMarker('handed off', 'pending-local-1'));
+    fake.emitOut(userInputMarker('typed in the terminal', null));
+    fake.emitOut(userInputMarker('from an older bridge'));
+
+    const observed = messages.filter((message) => message.type === 'user-message');
+    expect(observed).toEqual([
+      { type: 'user-message', text: 'handed off', handoffLocalId: 'pending-local-1' },
+      { type: 'user-message', text: 'typed in the terminal', handoffLocalId: null },
+      { type: 'user-message', text: 'from an older bridge' },
+    ]);
+    expect(observed[2]).not.toHaveProperty('handoffLocalId');
   });
 
   it('reports terminal-started turns as provider activity with running and idle status', async () => {
@@ -687,11 +721,15 @@ describe('PiRpcBackend over an attached shared-terminal channel', () => {
   });
 });
 
-const userInputMarker = (text: string): BridgeRecord => ({
+const userInputMarker = (text: string, handoffLocalId?: string | null): BridgeRecord => ({
   type: 'extension_ui_request',
   id: `notify-${text}`,
   method: 'notify',
-  message: JSON.stringify({ type: PI_BRIDGE_USER_INPUT_MARKER_TYPE, text }),
+  message: JSON.stringify({
+    type: PI_BRIDGE_USER_INPUT_MARKER_TYPE,
+    text,
+    ...(handoffLocalId === undefined ? {} : { handoffLocalId }),
+  }),
 });
 
 /**
@@ -704,11 +742,15 @@ describe('ACP runtime over the attached channel with shared-mode event order', (
     const { backend } = createAttachedBackend(fake);
     const sent: ACPMessageData[] = [];
     const committedUserRows: string[] = [];
+    const committedUserMeta: unknown[] = [];
     const keepAlive = vi.fn();
     const onProviderTurnCompleted = vi.fn();
     const session = createBasicSessionClientWithOverrides({
       sendAgentMessage: (_provider, body) => { sent.push(body); },
-      sendUserTextMessageCommitted: async (text) => { committedUserRows.push(text); },
+      sendUserTextMessageCommitted: async (text, opts) => {
+        committedUserRows.push(text);
+        committedUserMeta.push(opts?.meta);
+      },
       keepAlive,
     });
     const runtime = createTestAcpRuntime({
@@ -726,7 +768,7 @@ describe('ACP runtime over the attached channel with shared-mode event order', (
     });
     await runtime.startOrLoad({ resumeId: null });
     const count = (type: string) => sent.filter((message) => message?.type === type).length;
-    return { fake, runtime, sent, committedUserRows, count, keepAlive, onProviderTurnCompleted };
+    return { fake, runtime, sent, committedUserRows, committedUserMeta, count, keepAlive, onProviderTurnCompleted };
   }
 
   it('lets the host publish the only presence update for a native Pi turn', async () => {
@@ -739,8 +781,32 @@ describe('ACP runtime over the attached channel with shared-mode event order', (
     expect(keepAlive.mock.calls).toEqual([[true, 'local'], [false, 'local']]);
   });
 
+  it('carries the dispatch localId to the terminal and records the attribution on the observed row', async () => {
+    const { fake, runtime, committedUserRows, committedUserMeta, count } = await startRuntime();
+    const webMessage = { role: 'user', content: [{ type: 'text', text: 'hi' }] };
+    fake.setPromptScript([
+      'response',
+      { type: 'agent_start' },
+      { type: 'message_start', message: webMessage },
+      userInputMarker('hi', 'pending-local-1'),
+      { type: 'message_end', message: webMessage },
+      { type: 'agent_end', willRetry: false },
+    ]);
+
+    await runtime.sendPromptWithMeta({ text: 'hi', localId: 'pending-local-1' });
+    await vi.waitFor(() => expect(count('task_complete')).toBe(1));
+
+    expect(promptCommands(fake)).toEqual([expect.objectContaining({ message: 'hi', inputLocalId: 'pending-local-1' })]);
+    expect(committedUserRows).toEqual(['hi']);
+    expect(committedUserMeta).toEqual([{
+      providerObservedUserPrompt: true,
+      provider: 'pi',
+      providerObservedUserPromptHandoff: { v: 1, localId: 'pending-local-1' },
+    }]);
+  });
+
   it('projects a prompt handed off by Happier once, using the same native input marker as terminal prompts', async () => {
-    const { fake, runtime, committedUserRows, count } = await startRuntime();
+    const { fake, runtime, committedUserRows, committedUserMeta, count } = await startRuntime();
     const webMessage = { role: 'user', content: [{ type: 'text', text: 'hi' }] };
     fake.setPromptScript([
       'response',
@@ -758,6 +824,8 @@ describe('ACP runtime over the attached channel with shared-mode event order', (
 
     expect(count('task_started')).toBe(1);
     expect(committedUserRows).toEqual(['hi']);
+    // A marker without an attribution (an older bridge) leaves the row unattributed.
+    expect(committedUserMeta).toEqual([{ providerObservedUserPrompt: true, provider: 'pi' }]);
   });
 
   it('reports a native model failure after successful handoff in the session', async () => {

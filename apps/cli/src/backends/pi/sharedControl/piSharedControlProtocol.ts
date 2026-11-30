@@ -17,7 +17,9 @@ import type { PiRpcCommandWithoutId } from '../rpc/types';
  * 4. `{type:'bye', reason}`: sent immediately before a deliberate close.
  *
  * Runner → bridge: one admission frame after the hello matches the bound native session. Raw Pi
- * RPC command lines follow, with the same shapes as the spawned RPC process.
+ * RPC command lines follow, with the same shapes as the spawned RPC process, except that `prompt`
+ * may carry `inputLocalId`: the host input it hands off. The bridge reports the attribution of each
+ * user message as `handoffLocalId` (string or null) in its user-input marker.
  *
  * The token travels only in the protected bridge config file, never in env or argv.
  */
