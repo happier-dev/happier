@@ -522,6 +522,8 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   automationIds: z.optional(z.array(IDENTIFIER_SCHEMA).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS))),
   /** Body-bearing list selection for the definitions in one demanded library page. */
   workflowDefinitionIds: z.optional(z.array(WorkflowDefinitionRefV1StringSchema).check(z.maxLength(ARTIFACT_LIST_PAGE_MAX_ITEMS_V1))),
+  /** Compact owned + shared Workflow trigger-summary projection for demanded definitions in 1 round-trip. */
+  workflowSummaries: z.optional(z.literal(true)),
   scopeSessionId: z.optional(IDENTIFIER_SCHEMA),
   scope: z.optional(z.enum(['account_inline', 'account_saved'])),
   managedTarget: z.optional(AutomationManagedTargetV1Schema),
@@ -569,6 +571,12 @@ export const AutomationDefinitionListRequestSchema = lazyZodSchema(() => z.stric
   if (value.workflowDefinitionId !== undefined && value.workflowDefinitionIds !== undefined) {
     context.addIssue({ code: 'custom', path: ['workflowDefinitionIds'], message: 'Choose one workflow selection' });
   }
+  if (value.workflowSummaries !== undefined && (
+    (value.workflowDefinitionId === undefined && value.workflowDefinitionIds === undefined)
+    || Object.keys(value).some(key => !['workflowSummaries', 'workflowDefinitionId', 'workflowDefinitionIds', 'limit', 'cursor'].includes(key))
+  )) {
+    context.addIssue({ code: 'custom', path: ['workflowSummaries'], message: 'Workflow summary projection requires workflowDefinitionIds or workflowDefinitionId without incompatible selections' });
+  }
   if (value.scope !== undefined && (value.scopeSessionId !== undefined
     || (value.scope === 'account_inline' && (value.workflowDefinitionId !== undefined || value.workflowDefinitionIds !== undefined)))) {
     context.addIssue({ code: 'custom', path: ['scope'], message: 'Account scope cannot be combined with Session selection; inline scope cannot select saved workflows' });
@@ -589,7 +597,7 @@ export type AutomationTriggerEventDeclarationsResponse = z.infer<typeof Automati
 /** Explicit private-content demand; ordinary definition queries remain bodyless summaries. */
 export const AutomationDefinitionDetailsRequestSchema = lazyZodSchema(() => z.safeExtend(AutomationDefinitionListRequestSchema, {
   details: z.literal(true),
-}).check(z.refine(value => value.subject === undefined && value.actionId === undefined, 'Selected attachments return list-safe rows only')));
+}).check(z.refine(value => value.subject === undefined && value.actionId === undefined && value.workflowSummaries === undefined, 'Selected attachments return list-safe rows only')));
 export type AutomationDefinitionDetailsRequest = z.infer<typeof AutomationDefinitionDetailsRequestSchema>;
 
 export const AutomationLegacySessionLifecycleSelectionV1Schema = lazyZodSchema(() => z.strictObject({
@@ -613,6 +621,8 @@ export type AutomationDefinitionDetailsResponse = z.infer<typeof AutomationDefin
 
 export const AutomationDefinitionListResponseSchema = lazyZodSchema(() => z.strictObject({
   automations: z.array(AutomationDefinitionListItemSchema).check(z.maxLength(AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS)),
+  /** Compact owned + shared Workflow trigger summaries when requested via `workflowSummaries: true`. */
+  workflowSummaries: z.optional(z.array(WorkflowTriggerSummaryV1Schema)),
   /** Authorized Team facts only; never another Account's private trigger-set details. */
   sharedWorkflowSummaries: z.optional(z.array(WorkflowTriggerSummaryV1Schema)),
   attached: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.attached),

@@ -130,11 +130,46 @@ export const WorkflowTriggerSummaryV1Schema = lazyZodSchema(() => z.strictObject
 }));
 export type WorkflowTriggerSummaryV1 = z.infer<typeof WorkflowTriggerSummaryV1Schema>;
 
+type WorkflowTriggerSummarySourceBaseV1 = Readonly<{ id: string; enabled: boolean }>;
+export type WorkflowTriggerSummarySourceTriggerV1 =
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{ kind: 'action'; consentFor: unknown }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'action';
+      phase: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['phase'];
+      actionIds: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['actionIds'];
+      subjectKind?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['subjectKind'];
+      subjectKey?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['subjectKey'];
+      mode?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['mode'];
+      onFailure?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'action' }>['onFailure'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'schedule';
+      schedule: Extract<WorkflowTriggerSummaryInputV1, { kind: 'schedule' }>['schedule'];
+      nextRunAt: number | null;
+      remainingOccurrences?: Extract<WorkflowTriggerSummaryInputV1, { kind: 'schedule' }>['remainingOccurrences'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'pluginEvent';
+      eventRef: Extract<WorkflowTriggerSummaryInputV1, { kind: 'pluginEvent' }>['eventRef'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'sessionLifecycle';
+      events: Extract<WorkflowTriggerSummaryInputV1, { kind: 'sessionLifecycle' }>['events'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'runLifecycle';
+      condition: Extract<WorkflowTriggerSummaryInputV1, { kind: 'runLifecycle' }>['condition'];
+    }>)
+  | (WorkflowTriggerSummarySourceBaseV1 & Readonly<{
+      kind: 'prComment' | 'ciFailed';
+      watch?: Readonly<{ nextRunAt: number | null }>;
+    }>);
+
 /** Both owned and Team projections consume the scheduler's next time, never recompute it. */
 export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
   id: string; workflowDefinitionId?: string | null; enabled: boolean;
   setUpBy?: WorkflowTriggerSetUpByV1;
-  triggers: readonly import('../../automations/automationTriggerProjectionV1.js').AutomationTriggerListItem[];
+  triggers: readonly WorkflowTriggerSummarySourceTriggerV1[];
 }>): Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> {
     const summary: Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> = { triggers: [], nextRunAt: null };
     for (const trigger of row.triggers) {

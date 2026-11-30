@@ -509,6 +509,32 @@ describe('Automation versioned API schemas', () => {
     expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({ automationIds: ['automation-1'], workflowDefinitionId: 'builtin:keep-going', details: true }).success).toBe(false);
   });
 
+  it('allows compact workflowSummaries projection only with workflowDefinitionIds or workflowDefinitionId and never with details', () => {
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true }).success).toBe(true);
+    expect(Api.AutomationDefinitionListRequestSchema.safeParse({ workflowDefinitionId: 'builtin:keep-going', workflowSummaries: true }).success).toBe(true);
+    for (const invalid of [
+      { workflowSummaries: true },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: false },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, scope: 'account_saved' },
+      { workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, scopeSessionId: 'session-1' },
+      { automationIds: ['automation-1'], workflowSummaries: true },
+    ]) {
+      expect(Api.AutomationDefinitionListRequestSchema.safeParse(invalid).success).toBe(false);
+    }
+    expect(Api.AutomationDefinitionDetailsRequestSchema.safeParse({
+      workflowDefinitionIds: ['builtin:keep-going'], workflowSummaries: true, details: true,
+    }).success).toBe(false);
+    expect(Api.AutomationDefinitionListResponseSchema.safeParse({
+      automations: [],
+      workflowSummaries: [{
+        workflowDefinitionId: 'builtin:keep-going',
+        triggers: [{ kind: 'schedule', schedule: schedule.schedule, automationId: listDefinition.id, triggerId: schedule.id, enabled: true, nextRunAt: 100 }],
+        nextRunAt: 100,
+      }],
+      nextCursor: null,
+    }).success).toBe(true);
+  });
+
   it('projects plural trigger identity while keeping private definitions detail-only', () => {
     const detail = {
       ...listDefinition,

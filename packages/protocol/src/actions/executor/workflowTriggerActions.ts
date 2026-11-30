@@ -1205,9 +1205,10 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (selected.size === 0) return summaries;
       let cursor: string | undefined;
       do {
-        const page = await deps.automations.list({ workflowDefinitionIds: [...selected], ...(cursor ? { cursor } : {}) });
-        const owned = summarizeWorkflowTriggerRowsV1(page.automations.filter(row => (row.scopeSessionId ?? null) === null));
-        for (const value of [...owned.values(), ...(page.sharedWorkflowSummaries ?? [])]) {
+        const page = await deps.automations.list({ workflowDefinitionIds: [...selected], workflowSummaries: true, ...(cursor ? { cursor } : {}) });
+        const pageSummaries = page.workflowSummaries
+          ?? [...summarizeWorkflowTriggerRowsV1(page.automations.filter(row => (row.scopeSessionId ?? null) === null)).values()];
+        for (const value of [...pageSummaries, ...(page.sharedWorkflowSummaries ?? [])]) {
           if (!selected.has(value.workflowDefinitionId)) continue;
           const summary = summaries.get(value.workflowDefinitionId) ?? { triggers: [], nextRunAt: null };
           summary.triggers.push(...value.triggers);

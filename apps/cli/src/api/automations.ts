@@ -92,7 +92,7 @@ export async function listAutomationDefinitions(params: Readonly<Partial<Automat
     timeout: AUTOMATION_HTTP_TIMEOUT_MS,
     validateStatus: () => true,
   };
-  const response = query.healthCheckSources !== undefined || query.subject !== undefined || query.actionId !== undefined || query.workflowDefinitionIds !== undefined || query.managedTarget !== undefined || query.managedTargetUnindexed !== undefined
+  const response = query.healthCheckSources !== undefined || query.subject !== undefined || query.actionId !== undefined || query.workflowDefinitionIds !== undefined || query.workflowSummaries === true || query.managedTarget !== undefined || query.managedTargetUnindexed !== undefined
     ? await axios.post(`${resolveServerHttpBaseUrl()}/v3/automations/query`, query, options)
     : await axios.get(
     `${resolveServerHttpBaseUrl()}/v3/automations?${search.toString()}`,

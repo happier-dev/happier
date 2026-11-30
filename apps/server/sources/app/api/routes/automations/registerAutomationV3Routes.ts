@@ -70,7 +70,7 @@ import {
 import { loadAutomationEventStatusProjections } from "@/app/automations/automationEventStatusProjection";
 import { loadAutomationSessionLifecycleStatusProjections } from "@/app/automations/automationSessionLifecycleStatusProjection";
 import { AutomationStoredContentReadError } from "@/app/automations/automationStoredContentRead";
-import { readSharedWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
+import { readSharedWorkflowTriggerSummaries, readWorkflowTriggerSummaries } from '@/app/automations/automationSharedWorkflowSummaries';
 import { AutomationEventWatcherCurrentnessError, AutomationValidationError } from "@/app/automations/automationValidation";
 import { AutomationEventCurrentnessError } from "@/app/automations/automationEventCurrentness";
 import { AutomationSessionLifecycleRegistrationValidationError } from "@/app/automations/automationSessionLifecycleRegistration";
@@ -219,6 +219,16 @@ export function registerAutomationV3Routes(
         try {
             if ('proposedSchedule' in query) return previewAutomationSchedule(query.proposedSchedule);
             if ('triggerEventDeclarations' in query) return await readAutomationTriggerEventDeclarations(accountId, query);
+            if (!('details' in query) && query.workflowSummaries === true) {
+                const workflowDefinitionIds = query.workflowDefinitionIds
+                    ?? (query.workflowDefinitionId !== undefined ? [query.workflowDefinitionId] : []);
+                const workflowSummaries = await readWorkflowTriggerSummaries({ accountId, workflowDefinitionIds });
+                return {
+                    automations: [],
+                    workflowSummaries,
+                    nextCursor: null,
+                };
+            }
             const page = await listAutomationDefinitionsPage({
                 accountId,
                 authentication,

@@ -2865,6 +2865,29 @@ describe('workflow trigger Automation composition', () => {
     rows.set(row.id, { ...row, triggers: [{ ...scheduled, nextRunAt: null }] });
     expect((await actions.readWorkflowSummaries([workflow])).get(workflow)).toMatchObject({ nextRunAt: null });
   });
+  it('requests compact workflowSummaries in 1 round-trip when supported and matches multi-page fallback summaries', async () => {
+    const { deps, actions } = fixture();
+    const saved = await actions.add({ workflow, project, trigger });
+    const requests: unknown[] = [];
+    const compact = createWorkflowTriggerActions({ ...deps, automations: { ...deps.automations,
+      list: async input => {
+        requests.push(input);
+        return {
+          automations: [],
+          workflowSummaries: [{
+            workflowDefinitionId: workflow,
+            triggers: [{ kind: 'schedule' as const, schedule: trigger.schedule, automationId: saved.set.automationId,
+              triggerId: saved.triggerId, enabled: true, nextRunAt: 2 }],
+            nextRunAt: 2,
+          }],
+          nextCursor: null,
+        };
+      },
+    } });
+    const result = await compact.readWorkflowSummaries([workflow]);
+    expect(requests).toEqual([{ workflowDefinitionIds: [workflow], workflowSummaries: true }]);
+    expect(result).toEqual(await actions.readWorkflowSummaries([workflow]));
+  });
   it('preserves cancellation instead of turning it into link unavailability', async () => {
     const { deps } = fixture();
     const controller = new AbortController();

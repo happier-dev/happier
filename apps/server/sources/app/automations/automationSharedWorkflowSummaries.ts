@@ -1,14 +1,14 @@
 import { parseAutomationStoredWorkflowDefinitionRecipeV2, AutomationStoredWorkflowDefinitionV2ReadSchema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { summarizeWorkflowTriggerRowsV1, type WorkflowTriggerSummarySourceTriggerV1, type WorkflowTriggerSummaryV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { resolveWorkflowRunAdmissionRecipientAccountIdsInTx, resolveWorkflowRunVisibilityScopesInTx } from '@/app/workflows/workflowRunAccess';
-import { afterTx, inTx, inReadSnapshot, type Tx } from '@/storage/inTx';
+import { afterTx, inReadSnapshot, type Tx } from '@/storage/inTx';
 import { resolveEffectiveAccountEncryptionModeFromAccountRow } from '@/app/encryption/accountEncryptionMode';
 import { markAccountsChanged, type AccountChangePublication } from '@/app/changes/markAccountChanged';
-import { automationDefinitionListItemSelect } from './automationPersistenceSelect';
-import { toAutomationDefinitionListItemApiDto } from './automationApiProjection';
-import { loadAutomationEventStatusProjections } from './automationEventStatusProjection';
-import { loadAutomationSessionLifecycleStatusProjections } from './automationSessionLifecycleStatusProjection';
-import type { AutomationListItem } from './automationTypes';
+import { automationTriggerWorkflowSummarySelect, automationWorkflowSummarySelect } from './automationPersistenceSelect';
+import { decodeAutomationActionTriggerConfiguration } from './automationActionTriggerConfiguration';
+import { decodeAutomationSessionLifecycleConfiguration } from './automationSessionLifecycleConfigurationCodec';
+import { decodeAutomationRunLifecycleConfiguration } from './automationRunLifecycleConfigurationCodec';
+import { projectAutomationPullRequestWatches, type AutomationPullRequestWatchProjectionTrigger } from './automationPullRequestWatch';
 import { readArtifactCandidateAccess, resolveArtifactAccessBatchInTx, resolveArtifactAudienceInTx,
     type ArtifactHeaderForCaller } from '@/app/artifacts/artifactAccessService';
 import { artifactAccessFactsSelect, artifactGrantFacts } from '@/app/artifacts/artifactGrantStorageAdapter';
@@ -143,47 +143,193 @@ export function redactSharedWorkflowTriggerSubject(summary: WorkflowTriggerSumma
     return shared;
 }
 
+type WorkflowSummaryTriggerRow = Prisma.AutomationTriggerGetPayload<{
+    select: typeof automationTriggerWorkflowSummarySelect;
+}> & Pick<AutomationPullRequestWatchProjectionTrigger, 'watchDeadline'>;
+
+function requiredSummaryField<T>(value: T | null | undefined, field: string): T {
+    if (value === null || value === undefined) {
+        throw new Error(`Automation summary trigger row has no ${field} for its declared arm`);
+    }
+    return value;
+}
+
+function projectWorkflowSummaryTrigger(trigger: WorkflowSummaryTriggerRow): WorkflowTriggerSummarySourceTriggerV1 {
+    const base = { id: trigger.id, enabled: trigger.enabled };
+    if (trigger.kind === 'action') {
+        return { ...base, ...decodeAutomationActionTriggerConfiguration(trigger) };
+    }
+    if (trigger.kind === 'schedule') {
+        return {
+            ...base,
+            kind: 'schedule',
+            schedule: trigger.scheduleKind === 'once'
+                ? { kind: 'once', scheduledAt: requiredSummaryField(trigger.scheduledAt, 'scheduledAt').getTime() }
+                : {
+                    kind: requiredSummaryField(trigger.scheduleKind, 'scheduleKind'),
+                    scheduleExpr: trigger.scheduleExpr,
+                    everyMs: trigger.everyMs,
+                    timezone: trigger.timezone,
+                },
+            nextRunAt: trigger.nextRunAt?.getTime() ?? null,
+            ...(trigger.scheduleKind === 'once' && trigger.remainingOccurrences !== null
+                ? { remainingOccurrences: trigger.remainingOccurrences } : {}),
+        };
+    }
+    if (trigger.kind === 'pluginEvent') {
+        return {
+            ...base,
+            kind: 'pluginEvent',
+            eventRef: {
+                pluginId: requiredSummaryField(trigger.eventPluginId, 'eventPluginId'),
+                localId: requiredSummaryField(trigger.eventLocalId, 'eventLocalId'),
+            },
+        };
+    }
+    if (trigger.kind === 'sessionLifecycle') {
+        return {
+            ...base,
+            kind: 'sessionLifecycle',
+            events: decodeAutomationSessionLifecycleConfiguration(trigger).definition.events,
+        };
+    }
+    if (trigger.kind === 'runLifecycle') {
+        return {
+            ...base,
+            kind: 'runLifecycle',
+            condition: decodeAutomationRunLifecycleConfiguration(trigger).condition,
+        };
+    }
+    return {
+        ...base,
+        kind: trigger.kind === 'ciFailed' ? 'ciFailed' : 'prComment',
+        ...(trigger.watchDeadline ? { watch: { nextRunAt: trigger.watchDeadline.nextRunAt?.getTime() ?? null } } : {}),
+    };
+}
+
+async function readSharedWorkflowTriggerSummariesInTx(tx: Tx, input: Readonly<{
+    accountId: string; workflowDefinitionIds: readonly string[];
+}>): Promise<WorkflowTriggerSummaryV1[]> {
+    const workflowDefinitionIds = [...new Set(input.workflowDefinitionIds)];
+    if (workflowDefinitionIds.length === 0) return [];
+    const scopes = await resolveWorkflowRunVisibilityScopesInTx(tx, {
+        actorAccountId: input.accountId, sourceArtifactIds: workflowDefinitionIds,
+    });
+    const teamsBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, scope.visibleTeamIds]));
+    const otherVisibleIds = await readVisibleWorkflowSummaryIdsInTx(tx, {
+        accountId: input.accountId, workflowDefinitionIds: workflowDefinitionIds.filter(id => !teamsBySource.has(id)),
+    });
+    const visibleIds = [...teamsBySource.keys(), ...otherVisibleIds];
+    if (visibleIds.length === 0) return [];
+    const candidates = [];
+    for (const ids of portableQueryChunks({ values: visibleIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        candidates.push(...await tx.automation.findMany({
+            where: {
+                accountId: { not: input.accountId }, deletedAt: null,
+                scopeSessionId: null, workflowDefinitionId: { in: [...ids] },
+            },
+            select: {
+                id: true, accountId: true, enabled: true, workflowDefinitionId: true, scopeSessionId: true,
+                templateCiphertext: true,
+                account: { select: { encryptionMode: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } },
+                triggers: {
+                    where: { OR: [{ deletedAt: null }, { consentForAutomationId: { not: null } }] },
+                    select: automationTriggerWorkflowSummarySelect,
+                    orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+                },
+            },
+        }));
+    }
+    const projectedRows = candidates.flatMap(row => {
+        const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
+        const visibleToTeam = visibleTeamId !== null && row.workflowDefinitionId !== null
+            && teamsBySource.get(row.workflowDefinitionId)?.includes(visibleTeamId) === true;
+        const activeTriggers = row.triggers.filter(trigger => trigger.deletedAt === null
+            && (visibleToTeam || canProjectSharedAutomationTriggerSummary(row, trigger)));
+        if (activeTriggers.length === 0) return [];
+        const withWatches = projectAutomationPullRequestWatches({
+            id: row.id,
+            enabled: row.enabled,
+            workflowDefinitionId: row.workflowDefinitionId,
+            triggers: activeTriggers as WorkflowSummaryTriggerRow[],
+        });
+        return [{
+            id: withWatches.id,
+            enabled: withWatches.enabled,
+            workflowDefinitionId: withWatches.workflowDefinitionId,
+            setUpBy: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) },
+            triggers: withWatches.triggers.map(projectWorkflowSummaryTrigger),
+        }];
+    });
+    return [...summarizeWorkflowTriggerRowsV1(projectedRows).values()]
+        .map(summary => ({ ...summary, triggers: summary.triggers.map(redactSharedWorkflowTriggerSubject) }));
+}
+
 /** Attached triggers follow Artifact access, while schedules follow the selected Team audience. */
 export async function readSharedWorkflowTriggerSummaries(input: Readonly<{
     accountId: string; workflowDefinitionIds: readonly string[];
 }>): Promise<WorkflowTriggerSummaryV1[]> {
     if (input.workflowDefinitionIds.length === 0) return [];
-    const rows = await inTx(async tx => {
-        const scopes = await resolveWorkflowRunVisibilityScopesInTx(tx, {
-            actorAccountId: input.accountId, sourceArtifactIds: input.workflowDefinitionIds,
+    return inReadSnapshot(tx => readSharedWorkflowTriggerSummariesInTx(tx, input));
+}
+
+/**
+ * Compact owned + shared Workflow trigger summaries for one demanded library page
+ * in a single read snapshot, without loading private envelopes, assignments,
+ * run history, or event/lifecycle status projections.
+ */
+export async function readWorkflowTriggerSummaries(input: Readonly<{
+    accountId: string; workflowDefinitionIds: readonly string[];
+}>): Promise<WorkflowTriggerSummaryV1[]> {
+    const workflowDefinitionIds = [...new Set(input.workflowDefinitionIds)];
+    if (workflowDefinitionIds.length === 0) return [];
+    return inReadSnapshot(async tx => {
+        const ownedRows = [];
+        for (const ids of portableQueryChunks({ values: workflowDefinitionIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+            ownedRows.push(...await tx.automation.findMany({
+                where: {
+                    accountId: input.accountId,
+                    deletedAt: null,
+                    scopeSessionId: null,
+                    workflowDefinitionId: { in: [...ids] },
+                    triggers: { none: { consentForAutomationId: { not: null } } },
+                },
+                select: automationWorkflowSummarySelect,
+                orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
+            }));
+        }
+        const sharedSummaries = await readSharedWorkflowTriggerSummariesInTx(tx, {
+            accountId: input.accountId, workflowDefinitionIds,
         });
-        const teamsBySource = new Map(scopes.map(scope => [scope.sourceArtifactId, scope.visibleTeamIds]));
-        const otherVisibleIds = await readVisibleWorkflowSummaryIdsInTx(tx, {
-            accountId: input.accountId, workflowDefinitionIds: input.workflowDefinitionIds.filter(id => !teamsBySource.has(id)),
-        });
-        const visibleIds = [...teamsBySource.keys(), ...otherVisibleIds];
-        if (visibleIds.length === 0) return [];
-        const candidates = await tx.automation.findMany({ where: { accountId: { not: input.accountId }, deletedAt: null,
-            scopeSessionId: null, workflowDefinitionId: { in: visibleIds } },
-            select: { ...automationDefinitionListItemSelect, templateCiphertext: true,
-                account: { select: { encryptionMode: true, ...ACCOUNT_DISPLAY_PROFILE_SELECT } },
-                triggers: { ...automationDefinitionListItemSelect.triggers,
-                    where: { OR: [{ deletedAt: null }, { consentForAutomationId: { not: null } }] } },
-            } });
-        // Match the canonical definition readers: stored trigger rows use the
-        // current Automation domain, while Prisma retains legacy enum members.
-        return candidates.flatMap(row => {
-            const visibleTeamId = readSelectedTeam({ ...row, consentFor: readAutomationDefinitionConsentFor(row.triggers) });
-            const visibleToTeam = visibleTeamId !== null && row.workflowDefinitionId !== null
-                && teamsBySource.get(row.workflowDefinitionId)?.includes(visibleTeamId) === true;
-            const triggers = row.triggers.filter(trigger => trigger.deletedAt === null
-                && (visibleToTeam || canProjectSharedAutomationTriggerSummary(row, trigger)));
-            return triggers.length === 0 ? [] : [{ definition: { ...row, triggers } as AutomationListItem,
-                setUpBy: { accountId: row.accountId, displayName: resolveAccountDisplayLabelV1(row.account) } }];
-        });
+        const merged = summarizeWorkflowTriggerRowsV1(ownedRows.map(row => {
+            const withWatches = projectAutomationPullRequestWatches({
+                id: row.id,
+                enabled: row.enabled,
+                workflowDefinitionId: row.workflowDefinitionId,
+                triggers: row.triggers as WorkflowSummaryTriggerRow[],
+            });
+            return {
+                id: withWatches.id,
+                enabled: withWatches.enabled,
+                workflowDefinitionId: withWatches.workflowDefinitionId,
+                triggers: withWatches.triggers.map(projectWorkflowSummaryTrigger),
+            };
+        }));
+        for (const shared of sharedSummaries) {
+            const existing = merged.get(shared.workflowDefinitionId);
+            if (!existing) {
+                merged.set(shared.workflowDefinitionId, shared);
+            } else {
+                existing.triggers.push(...shared.triggers);
+                if (shared.nextRunAt !== null) {
+                    existing.nextRunAt = existing.nextRunAt === null
+                        ? shared.nextRunAt
+                        : Math.min(existing.nextRunAt, shared.nextRunAt);
+                }
+            }
+        }
+        return [...merged.values()];
     });
-    const [events, lifecycle] = await Promise.all([
-        loadAutomationEventStatusProjections({ automations: rows.map(row => row.definition) }),
-        loadAutomationSessionLifecycleStatusProjections({ automations: rows.map(row => row.definition) }),
-    ]);
-    return [...summarizeWorkflowTriggerRowsV1(rows.map(({ definition, setUpBy }) => ({
-        ...toAutomationDefinitionListItemApiDto(definition, null, events, lifecycle.get(definition.id)), setUpBy,
-    }))).values()].map(summary => ({ ...summary, triggers: summary.triggers.map(redactSharedWorkflowTriggerSubject) }));
 }
 
 export async function readAutomationActionIndex(input: Readonly<{

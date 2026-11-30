@@ -15,11 +15,27 @@ export function automationPullRequestWatchDeadlineId(triggerId: string): string 
     return deadlinePrefix + createHash("sha256").update(triggerId).digest("hex");
 }
 
-export function projectAutomationPullRequestWatches(item: AutomationListItem): AutomationListItem {
+export type AutomationPullRequestWatchProjectionTrigger = Readonly<{
+    id: string;
+    kind: string;
+    scheduledAt: Date | null;
+    nextRunAt: Date | null;
+    remainingOccurrences: number | null;
+    watchDeadline?: Readonly<{
+        scheduledAt: Date;
+        nextRunAt: Date | null;
+        remainingOccurrences: number;
+    }>;
+}>;
+
+export function projectAutomationPullRequestWatches<
+    TTrigger extends AutomationPullRequestWatchProjectionTrigger,
+    TItem extends Readonly<{ triggers: readonly TTrigger[] }>,
+>(item: TItem): Omit<TItem, "triggers"> & { triggers: TTrigger[] } {
     const deadlines = new Map(item.triggers.filter(trigger => isPullRequestWatchDeadlineId(trigger.id))
         .map(trigger => [trigger.id, trigger]));
-    if (!deadlines.size) return item;
-    const triggers = item.triggers.flatMap((trigger): AutomationTriggerItem[] => {
+    if (!deadlines.size) return item as Omit<TItem, "triggers"> & { triggers: TTrigger[] };
+    const triggers = item.triggers.flatMap((trigger): TTrigger[] => {
         if (isPullRequestWatchDeadlineId(trigger.id)) return [];
         if (trigger.kind !== "prComment" && trigger.kind !== "ciFailed") return [trigger];
         const deadline = deadlines.get(automationPullRequestWatchDeadlineId(trigger.id));
