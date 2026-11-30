@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, rm, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 
@@ -26,6 +26,7 @@ type FsModule = Readonly<{
     path: string;
     contents: string | Uint8Array;
     mode?: number;
+    preserveMode?: number;
     temporaryDirectory?: string | null;
   }>): Promise<void>;
   writeAtomicTextFileIfChanged(input: Readonly<{
@@ -202,6 +203,27 @@ describe('fs helpers', () => {
     expect(await readFile(path)).toEqual(Buffer.from(contents));
     const entries = await import('node:fs/promises').then(({ readdir }) => readdir(dirname(path)));
     expect(entries).toEqual(['credential.bin']);
+  });
+
+  it.skipIf(process.platform === 'win32')('preserves observed file permissions when the process umask is more restrictive', async () => {
+    const fs = await loadFs();
+    const root = await mkdtemp(join(tmpdir(), 'happier-plugin-sdk-fs-mode-'));
+    const path = join(root, 'settings.json');
+    try {
+      await writeFile(path, 'original');
+      await chmod(path, 0o664);
+      const mode = (await stat(path)).mode & 0o777;
+      const replace = process.umask(0o022);
+      try {
+        await fs.writeAtomicFile({ path, contents: 'updated', preserveMode: mode });
+      } finally {
+        process.umask(replace);
+      }
+      expect((await stat(path)).mode & 0o777).toBe(mode);
+      expect(await readFile(path, 'utf8')).toBe('updated');
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('atomically publishes generated text only when its bytes change', async () => {

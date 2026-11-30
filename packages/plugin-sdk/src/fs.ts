@@ -1,6 +1,6 @@
 /** @moduleRealm daemon */
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join, posix, win32 } from 'node:path';
 
 /** Native filesystem and remote/container namespaces keep their own path rules. */
@@ -14,15 +14,12 @@ export type FsAtomicWriteTextInput = Readonly<{
     path: string;
     contents: string;
     mode?: number;
+    /** Already-observed permissions to restore on the replacement before publishing it. */
+    preserveMode?: number;
     temporaryDirectory?: string | null;
 }>;
 
-export type FsAtomicWriteInput = Readonly<{
-    path: string;
-    contents: string | Uint8Array;
-    mode?: number;
-    temporaryDirectory?: string | null;
-}>;
+export type FsAtomicWriteInput = Omit<FsAtomicWriteTextInput, 'contents'> & Readonly<{ contents: string | Uint8Array }>;
 
 export type FsAtomicWriteJsonInput = Readonly<{
     path: string;
@@ -68,9 +65,12 @@ export async function writeAtomicFile(input: FsAtomicWriteInput): Promise<void> 
     try {
         await writeFile(temporaryPath, input.contents, {
             ...(typeof input.contents === 'string' ? { encoding: 'utf8' as const } : {}),
-            ...(input.mode === undefined ? {} : { mode: input.mode }),
+            mode: input.preserveMode === undefined ? input.mode : 0o600,
             flag: 'wx',
         });
+        if (input.preserveMode !== undefined) {
+            await chmod(temporaryPath, input.preserveMode);
+        }
         await rename(temporaryPath, input.path);
         published = true;
     } finally {
