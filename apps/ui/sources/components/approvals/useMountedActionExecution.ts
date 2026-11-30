@@ -35,20 +35,33 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
     }>) {
     const { binding, resolution } = useServerCredentialAccountScopeBinding(typeof scopeOrHome === 'string' ? scopeOrHome : scopeOrHome?.serverId ?? null);
     const scope = typeof scopeOrHome === 'string' ? binding?.scope : scopeOrHome;
-    const lifetime = React.useMemo(() => ({ controller: new AbortController() }), [binding]);
+    const [lifetime, setLifetime] = React.useState<{
+        binding: typeof binding;
+        controller: AbortController;
+    }>(() => ({ binding, controller: new AbortController() }));
+    let controller = lifetime.controller;
+    if (lifetime.binding !== binding) {
+        const next = { binding, controller: new AbortController() };
+        setLifetime(next);
+        controller = next.controller;
+    }
     React.useEffect(() => {
-        // Development effect replay restores interest only while the original binding is current.
-        if (lifetime.controller.signal.aborted) lifetime.controller = new AbortController();
-        const controller = lifetime.controller;
+        // Effect replay (StrictMode, retained surfaces) restores interest only while the binding is current.
+        if (controller.signal.aborted) {
+            if (!binding || binding.isCurrent()) {
+                setLifetime({ binding, controller: new AbortController() });
+            }
+            return;
+        }
         const retirement = binding?.onRetire(() => controller.abort());
         return () => { retirement?.dispose(); controller.abort(); };
-    }, [binding, lifetime]);
+    }, [binding, controller]);
     const isCurrent = React.useCallback(() => Boolean(binding?.isCurrent()
-        && areServerAccountScopesEqual(binding.scope, scope) && !lifetime.controller.signal.aborted), [binding, lifetime, scope]);
+        && areServerAccountScopesEqual(binding.scope, scope) && !controller.signal.aborted), [binding, controller, scope]);
     // Dismissed surfaces can retire their interest before the modal finishes unmounting.
-    const cancel = React.useCallback(() => lifetime.controller.abort(), [lifetime]);
-    // Read at invocation because development effect replay can replace the controller.
-    const getSignal = React.useCallback(() => lifetime.controller.signal, [lifetime]);
+    const cancel = React.useCallback(() => controller.abort(), [controller]);
+    // Read at invocation because effect replay replaces an aborted controller with fresh state.
+    const getSignal = React.useCallback(() => controller.signal, [controller]);
     const scopeKey = binding ? `${serverAccountScopeKeySuffix(binding.scope)}:${binding.revision}` : JSON.stringify(['unbound', scopeOrHome]);
     const approval = useActionApprovalContinuation({ scopeKey, serverId: scope?.serverId ?? '', onExecuted });
     const presentBlockingApproval = React.useCallback((capturedBinding: ServerCredentialAccountScopeBinding,
@@ -67,9 +80,9 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         ...options?.executorOptions,
         homeRuntimeRunner: options?.runner ?? options?.executorOptions?.homeRuntimeRunner,
         onBlockingApprovalPending: pending => {
-            if (binding) presentBlockingApproval(binding, isCurrent, lifetime.controller.signal, pending);
+            if (binding) presentBlockingApproval(binding, isCurrent, controller.signal, pending);
         },
-    }), [binding, isCurrent, lifetime, options?.executorOptions, options?.runner, presentBlockingApproval]);
+    }), [binding, controller, isCurrent, options?.executorOptions, options?.runner, presentBlockingApproval]);
     // Multi-Home collections bind this hook to null and provide the source's existing credential
     // lifetime. The same invocation engine owns admission, approval custody and retirement.
     const executeCaptured = React.useCallback(async (capturedBinding: ServerCredentialAccountScopeBinding,
@@ -92,7 +105,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
         // Retained approval custody requires a concrete signal even without a caller signal.
         const retirement = new AbortController();
         const subscription = accountWrite ? undefined : executionLifetime.onRetire(() => retirement.abort());
-        const cancellation = mergeAbortSignals([retirement.signal, retainEffect ? undefined : lifetime.controller.signal,
+        const cancellation = mergeAbortSignals([retirement.signal, retainEffect ? undefined : controller.signal,
             operation?.signal ?? callerContext?.signal]);
         const invocationCurrent = () => (accountWrite || capturedBinding.isCurrent()) && !cancellation.signal.aborted;
         if (!capturedBinding.isCurrent() || cancellation.signal.aborted) { subscription?.dispose(); cancellation.dispose(); return retired(requestId); }
@@ -154,7 +167,7 @@ export function useMountedActionExecution(scopeOrHome: ServerAccountScope | stri
             if (!invocationCurrent()) return retired(requestId);
             throw error;
         } finally { subscription?.dispose(); cancellation.dispose(); }
-    }, [approval.requestApproval, binding, frontDoor, lifetime, options?.executorOptions, options?.onApprovalPending,
+    }, [approval.requestApproval, binding, controller, frontDoor, options?.executorOptions, options?.onApprovalPending,
         options?.retainInvocation, options?.runner, presentBlockingApproval, scope]);
     const execute = React.useCallback(async (actionId: ActionId, input: unknown, operation?: MountedOperation): Promise<ActionExecuteResult> => {
         if (!binding || !scope || !isCurrent()) return retired(operation?.actionRequestId);

@@ -1039,7 +1039,12 @@ type VoiceActionExecutorBinding = Readonly<{
   });
   // Public selections are forwarded unchanged to the sole receiving admission owner.
   // Prepared private birth continuations keep their existing host-owned path.
-  const forwardSessionSpawnNew = async (input: SessionSpawnNewActionInputV2, context: ActionExecutorContext) => {
+  const forwardSessionSpawnNew = async (
+    input: SessionSpawnNewActionInputV2,
+    context: ActionExecutorContext,
+    confirmInFlow?: boolean,
+    reviewDigest?: string,
+  ) => {
     const { actionCaller: _actionCaller, actionRequestId, signal } = context;
     const { placementOrigin, ...exactInput } = admitSessionSpawnNewActionInputV2(input);
     const acquisition = context.sessionCreationDefaults?.managedPresetAcquisition;
@@ -1074,6 +1079,7 @@ type VoiceActionExecutorBinding = Readonly<{
     }
     const supportsOrigin = Boolean(scopedController) || (!machine?.revokedAt && !machine?.replacedByMachineId
       && supportsMachineOperationProtocolCapabilityV1(machine?.operationProtocolCapabilities, 'sessionSpawnPlacementOrigin'));
+    const wireInput = projectSessionSpawnNewActionInputV2(placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput);
     if (machine?.isShared && !accountContext) return { type: 'error' as const, code: 'permission_denied' as const, retryable: false as const };
     if (accountContext) {
       accountContext.assertCurrent();
@@ -1089,25 +1095,31 @@ type VoiceActionExecutorBinding = Readonly<{
       // Home admission owns runtime demand even for an owned guest absent from
       // the warm inventory. It prepares managed wake before dispatching spawn.
       if (accountContext.serverIdentityId || disposition?.kind === 'requester' || managedContinuation || context.surface === 'plugin' || context.surface === 'voice'
-        || context.presentUserConfirmation || readHostReviewedParentV1(context)) {
-        const needsInvocation = Boolean(context.sessionCreationDefaults) || context.surface !== 'plugin'
-          && (context.surface !== 'ui' || readHostReviewedParentV1(context)
-            || context.presentUserConfirmation?.inputDigest || (context.presentUserApproval && isSessionSpawnNewActionIdV1(context.presentUserApproval.actionId)));
+        || confirmInFlow || context.presentUserConfirmation || readHostReviewedParentV1(context)) {
+        const confirmationInput = accountContext.serverIdentityId
+          ? projectSessionSpawnHome(wireInput, { serverId: accountContext.serverIdentityId, machineId: input.executionTarget.machineId })
+          : wireInput;
+        const confirmedContext = confirmInFlow
+          ? bindPresentUserActionConfirmation('session.spawn_new', confirmationInput, context, reviewDigest)
+          : context;
+        const needsInvocation = Boolean(confirmedContext.sessionCreationDefaults) || confirmedContext.surface !== 'plugin'
+          && (confirmedContext.surface !== 'ui' || readHostReviewedParentV1(confirmedContext)
+            || confirmedContext.presentUserConfirmation?.inputDigest || (confirmedContext.presentUserApproval && isSessionSpawnNewActionIdV1(confirmedContext.presentUserApproval.actionId)));
         const invocation = needsInvocation ? projectExternalActionRequesterInvocationV1({ actionId: 'session.spawn_new',
-          context: { ...context, actionCaller: context.actionCaller ?? { kind: 'host' } }, account: accountContext,
+          context: { ...confirmedContext, actionCaller: confirmedContext.actionCaller ?? { kind: 'host' } }, account: accountContext,
           target: { kind: 'machine', machineId: input.executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
-          actionId: 'session.spawn_new', requestId: actionRequestId ?? context?.actionRequestId ?? randomUUID(),
+          actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
           machineId: input.executionTarget.machineId,
-          ...(context.externalActionTarget?.kind === 'machine' ? { machineTarget: context.externalActionTarget } : {}),
+          ...(confirmedContext.externalActionTarget?.kind === 'machine' ? { machineTarget: confirmedContext.externalActionTarget } : {}),
           // Requester HTTP and direct Machine RPC consume the same spawn owner's budget.
           timeoutMs: readSpawnSessionRpcTimeoutMsFromEnv(),
-          input: projectSessionSpawnNewActionInputV2(placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput),
+          input: wireInput,
           ...(invocation ? { invocation } : {}),
           ...(managedContinuation ? { managedContinuation } : {}),
-          actionCaller: _actionCaller, authority: context?.authority, ...(signal ? { signal } : {}) });
+          actionCaller: _actionCaller, authority: confirmedContext?.authority, ...(signal ? { signal } : {}) });
         accountContext.assertResultCurrent(getActionSpec('session.spawn_new').sideEffectClass);
         if (!execution.ok && isActionOutcomeUnknownErrorCodeV1(execution.errorCode)) {
           return { type: 'pending' as const, retryWithSameCreationKey: true as const, outcome: 'unknown' as const };
@@ -1131,7 +1143,7 @@ type VoiceActionExecutorBinding = Readonly<{
     }
     accountContext?.assertCurrent();
     const rpcInput = SessionSpawnNewActionInputV2Schema.parse(materializeSessionCreationActionInput(
-      'session.spawn_new', projectSessionSpawnNewActionInputV2(placementOrigin && supportsOrigin ? { ...exactInput, placementOrigin } : exactInput), context,
+      'session.spawn_new', wireInput, context,
     ));
     const result = await dispatchSessionSpawnNewWithManagerPreparation({
       payload: admitSessionSpawnNewActionInputV2(rpcInput),
@@ -1298,15 +1310,20 @@ type VoiceActionExecutorBinding = Readonly<{
       ? externalTarget : { kind: 'machine' as const, machineId } };
     const spawnInput = isSessionSpawnNewActionIdV1(args.actionId) ? SessionSpawnNewActionInputV2Schema.safeParse(args.input) : null;
     if (spawnInput && !spawnInput.success) return { ok: false as const, errorCode: 'invalid_parameters', error: 'invalid_parameters' };
+    if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
+      const result = completeSpawnActionResult(await forwardSessionSpawnNew(
+        projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2(spawnInput.data)),
+        addressedContext,
+        args.confirmInFlow,
+        args.reviewDigest,
+      ));
+      return result.ok ? result.result : result;
+    }
     // The reviewed Setup travels with portable Home placement. Bind the confirmation to that same wire operand.
     const confirmationInput = args.confirmInFlow && spawnInput?.data.machineSetupPlanInput && accountContext.serverIdentityId
       ? projectSessionSpawnHome(spawnInput.data, { serverId: accountContext.serverIdentityId, machineId }) : relayInput;
     const context = args.confirmInFlow ? bindPresentUserActionConfirmation(ActionIdSchema.parse(args.actionId), confirmationInput, addressedContext,
       args.reviewDigest, args.reviewedDeploymentInput) : addressedContext;
-    if (spawnInput && !spawnInput.data.machineSetupPlanInput) {
-      const result = completeSpawnActionResult(await forwardSessionSpawnNew(projectSessionSpawnNewActionInputV2(admitSessionSpawnNewActionInputV2(spawnInput.data)), context));
-      return result.ok ? result.result : result;
-    }
     const confirmation = context.presentUserConfirmation?.inputDigest === undefined ? undefined : context.presentUserConfirmation;
     const reviewedParent = readHostReviewedParentV1(context);
     const mountedPersonPress = args.actionId === ACTION_INVOKE_ACTION_ID_V1 && context.actionRequestId !== undefined

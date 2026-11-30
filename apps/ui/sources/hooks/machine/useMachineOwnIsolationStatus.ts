@@ -47,8 +47,9 @@ export function useMachineOwnIsolationStatus(input: Readonly<{
             });
         return () => controller.abort();
     }, [input.enabled, input.machineId, readStatus, execution.isCurrent, execution.ready, key, policy, attempt]);
-    const current = input.enabled && execution.ready && state.key === key;
-    return { status: current ? state.status : null, loading: input.enabled && (!current || state.loading),
+    const canRead = input.enabled && Boolean(input.machineId) && execution.ready;
+    const current = canRead && state.key === key;
+    return { status: current ? state.status : null, loading: canRead && (!current || state.loading),
         launchPreparable: current && isRequesterDirectoryLaunchPreparable(state.status),
         // A successful status read can still leave the requester's folders unavailable.
         failed: current && (state.failed || (state.status !== null

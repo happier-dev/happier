@@ -1,5 +1,6 @@
+import * as React from 'react';
 import { afterEach, expect, it, onTestFinished, vi } from 'vitest';
-import { act, renderHook, standardCleanup } from '@/dev/testkit';
+import { act, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
 import { installRealActionExecutorModuleLoader } from '@/dev/testkit/harness/actionHomesHttpHarness';
 import { createProviderSettingsAccountHarness, createProviderSettingsHarness,
     installProviderSettingsRpcBoundary } from '@/dev/testkit/harness/providerSettingsHarness';
@@ -36,4 +37,49 @@ it('gives a retired mounted invocation a generated Request ID without dispatchin
     expect(await execute('settings.get', { anchor: 'appearance.glassTint' }))
         .toMatchObject({ ok: false, errorCode: 'action_account_scope_changed', requestId: expect.any(String),
             details: { reason: 'client_account_scope_changed' } });
+});
+
+it('re-renders with ready === true when a retained surface replays its effect after cleanup aborted the controller', async () => {
+    const scope = await account.restore({ machines: [], currentAccount: true });
+    let latest: ReturnType<typeof useMountedActionExecution> | undefined;
+    const Probe = React.memo(function Probe({ revision }: Readonly<{ revision: number }>) {
+        void revision;
+        latest = useMountedActionExecution(scope);
+        return null;
+    });
+    let setHostState!: React.Dispatch<React.SetStateAction<{ mode: 'visible' | 'hidden'; revision: number }>>;
+    function RetainedHost() {
+        const [hostState, updateHostState] = React.useState<{ mode: 'visible' | 'hidden'; revision: number }>({
+            mode: 'visible',
+            revision: 0,
+        });
+        setHostState = updateHostState;
+        return React.createElement(
+            React.Activity,
+            { mode: hostState.mode },
+            React.createElement(Probe, { revision: hostState.revision }),
+        );
+    }
+
+    const screen = await renderScreen(React.createElement(RetainedHost));
+    await vi.waitFor(() => expect(latest?.ready).toBe(true));
+
+    // Hiding the retained surface runs effect cleanup and aborts the lifetime controller.
+    await act(async () => {
+        setHostState({ mode: 'hidden', revision: 0 });
+    });
+    // A hidden render observes the aborted controller (ready === false).
+    await act(async () => {
+        setHostState({ mode: 'hidden', revision: 1 });
+    });
+    expect(latest?.ready).toBe(false);
+
+    // Showing the retained surface replays the effect without changing props.
+    // Replacing the aborted controller must trigger a render so ready returns to true.
+    await act(async () => {
+        setHostState({ mode: 'visible', revision: 1 });
+    });
+    expect(latest?.ready).toBe(true);
+    expect(latest?.getSignal().aborted).toBe(false);
+    await screen.unmount();
 });
