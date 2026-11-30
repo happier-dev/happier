@@ -662,7 +662,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
                 await update({ ...body, managedWakeTargetV1: { ...target, controller: { ...target.controller, machineId: 'another-controller' } } });
                 expect(notified).not.toHaveBeenCalled();
                 await update({ ...body, managedWakeTargetV1: target });
-                expect(notified).toHaveBeenCalledTimes(1);
+                expect(notified.mock.calls).toEqual([[{ kind: 'wake', managedId: target.managedId }]]);
                 notified.mockClear();
             }
         } finally { await client.shutdown(); }
@@ -787,7 +787,7 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             expect(notifications).toEqual([{ kind: 'machines', machineIds: ['guest'] }]);
             changes = [entry, ...changes];
             await sync();
-            expect(notifications.at(-1)).toBeUndefined();
+            expect(notifications.at(-1)).toEqual({ kind: 'managed', managedIds: [entry.entityId], machineIds: ['guest'] });
             notifications.length = 0;
             changes = [entry];
             await sync();
@@ -796,9 +796,8 @@ describe('ApiMachineClient /v2/changes reconnect', () => {
             // when the same feed page also names an unrelated managed row.
             changes = [entry, { ...entry, kind: 'machine', entityId: machine.id, hint: null }];
             await sync();
-            // Completeness also schedules the managed row's changed policy;
-            // currentness-only would merely refresh an existing operation.
-            expect(notifications).toEqual([{ kind: 'managed', managedIds: [entry.entityId] }, undefined]);
+            expect(notifications).toEqual([{ kind: 'managed', managedIds: [entry.entityId] },
+                { kind: 'managed', managedIds: [entry.entityId], currentness: true }]);
             changes = [entry];
             await sync('reconnect');
             expect(notifications).toHaveLength(3);

@@ -98,9 +98,8 @@ export async function createCredentialedFilesystemTransferClient(input: Readonly
             const { revision: _projectionRevision, ...endpoint } = target.endpoint;
             return endpoint;
           }
-          const machines = await listCurrentAccountMachines({ token: input.credentials.token, serverHttpBaseUrl: input.serverApiUrl,
-            ...(request.signal ? { signal: request.signal } : {}) });
-          const machine = machines.find(row => row.id === request.targetMachineId);
+          const [machine] = await listCurrentAccountMachines({ token: input.credentials.token, credentials: input.credentials,
+            machineIds: [request.targetMachineId], serverHttpBaseUrl: input.serverApiUrl, ...(signal ? { signal } : {}) });
           if (!machine?.active || machine.revokedAt !== null || machine.replacedByMachineId !== null || (machine.access && machine.access.accessState !== 'ready')) return null;
           const endpoint = readMachineIrohEndpointAuthorityV1({ capabilities: machine.operationProtocolCapabilities,
             revision: machine.operationProtocolCapabilitiesRevision });

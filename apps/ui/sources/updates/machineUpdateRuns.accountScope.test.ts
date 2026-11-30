@@ -124,7 +124,7 @@ describe('machine update account scope at the real RPC credential boundary', () 
             await pending;
             return request.method === 'start'
                 ? { ok: true, result: { taskId: 'task-queued' } }
-                : { ok: true, result: request.method === 'poll' ? { result: { ok: true } } : {} };
+                : { ok: true, result: { protocolVersion: 1, taskId: 'task-queued', ok: true } };
         });
         const running = runUpdateBatch(scope, [first, second], (update) => runMachineItemUpdate(update, { scope }));
         await firstIssued;
@@ -138,26 +138,30 @@ describe('machine update account scope at the real RPC credential boundary', () 
         });
     });
 
-    it('admits the remote CLI update when start and poll retain the initiating account', async () => {
+    it('admits the remote CLI update when start and wait retain the initiating account', async () => {
         const cli = item('cli-retained-account', { kind: 'happier-cli' });
         boundary.invoke.mockImplementation(async (_accountId, request) => ({
-            ok: true, result: request.method === 'poll' ? { result: { ok: true } } : { taskId: 'task-retained' },
+            ok: true, result: request.method === 'wait'
+                ? { protocolVersion: 1, taskId: 'task-retained', ok: true }
+                : { taskId: 'task-retained' },
         }));
         await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
 
         expect(boundary.invoke.mock.calls.map(([accountId, request]) => [accountId, request.method])).toEqual([
-            ['account-a', 'start'], ['account-a', 'poll'],
+            ['account-a', 'start'], ['account-a', 'wait'],
         ]);
         expect(observeMachineUpdateRun(readMachineUpdateRuns(scope.serverId), cli.id)).toMatchObject({
             running: true, errorMessage: null,
         });
     });
 
-    it('reports an unknown outcome without polling through replacement-account credentials', async () => {
-        const cli = item('cli-start-poll-account', { kind: 'happier-cli' });
+    it('reports an unknown outcome without waiting through replacement-account credentials', async () => {
+        const cli = item('cli-start-wait-account', { kind: 'happier-cli' });
         boundary.invoke.mockImplementation(async (_accountId, request) => {
             await network.setAccount(homeUrl, 'account-b');
-            return { ok: true, result: request.method === 'poll' ? { result: { ok: true } } : { taskId: 'task-started' } };
+            return { ok: true, result: request.method === 'wait'
+                ? { protocolVersion: 1, taskId: 'task-started', ok: true }
+                : { taskId: 'task-started' } };
         });
         await runUpdateBatch(scope, [cli], (update) => runMachineItemUpdate(update, { scope }));
 

@@ -657,8 +657,9 @@ export type MachinePublicationOutcome = 'published' | 'unchanged' | 'suppressed'
 
 /** Host-local classification; Machine activity is not a new policy scheduling fact. */
 export type ManagedMachinePolicyInvalidation = Readonly<{ kind: 'currentness' }>
-    | Readonly<{ kind: 'machines'; machineIds: readonly string[] }>
-    | Readonly<{ kind: 'managed'; managedIds: readonly string[] }>;
+    | Readonly<{ kind: 'wake'; managedId: string }>
+    | Readonly<{ kind: 'machines'; machineIds: readonly string[]; currentness?: true }>
+    | Readonly<{ kind: 'managed'; managedIds: readonly string[]; machineIds?: readonly string[]; currentness?: true }>;
 
 /** Same Machine content keys and owner write envelope: the basis a codec, and an admitted write, may keep. */
 function sameMachineContentKeyBasis(left: Machine, right: Machine): boolean {
@@ -749,7 +750,7 @@ export class ApiMachineClient {
     private pendingChangesSyncDemand: AccountChangesSyncDemand | null = null;
     private projectionSchedulingClosed = false;
     private accountChangesObserverTransportGeneration: number | null = null;
-    private updateListeners = new Set<(update: Update) => boolean | void>();
+    private updateListeners = new Set<(update: Update, managedWakeId?: string) => boolean | void>();
     private accountSettingsVersionHintListeners = new Set<(hint: AccountSettingsVersionHintNotification) => void | Promise<void>>();
     private readonly sessionFollowRulesChangedListeners = new Set<(change?: SessionFollowSourceInvalidation) => void | Promise<void>>();
     private accountProjectRowsChangeListeners = new Set<(change: AccountProjectRowsChangeNotification) => void | Promise<void>>();
@@ -4042,7 +4043,7 @@ export class ApiMachineClient {
         });
     }
 
-    onUpdate(listener: (update: Update) => boolean | void): () => void {
+    onUpdate(listener: (update: Update, managedWakeId?: string) => boolean | void): () => void {
         this.updateListeners.add(listener);
         return () => {
             this.updateListeners.delete(listener);
@@ -5444,10 +5445,18 @@ export class ApiMachineClient {
     }
 
     private dispatchUpdate(update: Update): boolean {
+        const body = update.body;
+        let managedWakeId: string | undefined;
+        if ((body.t === 'pending-changed' || body.t === 'automation-run-updated') && body.managedWakeTargetV1 !== undefined) {
+            const target = ManagedWakeTargetV1Schema.safeParse(body.managedWakeTargetV1);
+            if (target.success && (!target.data.controller || target.data.controller.machineId === this.machine.id)) {
+                managedWakeId = target.data.managedId;
+            }
+        }
         let handled = false;
         for (const listener of this.updateListeners) {
             try {
-                if (listener(update) === true) {
+                if (listener(update, managedWakeId) === true) {
                     handled = true;
                 }
             } catch (error) {
@@ -5455,6 +5464,11 @@ export class ApiMachineClient {
                     message: error instanceof Error ? error.message : String(error),
                 });
             }
+        }
+        if (managedWakeId) {
+            void this.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'wake', managedId: managedWakeId }).catch(() => {
+                logger.warn('[API MACHINE] Managed policy wake listener failed');
+            });
         }
         return handled;
     }
@@ -6907,15 +6921,6 @@ export class ApiMachineClient {
             }
 
             const handled = this.dispatchUpdate(data);
-            if ((data.body.t === 'pending-changed' || data.body.t === 'automation-run-updated')
-                && data.body.managedWakeTargetV1 !== undefined) {
-                const target = ManagedWakeTargetV1Schema.safeParse(data.body.managedWakeTargetV1);
-                if (target.success && (!target.data.controller || target.data.controller.machineId === this.machine.id)) {
-                    void this.notifyManagedMachinePolicyInvalidated().catch(() => {
-                        logger.warn('[API MACHINE] Managed policy wake listener failed');
-                    });
-                }
-            }
             if (data.body.t === 'pending-changed') {
                 const requestId = typeof data.body.pendingActivationRequestId === 'string'
                     ? data.body.pendingActivationRequestId.trim()
@@ -7947,17 +7952,16 @@ export class ApiMachineClient {
                 }
                 const machineIds = changes.filter(change => isMachineProjectionChangeKindV1(change.kind)
                     && (change.kind !== 'machine' || change.entityId !== this.machine.id)).map(change => change.entityId);
-                if (reason !== 'live' || hasTeamChange || managedPolicyIds.length && machineIds.length) {
+                const currentness = hasRelevantMachineChange ? { currentness: true as const } : {};
+                if (reason !== 'live' || hasTeamChange) {
                     await this.notifyManagedMachinePolicyInvalidated(signal);
-                } else if (hasRelevantMachineChange) {
-                    // Controller withdrawal applies to every held target. A
-                    // mixed page also schedules its changed managed policies.
-                    await this.notifyManagedMachinePolicyInvalidated(signal,
-                        managedPolicyIds.length ? undefined : { kind: 'currentness' });
                 } else if (managedPolicyIds.length) {
-                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'managed', managedIds: managedPolicyIds });
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'managed', managedIds: managedPolicyIds,
+                        ...(machineIds.length ? { machineIds } : {}), ...currentness });
                 } else if (machineIds.length) {
-                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'machines', machineIds });
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'machines', machineIds, ...currentness });
+                } else if (hasRelevantMachineChange) {
+                    await this.notifyManagedMachinePolicyInvalidated(signal, { kind: 'currentness' });
                 }
                 signal.throwIfAborted();
                 if (this.projectionSchedulingClosed || !this.isActiveTransportGeneration(transportGeneration)) return;

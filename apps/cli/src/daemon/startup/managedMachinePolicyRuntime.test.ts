@@ -16,6 +16,7 @@ import type { Update } from '@/api/types';
 import { ManagedWakeTargetV1Schema } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ApiMachineClient, type ManagedMachinePolicyInvalidation } from '@/api/apiMachine';
 import type { ManagedConnectionState } from '@happier-dev/connection-supervisor';
+import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 
 afterEach(() => vi.restoreAllMocks());
 describe('daemon managed policy census transport', () => {
@@ -440,6 +441,89 @@ describe('daemon managed policy census transport', () => {
             await changed(kind === 'session-input' ? 'session' : 'run');
             expect(reads).toBe(2);
             expect(held?.aborted).toBe(true);
+        } finally { await runtime.stop(); await apiMachine.shutdown(); }
+    });
+    it('coalesces a typed account-native wake with the matching incumbent from the same socket delivery', async () => {
+        const signing = nacl.sign.keyPair();
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const waking = ManagedMachineV1Schema.parse({ id: 'waking', homeId: 'home', custodianAccountId: 'owner',
+            enrolledMachineId: 'guest', allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
+            launch: { provider: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} },
+            retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
+        const unrelated = ManagedMachineV1Schema.parse({ ...waking, id: 'unrelated', controller, enrolledMachineId: 'other-guest' });
+        const target = ManagedWakeTargetV1Schema.parse({ homeId: 'home', managedId: waking.id, enrolledMachineId: 'guest',
+            expectedIntentRevision: 0, reason: 'admitted-work',
+            origin: { kind: 'session-input', session: { homeId: 'home', sessionId: 'session' }, pendingRequestId: 'pending', requestedAt: 1 } });
+        let machines = [waking, unrelated];
+        let targets = [target];
+        const censuses: Array<{ ids: readonly string[] | undefined; rows: number }> = [];
+        vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+            const { managedId, managedIds } = ManagedPolicyCensusInputV1Schema.parse(body);
+            const ids = managedId ? [managedId] : managedIds?.toSorted();
+            const selected = machines.filter(row => !ids || ids.includes(row.id));
+            censuses.push({ ids, rows: selected.length });
+            return { status: 200, data: { machines: selected, targets: targets.filter(value => selected.some(row => row.id === value.managedId)) } };
+        });
+        const apiMachine = new ApiMachineClient('token', { id: controller.machineId, encryptionMode: 'plain',
+            metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
+        const socket = createApiSessionSocketStub({ connected: true });
+        Reflect.set(apiMachine, 'socket', socket);
+        const transport = apiMachine as unknown as {
+            installSocketEventHandlers(socket: unknown, generation: number): void;
+            notifyManagedMachinePolicyInvalidated(signal: undefined, change: ManagedMachinePolicyInvalidation): Promise<void>;
+        };
+        transport.installSocketEventHandlers(socket, 0);
+        const held = Promise.withResolvers<AbortSignal>();
+        const executePolicy = vi.fn(async ({ signal }: { signal?: AbortSignal }) => {
+            if (!signal) throw new Error('Expected the held policy lifetime');
+            held.resolve(signal);
+            await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+            return { ok: true as const, result: null };
+        });
+        const runtime = createDaemonManagedMachinePolicyRuntime({ apiMachine,
+            readCensus: (signal, managedIds) => readManagedMachinePolicyCensus({ homeId: 'home', controller,
+                custodianAccountId: 'owner', privateKey: signing.secretKey, token: 'token', serverUrl: 'https://policy.example', signal,
+                ...(managedIds?.length === 1 ? { managedId: managedIds[0] } : { managedIds }) }),
+            executePolicy });
+        const publish = (seq: number, managedWakeTargetV1: typeof target) => socket.trigger('update', {
+            id: 'admitted', seq, createdAt: seq, body: UpdateBodySchema.parse({
+                t: 'pending-changed', sid: 'session', pendingCount: 1, pendingVersion: seq, managedWakeTargetV1,
+            }),
+        });
+        try {
+            await runtime.notifyChanged();
+            const signal = await held.promise;
+            expect(censuses.splice(0)).toEqual([{ ids: undefined, rows: 2 }]);
+            publish(1, target);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(censuses.splice(0)).toEqual([{ ids: ['waking'], rows: 1 }]);
+            expect(executePolicy).toHaveBeenCalledTimes(1);
+            expect(signal.aborted).toBe(false);
+
+            await transport.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'managed', managedIds: [waking.id],
+                machineIds: [unrelated.enrolledMachineId!] });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(censuses.splice(0)).toEqual([{ ids: [unrelated.id, waking.id], rows: 2 }]);
+            expect(signal.aborted).toBe(false);
+
+            const retargeted = ManagedWakeTargetV1Schema.parse({ ...target, managedId: unrelated.id,
+                enrolledMachineId: unrelated.enrolledMachineId, controller });
+            targets = [retargeted];
+            publish(2, retargeted);
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(censuses.splice(0)).toEqual([{ ids: [unrelated.id, waking.id], rows: 2 }]);
+            expect(signal.aborted).toBe(true);
+            expect(executePolicy).toHaveBeenCalledTimes(2);
+            const replacementSignal = executePolicy.mock.calls[1]?.[0].signal;
+            expect(replacementSignal?.aborted).toBe(false);
+
+            machines = [waking];
+            targets = [];
+            await transport.notifyManagedMachinePolicyInvalidated(undefined, { kind: 'currentness' });
+            await new Promise<void>(resolve => setImmediate(resolve));
+            expect(censuses).toEqual([{ ids: [unrelated.id], rows: 0 }]);
+            expect(replacementSignal?.aborted).toBe(true);
         } finally { await runtime.stop(); await apiMachine.shutdown(); }
     });
     it.each([

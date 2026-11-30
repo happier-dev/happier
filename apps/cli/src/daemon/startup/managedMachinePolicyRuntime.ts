@@ -291,52 +291,53 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
         })().finally(() => { pump = null; if (changed && !stopped) runPump(); });
         return pump;
     };
-    const notifyChanged = ({ currentnessOnly = false, managedIds, refreshNativeCredentials = true }: Readonly<{
-        currentnessOnly?: boolean;
+    const notifyChanged = ({ recheckIncumbents = false, managedIds, nativeManagedIds = managedIds }: Readonly<{
+        recheckIncumbents?: boolean;
         managedIds?: readonly string[];
-        refreshNativeCredentials?: boolean;
+        nativeManagedIds?: readonly string[];
     }> = {}) => {
-        if (stopped) return;
-        if (currentnessOnly && active.size === 0) return;
+        if (stopped || (managedIds?.length === 0 && (!recheckIncumbents || active.size === 0))) return;
         changed = true;
-        if (currentnessOnly) currentnessRequested = true;
-        else {
-            if (observationRefreshRequested || !managedIds?.length) schedulingInvalidations = null;
-            else for (const id of managedIds) schedulingInvalidations?.add(id);
-            if (refreshNativeCredentials) {
-                if (!managedIds) nativeInvalidations = null;
-                else for (const id of managedIds) nativeInvalidations?.add(id);
-            }
-        }
+        currentnessRequested ||= recheckIncumbents;
+        if (observationRefreshRequested || !managedIds) schedulingInvalidations = null;
+        else for (const id of managedIds) schedulingInvalidations?.add(id);
+        if (!nativeManagedIds) nativeInvalidations = null;
+        else for (const id of nativeManagedIds) nativeInvalidations?.add(id);
         return runPump();
     };
-    const notifyEnrolledMachinesChanged = (machineIds: readonly string[]) => {
-        const managedIds = machineIds.flatMap(machineId => {
+    const readEnrolledManagedIds = (machineIds: readonly string[]) =>
+        machineIds.flatMap(machineId => {
             const managedId = managedIdByEnrolledMachineId.get(machineId);
             return managedId ? [managedId] : [];
         });
-        if (managedIds.length) notifyChanged({ managedIds, refreshNativeCredentials: false });
-    };
     const subscriptions: Array<() => void> = [];
     if (params.apiMachine) {
         subscriptions.push(params.apiMachine.onManagedMachinePolicyInvalidated(change => {
-            if (change?.kind === 'machines') notifyEnrolledMachinesChanged(change.machineIds);
-            else if (change?.kind === 'managed') notifyChanged({ managedIds: change.managedIds });
-            else notifyChanged({ currentnessOnly: change?.kind === 'currentness' });
+            if (!change) notifyChanged();
+            else if (change.kind === 'currentness') notifyChanged({ managedIds: [], recheckIncumbents: true });
+            // Socket delivery combines the addressed wake and held origins below.
+            else if (change.kind !== 'wake') {
+                const nativeManagedIds = change.kind === 'managed' ? change.managedIds : [];
+                notifyChanged({ managedIds: [...nativeManagedIds, ...readEnrolledManagedIds(change.machineIds ?? [])],
+                    nativeManagedIds, recheckIncumbents: change.currentness });
+            }
         }));
-        subscriptions.push(params.apiMachine.onUpdate(update => {
+        subscriptions.push(params.apiMachine.onUpdate((update, managedWakeId) => {
             const body = update.body;
-            if (body.t === 'update-machine') notifyEnrolledMachinesChanged([body.machineId]);
-            // ApiMachine discovers targeted work. Any change to an origin
-            // already held here must also retire it after withdrawal/retargeting.
-            if ((body.t === 'pending-changed' || body.t === 'automation-run-updated')
-                && [...active.values()].some(({ signature }) => {
-                    const origin = signature.origin;
-                    if (body.t === 'pending-changed') return origin?.kind === 'session-input'
-                        && origin.session.sessionId === (body.sessionId ?? body.sid);
-                    return origin?.kind === 'workflow-assignment' && origin.runId === body.runId
-                        || origin?.kind === 'context-delivery' && origin.delivery.runId === body.runId;
-                })) notifyChanged({ refreshNativeCredentials: false });
+            if (body.t === 'update-machine') {
+                notifyChanged({ managedIds: readEnrolledManagedIds([body.machineId]), nativeManagedIds: [] });
+            } else if ((body.t === 'pending-changed' || body.t === 'automation-run-updated') && (managedWakeId || active.size > 0)) {
+                const nativeManagedIds = managedWakeId ? [managedWakeId] : [];
+                const managedIds = [...nativeManagedIds];
+                // A retargeted or withdrawn origin can also retire a different held target.
+                for (const [id, { signature: { origin } }] of active) {
+                    if (body.t === 'pending-changed'
+                        ? origin?.kind === 'session-input' && origin.session.sessionId === (body.sessionId ?? body.sid)
+                        : (origin?.kind === 'workflow-assignment' && origin.runId === body.runId)
+                            || (origin?.kind === 'context-delivery' && origin.delivery.runId === body.runId)) managedIds.push(id);
+                }
+                notifyChanged({ managedIds, nativeManagedIds });
+            }
         }));
         subscriptions.push(params.apiMachine.onConnectionStateChange(state => {
             if (state.phase === 'online') {
@@ -347,7 +348,7 @@ export function createDaemonManagedMachinePolicyRuntime(params: Readonly<{
     }
     return {
         notifyChanged(currentnessOnly = false, managedIds?: readonly string[]) {
-            return notifyChanged({ currentnessOnly, managedIds });
+            return notifyChanged(currentnessOnly ? { managedIds: [], recheckIncumbents: true } : { managedIds });
         },
         async stop() {
             stopped = true;

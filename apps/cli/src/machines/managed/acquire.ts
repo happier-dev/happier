@@ -798,9 +798,9 @@ export function createManagedMachineAcquisitionDriver(input: ManagedMachineAcqui
         const observationLifetime = request.onNativeAbsent ? request.lifetime : lifetime;
         const unsubscribe = input.subscribeManagedMachineChanges?.(change => {
             if (observationLifetime.aborted) return;
-            if (change?.kind === 'managed' && !change.managedIds.includes(request.managedId)) return;
-            if (change?.kind === 'machines' && !change.machineIds.includes(input.controller.machineId)
-                && !(current.enrolledMachineId && change.machineIds.includes(current.enrolledMachineId))) return;
+            if ((change?.kind === 'managed' || change?.kind === 'machines') && !change.currentness
+                && !(change.kind === 'managed' && change.managedIds.includes(request.managedId))
+                && !change.machineIds?.some(id => id === input.controller.machineId || id === current.enrolledMachineId)) return;
             return readCurrent(observationLifetime).then(async decision => {
                 const row = decision?.machine;
                 if (observationLifetime.aborted) return;

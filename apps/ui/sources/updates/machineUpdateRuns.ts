@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { SystemTaskResultSchema } from '@happier-dev/protocol/system/tasks/spec';
 
 import { getInstallablesRegistryEntries } from '@/capabilities/installablesRegistry';
 import { buildMachineUpdateFactsRequest } from '@/capabilities/requests';
@@ -290,21 +291,27 @@ type RemoteTaskOutcome =
     /** The machine stopped answering before the task said whether it admitted the update. */
     | Readonly<{ kind: 'unknown' }>;
 
-function readTaskResult(value: unknown): Readonly<{ ok: boolean; code?: string }> | null {
-    if (!value || typeof value !== 'object') return null;
-    const record = value as { ok?: unknown; error?: { code?: unknown } };
-    if (record.ok === true) return { ok: true };
-    if (record.ok === false) return { ok: false, code: typeof record.error?.code === 'string' ? record.error.code : undefined };
-    return null;
+function readTaskOutcome(value: unknown, taskId: string): RemoteTaskOutcome | null {
+    const terminal = SystemTaskResultSchema.safeParse(value);
+    if (!terminal.success || terminal.data.taskId !== taskId) return null;
+    return terminal.data.ok ? { kind: 'started' } : { kind: 'failed', code: terminal.data.error.code };
 }
 
 /**
  * `tool.systemTasks` `start` only returns a task id; the task's own outcome (it started the
- * detached updater, or a named refusal) arrives through `poll`. Ask until the task reports it, at
- * the app's machine-RPC cadence. No deadline is guessed: the task settles as soon as the updater
- * is spawned. A machine that stops answering first leaves the outcome unknown, never admitted.
+ * detached updater, or a named refusal) comes from the task's settlement.
+ * Released peers such as CLI 0.2.24 only expose poll for the admitted task.
  */
 async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: string, taskId: string): Promise<RemoteTaskOutcome> {
+    const waited = await machineCapabilitiesInvoke(machineId, {
+        id: 'tool.systemTasks',
+        method: 'wait',
+        params: { taskId },
+    }, scope);
+    if (!waited.supported) return { kind: 'unknown' };
+    if (waited.response.ok) return readTaskOutcome(waited.response.result, taskId) ?? { kind: 'unknown' };
+    if (waited.response.error.code !== 'unsupported-method') return { kind: 'failed', code: waited.response.error.code };
+
     for (;;) {
         const polled = await machineCapabilitiesInvoke(machineId, {
             id: 'tool.systemTasks',
@@ -313,8 +320,8 @@ async function awaitRemoteTaskOutcome(scope: ServerAccountScope, machineId: stri
         }, scope);
         if (!polled.supported || !polled.response.ok) return { kind: 'unknown' };
         const payload = polled.response.result as { result?: unknown } | null;
-        const result = readTaskResult(payload?.result);
-        if (result) return result.ok ? { kind: 'started' } : { kind: 'failed', code: result.code };
+        const outcome = readTaskOutcome(payload?.result, taskId);
+        if (outcome) return outcome;
         await new Promise((resolve) => setTimeout(resolve, MACHINE_RPC_POLL_INTERVAL_MS));
     }
 }

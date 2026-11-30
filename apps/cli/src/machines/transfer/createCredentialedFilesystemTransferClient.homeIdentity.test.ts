@@ -21,14 +21,27 @@ describe('credentialed filesystem transfer Home identity', () => {
         const issuer = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(81));
         const trustRoot = { keyId: 'home-issuer', publicKey: Buffer.from(issuer.publicKey).toString('base64url') };
         const requests: string[] = [];
+        const holder = { id: 'holder', kind: 'persistent', active: true,
+            revokedAt: null, replacedByMachineId: null,
+            operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
+            operationProtocolCapabilitiesRevision: 1 };
+        const fleet = [holder, ...Array.from({ length: 255 }, (_, index) => ({ ...holder, id: `machine-${index}` }))];
+        let current: typeof holder | (Omit<typeof holder, 'revokedAt' | 'replacedByMachineId'> & {
+            revokedAt: number | null; replacedByMachineId: string | null;
+        }) = holder;
+        const publicationReads: Array<{ path: string; rows: number }> = [];
         vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             const path = new URL(url).pathname;
             requests.push(path);
             if (path === '/v1/account/profile') return { status: 200, data: { id: 'account' } };
-            if (path === '/v1/machines') return { status: 200, data: [{ id: 'holder', kind: 'persistent', active: true,
-                revokedAt: null, replacedByMachineId: null,
-                operationProtocolCapabilities: { irohMachineEndpoint: { protocolVersions: [1], endpointId: 'b'.repeat(64) } },
-                operationProtocolCapabilitiesRevision: 1 }] };
+            if (path === '/v1/machines') {
+                publicationReads.push({ path, rows: fleet.length });
+                return { status: 200, data: [current, ...fleet.slice(1)] };
+            }
+            if (path === '/v1/machines/holder') {
+                publicationReads.push({ path, rows: 1 });
+                return { status: 200, data: { machine: current } };
+            }
             throw new Error(`Unexpected transfer HTTP read: ${path}`);
         });
         const nativeFetch = globalThis.fetch;
@@ -73,6 +86,15 @@ describe('credentialed filesystem transfer Home identity', () => {
             const tunnel = await client.openMachineTunnel({ targetMachineId: 'holder', serverId: 'srv_home' });
             expect(tunnel.localPort).toBe(12345);
             await tunnel.close();
+
+            const grants = () => requests.filter(path => path.endsWith('/route-grants')).length;
+            const granted = grants();
+            current = { ...holder, revokedAt: 1 };
+            await expect(client.openMachineTunnel({ targetMachineId: 'holder' })).rejects.toThrow('Target Iroh endpoint is unavailable');
+            current = { ...holder, replacedByMachineId: 'machine-0' };
+            await expect(client.openMachineTunnel({ targetMachineId: 'holder' })).rejects.toThrow('Target Iroh endpoint is unavailable');
+            expect(grants()).toBe(granted);
+            expect(publicationReads).toEqual(Array.from({ length: 4 }, () => ({ path: '/v1/machines/holder', rows: 1 })));
         } finally { await client.close(); }
     });
 });
