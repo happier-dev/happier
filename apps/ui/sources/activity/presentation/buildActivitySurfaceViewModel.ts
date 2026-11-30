@@ -1,7 +1,7 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
-import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX } from '@/activity/actions/resolveActivityItemOpenRoute';
+import { activityItemInteractionTarget } from '@/activity/actions/resolveActivityItemOpenRoute';
 
 import type { ActivityAttentionItem, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
@@ -124,8 +124,7 @@ export type ActivitySurfaceItemViewModel = Readonly<{
     title: string;
     subtitle: string | null;
     progress?: ActivityAttentionItem['progress'];
-    openTarget: ActivityAttentionItem['openTarget'];
-    openRoute: string;
+    openTarget?: ActivityAttentionItem['openTarget'];
 }>;
 
 type BuildActivitySurfaceItemViewModelParams = Readonly<{
@@ -149,15 +148,14 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         const key = candidate.activityInstanceKey;
         return {
             key,
-            interactionTarget: `${ACTIVITY_ITEM_OPEN_TARGET_PREFIX}${key}`,
+            interactionTarget: activityItemInteractionTarget(candidate),
             subjectKind: candidate.subject.kind,
             template: includesDetails ? candidate.template : 'status',
             workStatus: candidate.workStatus,
             title: effective === 'status_only' ? candidate.workStatus.word : candidate.title,
             subtitle: includesDetails ? candidate.subtitle : null,
             ...(includesDetails && candidate.progress ? { progress: candidate.progress } : {}),
-            openTarget: candidate.openTarget,
-            openRoute: candidate.openRoute,
+            ...(effective === 'status_only' ? {} : { openTarget: candidate.openTarget }),
         };
     }
     const privacyMode = params.resolveCandidatePrivacyMode?.(params.candidate) ?? params.policy.privacyMode;

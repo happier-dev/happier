@@ -7,6 +7,9 @@ import { t } from '@/text';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { buildActivitySurfaceSnapshot } from '@/activity/presentation/activitySurfaceSnapshot';
+import { buildActivityOverviewFromSource } from '@/activity/source/buildActivityOverviewFromSource';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildDesktopActivityOverlayModel } from '@/activity/adapters/desktop/presentation/buildDesktopActivityOverlayModel';
 import type { DesktopOverlayPolicy } from '@/activity/adapters/desktop/runtime/resolveDesktopOverlayPolicy';
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
@@ -78,6 +81,37 @@ function createOverlaySource(params: Readonly<{
 }
 
 describe('buildDesktopActivityOverlaySnapshot', () => {
+    it('delivers the same Workflow item to the notch and widget with an opaque open target under status-only privacy', () => {
+        const scope = { serverId: 'server-1', accountId: 'account-1' };
+        const summary = createWorkflowRunSummaryFixture({
+            id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Private step' },
+        });
+        const source = { ...createOverlaySource({ sessions: [] }), nonSession: { scope,
+            workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] } };
+        const overview = buildActivityOverviewFromSource({ source, nowMs: 1_000 });
+        const policy = resolveActivitySurfacePolicy({ widgetsEnabled: true, activitySurfacePrivacyMode: 'status_only' });
+        const desktopPolicy = createDesktopPolicy();
+        const notch = buildDesktopActivityOverlayModel({ policy: desktopPolicy, sharedActivity: EMPTY_SHARED_ACTIVITY,
+            snapshot: buildDesktopActivityOverlaySnapshot({ source, sourceOverview: overview, activityPolicy: policy, desktopPolicy }) });
+        const widget = buildActivitySurfaceSnapshot({ sessions: [], overview, policy });
+
+        expect(notch.visible).toBe(true);
+        expect(notch.expanded.items).toEqual(widget.items);
+        expect(widget.primaryItem).toMatchObject({ subjectKind: 'workflow_run', template: 'status', subtitle: null,
+            interactionTarget: expect.stringMatching(/^open-activity-item:[a-f0-9]{64}$/) });
+        expect(JSON.stringify(widget.items)).not.toContain('private-run');
+        expect(JSON.stringify(widget.items)).not.toContain('Private step');
+
+        const nextSummary = createWorkflowRunSummaryFixture({ ...summary,
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ee', label: 'Another step' },
+        });
+        const nextOverview = buildActivityOverviewFromSource({ source: { ...source, nonSession: { scope,
+            workflowRuns: [{ id: nextSummary.id, updatedAt: 960, metadata: null, summary: nextSummary }] } }, nowMs: 1_010 });
+        const nextItem = buildActivitySurfaceSnapshot({ sessions: [], overview: nextOverview, policy }).primaryItem;
+        expect(nextItem?.key).toBe(widget.primaryItem?.key);
+        expect(nextItem?.interactionTarget).not.toBe(widget.primaryItem?.interactionTarget);
+    });
     it('projects native approval choices into the desktop request snapshot', () => {
         const nativeChoices = {
             requirementId: 'native-overlay-request',

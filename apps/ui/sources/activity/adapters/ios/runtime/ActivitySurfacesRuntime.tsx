@@ -1134,11 +1134,12 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             subscription = addUserInteractionListener((event: IosActivityInteractionEvent) => {
                 if (event.target.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
                     const live = event.source === HAPPIER_FOCUS_LIVE_ACTIVITY_NAME;
-                    const itemKey = live
-                        ? liveSnapshotsRef.current.find(snapshot => snapshot.sessionId === null
-                            && snapshot.item.openTarget === event.target)?.activityInstanceKey
-                        : widgetSnapshotRef.current.items?.find(item => item.interactionTarget === event.target)?.key;
-                    const route = resolveActivityItemOpenRoute(itemKey, live ? liveActivityAdmission.items : widgetAdmission.items);
+                    const presented = live
+                        ? liveSnapshotsRef.current.some(snapshot => snapshot.sessionId === null
+                            && snapshot.item.openTarget === event.target)
+                        : widgetSnapshotRef.current.items?.some(item => item.interactionTarget === event.target);
+                    if (!presented) return;
+                    const route = resolveActivityItemOpenRoute(event.target, live ? liveActivityAdmission.items : widgetAdmission.items);
                     if (route) router.push(route);
                     return;
                 }

@@ -646,8 +646,8 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             if (!context) return;
             const currentSnapshot = context.snapshot;
             if (actionIdentifier.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
-                const itemKey = currentSnapshot.items?.find(item => item.interactionTarget === actionIdentifier)?.key;
-                const route = resolveActivityItemOpenRoute(itemKey, context.admittedItems);
+                if (!currentSnapshot.items?.some(item => item.interactionTarget === actionIdentifier)) return;
+                const route = resolveActivityItemOpenRoute(actionIdentifier, context.admittedItems);
                 if (route) router.push(route);
                 return;
             }
