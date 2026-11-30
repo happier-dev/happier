@@ -89,7 +89,7 @@ describe('approval profile Account data', () => {
             })).toEqual([]);
             const { createApprovalProfileComposerChip } = await import('@/components/approvals/createApprovalProfileComposerChip');
             const source = hook.getCurrent();
-            const chip = createApprovalProfileComposerChip({ value: undefined, profiles: source.displayProfiles,
+            const chip = createApprovalProfileComposerChip({ value: undefined, explicitlySelected: false, profiles: source.displayProfiles,
                 machineDefault: null, ready: source.ready, requestCatalog: source.requestCatalog, onChange: () => {} });
             await act(async () => { chip.onIntent?.(); });
             await vi.waitFor(() => expect(hook.getCurrent().profiles).toContainEqual(profile));
