@@ -30,6 +30,12 @@ export const CORPUS_COLLECTION_MIGRATIONS = {
         fromSchemaVersion: 1,
         toSchemaVersion: 2,
         migrate: (value) => value,
+    }, {
+        id: 'session-links-v2-to-v3',
+        fromSchemaVersion: 2,
+        toSchemaVersion: 3,
+        // Canonical Session ID widened from 128 to 191 UTF-8 bytes; retained links stay unchanged.
+        migrate: (value) => value,
     }],
     [CORPUS_USER_MARKS_COLLECTION_ID]: [{
         id: 'user-marks-v1-to-v2',

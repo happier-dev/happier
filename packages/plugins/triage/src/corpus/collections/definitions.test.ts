@@ -130,15 +130,32 @@ describe('durable Collection declarations', () => {
         expect(isPluginCollectionSchemaWideningV1({ source: narrowed, target: current })).toBe(true);
     });
 
-    it('widens retained fallback links to admit the canonical Session ID without rewriting rows', () => {
+    it('widens retained fallback links to admit the canonical Session ID with a schemaVersion bump without rewriting rows', () => {
         const declaration = PluginAccountCollectionContributionV1Schema.parse(
             projectPluginAccountCollectionDeclaration(CORPUS_SESSION_LINKS_COLLECTION.id, CORPUS_SESSION_LINKS_COLLECTION));
         const schema = structuredClone(declaration.schema);
         schema.properties!.sessionId!.maxLength = MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1;
+        const retainedUiQueries = declaration.uiQueries.map((query) => query.id === 'linked-for-session'
+            ? { ...query, parameters: { ...query.parameters, sessionId: { ...query.parameters.sessionId, maxUtf8Bytes: MAX_TRIAGE_IDENTIFIER_UTF8_BYTES_V1 } } }
+            : query);
         const retained = normalizePluginAccountCollectionContractV1({ pluginId: TRIAGE_SOURCES_TARGET_PLUGIN_ID_V1,
-            contribution: { ...declaration, schema } });
+            contribution: {
+                ...declaration,
+                schemaVersion: 2,
+                readableSchemaVersions: [1, 2],
+                migrations: declaration.migrations.filter((m) => m.toSchemaVersion <= 2),
+                schema,
+                uiQueries: retainedUiQueries,
+            } });
         const current = admit(CORPUS_SESSION_LINKS_COLLECTION);
-        expect(isPluginCollectionSchemaWideningV1({ source: retained, target: current })).toBe(true);
+        expect(current.schemaVersion).toBe(3);
+        expect(current.readableSchemaVersions).toEqual([1, 2, 3]);
+        expect(current.contractDigest).not.toBe(retained.contractDigest);
+        // Changing uiQueries.linked-for-session.parameters.sessionId.maxUtf8Bytes (128 -> 191)
+        // is not a same-version schema-only widening; bumping schemaVersion 2 -> 3 keeps v2
+        // readable and advances the writer without triggering plugin_collection_contract_conflict.
+        expect(isPluginCollectionSchemaWideningV1({ source: retained, target: current })).toBe(false);
+        expect(resolvePluginCollectionContractAccessV1({ currentWriter: current, requested: current })).toBe('writable');
 
         const entryRef = testkitEntryRef();
         const sessionId = 's'.repeat(SessionIndexedIdentifierMaxLengthV1);
@@ -242,7 +259,7 @@ describe('durable Collection declarations', () => {
         for (const contract of admitted) {
             expect(contract.contractDigest).toMatch(/^[A-Za-z0-9_-]+$/);
         }
-        expect(admitted.map((contract) => contract.schemaVersion)).toEqual([4, 2, 3]);
+        expect(admitted.map((contract) => contract.schemaVersion)).toEqual([4, 3, 3]);
     });
 
     it('keeps the preceding mark contract readable without projecting the new private origin', () => {
@@ -267,10 +284,10 @@ describe('durable Collection declarations', () => {
     it('preserves existing source configuration and user intent through the widening migrations', async () => {
         for (const definition of CORPUS_ACCOUNT_COLLECTIONS) {
             const contract = admit(definition);
-            expect(contract.readableSchemaVersions).toEqual(definition.id === 'source-instances' ? [1, 2, 3, 4] : definition.id === 'user-marks' ? [1, 2, 3] : [1, 2]);
+            expect(contract.readableSchemaVersions).toEqual(definition.id === 'source-instances' ? [1, 2, 3, 4] : [1, 2, 3]);
             const migrations = collectionMigrations[definition.id]!;
             expect(migrations.map(migration => [migration.fromSchemaVersion, migration.toSchemaVersion]))
-                .toEqual(definition.id === 'source-instances' ? [[1, 2], [2, 3], [3, 4]] : definition.id === 'user-marks' ? [[1, 2], [2, 3]] : [[1, 2]]);
+                .toEqual(definition.id === 'source-instances' ? [[1, 2], [2, 3], [3, 4]] : [[1, 2], [2, 3]]);
             const retained = definition.id === 'source-instances'
                 ? toCorpusStoredValue({
                     instanceTag: `a${'0'.repeat(42)}`, sourceQualifiedId: 'happier.example.source/example-forge', lifecycle: CORPUS_SOURCE_INSTANCE_LIFECYCLE.active, configuredAtMs: 1,

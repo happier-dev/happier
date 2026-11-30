@@ -147,8 +147,8 @@ export const CORPUS_SOURCE_INSTANCES_COLLECTION = defineAccountCollection({
 
 export const CORPUS_SESSION_LINKS_COLLECTION = defineAccountCollection({
     id: CORPUS_SESSION_LINKS_COLLECTION_ID,
-    schemaVersion: 2,
-    readableSchemaVersions: [1, 2],
+    schemaVersion: 3,
+    readableSchemaVersions: [1, 2, 3],
     schema: {
         type: 'object',
         properties: {
