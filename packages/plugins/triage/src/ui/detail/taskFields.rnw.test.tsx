@@ -522,7 +522,7 @@ it('creates with the typed properties the chosen place accepts, in one write', a
 
 // polish-1130 §4 (owner 2026-11-30): title first, the notes, the properties as pills with Parent and Blocked by behind
 // ⋯, and a footer with Cancel and Create only. Owner decision 10: attach only where the destination declares it.
-it('holds Create until there is a title and lets a rarer property join the pills from ⋯', async () => {
+it('holds Create until there is a title and keeps a rarer property behind the pill row ⋯', async () => {
   const source = createTriageSourceV1Fixture();
   const saved: ReturnType<typeof TriageCreateTaskActionInputV1Schema.parse>[] = [];
   let fixture!: Awaited<ReturnType<typeof createPluginUiTestkit>>;
@@ -552,12 +552,11 @@ it('holds Create until there is a title and lets a rarer property join the pills
     title.dispatchEvent(new Event('input', { bubbles: true }));
   });
   expect((await fixture.getByRole('button', { name: 'Create task' })).state?.disabled).not.toBe(true);
-  // Labels is a pill; Parent waits behind ⋯ and joins the pills once chosen there.
+  // Labels is a pill; Parent waits behind the pills' ⋯, whose submenu picks it in one step (host test:
+  // pluginUiPrivatePresentationHost.dropdownFocus "keeps a rarer property behind ⋯").
   await expect(fixture.getByRole('button', { name: 'Labels, None' })).resolves.toBeDefined();
   await expect(fixture.queryByRole('button', { name: 'Parent, None' })).resolves.toBeUndefined();
-  await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'More properties' })); });
-  await act(async () => { await fixture.press(await fixture.getByRole('menuitem', { name: 'Parent' })); });
-  await expect(fixture.getByRole('button', { name: 'Parent, None' })).resolves.toBeDefined();
+  await expect(fixture.getByRole('button', { name: 'More properties' })).resolves.toBeDefined();
   await act(async () => { await fixture.press(await fixture.getByRole('button', { name: 'Create task' })); });
   expect(saved.map(write => write.fields)).toEqual([{ title: 'Bucket usage by the Account time zone' }]);
 });

@@ -145,6 +145,11 @@ export type PropertyListItem = Readonly<{
    * while the value has no mark of its own; rows never draw it, since their label names the property.
    */
   icon?: IconName;
+  /**
+   * Pills only: a rarer property (a parent, a blocker) waits behind the row's ⋯ while unset, where its own picker
+   * opens as that menu's submenu, so one press chooses it. Once set it is a pill like the rest. Choice editors only.
+   */
+  behindMore?: boolean;
 }>;
 
 export type PropertyListProps = Readonly<{
@@ -198,10 +203,11 @@ export function PropertyList(props: PropertyListProps): ReactElement {
       ? { ...item, editor: undefined } : item)} /><Text value={translate('happier.plugin-ui.actions.inlineUnavailable', 'Inline actions are unavailable on this host.')} /></Stack>;
   }
   if (props.presentation === 'pills') {
+    const waiting = props.items.filter(isWaitingBehindMore);
     return (
       <View accessibilityLabel={props.accessibilityLabel} testID={props.testID}
         style={{ flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', gap: theme.spacing.small, minWidth: 0, flexShrink: 1, maxWidth: '100%' }}>
-        {props.items.map((item) => (
+        {props.items.filter((item) => !isWaitingBehindMore(item)).map((item) => (
           <PropertyValue
             key={item.id}
             item={item}
@@ -210,6 +216,10 @@ export function PropertyList(props: PropertyListProps): ReactElement {
             {...(props.testID === undefined ? {} : { testID: `${props.testID}.${item.id}.value` })}
           />
         ))}
+        {waiting.length === 0 ? null : (
+          <PropertyMoreMenu items={waiting} disabled={props.disabled === true}
+            {...(props.testID === undefined ? {} : { testID: `${props.testID}.more` })} />
+        )}
       </View>
     );
   }
@@ -361,6 +371,67 @@ function readPropertyPill(
 }
 
 type ChoiceEditor = Extract<PropertyEditor, { kind: 'choice' | 'choices' }>;
+
+type WaitingProperty = PropertyListItem & Readonly<{ editor: ChoiceEditor & Readonly<{ onCommit(value: never): unknown }> }>;
+
+/** An unset rarer property with a choice picker of its own: it waits behind ⋯ rather than standing as a pill. */
+function isWaitingBehindMore(item: PropertyListItem): item is WaitingProperty {
+  return item.behindMore === true && item.value === null && item.editor !== undefined
+    && (item.editor.kind === 'choice' || item.editor.kind === 'choices') && item.editor.onCommit !== undefined;
+}
+
+const MORE_ID_SEPARATOR = '\u0000';
+
+/**
+ * The pill row's ⋯: one row per rarer unset property, each opening that property's own choices as a submenu (with
+ * its search and directory read), so choosing one commits the property in a single step and it joins the pills.
+ */
+function PropertyMoreMenu(props: Readonly<{ items: readonly WaitingProperty[]; disabled: boolean; testID?: string }>): ReactElement {
+  const translate = usePluginTranslation();
+  const [open, setOpen] = useState(false);
+  const write = usePropertyCommit();
+  const label = translate('happier.plugin-ui.propertyList.more', 'More properties');
+  const items: MenuItem[] = props.items.map((item) => ({
+    id: item.id,
+    label: item.label,
+    ...(item.icon === undefined ? {} : { icon: item.icon }),
+    submenu: {
+      title: item.label,
+      items: item.editor.choices.map((choice) => ({ ...propertyChoiceMenuItem(choice), id: `${item.id}${MORE_ID_SEPARATOR}${choice.id}` })),
+      ...(item.editor.searchable === true ? { search: { placeholder: item.label } } : {}),
+      ...(item.editor.directory?.onOpen === undefined ? {} : { onOpen: item.editor.directory.onOpen }),
+      ...(item.editor.directory === undefined || item.editor.directory.status === 'ready' ? {} : {
+        emptyLabel: item.editor.directory.status === 'loading'
+          ? translate('happier.plugin-ui.propertyList.loading', 'Loading\u2026')
+          : item.editor.directory.unavailableLabel ?? translate('happier.plugin-ui.propertyList.unavailable', 'This list couldn\u2019t be loaded'),
+      }),
+    },
+  }));
+  return (
+    <Stack gap="small"><Menu
+      open={open && !props.disabled}
+      onOpenChange={(next) => setOpen(next && !props.disabled && !write.busy)}
+      disabled={props.disabled || write.busy}
+      trigger={label}
+      triggerIcon="more"
+      triggerAccessibilityLabel={label}
+      items={items}
+      {...(props.testID === undefined ? {} : { testID: props.testID })}
+      onSelect={(id) => {
+        const at = id.indexOf(MORE_ID_SEPARATOR);
+        if (at < 0) return;
+        const item = props.items.find((candidate) => candidate.id === id.slice(0, at));
+        const choiceId = id.slice(at + MORE_ID_SEPARATOR.length);
+        if (item === undefined) return;
+        const editor = item.editor;
+        setOpen(false);
+        void write.commit(() => editor.kind === 'choices'
+          ? (editor.onCommit as (value: readonly string[]) => unknown)([...editor.value, choiceId])
+          : (editor.onCommit as (value: string | null) => unknown)(choiceId));
+      }}
+    />{write.notice}</Stack>
+  );
+}
 type FieldEditor = Exclude<PropertyEditor, ChoiceEditor>;
 
 function PropertyChoiceMenu(

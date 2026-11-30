@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "Ort: {place}. Ändern",
   "plugins.triage.tasks.draft.titlePlaceholder": "Aufgabentitel",
   "plugins.triage.tasks.draft.notesPlaceholder": "Notizen hinzufügen oder / für Blöcke eingeben…",
-  "plugins.triage.tasks.draft.moreProperties": "Weitere Eigenschaften",
   "plugins.triage.tasks.reorder": "Aufgabe verschieben",
   "plugins.triage.tasks.order.before": "Davor verschieben",
   "plugins.triage.tasks.order.after": "Danach verschieben",

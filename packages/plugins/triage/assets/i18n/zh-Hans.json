@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "位置：{place}。更改",
   "plugins.triage.tasks.draft.titlePlaceholder": "任务标题",
   "plugins.triage.tasks.draft.notesPlaceholder": "添加备注，或输入 / 插入块…",
-  "plugins.triage.tasks.draft.moreProperties": "更多属性",
   "plugins.triage.tasks.reorder": "移动任务",
   "plugins.triage.tasks.order.before": "移到之前",
   "plugins.triage.tasks.order.after": "移到之后",

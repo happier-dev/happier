@@ -4547,7 +4547,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.description": "你的工作，以及与你协作的代理。",
   "plugins.triage.tasks.draft.fromSession": "来自 {session}",
   "plugins.triage.tasks.draft.linkSession": "关联此会话",
-  "plugins.triage.tasks.draft.moreProperties": "更多属性",
   "plugins.triage.tasks.draft.notesPlaceholder": "添加备注，或输入 / 插入块…",
   "plugins.triage.tasks.draft.repository": "会话仓库：{repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · 根据此会话推荐",

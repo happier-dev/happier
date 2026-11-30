@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "Dove: {place}. Cambia",
   "plugins.triage.tasks.draft.titlePlaceholder": "Titolo dell’attività",
   "plugins.triage.tasks.draft.notesPlaceholder": "Aggiungi note o digita / per i blocchi…",
-  "plugins.triage.tasks.draft.moreProperties": "Altre proprietà",
   "plugins.triage.tasks.reorder": "Sposta attività",
   "plugins.triage.tasks.order.before": "Sposta prima di",
   "plugins.triage.tasks.order.after": "Sposta dopo",

@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "作成先: {place}。変更",
   "plugins.triage.tasks.draft.titlePlaceholder": "タスクのタイトル",
   "plugins.triage.tasks.draft.notesPlaceholder": "メモを追加、または / でブロックを挿入…",
-  "plugins.triage.tasks.draft.moreProperties": "その他のプロパティ",
   "plugins.triage.tasks.reorder": "タスクを移動",
   "plugins.triage.tasks.order.before": "前に移動",
   "plugins.triage.tasks.order.after": "後に移動",

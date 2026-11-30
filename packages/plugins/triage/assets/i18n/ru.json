@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "Где: {place}. Изменить",
   "plugins.triage.tasks.draft.titlePlaceholder": "Название задачи",
   "plugins.triage.tasks.draft.notesPlaceholder": "Добавьте заметки или введите / для блоков…",
-  "plugins.triage.tasks.draft.moreProperties": "Другие свойства",
   "plugins.triage.tasks.reorder": "Переместить задачу",
   "plugins.triage.tasks.order.before": "Переместить перед",
   "plugins.triage.tasks.order.after": "Переместить после",

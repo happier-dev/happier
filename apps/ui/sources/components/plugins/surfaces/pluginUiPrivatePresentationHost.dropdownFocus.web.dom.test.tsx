@@ -133,6 +133,22 @@ function DropdownHarness() {
     );
 }
 
+/** polish-1130 §4 follow-up (c): rarer pills wait behind ⋯ and are picked in one step from its submenu. */
+function PropertyMoreHarness({ onParent }: Readonly<{ onParent: (id: string | null) => void }>) {
+    const context = React.useMemo(() => createSurfaceContext(), []);
+    const host = React.useMemo(() => createPluginUiPrivatePresentationHost(undefined), []);
+    return <PluginUiProvider hostApi={createHostApiStub(context)} context={context}>
+        <PluginUiPresentationHostProviderInternal host={host}>
+            <AuthorComponents.PropertyList testID="draft-props" presentation="pills" items={[
+                { id: 'labels', label: 'Labels', value: null, editor: { kind: 'list', value: [], chips: true, onCommit: () => {} } },
+                { id: 'parent', label: 'Parent', value: null, behindMore: true, editor: { kind: 'choice', value: null, searchable: true,
+                    choices: [{ id: 'task-1', label: 'Bucket usage by time zone' }, { id: 'task-2', label: 'Keep the tooltip timestamp' }],
+                    onCommit: onParent } },
+            ]} />
+        </PluginUiPresentationHostProviderInternal>
+    </PluginUiProvider>;
+}
+
 function SubmenuHarness({ component: MenuComponent = Menu, onSelect }: Readonly<{
     component?: typeof Menu;
     onSelect: (id: string) => void;
@@ -482,6 +498,26 @@ describe('plugin Dropdown through the private presentation host (real RNW)', () 
                 await act(async () => {});
                 expect(onSelect).toHaveBeenCalledWith('work', expect.anything());
                 expect(trigger.getAttribute('aria-expanded')).toBe('false');
+            });
+        } finally { dimensions.mockRestore(); }
+    });
+
+    it('keeps a rarer property behind ⋯ until set and picks it in one step from that menu', async () => {
+        const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 844, scale: 1, fontScale: 1 });
+        try {
+            const onParent = vi.fn();
+            const more = await renderDropdown(<PropertyMoreHarness onParent={onParent} />, 'draft-props.more');
+            // Unset, Parent is not a pill: it waits behind ⋯.
+            expect(document.querySelector('[data-testid="draft-props.parent.value"]')).toBeNull();
+            expect(document.querySelector('[data-testid="draft-props.labels.value"]')).not.toBeNull();
+            await act(async () => { dispatchPointerPress(more); await waitForPopoverCommit(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Parent"]')).not.toBeNull());
+            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Parent"]')!.click(); });
+            await vi.waitFor(() => expect(document.querySelector('[role="button"][aria-label="Bucket usage by time zone"]')).not.toBeNull());
+            await act(async () => { document.querySelector<HTMLElement>('[role="button"][aria-label="Bucket usage by time zone"]')!.click(); });
+            await vi.waitFor(async () => {
+                await act(async () => {});
+                expect(onParent).toHaveBeenCalledWith('task-1');
             });
         } finally { dimensions.mockRestore(); }
     });

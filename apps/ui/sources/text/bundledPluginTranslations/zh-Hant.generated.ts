@@ -4547,7 +4547,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.description": "你的工作，以及與你協作的代理。",
   "plugins.triage.tasks.draft.fromSession": "來自 {session}",
   "plugins.triage.tasks.draft.linkSession": "連結此工作階段",
-  "plugins.triage.tasks.draft.moreProperties": "更多屬性",
   "plugins.triage.tasks.draft.notesPlaceholder": "新增備註，或輸入 / 插入區塊…",
   "plugins.triage.tasks.draft.repository": "工作階段存放庫：{repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · 根據此工作階段建議",

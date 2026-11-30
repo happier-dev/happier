@@ -107,9 +107,8 @@ const TASK_STATUS_GROUP_ID = 'status';
 const TASK_PLACE_GROUP_ID = 'place';
 /** The draft's rarer relations wait behind ⋯ until set (polish-1130 §4). */
 const TASK_DRAFT_PROPERTIES_BEHIND_MORE: ReadonlySet<string> = new Set(['parent', 'blockedBy']);
-/** The draft's destination crumb, and its ⋯ of rarer properties. */
+/** The draft's destination crumb. */
 export const TRIAGE_TASK_DRAFT_DESTINATION_TEST_ID_V1 = 'triage-task-draft-destination';
-export const TRIAGE_TASK_DRAFT_MORE_PROPERTIES_TEST_ID_V1 = 'triage-task-draft-more-properties';
 /**
  * The source's workflow as a status menu (lab `tasks-status`): each state led by its category's own glyph, and the
  * task's current state checked. The current state is the transition whose target is where the task already is (its
@@ -388,9 +387,6 @@ export function TriageCreateTaskFields(props: Readonly<{
   }, [childScopeId, chosenEntry?.places, childPage, placeReads.read]);
   // A source's places are read while the person is choosing one: the Where list, or the place chip's menu.
   const [placeOpen, setPlaceOpen] = React.useState(false);
-  // Parent and Blocked by chosen from ⋯ before they hold a value: they join the pills until the draft closes.
-  const [revealed, setRevealed] = React.useState<ReadonlySet<string>>(() => new Set());
-  const [moreOpen, setMoreOpen] = React.useState(false);
   const crumbSlot = React.useContext(TriageTaskDraftCrumbSlotContext);
   // The crumb this render drew (none while the places are being chosen), handed to the band after it commits.
   const crumb = React.useRef<React.ReactNode>(null);
@@ -665,12 +661,9 @@ export function TriageCreateTaskFields(props: Readonly<{
   crumb.current = destination;
   // Status, Assignee, Labels and Due date are pills on one row, the same pills a task's detail wears; Parent and
   // Blocked by wait behind ⋯ and join the row once one is set or chosen there.
-  const allProperties = blockers === null ? properties : [...properties, blockers.property];
-  const pillShown = (item: (typeof allProperties)[number]) => !TASK_DRAFT_PROPERTIES_BEHIND_MORE.has(item.id)
-    || item.value !== null || revealed.has(item.id);
-  const pills = allProperties.filter(pillShown);
-  const behindMore = allProperties.filter(item => !pillShown(item));
-  const moreLabel = text('plugins.triage.tasks.draft.moreProperties', 'More properties');
+  // Parent and Blocked by wait behind the pills' ⋯ until set, chosen there in one step (polish-1130 follow-up c).
+  const pills = (blockers === null ? properties : [...properties, blockers.property])
+    .map(item => TASK_DRAFT_PROPERTIES_BEHIND_MORE.has(item.id) ? { ...item, behindMore: true } : item);
   // The draft is the task's detail before it exists (lab `create-*`, polish-1130): the title, the notes written in
   // place as the document they become, then the place's own properties. Create is pinned at the foot.
   return <Stack gap="none" style={TASK_DRAFT_FILL_STYLE}>
@@ -703,15 +696,8 @@ export function TriageCreateTaskFields(props: Readonly<{
             placeholder={text('plugins.triage.tasks.draft.notesPlaceholder', 'Add notes, or type / for blocks…')} disabled={locked}
             value={typeof draft.body === 'string' ? draft.body : ''} onChange={value => setDraft(previous => ({ ...previous, body: value }))} />}
         </Stack>
-        {pills.length === 0 && behindMore.length === 0 ? null : <Row gap="small" align="center" wrap>
-          {pills.length === 0 ? null : <PropertyList presentation="pills" items={pills} disabled={locked}
-            accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
-          {behindMore.length === 0 ? null : <Menu open={moreOpen && !locked} onOpenChange={next => setMoreOpen(next && !locked)}
-            disabled={locked} trigger={moreLabel} triggerIcon="more" triggerAccessibilityLabel={moreLabel}
-            testID={TRIAGE_TASK_DRAFT_MORE_PROPERTIES_TEST_ID_V1}
-            items={behindMore.map(item => ({ id: item.id, label: item.label }))}
-            onSelect={id => { setMoreOpen(false); setRevealed(previous => new Set(previous).add(id)); }} />}
-        </Row>}
+        {pills.length === 0 ? null : <PropertyList presentation="pills" items={pills} disabled={locked}
+          accessibilityLabel={text('plugins.triage.tasks.properties', 'Task properties')} testID={TRIAGE_TASK_PROPERTIES_TEST_ID_V1} />}
         {sessionTarget === undefined ? null : <Item title={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')}
           accessory={<Toggle label={text('plugins.triage.tasks.draft.linkSession', 'Link this Session')} value={linkSession} onChange={setLinkSession}
             disabled={placeLocked} />} />}

@@ -4547,7 +4547,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.description": "あなたの仕事と、一緒に働くエージェント。",
   "plugins.triage.tasks.draft.fromSession": "{session} から",
   "plugins.triage.tasks.draft.linkSession": "このセッションをリンク",
-  "plugins.triage.tasks.draft.moreProperties": "その他のプロパティ",
   "plugins.triage.tasks.draft.notesPlaceholder": "メモを追加、または / でブロックを挿入…",
   "plugins.triage.tasks.draft.repository": "セッションのリポジトリ: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · このセッションからの提案",

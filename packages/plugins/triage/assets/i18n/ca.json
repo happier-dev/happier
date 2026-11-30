@@ -625,7 +625,6 @@
   "plugins.triage.tasks.where.changeNamed": "On: {place}. Canvia",
   "plugins.triage.tasks.draft.titlePlaceholder": "Títol de la tasca",
   "plugins.triage.tasks.draft.notesPlaceholder": "Afegeix notes o escriu / per als blocs…",
-  "plugins.triage.tasks.draft.moreProperties": "Més propietats",
   "plugins.triage.tasks.reorder": "Mou la tasca",
   "plugins.triage.tasks.order.before": "Mou abans de",
   "plugins.triage.tasks.order.after": "Mou després de",

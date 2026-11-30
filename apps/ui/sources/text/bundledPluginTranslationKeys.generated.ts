@@ -4560,7 +4560,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.triage.tasks.description'
     | 'plugins.triage.tasks.draft.fromSession'
     | 'plugins.triage.tasks.draft.linkSession'
-    | 'plugins.triage.tasks.draft.moreProperties'
     | 'plugins.triage.tasks.draft.notesPlaceholder'
     | 'plugins.triage.tasks.draft.repository'
     | 'plugins.triage.tasks.draft.suggestedPlace'
@@ -9385,7 +9384,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.triage.tasks.description",
   "plugins.triage.tasks.draft.fromSession",
   "plugins.triage.tasks.draft.linkSession",
-  "plugins.triage.tasks.draft.moreProperties",
   "plugins.triage.tasks.draft.notesPlaceholder",
   "plugins.triage.tasks.draft.repository",
   "plugins.triage.tasks.draft.suggestedPlace",

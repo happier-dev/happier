@@ -4547,7 +4547,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.description": "Ваша работа и помогающие вам агенты.",
   "plugins.triage.tasks.draft.fromSession": "Из сессии {session}",
   "plugins.triage.tasks.draft.linkSession": "Связать с этой сессией",
-  "plugins.triage.tasks.draft.moreProperties": "Другие свойства",
   "plugins.triage.tasks.draft.notesPlaceholder": "Добавьте заметки или введите / для блоков…",
   "plugins.triage.tasks.draft.repository": "Репозиторий сессии: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Предложено на основе этой сессии",

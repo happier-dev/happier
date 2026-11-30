@@ -4562,7 +4562,6 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.tasks.description": "Your work, and the agents working with you.",
   "plugins.triage.tasks.draft.fromSession": "From {session}",
   "plugins.triage.tasks.draft.linkSession": "Link this Session",
-  "plugins.triage.tasks.draft.moreProperties": "More properties",
   "plugins.triage.tasks.draft.notesPlaceholder": "Add notes, or type / for blocks…",
   "plugins.triage.tasks.draft.repository": "Session repository: {repository}",
   "plugins.triage.tasks.draft.suggestedPlace": "{kind} · Suggested from this Session",
