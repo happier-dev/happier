@@ -11,8 +11,6 @@ export const MountedClientActionDemandContext = React.createContext<
     AppShellPluginUiProjectionPublication['publishMountedActions'] | null
 >(null);
 
-export const EMPTY_MOUNTED_CLIENT_ACTION_PROJECTIONS: readonly PluginUiClientExecutableProjectionSource[] = Object.freeze([]);
-
 /** Share an admitted mount with the existing Artifact lease and AppShell activation owners. */
 export function useMountedClientActionDemand(accountLifetime: ActiveServerAccountScopeLifetime | null,
     source: PluginUiClientExecutableProjectionSource | null): void {

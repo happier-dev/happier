@@ -22,7 +22,6 @@ import type { PluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/us
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import type { PluginUiClientExecutableProjectionSource } from '@/components/plugins/reactNative/clientExecutableProjection';
-import { EMPTY_MOUNTED_CLIENT_ACTION_PROJECTIONS } from './mountedClientActionDemand';
 import { settleAppShellProjectionAvailability } from './projectionAvailability';
 import { createPluginSkillSourceIdentityPublication, EMPTY_PLUGIN_SKILL_SOURCE_IDENTITY,
     type PluginSkillSourceIdentity } from '@/sync/domains/skills/pluginSkillSourceIdentity';
@@ -110,6 +109,7 @@ export type AppShellPluginUiProjectionSnapshot = Readonly<{
 
 const NO_MATERIALIZATIONS: readonly PluginMachineMaterializationV1[] = Object.freeze([]);
 const NO_MODELS: readonly PluginUiProjectionModel[] = Object.freeze([]);
+const EMPTY_MOUNTED_CLIENT_ACTION_PROJECTIONS: readonly PluginUiClientExecutableProjectionSource[] = Object.freeze([]);
 const NO_IDS: readonly string[] = Object.freeze([]);
 const NO_TARGETS: readonly AppShellPluginProjectionTarget[] = Object.freeze([]);
 const NO_MEMBERS: readonly PluginUiProjectionUnionMember[] = Object.freeze([]);
