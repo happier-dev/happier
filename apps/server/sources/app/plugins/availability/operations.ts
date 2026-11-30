@@ -1349,6 +1349,7 @@ export type CurrentClaimablePluginMachineMaterialization =
          */
         declarationDigestSha256: PluginUiArtifactDigestV1;
         machineInstallationId: string;
+        pluginMaterializationRevision: bigint | null;
     }>
     | Readonly<{ kind: "notCurrent" }>;
 
@@ -1372,6 +1373,7 @@ function releaseLessDeclarationDigestForMaterialization(
 }
 
 type ClaimableMachineRowV1 = Readonly<{
+    pluginMaterializationRevision: bigint | null;
     operationProtocolCapabilities: unknown;
     operationProtocolCapabilitiesRevision: number | null;
     revokedAt: Date | null;
@@ -1613,6 +1615,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
                 materialization,
                 declarationDigestSha256,
                 machineInstallationId: machine.installationId,
+                pluginMaterializationRevision: machine.pluginMaterializationRevision,
             };
     }
     if (
@@ -1628,6 +1631,7 @@ export async function resolveCurrentClaimablePluginMachineMaterializationTx(para
             materialization,
             declarationDigestSha256: materialization.archiveDigestSha256,
             machineInstallationId: machine.installationId,
+            pluginMaterializationRevision: machine.pluginMaterializationRevision,
         };
     }
     return { kind: "notCurrent" };

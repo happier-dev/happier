@@ -87,7 +87,7 @@ async function assertCurrentCallerMaterialization(params: Readonly<{
     accountId: string;
     serverIdentityId: string;
     caller: AutomationEventSourceStatusCallerV1;
-}>): Promise<Readonly<{ version: string }>> {
+}>): Promise<Readonly<{ version: string; pluginMaterializationRevision: bigint | null }>> {
     try {
         return await assertCurrentAutomationEventCallerMaterializationTx(params);
     } catch (error) {
@@ -277,7 +277,27 @@ type SourceStatusParams = Readonly<{
     manifests: AdmittedManifests;
 }>;
 
-async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Promise<void> {
+const existingSourceStatusSelect = {
+    eventPluginId: true,
+    eventLocalId: true,
+    sourceSelectorId: true,
+    triggerRevision: true,
+    reporterMachineId: true,
+    reporterMachineInstallationId: true,
+    reporterMaterializationId: true,
+    reporterSourceCustody: true,
+    state: true,
+    code: true,
+    lastObservedAt: true,
+    lastDispositionAt: true,
+    nextRetryAt: true,
+    observedCount: true,
+    admittedCount: true,
+    skippedCount: true,
+    revision: true,
+} as const;
+
+async function assertCurrentSourceStatusTarget(params: SourceStatusParams) {
     const trigger = await params.tx.automationTrigger.findFirst({
         where: {
             id: params.input.triggerId,
@@ -300,6 +320,7 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
             watcherMachineInstallationId: true,
             watcherPluginId: true,
             watcherMaterializationId: true,
+            eventSourceStatus: { select: existingSourceStatusSelect },
         },
     });
     if (
@@ -363,33 +384,12 @@ async function assertCurrentSourceStatusTarget(params: SourceStatusParams): Prom
         ) fail("observation_target_changed");
     }
 
+    return trigger.eventSourceStatus;
 }
 
 async function reportSourceStatus(params: SourceStatusParams): Promise<void> {
-    await assertCurrentSourceStatusTarget(params);
+    const existing = await assertCurrentSourceStatusTarget(params);
     const key = { triggerId: params.input.triggerId };
-    const existing = await params.tx.automationEventSourceStatus.findUnique({
-        where: key,
-        select: {
-            eventPluginId: true,
-            eventLocalId: true,
-            sourceSelectorId: true,
-            triggerRevision: true,
-            reporterMachineId: true,
-            reporterMachineInstallationId: true,
-            reporterMaterializationId: true,
-            reporterSourceCustody: true,
-            state: true,
-            code: true,
-            lastObservedAt: true,
-            lastDispositionAt: true,
-            nextRetryAt: true,
-            observedCount: true,
-            admittedCount: true,
-            skippedCount: true,
-            revision: true,
-        },
-    });
     const currentRevisionStatus = existing?.triggerRevision === params.input.triggerRevision
         ? existing
         : null;
@@ -460,7 +460,7 @@ type CatalogStatusParams = Readonly<{
     manifests: AdmittedManifests;
 }>;
 
-async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
+async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
     // Protocol owns the durable scope-key grammar for the canonical scope
     // union; this reporter only proves the scope is current.
     const scopeKey = automationEventSourceCatalogScopeKeyV1(params.input.scope);
@@ -494,10 +494,37 @@ async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
             manifests: params.manifests,
         });
     }
-    const catalog = await params.tx.automationEventCatalogState.findUnique({
-        where: { accountId: params.accountId },
-        select: { eventSourceDefinitionsRevision: true },
-    });
+    const key = {
+        accountId: params.accountId,
+        eventPluginId: params.caller.pluginId,
+        // Materialization ids are Machine-local (including daemon-selected ids).
+        reporterMachineId: params.caller.machineId,
+        reporterMaterializationId: params.caller.materializationId,
+        scopeKey,
+    };
+    const [catalog, existing] = await Promise.all([
+        params.tx.automationEventCatalogState.findUnique({
+            where: { accountId: params.accountId },
+            select: { eventSourceDefinitionsRevision: true },
+        }),
+        params.tx.automationEventSourceCatalogStatus.findUnique({
+            where: {
+                accountId_eventPluginId_reporterMachineId_reporterMaterializationId_scopeKey:
+                    key,
+            },
+            select: {
+                reporterMachineId: true,
+                reporterMachineInstallationId: true,
+                reporterSourceCustody: true,
+                observedRevision: true,
+                adoptedRevision: true,
+                state: true,
+                scanStartedAt: true,
+                nextRetryAt: true,
+                revision: true,
+            },
+        }),
+    ]);
     if (!catalog) fail("catalog_state_unavailable");
     const currentRevision = catalog.eventSourceDefinitionsRevision;
     const observedRevision = BigInt(params.input.observedRevision);
@@ -511,36 +538,6 @@ async function assertCurrentCatalogStatusTarget(params: CatalogStatusParams) {
         fail("catalog_revision_not_current");
     }
 
-    return { scopeKey, observedRevision, adoptedRevision };
-}
-
-async function reportCatalogStatus(params: CatalogStatusParams): Promise<void> {
-    const { scopeKey, observedRevision, adoptedRevision } = await assertCurrentCatalogStatusTarget(params);
-    const key = {
-        accountId: params.accountId,
-        eventPluginId: params.caller.pluginId,
-        // Materialization ids are Machine-local (including daemon-selected ids).
-        reporterMachineId: params.caller.machineId,
-        reporterMaterializationId: params.caller.materializationId,
-        scopeKey,
-    };
-    const existing = await params.tx.automationEventSourceCatalogStatus.findUnique({
-        where: {
-            accountId_eventPluginId_reporterMachineId_reporterMaterializationId_scopeKey:
-                key,
-        },
-        select: {
-            reporterMachineId: true,
-            reporterMachineInstallationId: true,
-            reporterSourceCustody: true,
-            observedRevision: true,
-            adoptedRevision: true,
-            state: true,
-            scanStartedAt: true,
-            nextRetryAt: true,
-            revision: true,
-        },
-    });
     const semanticValues = {
         reporterMachineId: params.caller.machineId,
         reporterMachineInstallationId: params.caller.machineInstallationId,
@@ -601,15 +598,15 @@ export async function reportAutomationEventSourceStatusV1(params: Readonly<{
     const serverIdentityId = await getOrCreateServerIdentityId(process.env);
     await inTx(async (tx) => {
         // Materialization replacement deletes this reporter's status rows in the same transaction
-        // that advances this revision. Read it before admission so publication can refuse to
-        // recreate a row the replacement already removed.
-        const admittedMaterializationRevision = await readPluginMaterializationRevision(tx, params.caller.machineId);
+        // that advances this revision. Capture it from the admitted Machine read so publication
+        // can refuse to recreate a row the replacement already removed without a second read.
         const caller = await assertCurrentCallerMaterialization({
             tx,
             accountId: params.accountId,
             serverIdentityId,
             caller: params.caller,
         });
+        const admittedMaterializationRevision = caller.pluginMaterializationRevision;
         const manifests: AdmittedManifests = new Map();
         // Caller, declaration and target admission settle before the Account fence.
         // Compare only the revision that retires this reporter's persisted status.

@@ -58,6 +58,14 @@ import {
 
 type ClaimCandidateState = "queued" | "claimed" | "running" | "pause_requested";
 
+const PROJECTED_V3_CLAIM_RESULT = Symbol("projectedAutomationV3ClaimReceiptResult");
+
+type ProjectedAutomationV3ClaimReceiptResult = Readonly<{
+    accountId?: string;
+    run: AutomationV3WorkerClaimedRun | null;
+    automation: AutomationV3WorkerClaimedAutomation | null;
+}>;
+
 type AutomationClaimResult = Readonly<{
     run: AutomationClaimRun | null;
     accountCurrentness: AutomationAccountCurrentnessWitnessV1 | null;
@@ -66,6 +74,7 @@ type AutomationClaimResult = Readonly<{
         run: AutomationV3WorkerClaimedRun;
         automation: AutomationV3WorkerClaimedAutomation | null;
     }>;
+    [PROJECTED_V3_CLAIM_RESULT]?: ProjectedAutomationV3ClaimReceiptResult;
 }>;
 
 type AutomationClaimRun = Prisma.AutomationRunGetPayload<{
@@ -125,6 +134,14 @@ function projectAutomationV3ClaimReceiptResult(
     result: AutomationClaimResult,
     accountId?: string,
 ): Readonly<{ v: 2; run: AutomationV3WorkerClaimedRun | null; automation: AutomationV3WorkerClaimedAutomation | null }> {
+    const cached = result[PROJECTED_V3_CLAIM_RESULT];
+    if (cached && (accountId === undefined || cached.accountId === accountId)) {
+        return {
+            v: 2,
+            run: cached.run,
+            automation: cached.automation,
+        };
+    }
     if (result.receiptReplay) {
         return {
             v: 2,
@@ -224,8 +241,9 @@ function projectAutomationV3ClaimReceiptResult(
  * on replay. Replay therefore re-reads the envelope from the Run row and
  * validates it under the current Account content witness instead.
  */
-function serializeAutomationClaimReceiptResultV2(result: AutomationClaimResult): string {
-    const projected = projectAutomationV3ClaimReceiptResult(result);
+function serializeProjectedAutomationClaimReceiptResultV2(
+    projected: Readonly<{ v: 2; run: AutomationV3WorkerClaimedRun | null; automation: AutomationV3WorkerClaimedAutomation | null }>,
+): string {
     if (projected.run === null) return JSON.stringify(projected);
     if (projected.run.automationId === null) {
         return JSON.stringify({
@@ -311,7 +329,7 @@ function hasClaimableFrozenRecipe(params: {
     workflowCustodyState?: string | null;
     retainedV2OriginKind?: "scheduled" | "manual";
     accountCurrentness: AutomationAccountCurrentnessWitnessV1;
-
+    parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>;
 }): boolean {
     if (params.originKind === "direct") {
         if (params.workflowAcceptedSnapshotEnvelope === null) return false;
@@ -335,7 +353,7 @@ function hasClaimableFrozenRecipe(params: {
             mode: params.accountCurrentness.mode,
         }).kind === "available";
     }
-    const strictRecipe = parseAutomationRunExecutionRecipeV1(params.executionInputEnvelope);
+    const strictRecipe = params.parsedRecipe ?? parseAutomationRunExecutionRecipeV1(params.executionInputEnvelope);
     if (strictRecipe.kind === "available") {
         return validateAutomationRunExecutionRecipeOuterV1({
             recipe: strictRecipe.recipe,
@@ -409,8 +427,9 @@ function hasExactDerivedAssignmentIndex(
         executionInputEnvelope: string | null;
         assignments: readonly Readonly<{ machineId: string }>[];
     }>,
+    parsedRecipe?: ReturnType<typeof parseAutomationRunExecutionRecipeV1>,
 ): boolean {
-    const parsed = parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
+    const parsed = parsedRecipe ?? parseAutomationRunExecutionRecipeV1(run.executionInputEnvelope);
     if (parsed.kind !== "available") return true;
     const recipeIds = [...parsed.recipe.assignmentMachineIds].sort();
     const indexIds = run.assignments.map((assignment) => assignment.machineId).sort();
@@ -543,20 +562,23 @@ async function projectClaimedRunWithTriggerCurrentness(
 ): Promise<AutomationClaimRun> {
     if (run.originKind === "direct") return { ...run, triggerRetired: false };
     assertAutomationClaimRun(run);
-    const currentTrigger = run.triggerId === null
-        ? null
-        : await tx.automationTrigger.findFirst({
-            where: {
-                id: run.triggerId,
-                automationId: run.automationId,
-                deletedAt: null,
-            },
-            select: { id: true },
-        });
+    const [currentTrigger, lastSucceeded] = await Promise.all([
+        run.triggerId === null
+            ? Promise.resolve(null)
+            : tx.automationTrigger.findFirst({
+                where: {
+                    id: run.triggerId,
+                    automationId: run.automationId,
+                    deletedAt: null,
+                },
+                select: { id: true },
+            }),
+        readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
+    ]);
     return {
         ...run,
         triggerRetired: run.triggerId !== null && currentTrigger === null,
-        ...await readLastSucceededTriggerRunTx(tx, run, accountCurrentness),
+        ...lastSucceeded,
     };
 }
 
@@ -802,6 +824,7 @@ async function createClaimReceiptTx(params: Readonly<{
     expiresAt: Date;
     result: AutomationClaimResult;
 }>): Promise<AutomationClaimResult> {
+    const projected = projectAutomationV3ClaimReceiptResult(params.result, params.accountId);
     try {
         await params.tx.automationWorkerClaimReceipt.create({
             data: {
@@ -809,7 +832,7 @@ async function createClaimReceiptTx(params: Readonly<{
                 accountId: params.accountId,
                 machineId: params.machineId,
                 machineInstallationId: params.machineInstallationId,
-                claimResultJson: serializeAutomationClaimReceiptResultV2(params.result),
+                claimResultJson: serializeProjectedAutomationClaimReceiptResultV2(projected),
                 expiresAt: params.expiresAt,
             },
         });
@@ -819,7 +842,14 @@ async function createClaimReceiptTx(params: Readonly<{
         }
         throw error;
     }
-    return params.result;
+    return Object.defineProperty({ ...params.result }, PROJECTED_V3_CLAIM_RESULT, {
+        value: {
+            accountId: params.accountId,
+            run: projected.run,
+            automation: projected.automation,
+        } satisfies ProjectedAutomationV3ClaimReceiptResult,
+        enumerable: false,
+    });
 }
 
 export async function claimAutomationRun(params: {
@@ -910,8 +940,13 @@ export async function claimAutomationRun(params: {
             return { run: null, accountCurrentness: null };
         }
         const fencedCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(accountFence);
-        const now = await readCurrentMachineClaimTime();
-        if (!now) return { run: null, accountCurrentness: null };
+        if (machineCustodianAccountId === params.accountId && fencedCurrentness) {
+            machineEncryptionMode = fencedCurrentness.mode;
+        }
+        const now = new Date();
+        if (params.claimRequest && params.claimRequest.expiresAt.getTime() <= now.getTime()) {
+            return { run: null, accountCurrentness: null };
+        }
         if (claimRequestNonceDigest) {
             const replayed = await resolveClaimReceiptTx({
                 tx,
@@ -976,7 +1011,13 @@ export async function claimAutomationRun(params: {
             // Frozen template bridges may enter the same Workflow admission
             // owner. Retained Session ciphertext stays held without opening or
             // inferring consent from the Automation's now-mutable definition.
-            const actionRecipe = recipeKindForClaimRun(candidate) === "action-v1";
+            const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
+            const candidateRecipeKind: "legacy" | "workflow-v2" | "action-v1" = candidate.workflowCustodyState !== null
+                ? "workflow-v2"
+                : parsedCandidateRecipe.kind === "available" && parsedCandidateRecipe.recipe.target.kind === "contributedAction"
+                    ? "action-v1"
+                    : "legacy";
+            const actionRecipe = candidateRecipeKind === "action-v1";
             const predecessorInput = !actionRecipe && candidate.workflowCustodyState === null && candidate.executionInputEnvelope !== null
                 && (params.scope === "workflow" || params.scope === "execution")
                 ? readRetainedAutomationRunExecutionInputForWorkflowAdmission({ raw: candidate.executionInputEnvelope,
@@ -1007,7 +1048,7 @@ export async function claimAutomationRun(params: {
                 // Reclaim never terminalizes already-started custody from a missing source.
                 continue;
             }
-            if (!hasExactDerivedAssignmentIndex(candidate)) {
+            if (!hasExactDerivedAssignmentIndex(candidate, parsedCandidateRecipe)) {
                 if (candidateState === "queued" && candidate.automationId !== null) {
                     await failInvalidAutomationRunBeforeClaimTx({
                         tx,
@@ -1024,7 +1065,6 @@ export async function claimAutomationRun(params: {
                 continue;
             }
 
-            const parsedCandidateRecipe = parseAutomationRunExecutionRecipeV1(candidate.executionInputEnvelope);
             const isExecutionRun = parsedCandidateRecipe.kind === "available"
                 && parsedCandidateRecipe.recipe.target.kind === "executionRun";
 
@@ -1067,6 +1107,7 @@ export async function claimAutomationRun(params: {
                         ? retainedV2OriginKindForRun(candidate)
                         : undefined,
                     accountCurrentness: preclaimCurrentness,
+                    parsedRecipe: parsedCandidateRecipe,
                 })
             ) {
                 if (candidate.automationId !== null && candidateState !== "pause_requested") await failInvalidAutomationRunBeforeClaimTx({
@@ -1148,7 +1189,10 @@ export async function claimAutomationRun(params: {
                 });
             }
 
-            const recipeKind = recipeKindForClaimRun(projectedRun);
+            const recipeKind = projectedRun.workflowCustodyState === candidate.workflowCustodyState
+                && projectedRun.executionInputEnvelope === candidate.executionInputEnvelope
+                ? candidateRecipeKind
+                : recipeKindForClaimRun(projectedRun);
             const assignment = candidate.assignments.find(assignment => assignment.machineId === params.machineId
                 && assignment.admittedMachineInstallationId === machineInstallationId);
             const role = MachineAccessRoleV1Schema.safeParse(assignment?.admittedMachineRole);

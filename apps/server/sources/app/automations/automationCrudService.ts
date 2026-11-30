@@ -20,7 +20,7 @@ import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 import { markAccountChanged, type AccountChangePublication } from "@/app/changes/markAccountChanged";
-import { acquireAccountEncryptionTransitionFenceInTx } from "@/app/encryption/accountEncryptionTransition";
+import { acquireAccountEncryptionTransitionFenceInTx, type AccountEncryptionTransitionFenceResult } from "@/app/encryption/accountEncryptionTransition";
 import { acquireWorkflowPublicationLocksInTx } from "@/app/workflows/acquireWorkflowPublicationLocksInTx";
 import {
     deriveAccountEncryptionCurrentnessFromRow,
@@ -83,7 +83,8 @@ import { validateAutomationRunLifecycleSourceTx } from "./automationRunLifecycle
 import { admitAutomationRunTx } from "./automationRunAdmissionService";
 import type { AutomationRecipeFeaturePolicy } from "./automationRecipeFeaturePolicy";
 import { validateExistingSessionAutomationTargetTx } from "./automationExistingSessionValidation";
-import { fetchAutomationAccountCurrentnessWitnessTx } from "./automationAccountCurrentness";
+import { fetchAutomationAccountCurrentnessWitnessTx, projectAutomationAccountCurrentnessWitnessFromFence } from "./automationAccountCurrentness";
+import type { AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
     automationDefinitionListItemSelect,
     automationListItemSelect,
@@ -186,9 +187,11 @@ async function assertAutomationTemplateMatchesCurrentAccountModeTx(
         targetType: AutomationLegacyTargetType;
         templateCiphertext: string;
         legacyTemplateEnvelopeAdmission?: AutomationLegacyTemplateEnvelopeAdmission;
+        accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
     }>,
 ): Promise<"e2ee" | "plain"> {
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
+    const fence = params.accountFence
+        ?? await acquireAccountEncryptionTransitionFenceInTx(tx, params.accountId, "content");
     if (fence.status === "account_not_found") {
         throw new Error("Account not found");
     }
@@ -212,6 +215,7 @@ type CurrentAutomationDefinitionWrite = Readonly<{
     deploymentPreviewRole: string | null;
     templateCiphertext: string;
     accountMode: "plain" | "e2ee";
+    accountCurrentness: AutomationAccountCurrentnessWitnessV1;
     strictExistingSessionId?: string;
     managedTarget: Readonly<{
         managedTargetIndexed: boolean;
@@ -234,12 +238,19 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
     executionRecipe?: AutomationStoredWorkflowDefinitionRecipeV2 | AutomationStoredActionDefinitionRecipeV1;
     observationOnly?: AutomationObservationOnlyDefinitionV1;
     expectedTemplateVersion: number;
+    accountFence?: Extract<AccountEncryptionTransitionFenceResult, { status: "ready" }>;
 }>): Promise<CurrentAutomationDefinitionWrite> {
-    const fence = await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
+    const fence = params.accountFence
+        ?? await acquireAccountEncryptionTransitionFenceInTx(params.tx, params.accountId, "content");
     if (fence.status === "account_not_found") {
         throw new Error("Account not found");
     }
     if (fence.status === "account_inconsistent") {
+        throw new Error("Account encryption state is inconsistent");
+    }
+
+    const accountCurrentness = projectAutomationAccountCurrentnessWitnessFromFence(fence);
+    if (!accountCurrentness) {
         throw new Error("Account encryption state is inconsistent");
     }
 
@@ -263,16 +274,10 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
             deploymentPreviewRole: environment?.reference.previewRole ?? null,
             templateCiphertext: changed ? createCanonicalJsonSigningInput(admitted) : params.existing!.templateCiphertext,
             managedTarget: { managedTargetIndexed: true, managedTargetHomeId: null, managedTargetManagedId: null },
-            accountMode: fence.account.currentness.encryptionMode };
+            accountMode: accountCurrentness.mode,
+            accountCurrentness };
     }
 
-    const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(
-        params.tx,
-        params.accountId,
-    );
-    if (!accountCurrentness) {
-        throw new Error("Account encryption state is inconsistent");
-    }
     if (params.executionRecipe?.v === 1) {
         const serialized = serializeAutomationStoredDefinitionExecutionRecipeV1(params.executionRecipe);
         if (serialized.kind !== "available" || serialized.recipe.target.kind !== "contributedAction"
@@ -286,7 +291,8 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
         return { changed, targetType: automationRunExecutionTargetTypeV1(serialized.recipe.target), deploymentEnvironmentId: null, deploymentPreviewRole: null,
             templateCiphertext: changed ? serialized.serialized : params.existing!.templateCiphertext,
             managedTarget: { managedTargetIndexed: true, managedTargetHomeId: null, managedTargetManagedId: null },
-            accountMode: accountCurrentness.mode };
+            accountMode: accountCurrentness.mode,
+            accountCurrentness };
     }
     const environment = await admitAutomationDeploymentEnvironmentInTx(params.tx, {
         accountId: params.accountId, authentication: params.authentication,
@@ -320,6 +326,7 @@ async function normalizeCurrentAutomationDefinitionWriteTx(params: Readonly<{
         deploymentEnvironmentId: environment?.reference.environmentId ?? null,
         deploymentPreviewRole: environment?.reference.previewRole ?? null,
         accountMode: accountCurrentness.mode,
+        accountCurrentness,
         // A rewrite by an older client cannot erase a previously known pair.
         // It does withdraw the index's authority until the client derives it again.
         managedTarget: serialized.recipe.managedTarget === undefined
@@ -554,12 +561,14 @@ async function normalizeAutomationPluginEventWriteTx(params: Readonly<{
     tx: Tx;
     accountId: string;
     serverIdentityId: string | null;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPlainPluginEventWriteInput;
 }>): Promise<NormalizedAutomationPluginEventWrite> {
-    const accountCurrentness = await fetchAutomationAccountCurrentnessWitnessTx(
-        params.tx,
-        params.accountId,
-    );
+    const accountCurrentness = params.accountCurrentness
+        ?? await fetchAutomationAccountCurrentnessWitnessTx(
+            params.tx,
+            params.accountId,
+        );
     if (!accountCurrentness || accountCurrentness.mode !== "plain") {
         throw new AutomationStoredContentReadError("modeMismatch");
     }
@@ -675,6 +684,7 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     triggerId: string;
     triggerRevision: number;
     serverIdentityId: string | null;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     input: AutomationPluginEventEncryptedDefinitionTrigger & { enabled: boolean };
     now: Date;
 }>): Promise<Readonly<{
@@ -691,10 +701,11 @@ async function normalizeEncryptedAutomationPluginEventWriteTx(params: Readonly<{
     watcherMaterializationId: string | null;
     definitionEnvelope: string;
 }>> {
-    const currentness = await fetchAutomationAccountCurrentnessWitnessTx(
-        params.tx,
-        params.accountId,
-    );
+    const currentness = params.accountCurrentness
+        ?? await fetchAutomationAccountCurrentnessWitnessTx(
+            params.tx,
+            params.accountId,
+        );
     if (!currentness) throw new AutomationValidationError("Automation Account is not current");
     if (currentness.mode !== "e2ee") {
         throw new AutomationStoredContentReadError("modeMismatch");
@@ -4402,6 +4413,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
     triggerRevision: number;
     input: AutomationTriggerDefinitionInput;
     serverIdentityId: string | null;
+    accountCurrentness?: AutomationAccountCurrentnessWitnessV1;
     now: Date;
     existing?: AutomationTriggerItem | null;
     newbornSession?: AutomationSessionBirthContext;
@@ -4510,7 +4522,8 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
 
     if (params.input.kind === 'sessionLifecycle') {
         const serverIdentityId = params.serverIdentityId ?? await readCurrentServerIdentityId(process.env, params.tx);
-        const currentness = await fetchAutomationAccountCurrentnessWitnessTx(params.tx, params.accountId);
+        const currentness = params.accountCurrentness
+            ?? await fetchAutomationAccountCurrentnessWitnessTx(params.tx, params.accountId);
         if (!currentness) throw new AutomationStoredContentReadError('contentInvalid');
         const binding = { v: 1 as const, automationId: params.automation.id,
             triggerId: AutomationTriggerIdSchema.parse(params.triggerId),
@@ -4589,6 +4602,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
             triggerId: params.triggerId,
             triggerRevision: params.triggerRevision,
             serverIdentityId: params.serverIdentityId,
+            accountCurrentness: params.accountCurrentness,
             input: params.input,
             now: params.now,
         });
@@ -4608,6 +4622,7 @@ async function normalizeAutomationTriggerWriteTx(params: Readonly<{
         tx: params.tx,
         accountId: params.accountId,
         serverIdentityId: params.serverIdentityId,
+        accountCurrentness: params.accountCurrentness,
         input: params.input,
     });
     const previousDefinition = params.existing?.kind === "pluginEvent"
@@ -5075,6 +5090,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         select: { id: true },
     });
     let hasEnabledEventTrigger = false;
+    let hasEnabledScheduleTrigger = false;
     for (const { triggerId, trigger: input } of triggerInputs) {
         const normalized = await normalizeAutomationTriggerWriteTx({
             tx,
@@ -5092,6 +5108,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             triggerRevision: 0,
             input,
             serverIdentityId: params.serverIdentityId ?? null,
+            ...(currentDefinition ? { accountCurrentness: currentDefinition.accountCurrentness } : {}),
             newbornSession: params.newbornSession,
             now,
         });
@@ -5104,6 +5121,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
             },
         });
         hasEnabledEventTrigger ||= normalized.isEvent && input.enabled;
+        hasEnabledScheduleTrigger ||= input.kind === "schedule" && input.enabled;
     }
 
     if (hasEnabledEventTrigger) {
@@ -5123,7 +5141,7 @@ export async function createAutomationInTx(tx: Tx, params: Readonly<{
         assignments: params.input.assignments ?? [],
     });
 
-    if (params.input.enabled) {
+    if (params.input.enabled && hasEnabledScheduleTrigger) {
         await ensureAutomationScheduleCursorsTx({
             tx,
             automationId: created.id,
@@ -5345,6 +5363,7 @@ export async function updateAutomation(params: {
                 executionRecipe: params.input.executionRecipe,
                 observationOnly: params.input.observationOnly,
                 expectedTemplateVersion: existing.templateVersion + 1,
+                accountFence,
             })
             : null;
         if (!currentDefinition) {
@@ -5397,6 +5416,7 @@ export async function updateAutomation(params: {
                 templateCiphertext: effectiveTemplateCiphertext,
                 legacyTemplateEnvelopeAdmission:
                     effectiveLegacyTemplateEnvelopeAdmission,
+                accountFence,
             });
         } else if (!currentDefinition) {
             assertRetainedLegacyAutomationTemplateForAccountMode(existing, accountMode);
@@ -5427,14 +5447,17 @@ export async function updateAutomation(params: {
                 }
                 : {}),
         });
-        for (const trigger of existing.triggers) {
-            if (trigger.kind !== "sessionLifecycle") continue;
-            validateSessionLifecycleExecutionTargetInequality({
-                automationTargetType: effectiveTargetType,
-                automationExistingSessionId: effectiveExistingSessionId,
-                input: decodeAutomationSessionLifecycleConfiguration(trigger).definition,
-                serverIdentityId: await readCurrentServerIdentityId(process.env, tx),
-            });
+        const sessionLifecycleTriggers = existing.triggers.filter((trigger) => trigger.kind === "sessionLifecycle");
+        if (sessionLifecycleTriggers.length > 0) {
+            const serverIdentityId = await readCurrentServerIdentityId(process.env, tx);
+            for (const trigger of sessionLifecycleTriggers) {
+                validateSessionLifecycleExecutionTargetInequality({
+                    automationTargetType: effectiveTargetType,
+                    automationExistingSessionId: effectiveExistingSessionId,
+                    input: decodeAutomationSessionLifecycleConfiguration(trigger).definition,
+                    serverIdentityId,
+                });
+            }
         }
 
         const schedule = legacyInput?.schedule;
@@ -5609,7 +5632,7 @@ export async function updateAutomation(params: {
 
         const now = new Date();
 
-        if (effectiveEnabled) {
+        if (effectiveEnabled && (scheduleChanged || existing.triggers.some((trigger) => trigger.kind === "schedule" && trigger.enabled))) {
             await ensureAutomationScheduleCursorsTx({
                 tx,
                 automationId: existing.id,
@@ -6537,14 +6560,21 @@ export async function deleteAutomationTx(tx: Tx, params: {
             return false;
         }
 
-        await tx.automationAssignment.deleteMany({
-            where: { automationId: existing.id },
-        });
-
-        await tx.automationTrigger.updateMany({
-            where: { automationId: existing.id, deletedAt: null },
-            data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
-        });
+        // Source status is current projection state, not history. Delete every
+        // child row, including any row attached to an already-retired trigger;
+        // immutable Run causes and trigger tombstones retain historical truth.
+        await Promise.all([
+            tx.automationAssignment.deleteMany({
+                where: { automationId: existing.id },
+            }),
+            tx.automationTrigger.updateMany({
+                where: { automationId: existing.id, deletedAt: null },
+                data: { enabled: false, nextRunAt: null, updatedAt: deletedAt },
+            }),
+            tx.automationEventSourceStatus.deleteMany({
+                where: { trigger: { automationId: existing.id } },
+            }),
+        ]);
 
         if (params.onDeletedWebhookConsumer) {
             for (const trigger of existing.triggers) {
@@ -6562,12 +6592,6 @@ export async function deleteAutomationTx(tx: Tx, params: {
                 projectionChanged: true,
             });
         }
-        // Source status is current projection state, not history. Delete every
-        // child row, including any row attached to an already-retired trigger;
-        // immutable Run causes and trigger tombstones retain historical truth.
-        await tx.automationEventSourceStatus.deleteMany({
-            where: { trigger: { automationId: existing.id } },
-        });
 
         const cursor = await markAutomationChangedTx(tx, {
             accountId: params.accountId,
