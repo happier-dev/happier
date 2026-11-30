@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { sessionAddressKey } from '@/sync/domains/session/sessionAddress';
 
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { ServerCredentialAccountScopeBindingProvider, useServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
@@ -55,10 +56,11 @@ export function SessionViewerDestinationScope(props: React.PropsWithChildren<Rea
     } : null, [binding, props.sessionId]);
     const owner = React.useMemo<DestinationSessionOwner>(() => ({ sessionId: props.sessionId, serverId: props.serverId, scope }),
         [props.serverId, props.sessionId, scope]);
-    // The Session's Board, approval, plugin and hosted-HTML runtimes share this one Home resolution.
+    // Keep the Home binding on a retarget. The Board and its children own state for one exact Session.
+    const boardKey = props.serverId ? sessionAddressKey({ sessionId: props.sessionId, serverId: props.serverId }) : props.sessionId;
     return <DestinationViewerContext.Provider value={owner}>
         <ServerCredentialAccountScopeBindingProvider serverId={props.serverId} state={credentialScope}>
-            <SessionBoardControllerProvider sessionId={props.sessionId} serverId={props.serverId}>
+            <SessionBoardControllerProvider key={boardKey} sessionId={props.sessionId} serverId={props.serverId}>
                 {props.children}
             </SessionBoardControllerProvider>
         </ServerCredentialAccountScopeBindingProvider>

@@ -20,7 +20,7 @@ import { resolveRootStackRouteOptions } from '@/components/navigation/root/rootS
 import { matchWorkspaceDestinationRoute, workspaceRouteFiles } from './workspaceRoutes';
 import { SessionViewerDestinationScope } from '@/components/sessions/viewer/SessionViewerDestinationScope';
 import { HostedSessionRouteQualification } from '@/components/sessions/shell/HostedSessionRouteQualification';
-import { normalizeSessionAddress, sessionAddressKey } from '@/sync/domains/session/sessionAddress';
+import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { DestinationInstanceContext, DestinationHeaderOptionsContext, useDestinationFocus, useDestinationInstance, useDestinationInstanceIdentity, useDestinationInstanceKey, useHasDestinationRoute, type DestinationInstanceContextValue, type DestinationNavigation } from './destinationInstanceContext';
 export { useDestinationInstanceKey, useDestinationNavigation, type DestinationNavigation } from './destinationInstanceContext';
 
@@ -135,7 +135,7 @@ export function DestinationInstanceHost(props: Readonly<{
     // chrome, the Session scope and the body below keep their elements and do not render.
     const body = React.useMemo(() => {
         const scoped = sessionId !== null && sessionServerId !== null ? <SessionViewerDestinationScope
-            key={sessionAddressKey({ sessionId, serverId: sessionServerId })} sessionId={sessionId} serverId={sessionServerId}>
+            sessionId={sessionId} serverId={sessionServerId}>
             {props.children}
         </SessionViewerDestinationScope> : props.children;
         if (props.stackOwned) return scoped;

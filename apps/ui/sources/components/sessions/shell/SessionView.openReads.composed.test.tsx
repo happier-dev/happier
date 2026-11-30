@@ -685,7 +685,7 @@ it('a Session switch inside one workspace tab mounts the new Session view once, 
     const counts = createCommittedFiberRenderCounter();
     let readRoot: (() => ReturnType<ReturnType<typeof readTestRendererRoot>>) | null = null;
     const navigation = { push: () => {}, replace: () => {}, back: () => {} };
-    // A sidebar row click retargets the focused preview tab (`setTarget`): same tab, same body element, new ref.
+    // A tab-local navigation retargets the Session address while preserving its outer scope.
     const body = <SessionDestinationBody />;
     const tab = (id: string) => <React.Profiler id="session-tab" onRender={() => { if (readRoot) counts.onCommitRoot(readRoot()); }}>
         <DestinationInstanceHost tabId="preview-tab" ref={{ kind: 'session', params: { id, serverId: runtime.serverId } }}
@@ -710,13 +710,11 @@ it('a Session switch inside one workspace tab mounts the new Session view once, 
         expect(screen.getTextContent()).toContain('Turn 1');
         const { mounts } = counts.read();
         const summary = JSON.stringify(Object.fromEntries([...mounts].sort((a, b) => b[1] - a[1]).slice(0, 40)));
-        // The Session view is one instance per Session (the destination scope, transcript hand-off, retained surface,
-        // Board controller and transcript list are keyed by Session address): a switch mounts that view once, and
-        // nothing of it mounts a second time while it opens. The tab's host and chrome stay mounted.
-        for (const name of ['SessionViewerDestinationScope', 'SessionDestinationBody', 'SessionViewLoaded', 'ChatListContent']) {
+        // The Board, composer and transcript reset once for a new Session. The Home binding and tab chrome survive.
+        for (const name of ['SessionDestinationBody', 'SessionViewLoaded', 'ChatListContent']) {
             expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(1);
         }
-        for (const name of ['DestinationInstanceHost', 'DestinationNavigationChrome', 'HeaderActionsScope']) {
+        for (const name of ['SessionViewerDestinationScope', 'DestinationInstanceHost', 'DestinationNavigationChrome', 'HeaderActionsScope']) {
             expect(mounts.get(name) ?? 0, `${name} ${summary}`).toBe(0);
         }
     } finally {
