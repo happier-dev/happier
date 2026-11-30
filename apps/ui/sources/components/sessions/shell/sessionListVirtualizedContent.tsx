@@ -146,8 +146,8 @@ function getSessionListNodeType(node: SessionListVirtualizedNode, rowDensity: Se
 
 /**
  * Where Legend places a cell it has not measured yet (a group or rows that arrive after the list first
- * painted): at the row's own height and the group label's own metrics, so the cell lands where it will
- * stay instead of in Legend's default 100 pt slot. The supporting cell is often empty, so it reserves nothing.
+ * painted): start with the surface's row estimate and the group label's own metrics. Session rows measure
+ * their intrinsic height once their details resolve. The supporting cell often reserves nothing.
  */
 const SESSION_LIST_GROUP_LABEL_ESTIMATE_PX = HAPPIER_COLLECTION_LIST_METRICS.groupLabelPaddingTop
     + HAPPIER_COLLECTION_LIST_METRICS.groupLabelHeight;
@@ -159,6 +159,8 @@ function estimateSessionListNodeSize(node: SessionListVirtualizedNode, rowHeight
 
 export const SessionListVirtualizedContent = React.memo(function SessionListVirtualizedContent(props: Readonly<{
     listRef?: React.Ref<VirtualizedListRef>;
+    leading?: React.ReactNode;
+    emptyBody?: React.ReactNode;
     nodes: ReadonlyArray<SessionListVirtualizedNode>;
     rowDensity?: SessionListRowDensity;
     rowHeight: number;
@@ -237,12 +239,12 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     const rowDensity: SessionListRowDensity = props.rowDensity ?? 'default';
     // Archived is reached from the list title's scope menu, not from a card after the rows.
     const footerComponent = React.useMemo(() => (
-        props.queryPresentationState ? (
+        props.emptyBody ?? (props.queryPresentationState ? (
             <SessionListViewEmptyState {...props.queryPresentationState} />
         ) : props.filteredNoResultsMessage ? (
             <SessionListFilteredNoResultsMessage message={props.filteredNoResultsMessage} />
-        ) : null
-    ), [props.filteredNoResultsMessage, props.queryPresentationState]);
+        ) : null)
+    ), [props.emptyBody, props.filteredNoResultsMessage, props.queryPresentationState]);
     // Scheduled/Drafts precede only ordinary groups; Scheduled comes from its owner, so the first frame already
     // spaces the groups, and Drafts stay measured. The recovery-key reminder is a block of the list header, spaced by
     // the header's own rhythm: the group after it still opens the column (owner 2026-11-10: equal space above and below).
@@ -252,8 +254,13 @@ export const SessionListVirtualizedContent = React.memo(function SessionListVirt
     const [draftsShown, setDraftsShown] = React.useState(false);
     const leadingSectionsShown = scheduledShown || draftsShown;
     const headerComponent = React.useMemo(() => (
-        props.showReminders !== false ? <SessionsListHeader /> : null
-    ), [props.showReminders]);
+        props.showReminders === false ? props.leading ?? null : (
+            <>
+                {props.leading}
+                <SessionsListHeader />
+            </>
+        )
+    ), [props.leading, props.showReminders]);
     const handleSupportingLayout = React.useCallback((event: LayoutChangeEvent) => {
         const sections = event.nativeEvent.layout.height > 0;
         setDraftsShown(previous => previous === sections ? previous : sections);

@@ -154,7 +154,8 @@ it('ends the session list rail in All Bots, which opens the one Bots roster (lab
     </InjectedAuthProvider>,
   );
   try {
-    // Every Bot is a compact face in the column, then the All Bots cell closes the row.
+    // The parent list scrolls the column. All faces and the roster shortcut remain reachable.
+    expect(screen.findByTestId('home-bot-faces')?.props.horizontal).toBeUndefined();
     const markers = screen.findAllByType(BotFaceMarker);
     expect(markers).toHaveLength(bots.length);
     expect(new Set(markers.map((marker) => marker.props.size)).size).toBe(1);

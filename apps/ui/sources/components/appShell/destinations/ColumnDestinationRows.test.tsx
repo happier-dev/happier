@@ -197,7 +197,7 @@ describe('ColumnDestinationRows', () => {
         expect(style.minHeight).toBe(densityHeight);
     });
 
-    it('applies the Account Sessions Lines choice to the sidebar without replacing its legacy key', async () => {
+    it('keeps one-line destinations compact when the Account Sessions Lines choice changes', async () => {
         surfaceState.windowWidth = 1440;
         const { act } = await import('react-test-renderer');
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
@@ -223,7 +223,7 @@ describe('ColumnDestinationRows', () => {
             }, context)).toMatchObject({ ok: true, result: { value: { sessionWork: {
                 lines: 3, details: { currentWork: false, progress: false },
             } } } });
-            expect(height()).toBeGreaterThan(compactHeight!);
+            expect(height()).toBe(compactHeight);
         } finally {
             await screen.unmount();
         }

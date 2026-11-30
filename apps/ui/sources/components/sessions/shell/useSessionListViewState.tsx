@@ -73,6 +73,7 @@ import { useSessionListWorkspaceLabelMigration } from './useSessionListWorkspace
 import { useFrozenSessionListItemsDuringDrag } from './drag/useFrozenSessionListItemsDuringDrag';
 import {
     normalizeSessionListSurfaceOwnership,
+    SESSION_LIST_SURFACE_OWNER_SIDEBAR,
     type SessionListSurfaceOwnership,
 } from './surface/sessionListSurfaceOwnership';
 import { useVisibleSessionListPaneState, type VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
@@ -643,12 +644,16 @@ export function useSessionListViewStateFromPaneState(
     const navigateToSession = useNavigateToSession();
     const { openMoveSheet } = useSessionListMoveSheet();
     const sessionListA11y = useSessionListA11yAnnouncements();
-    const densityViewState = resolveSessionListDensityViewState(sessionListDensity, {
+    const isSidebar = surfaceOwnership.ownerKey === SESSION_LIST_SURFACE_OWNER_SIDEBAR;
+    const densityGeometry = {
         isTablet,
         platform: Platform.OS,
         uiFontScale,
         windowWidth,
-    });
+    };
+    const densityViewState = resolveSessionListDensityViewState(sessionListDensity, densityGeometry);
+    // The sidebar uses the title-only estimate for cold cells. Mounted rows supply their intrinsic detail height.
+    const rowHeight = isSidebar ? resolveSessionListDensityViewState('narrow', densityGeometry).rowHeight : densityViewState.rowHeight;
     // The exact Homes this surface can present rows for. Resolved through the one
     // organization owner both here and in the index hook, so a legacy/ordinary corpus
     // cannot show a Home's rows while their organization state is never read.
@@ -2236,7 +2241,7 @@ export function useSessionListViewStateFromPaneState(
                 homeObservation={item.serverId ? homeObservations[item.serverId] ?? null : null}
                 audience={item.serverId ? renderModels.audience.presentationsBySessionKey.get(audienceSessionAddressKey({ serverId: item.serverId, sessionId: item.sessionId })) : null}
                 item={item}
-                rowHeight={densityViewState.rowHeight}
+                rowHeight={rowHeight}
                 dragEnabled={rowDragPolicy.canDrag}
                 treeRowId={treeRowIdForItem}
                 onDragStart={rowInteractions.handleDragStart}
@@ -2293,7 +2298,7 @@ export function useSessionListViewStateFromPaneState(
         currentUserId,
         densityViewState.compact,
         densityViewState.compactMinimal,
-        densityViewState.rowHeight,
+        rowHeight,
         draftScope,
         rowContextChoices,
         rowViewport,
@@ -2386,7 +2391,7 @@ export function useSessionListViewStateFromPaneState(
             const adjacency = item.type === 'workflow_run' ? resolveSessionListRowViewModelAdjacency(renderedListItems, index) : null;
             const isGroupTail = adjacency ? adjacency.isLast || adjacency.isSingle : undefined;
             const nextItem = renderedListItems[index + 1];
-            const followed = item.type !== 'header' && nextItem !== undefined && nextItem.type !== 'header' ? true : undefined;
+            const followed = !isSidebar && item.type !== 'header' && nextItem !== undefined && nextItem.type !== 'header' ? true : undefined;
             const cached = previous.get(id);
             if (cached && areSessionListIndexItemsEqual(cached.item, item) && cached.node.isGroupTail === isGroupTail
                 && cached.node.followed === followed) {
@@ -2414,7 +2419,7 @@ export function useSessionListViewStateFromPaneState(
         const output = areVirtualizedNodeArraysReferenceEqual(previousNodes, nodes) ? previousNodes : nodes;
         previousVirtualizedNodesRef.current = output;
         return { nodes: output, visibleEntityCount: visibleEntityIds.size };
-    }, [expandedOlderGroups, olderRows, renderedListItems, showSessionSections]);
+    }, [expandedOlderGroups, isSidebar, olderRows, renderedListItems, showSessionSections]);
     const virtualizedNodes = virtualizedProjection.nodes;
     const virtualizedNodesRef = React.useRef(virtualizedNodes);
     virtualizedNodesRef.current = virtualizedNodes;
@@ -2517,7 +2522,7 @@ export function useSessionListViewStateFromPaneState(
         homeObservations,
         nativeContextMenuSessionKey: rowInteractions.nativeContextMenuSessionKey,
         pinnedSessionKeys: orderingPersistenceState.pinnedKeySet,
-        rowHeight: densityViewState.rowHeight,
+        rowHeight,
         sessionFoldersSignature,
         sessionListActiveColorMode: sessionListActiveColorMode === 'attentionOnly' || sessionListActiveColorMode === 'allActive'
             ? sessionListActiveColorMode
@@ -2546,7 +2551,7 @@ export function useSessionListViewStateFromPaneState(
         currentUserId,
         densityViewState.compact,
         densityViewState.compactMinimal,
-        densityViewState.rowHeight,
+        rowHeight,
         draftScope,
         frozenListProjection.snapshotId,
         folderActionsEnabled,
@@ -2658,7 +2663,7 @@ export function useSessionListViewStateFromPaneState(
         nodes: virtualizedNodes,
         nodeIds,
         visibleEntityCount: virtualizedProjection.visibleEntityCount,
-        rowHeight: densityViewState.rowHeight,
+        rowHeight,
         // Every row in the list draws the one-line anatomy (Lines 1 | 2 | 3 add detail lines to Session rows only,
         // lab ideas-1118-shell scene 7), so Drafts, Scheduled, Runs and group headers share its edge.
         rowDensity: 'minimal' as const,

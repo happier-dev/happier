@@ -35,15 +35,14 @@ import { HomeHubReadingColumn } from './HomeHubSectionList';
 /**
  * Where the row of faces stands. `home` is phone Home's row under the greeting (lab mnBots B); `column` is the
  * Bots rail at the top of the desktop session list and `phoneList` the same rail on the phone's Sessions tab
- * (lab session-orchestration L1): compact faces in fixed cells with names on up to two lines, so five Bots read
- * whole and the sixth sits half under the edge fade.
+ * (lab session-orchestration L1). Compact faces keep their fixed cells and wrap inside the desktop list.
+ * The phone rail scrolls sideways.
  */
 export type HomeBotFacesPresentation = 'home' | 'column' | 'phoneList';
 
 type FacesMetrics = Readonly<{ facePx: number; cellPx: number; nameLines: 1 | 2 }>;
 
-// Column: 24 px faces in 50 px cells, so five Bots read whole in the 300 px list and the sixth sits half under the
-// edge fade (lab session-orchestration `botsRail`); the phone keeps 30 in 62 (`botsRailPhone`).
+// Column: 24 px faces in 50 px cells. The phone list keeps 30 in 62 (`botsRailPhone`).
 const FACES_METRICS: Readonly<Record<HomeBotFacesPresentation, FacesMetrics>> = {
   home: { facePx: 44, cellPx: 60, nameLines: 1 },
   column: { facePx: 24, cellPx: 50, nameLines: 2 },
@@ -56,8 +55,8 @@ const MICRO_LINE_HEIGHT_PX = Number(Typography.variant('micro').lineHeight ?? 0)
 const RAIL_FADE_PX = 36;
 
 /**
- * The row of Bot faces: every Bot in roster order, one tap to its conversation, sideways when more faces than
- * fit, ending in All Bots (the one roster). The person turns it off in Appearance or the list's View menu; off, or
+ * The row of Bot faces: every Bot in roster order, one tap to its conversation, ending in All Bots
+ * (the one roster). The person turns it off in Appearance or the list's View menu. When off, or
  * while its surface is not presented, nothing here reads the Bot projection.
  */
 export const HomeBotFaces = React.memo(function HomeBotFaces(
@@ -110,20 +109,8 @@ export function HomeBotFacesRowView(
   const { bots, names, visible, presentation, onOpenBot, onOpenRoster } = props;
   const metrics = FACES_METRICS[presentation];
   const rail = presentation !== 'home';
-  const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: rail ? styles.railScroller : undefined });
-  return mask.wrapScroller(
-    <ScrollView
-      testID="home-bot-faces"
-      horizontal
-      showsHorizontalScrollIndicator={false}
-      accessibilityLabel={t('bots.title')}
-      style={mask.scrollerStyle}
-      contentContainerStyle={rail ? styles.railRow : styles.row}
-      onScroll={mask.onScroll}
-      onLayout={mask.onViewportLayout}
-      onContentSizeChange={mask.onContentSizeChange}
-      scrollEventThrottle={16}
-    >
+  const faces = (
+    <>
       {bots.map((bot, index) => {
         const name = names[index] ?? '';
         return (
@@ -162,6 +149,36 @@ export function HomeBotFacesRowView(
           <AllBotsMark sizePx={metrics.facePx} rail={rail} />
         </FaceCell>
       ) : null}
+    </>
+  );
+  const accessibilityLabel = t('bots.title');
+  if (presentation === 'column') {
+    return (
+      <View testID="home-bot-faces" accessibilityLabel={accessibilityLabel}
+        style={[styles.railScroller, styles.railRow, styles.wrappedRail]}>
+        {faces}
+      </View>
+    );
+  }
+  return <ScrollableBotFaces rail={rail} accessibilityLabel={accessibilityLabel}>{faces}</ScrollableBotFaces>;
+}
+
+function ScrollableBotFaces(props: Readonly<{ rail: boolean; accessibilityLabel: string; children: React.ReactNode }>) {
+  const mask = useHorizontalScrollEdgeMask({ fadePx: RAIL_FADE_PX, style: props.rail ? styles.railScroller : undefined });
+  return mask.wrapScroller(
+    <ScrollView
+      testID="home-bot-faces"
+      horizontal
+      showsHorizontalScrollIndicator={false}
+      accessibilityLabel={props.accessibilityLabel}
+      style={mask.scrollerStyle}
+      contentContainerStyle={props.rail ? styles.railRow : styles.row}
+      onScroll={mask.onScroll}
+      onLayout={mask.onViewportLayout}
+      onContentSizeChange={mask.onContentSizeChange}
+      scrollEventThrottle={16}
+    >
+      {props.children}
     </ScrollView>,
   );
 }
@@ -248,6 +265,9 @@ const styles = StyleSheet.create((theme) => ({
     flexDirection: 'row',
     paddingTop: theme.space.s2,
     paddingBottom: theme.space.s8,
+  },
+  wrappedRail: {
+    flexWrap: 'wrap',
   },
   homeCell: {
     alignItems: 'center',

@@ -41,6 +41,7 @@ import { runRefreshDiagnosticAction } from '@/utils/system/userInteractionDiagno
 import { SyncPerformanceReactProfiler } from '@/components/ui/performance/SyncPerformanceReactProfiler';
 import {
     normalizeSessionListSurfaceOwnership,
+    SESSION_LIST_SURFACE_OWNER_SIDEBAR,
     type SessionListSurfaceOwnership,
 } from './surface/sessionListSurfaceOwnership';
 import { SessionListSelectionStoreProvider } from './selection/SessionListSelectionContext';
@@ -364,7 +365,7 @@ function VisibleSessionsListViewContent(
         if (!draftLifetime?.isCurrent()) return;
         return sync.observeSessionDraftCollection(draftLifetime.scope);
     }, [draftLifetime]);
-    const showSessionSections = props.corpusStorage === 'active'
+    const showSessionSections = props.emptyBody == null && props.corpusStorage === 'active'
         && props.filterController.displayFilters.show !== 'runs'
         && !props.filterController.filterControlsRequired;
     const layout = useSessionListLayoutChoice();
@@ -575,6 +576,19 @@ function VisibleSessionsListViewContent(
         [filterSummaryLabel, props.filterController.resetFilters],
     );
 
+    const showReachabilityLine = props.emptyBody == null && queryVisibleSessionCount > 0;
+    const reachabilityLine = React.useMemo(() => (
+        showReachabilityLine ? (
+            <HomeReachabilityGate variant="line" relevantServerIds={queryPresentationState?.selectedHomeServerIds}>
+                {null}
+            </HomeReachabilityGate>
+        ) : null
+    ), [queryPresentationState?.selectedHomeServerIds, showReachabilityLine]);
+    const scrollsLeading = surfaceOwnership.ownerKey === SESSION_LIST_SURFACE_OWNER_SIDEBAR;
+    const listLeading = React.useMemo(() => !scrollsLeading ? undefined : (
+        <>{props.leading}{reachabilityLine}</>
+    ), [props.leading, reachabilityLine, scrollsLeading]);
+
     return (
         <SessionSectionDraftContext.Provider value={viewState.sectionDraftController}>
         <SessionListSelectionStoreProvider store={viewState.sessionListSelectionStore}>
@@ -600,21 +614,14 @@ function VisibleSessionsListViewContent(
                     filterChips={filterChips}
                     presentation={runsPresentation ? 'runs' : 'sessions'}
                 />
-                {/* The title leads the column on the shell's title row; the column's own rows follow it. */}
-                {props.leading ?? null}
-                {props.emptyBody != null ? props.emptyBody : null}
-                {props.emptyBody == null && queryVisibleSessionCount > 0 ? (
-                    <HomeReachabilityGate
-                        variant="line"
-                        relevantServerIds={queryPresentationState?.selectedHomeServerIds}
-                    >{null}</HomeReachabilityGate>
-                ) : null}
-                {props.emptyBody != null ? null : (
+                {scrollsLeading ? null : <>{props.leading}{reachabilityLine}</>}
                 <SessionListSurfaceDataActiveProvider dataActive={surfaceOwnership.dataActive}>
                 <SessionListRowFactsProvider value={viewState.rowFacts}>
                 <SyncPerformanceReactProfiler id="sessions.list.virtualized">
                     <SessionListVirtualizedContent
                         listRef={viewState.virtualizedListRef}
+                        leading={listLeading}
+                        emptyBody={props.emptyBody}
                         nodes={viewState.nodes}
                         rowDensity={viewState.rowDensity}
                         rowHeight={viewState.rowHeight}
@@ -629,7 +636,7 @@ function VisibleSessionsListViewContent(
                         onScrollEndDrag={viewState.onNativeListScrollInteractionEnd}
                         onMomentumScrollBegin={handleNativeListScrollInteractionStart}
                         onMomentumScrollEnd={viewState.onNativeListScrollInteractionEnd}
-                        onEndReached={surfaceOwnership.dataActive ? handleLoadMoreSessionsForViewport : undefined}
+                        onEndReached={surfaceOwnership.dataActive && props.emptyBody == null ? handleLoadMoreSessionsForViewport : undefined}
                         nativeRefreshControl={nativeRefreshControl}
                         onViewableItemsChanged={handleViewableItemsChanged}
                         viewabilityConfig={viewState.viewabilityConfig}
@@ -640,7 +647,7 @@ function VisibleSessionsListViewContent(
                         onUnregisterTreeRowBounds={viewState.onUnregisterTreeRowBounds}
                         onStopScrollEventPropagationOnWeb={handleStopScrollEventPropagationOnWeb}
                         showDrafts={showSessionSections}
-                        showReminders={props.filterController.displayFilters.show !== 'runs'}
+                        showReminders={props.emptyBody == null && props.filterController.displayFilters.show !== 'runs'}
                         scheduledSection={scheduledSection}
                         scheduledRead={scheduledApplies ? scheduledRead : undefined}
                         layout={layout}
@@ -648,7 +655,6 @@ function VisibleSessionsListViewContent(
                 </SyncPerformanceReactProfiler>
                 </SessionListRowFactsProvider>
                 </SessionListSurfaceDataActiveProvider>
-                )}
                 <SessionListDropOverlay
                     active={viewState.dropOverlayActive}
                     shared={viewState.dropOverlayShared}
