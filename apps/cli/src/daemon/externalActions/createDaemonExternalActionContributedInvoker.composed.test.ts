@@ -1,3 +1,20 @@
+import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/rpc';
+import {
+  EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1,
+  EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
+  EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER,
+  ExternalActionExecutionAuthorizationRequestV1Schema,
+  parseExternalActionDaemonDispatchResult,
+  projectExternalActionApprovalDecisionAdmissionV1,
+} from '@happier-dev/protocol/actions/externalActionApi';
+import {
+  computeExternalActionRequestEnvelopeDigestV1,
+  decodeExternalActionHttpBodyV1,
+  verifyExternalActionMachineRequestV1,
+} from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { registerExternalActionRpcHandler } from '@/rpc/handlers/externalAction';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
@@ -6,7 +23,7 @@ import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecyc
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { ReviewCommentActionInputSchemasV1 } from '@happier-dev/protocol/reviews/comments/actions';
 import { ReviewCommentPublicationTransportRequestV1Schema } from '@happier-dev/protocol/reviews/comments/publicationTransport';
-import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { prepareRequesterAccountActionContext, projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { resolveActionSessionTargets } from '@happier-dev/protocol/actions/executor/sessionTargets';
@@ -20,17 +37,13 @@ import { rethrowRequesterHomeReadFailure } from '@/daemon/sessionEncryption/requ
 import { isDeepStrictEqual } from 'node:util';
 import tweetnacl from 'tweetnacl';
 import fastify from 'fastify';
-import { Server } from 'socket.io';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ClientToServerEvents, ServerToClientEvents } from '@/api/types';
-import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
-import { registerApprovalRpcHandlers } from '@/rpc/handlers/approvals';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { handleActionsCommand } from '@/cli/commands/actions';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
@@ -865,7 +878,13 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
     const app = fastify();
-    const sockets = new Server<ClientToServerEvents, ServerToClientEvents>(app.server, { path: '/v1/updates' });
+    // Home publishes one installed receiver and signs the exact decision operand.
+    const keyPair = tweetnacl.sign.keyPair();
+    const installationId = 'fixture-installation';
+    const decisionPath = '/v1/actions/approval.request.decide';
+    const verifyPath = `${decisionPath}/execution-authorization/verify`;
+    const issued = new Map<string, ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse>>();
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine-local', encryptionMode: 'plain', logger: () => {} });
     const rows = new Map<string, Record<string, unknown>>();
     const calls: string[] = [];
     const packets: unknown[] = [];
@@ -877,10 +896,16 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       return features;
     });
     app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+    app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
     app.get('/v1/account/profile', async () => ({ id: 'account-1' }));
+    app.get('/v2/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
+    app.get('/v1/account/settings', async () => ({ version: 1, content: { t: 'plain', v: {} } }));
     app.get('/v1/machines/machine-local', async () => ({ machine: { id: 'machine-local', active: true,
       kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-      revokedAt: null, replacedByMachineId: null } }));
+      revokedAt: null, replacedByMachineId: null, installationId,
+      installationPublicKey: Buffer.from(keyPair.publicKey).toString('base64'),
+      access: AccessibleMachineAccessV1Schema.parse({ custodian: { accountId: 'account-1', displayName: 'Owner' },
+        role: 'manage', resourceMode: 'plain', accessState: 'ready' }) } }));
     app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) =>
       rows.get(request.params.id) ?? reply.code(404).send({ error: 'not_found' }));
     app.post<{ Body: { id: string; header: string; body: string; dataEncryptionKey: string } }>('/v1/artifacts', async request => {
@@ -898,6 +923,50 @@ describe('createDaemonExternalActionContributedInvoker', () => {
         headerVersion: request.body.expectedHeaderVersion + 1, bodyVersion: request.body.expectedBodyVersion + 1 };
       rows.set(request.params.id, row);
       return { success: true, headerVersion: row.headerVersion, bodyVersion: row.bodyVersion };
+    });
+    app.post(`${decisionPath}/execution-authorization`, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const { machineId, envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+      expect(machineId).toBe('machine-local');
+      if (envelope.v !== 1 || !envelope.target) throw new Error('Expected plain Machine decision');
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+        token: `approval-${envelope.requestId}`, binding: {
+          serverIdentityId: 'srv_fx45', accountId: 'account-1', custodianAccountId: 'account-1',
+          authentication: { kind: 'account', tokenEpoch: 7 }, accountEncryptionMode: 'plain',
+          machineId, installationId, actionId: 'approval.request.decide', requestId: envelope.requestId,
+          target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          approvalDecisionAdmission: projectExternalActionApprovalDecisionAdmissionV1(envelope.input),
+        } });
+      issued.set(authorization.token, authorization);
+      return authorization;
+    });
+    app.post(verifyPath, async request => {
+      const frame = decodeExternalActionHttpBodyV1(request.body);
+      if (!frame) throw new Error('Missing signed decision verification body');
+      const authorization = issued.get(String(frame.headers[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]));
+      if (!authorization) throw new Error('Decision authorization was not issued');
+      expect(verifyExternalActionMachineRequestV1({ authorizationToken: authorization.token,
+        effectActionId: authorization.binding.actionId, target: authorization.binding.target, installationId,
+        requestId: authorization.binding.requestId, method: 'POST', path: verifyPath, body: frame.body,
+        publicKey: keyPair.publicKey, signature: String(frame.headers[EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER]),
+      })).toBe(true);
+      return { ok: true };
+    });
+    app.post(decisionPath, async request => {
+      expect(request.headers.authorization).toBe(`Bearer ${token}`);
+      const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(request.body);
+      expect(executionAuthorization?.binding).toEqual(issued.get(executionAuthorization?.token ?? '')?.binding);
+      if (!executionAuthorization || envelope.v !== 1) throw new Error('Expected authorized plain decision');
+      calls.push(`machine-local:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`);
+      packets.push(envelope.input);
+      const relayed = parseExternalActionDaemonDispatchResult(await runWithServerHttpBaseUrl(serverApiUrl, () => rpc.handleRequest({
+        method: calls.at(-1)!, authorization: ACTION_API_SERVER_ORIGIN,
+        params: { actionId: 'approval.request.decide', envelope, executionAuthorization,
+          principal: { accountId: 'account-1', authority: 'present_user', authentication: { kind: 'account', tokenEpoch: 7 } },
+          placement: { machineId: 'machine-local', target: { kind: 'machine', machineId: 'machine-local' } } },
+      }, undefined, 'authenticated_home_socket')));
+      if (!relayed || relayed.kind !== 'response') throw new Error(`Unexpected daemon response: ${JSON.stringify(relayed)}`);
+      return relayed.prepared.response;
     });
     await app.listen({ port: 0, host: '127.0.0.1' });
     const address = app.server.address();
@@ -927,77 +996,98 @@ describe('createDaemonExternalActionContributedInvoker', () => {
       }) });
     const daemon = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       targetActionApprovalReplay: replay });
-    const handlers = new Map<string, (input: unknown, context?: import('@/api/rpc/types').RpcHandlerContext) => Promise<unknown>>();
-    registerApprovalRpcHandlers({ actionExecutor: daemon,
-      rpcHandlerManager: { registerHandler: (method, handler) => { handlers.set(method, handler); } } });
-    sockets.on('connection', socket => {
-      expect(socket.handshake.auth.token).toBe(token);
-      socket.on(SOCKET_RPC_EVENTS.CALL, async (packet, acknowledge) => {
-        calls.push(packet.method);
-        packets.push(packet.params);
-        const method = packet.method.replace('machine-local:', '');
-        const handler = handlers.get(method);
-        if (!handler) return acknowledge({ ok: false, error: 'method_not_found' });
-        const result = await runWithServerHttpBaseUrl(serverApiUrl,
-          () => handler(packet.params, { callerAuthority: 'present_user' }));
-        acknowledge({ ok: true, result });
-      });
+    const verifyExecutionAuthorization: NonNullable<Parameters<typeof registerExternalActionRpcHandler>[1]['verifyExecutionAuthorization']> =
+      input => verifyExternalActionExecutionAuthorizationCurrent({ ...input,
+        privateKey: keyPair.secretKey, installationId, serverHttpBaseUrl: serverApiUrl });
+    registerExternalActionRpcHandler(rpc, {
+      machineId: 'machine-local', currentServerId: 'server-external', currentServerHttpBaseUrl: serverApiUrl,
+      resolveAccountId: async () => 'account-1', resolveInstallationId: () => installationId,
+      externalActionMachineRequestPrivateKey: keyPair.secretKey,
+      verifyExecutionAuthorization,
+      prepareRequesterAccountContext: input => prepareRequesterAccountActionContext({ ...input,
+        purpose: input.purpose ?? { kind: 'external_action' }, machineId: 'machine-local',
+        installationId, installationPrivateKey: keyPair.secretKey,
+        serverId: 'server-external', serverIdentityId: 'srv_fx45', serverHttpBaseUrl: serverApiUrl,
+        isCurrent: () => verifyExecutionAuthorization({ authorization: input.authorization,
+          effectActionId: input.authorization.binding.actionId, target: input.authorization.binding.target,
+          ...(input.signal ? { signal: input.signal } : {}) }),
+        isCustodyCurrent: async () => true, ownCredentials: credentials, createExecutor: () => daemon,
+      }),
+      resolveTarget: createDaemonExternalActionTargetResolver({ credentials, serverApiUrl }),
+      executor: daemon,
     });
-    try { await runWithServerHttpBaseUrl(serverApiUrl, async () => {
-      const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease,
-        requestCurrentIntent: createTargetActionCurrentIntentAdapter({
-          // Seed detached live-custody history at initial creation; custody
-          // cannot be changed by an Artifact transition after admission.
-          create: request => store.targetActionApprovalsCreate({ request: mode === 'live-only'
-            ? TargetActionApprovalRequestV1Schema.parse({ ...request, approvalInputCustody: 'live_only' }) : request }),
-          read: artifactId => store.targetActionApprovalsGet({ artifactId }),
-        }) });
-      const { principalId: _principal, credentialId: _credential, ...ordinaryOrigin } = createApiActionApprovalOrigin();
-      const created = await invoke({ action: { pluginId: 'acme.external', localId: 'inspect' }, input: {},
-        approvalExecutionOrigin: { ...ordinaryOrigin, serverIdentityId: 'srv_fx45',
-          surface: 'cli', authority: 'present_user' }, context: { surface: 'cli', authority: 'present_user',
-          actionCaller: { kind: 'host' } } });
-      expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
-      const artifactId = [...rows.keys()][0]!;
-      expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({ status: 'open' });
-      if (mode === 'live-only') expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({
-        approvalInputCustody: 'live_only', replayPlacement: { serverId: 'server-external', machineId: 'machine-local' },
+    const currentness = await createRequesterCurrentnessSocketHarness();
+    try {
+      await runWithServerHttpBaseUrl(serverApiUrl, async () => {
+        const invoke = createDaemonExternalActionContributedInvoker({ acquireRuntimeRegistryLease: async () => lease,
+          requestCurrentIntent: createTargetActionCurrentIntentAdapter({
+            create: request => store.targetActionApprovalsCreate({ request }),
+            read: artifactId => store.targetActionApprovalsGet({ artifactId }),
+          }) });
+        const { principalId: _principal, credentialId: _credential, ...ordinaryOrigin } = createApiActionApprovalOrigin();
+        const created = await invoke({ action: { pluginId: 'acme.external', localId: 'inspect' }, input: {},
+          approvalExecutionOrigin: { ...ordinaryOrigin, serverIdentityId: 'srv_fx45',
+            surface: 'cli', authority: 'present_user' }, context: { surface: 'cli', authority: 'present_user',
+            actionCaller: { kind: 'host' } } });
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        const createdId = [...rows.keys()][0]!;
+        let artifactId = createdId;
+        if (mode === 'live-only') {
+          const durable = await store.targetActionApprovalsGet({ artifactId: createdId });
+          if (!durable?.executionOriginV1) throw new Error('Missing exact daemon origin');
+          const { originalActionEnvelope: _operands, ...origin } = durable.executionOriginV1;
+          const detached = await store.targetActionApprovalsCreate({ request: TargetActionApprovalRequestV1Schema.parse({
+            ...durable, approvalInputCustody: 'live_only', executionOriginV1: { ...origin, requestId: 'detached-live-only' },
+          }) });
+          artifactId = detached.artifactId;
+        }
+        expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({ status: 'open' });
+        if (mode === 'live-only') expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({
+          approvalInputCustody: 'live_only', replayPlacement: { serverId: 'server-external', machineId: 'machine-local' },
+        });
+        const standalone = createCliActionExecutorFromCredentials({ credentials, serverId: 'deciding-device', serverApiUrl,
+          actionsSettingsProvider: createActionSettingsProvider() });
+        for (const surface of ['mcp', 'agent'] as const) {
+          expect(await standalone.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
+            surface, authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'requesting-agent' },
+          })).toMatchObject({ ok: false });
+        }
+        expect(calls).toEqual([]);
+        expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({ status: 'open' });
+        const output = captureConsoleJsonOutput();
+        try {
+          await runWithServerHttpBaseUrl(serverApiUrl, () => handleActionsCommand(
+            ['invoke', 'approval.request.decide', '--input-json', JSON.stringify({ artifactId, decision: 'approve' }), '--json'],
+            { readCredentialsFn: async () => credentials, getServerProfileFn: async () => { throw new Error('No ambient profile'); },
+              createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
+                serverId: 'deciding-device', serverApiUrl,
+                actionsSettingsProvider: createActionSettingsProvider(),
+              }) },
+          ));
+          const result = output.json();
+          const expectedDecision = {
+            current: { ok: true, data: { status: 'executed' } },
+            'wrong-home': { ok: false, error: { code: 'approval_stale' } },
+            'stale-source': { ok: false, error: { code: 'approval_stale' } },
+            'live-only': { ok: false, error: { code: 'approval_origin_unavailable',
+              details: { reason: 'live_invocation_unavailable' } } },
+          }[mode];
+          expect(result, JSON.stringify(result)).toMatchObject(expectedDecision);
+        } finally { output.restore(); process.exitCode = 0; }
+        const settled = await store.targetActionApprovalsGet({ artifactId });
+        expect(settled).toMatchObject({ status: mode === 'wrong-home' ? 'open' : mode === 'current' ? 'executed' : 'failed' });
+        if (mode === 'live-only') expect(settled?.execution).toMatchObject({
+          errorCode: 'approval_origin_unavailable', effectAttempted: false,
+        });
+        expect(effects).toBe(mode === 'current' ? 1 : 0);
+        expect(calls).toEqual(mode === 'wrong-home' ? [] : [`machine-local:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`]);
+        expect(packets).toEqual(mode === 'wrong-home' ? [] : [{ artifactId, decision: 'approve',
+          serverIdentityId: 'srv_fx45', originServerId: 'server-external' }]);
+        if (mode === 'current') expect(JSON.parse(await readFile(effectPath, 'utf8'))).toEqual({ applied: true });
       });
-      const standalone = createCliActionExecutorFromCredentials({ credentials, serverId: 'deciding-device', serverApiUrl,
-        actionsSettingsProvider: createActionSettingsProvider() });
-      for (const surface of ['mcp', 'agent'] as const) {
-        expect(await standalone.execute('approval.request.decide', { artifactId, decision: 'approve' }, {
-          surface, authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'requesting-agent' },
-        })).toMatchObject({ ok: false });
-      }
-      expect(calls).toEqual([]);
-      expect(await store.targetActionApprovalsGet({ artifactId })).toMatchObject({ status: 'open' });
-      const output = captureConsoleJsonOutput();
-      try {
-        await runWithServerHttpBaseUrl(serverApiUrl, () => handleActionsCommand(
-          ['invoke', 'approval.request.decide', '--input-json', JSON.stringify({ artifactId, decision: 'approve' }), '--json'],
-          { readCredentialsFn: async () => credentials, getServerProfileFn: async () => { throw new Error('No ambient profile'); },
-            createExecutorFn: params => createCliActionExecutorFromCredentials({ ...params,
-              serverId: 'deciding-device', serverApiUrl,
-              actionsSettingsProvider: createActionSettingsProvider(),
-            }) },
-        ));
-        const result = output.json();
-        expect(result, JSON.stringify(result)).toMatchObject(mode !== 'current'
-          ? { ok: false, error: { code: 'approval_stale' } }
-          : { ok: true, data: { status: 'executed' } });
-      } finally { output.restore(); process.exitCode = 0; }
-      const settled = await store.targetActionApprovalsGet({ artifactId });
-      expect(settled).toMatchObject({ status: mode === 'wrong-home' || mode === 'live-only' ? 'open' : mode === 'stale-source' ? 'failed' : 'executed' });
-      expect(effects).toBe(mode === 'current' ? 1 : 0);
-      expect(calls).toEqual(mode === 'wrong-home' ? [] : [`machine-local:${RPC_METHODS.APPROVAL_REQUEST_DECIDE}`]);
-      expect(packets).toEqual(mode === 'wrong-home' ? [] : [{ artifactId, decision: 'approve',
-        serverIdentityId: 'srv_fx45', originServerId: 'server-external' }]);
-      if (mode === 'current') expect(JSON.parse(await readFile(effectPath, 'utf8'))).toEqual({ applied: true });
-    });
     } finally {
+      await currentness.close();
       await runtime.dispose();
-      await new Promise<void>(resolve => sockets.close(() => resolve()));
       await app.close();
       await rm(scratch, { recursive: true, force: true });
     }
