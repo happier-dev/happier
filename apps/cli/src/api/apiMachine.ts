@@ -791,7 +791,10 @@ export class ApiMachineClient {
     private connectionStateListeners = new Set<(state: ManagedConnectionState) => void>();
     private readonly tailnetReconnectListeners = new Set<() => void>();
     private connectionSupervisor: ManagedConnectionSupervisor | null = null;
-    private daemonTerminalSessionMutationOutboxes = new Map<string, DaemonSessionClientDurableMutationOutbox>();
+    private readonly daemonTerminalSessionMutationOutboxes = new Map<string, {
+        outbox: DaemonSessionClientDurableMutationOutbox;
+        pendingAdmissions: number;
+    }>();
     private readonly machineRpcWorkingDirectory: string;
     private readonly filesystemAccessPolicy: FilesystemAccessPolicy;
     private externalActionIngressOwner: ExternalActionIngressOwner | null = null;
@@ -6305,7 +6308,7 @@ export class ApiMachineClient {
     private getDaemonTerminalSessionMutationOutbox(
         sessionId: string,
         isShuttingDown: (() => boolean) | undefined = this.lifecycleDependencies.isDaemonQuiescing,
-    ): DaemonSessionClientDurableMutationOutbox {
+    ) {
         const existing = this.daemonTerminalSessionMutationOutboxes.get(sessionId);
         if (existing) return existing;
 
@@ -6317,14 +6320,34 @@ export class ApiMachineClient {
                 this.getSessionSyncPendingInputServerContractResult()?.mode ?? null
             ),
             requestReconnect: () => undefined,
+            onDrained: () => this.retireDaemonTerminalSessionMutationOutbox(sessionId),
             ...(isShuttingDown ? { isShuttingDown } : {}),
         });
-        this.daemonTerminalSessionMutationOutboxes.set(sessionId, outbox);
-        return outbox;
+        const entry = { outbox, pendingAdmissions: 0 };
+        this.daemonTerminalSessionMutationOutboxes.set(sessionId, entry);
+        return entry;
     }
 
     async enqueueDaemonTerminalExactTurnEnd(mutation: ExactSessionTurnEndMutationV1): Promise<void> {
-        await this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId).enqueueExactTurnEnd(mutation);
+        const entry = this.getDaemonTerminalSessionMutationOutbox(mutation.sessionId);
+        entry.pendingAdmissions += 1;
+        try {
+            await entry.outbox.enqueueExactTurnEnd(mutation);
+        } finally {
+            entry.pendingAdmissions -= 1;
+            this.retireDaemonTerminalSessionMutationOutbox(mutation.sessionId);
+        }
+    }
+
+    retireDaemonTerminalSessionMutationOutbox(sessionId: string): void {
+        const entry = this.daemonTerminalSessionMutationOutboxes.get(sessionId);
+        if (!entry || entry.pendingAdmissions > 0 || !entry.outbox.isDrained()) return;
+        this.daemonTerminalSessionMutationOutboxes.delete(sessionId);
+        void entry.outbox.close().catch((error) => {
+            logger.debug('[API MACHINE] Failed to close drained session-end mutation outbox', {
+                error: serializeAxiosErrorForLog(error),
+            });
+        });
     }
 
     async recoverDaemonTerminalSessionMutationJournals(params: Readonly<{
@@ -6350,7 +6373,7 @@ export class ApiMachineClient {
         retainedSessionIds = usageBindings.retainedSessionIds;
         for (const sessionId of sessionIds) {
             if (isShuttingDown()) break;
-            const outbox = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
+            const { outbox } = this.getDaemonTerminalSessionMutationOutbox(sessionId, isShuttingDown);
             if (isShuttingDown()) break;
             await outbox.awaitReady();
             if (isShuttingDown()) break;
@@ -6511,7 +6534,7 @@ export class ApiMachineClient {
                         ) {
                             this.sessionSyncPendingInputServerContractResult =
                                 contractResult;
-                            for (const outbox of this.daemonTerminalSessionMutationOutboxes.values()) {
+                            for (const { outbox } of this.daemonTerminalSessionMutationOutboxes.values()) {
                                 void outbox.flush('connect').catch((error) => {
                                     logger.warn('[API MACHINE] Daemon terminal mutation reconnect flush failed', {
                                         error: serializeAxiosErrorForLog(error),
@@ -7040,7 +7063,7 @@ export class ApiMachineClient {
         await this.fileSystemTransferRelayOwner.store.dispose();
         const daemonTerminalOutboxes = Array.from(this.daemonTerminalSessionMutationOutboxes.values());
         this.daemonTerminalSessionMutationOutboxes.clear();
-        await Promise.all(daemonTerminalOutboxes.map(async (outbox) => {
+        await Promise.all(daemonTerminalOutboxes.map(async ({ outbox }) => {
             try {
                 await outbox.close();
             } catch (error) {

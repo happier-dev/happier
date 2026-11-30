@@ -127,6 +127,7 @@ type GenericSessionClientDurableMutationOutbox = Readonly<{
     waitForRuntimeActivitySnapshotTailChange(sequence: number, signal?: AbortSignal): Promise<boolean>;
     awaitReady(): Promise<void>;
     flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    isDrained(): boolean;
     close(): Promise<void>;
 }>;
 
@@ -200,6 +201,7 @@ type CreateGenericSessionClientDurableMutationOutboxParams = Readonly<{
     getSocket: () => SessionClientDurableMutationSocket | null;
     getAccountEncryptionMode?: () => Promise<'plain' | 'e2ee' | 'unknown'>;
     requestReconnect: (reason: string) => void;
+    onDrained?: () => void;
     onTranscriptMessageDeliveryAttempt?: (mutation: Readonly<{
         localId: string;
         messageRole?: 'user' | 'agent' | 'event' | 'unknown';
@@ -854,6 +856,7 @@ function createGenericSessionClientDurableMutationOutbox(
             ),
             awaitReady: async () => { await (await resolveReopened())?.awaitReady(); },
             flush: async (reason) => { await (await resolveReopened())?.flush(reason); },
+            isDrained: () => reopenedHandle?.isDrained() ?? false,
             close: async () => {
                 handleClosed = true;
                 const created = reopened ? await reopened : null;
@@ -913,6 +916,9 @@ function createGenericSessionClientDurableMutationOutbox(
                             });
                         }
                     }
+                },
+                onDrained: () => {
+                    for (const handle of handles.values()) handle.onDrained?.();
                 },
                 onTranscriptMessageDeliveryAttempt: (mutation) => {
                     // A daemon's admitted non-socket writer has no runtime echo
@@ -1042,6 +1048,7 @@ function createGenericSessionClientDurableMutationOutbox(
             if (handleClosed) return;
             await sharedEntry.outbox.flush(reason);
         },
+        isDrained: () => !handleClosed && sharedEntry.outbox.isDrained(),
         close: closeHandle,
     };
 }
@@ -1216,6 +1223,7 @@ export type DaemonSessionClientDurableMutationOutbox = Readonly<{
     }>>;
     awaitReady(): Promise<void>;
     flush(reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue'): Promise<void>;
+    isDrained(): boolean;
     close(): Promise<void>;
 }>;
 
@@ -1227,6 +1235,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
     sessionId: string;
     getSocket: () => SessionClientDurableMutationSocket | null;
     requestReconnect: (reason: string) => void;
+    onDrained?: () => void;
     deliverUsageLimitRecovery?: (
         mutation: DaemonUsageLimitRecoveryFieldMutation,
     ) => Promise<boolean | Readonly<{ delivered: boolean; settlement: 'applied' | 'superseded' }>>;
@@ -1315,6 +1324,7 @@ export function createDaemonSessionClientDurableMutationOutbox(params: Readonly<
         },
         awaitReady: () => journal.awaitReady(),
         flush: (reason) => journal.flush(reason),
+        isDrained: () => journal.isDrained(),
         close: () => journal.close(),
     };
 }
@@ -1336,6 +1346,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
     let mutations: QueuedSessionClientDurableMutation[] = [];
     let inFlightMutations: QueuedSessionClientDurableMutation[] = [];
     let flushInFlight: Promise<void> | null = null;
+    let completedFlush = false;
     let persistInFlight: Promise<void> = Promise.resolve();
     const persistDiagnostics = createSerializedWorkQueueDiagnostics({
         queueName: 'session-durable-mutation-persist',
@@ -2152,6 +2163,12 @@ function createGenericSessionClientDurableMutationOutboxInstance(
         };
     }
 
+    function isDrained(): boolean {
+        return !closed && completedFlush && flushInFlight === null
+            && mutations.length === 0 && inFlightMutations.length === 0
+            && !loadedMutationsNeedPersist && !mutationsNeedPersistBeforeDelivery;
+    }
+
     async function flush(
         reason: 'connect' | 'timer' | 'flush' | 'startup' | 'enqueue' | 'connection_contract',
     ): Promise<void> {
@@ -2164,6 +2181,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             }
             return;
         }
+        completedFlush = false;
         const trackedFlush = flushDiagnostics.track({
             operation: 'flush',
             details: {
@@ -2705,10 +2723,14 @@ function createGenericSessionClientDurableMutationOutboxInstance(
                 }
                 scheduleRetry();
             }
-        }).finally(() => {
-            flushInFlight = null;
         });
-        await flushInFlight;
+        try {
+            await flushInFlight;
+            completedFlush = true;
+        } finally {
+            flushInFlight = null;
+        }
+        if (isDrained()) params.onDrained?.();
     }
 
     async function enqueue(
@@ -3013,6 +3035,7 @@ function createGenericSessionClientDurableMutationOutboxInstance(
             await ready;
         },
         flush,
+        isDrained,
         async close() {
             closed = true;
             for (const mutationId of [...awaitedDeliveryListeners.keys()]) notifyAwaitedDelivery(mutationId);

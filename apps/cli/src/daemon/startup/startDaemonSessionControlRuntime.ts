@@ -3826,12 +3826,10 @@ export async function startDaemonSessionControlRuntime(
     string,
     DisconnectedTerminalHostSupervisionResult
   >();
-  const terminalizedDisconnectedTerminalHostIds = new Set<string>();
   const registerDisconnectedTerminalHostCandidate = (
     candidate: DisconnectedTerminalHostCandidate,
   ): void => {
     disconnectedTerminalHostResultsBySessionId.delete(candidate.sessionId);
-    terminalizedDisconnectedTerminalHostIds.delete(candidate.attachmentId);
     unresolvedTerminalHostSessionIds.delete(candidate.sessionId);
     for (
       let index = disconnectedTerminalHostCandidates.length - 1;
@@ -3897,14 +3895,13 @@ export async function startDaemonSessionControlRuntime(
       }));
     }, retainedAttribution, signal);
   };
-  const retireDisconnectedTerminalHostCandidate = async (
+  const forgetDisconnectedTerminalHostCandidates = (
     input: Readonly<{
       sessionId: string;
       attachmentId?: string;
     }>,
-  ): Promise<void> => {
-    disconnectedTerminalHostResultsBySessionId.delete(input.sessionId);
-    const markerKeys: Array<Readonly<{ trackingKey: SessionTrackingKey; pid: number }>> = [];
+  ): DisconnectedTerminalHostCandidate[] => {
+    const removed: DisconnectedTerminalHostCandidate[] = [];
     for (
       let index = disconnectedTerminalHostCandidates.length - 1;
       index >= 0;
@@ -3914,12 +3911,17 @@ export async function startDaemonSessionControlRuntime(
       if (!candidate || candidate.sessionId !== input.sessionId) continue;
       if (input.attachmentId && candidate.attachmentId !== input.attachmentId)
         continue;
-      terminalizedDisconnectedTerminalHostIds.add(candidate.attachmentId);
-      markerKeys.push({ trackingKey: candidate.trackingKey, pid: candidate.pid });
+      removed.push(candidate);
       disconnectedTerminalHostCandidates.splice(index, 1);
     }
+    if (removed.length > 0) disconnectedTerminalHostResultsBySessionId.delete(input.sessionId);
+    return removed;
+  };
+  const retireDisconnectedTerminalHostCandidate = async (
+    input: Readonly<{ sessionId: string; attachmentId?: string }>,
+  ): Promise<void> => {
     await Promise.all(
-      markerKeys.map(async ({ trackingKey, pid }) => {
+      forgetDisconnectedTerminalHostCandidates(input).map(async ({ trackingKey, pid }) => {
         await removeSessionMarker(trackingKey).catch((error) => {
           logger.debug(
             '[DAEMON RUN] Retired terminal host but failed to remove its disconnected marker',
@@ -3941,11 +3943,7 @@ export async function startDaemonSessionControlRuntime(
       },
       findDisconnectedCandidate: (sessionId) =>
         disconnectedTerminalHostCandidates.find(
-          (candidate) =>
-            candidate.sessionId === sessionId &&
-            !terminalizedDisconnectedTerminalHostIds.has(
-              candidate.attachmentId,
-            ),
+          (candidate) => candidate.sessionId === sessionId,
         ) ?? null,
       resolveResumeGateForCandidate: async (candidate) => {
         const result = await superviseDisconnectedTerminalHost(candidate);
@@ -4027,9 +4025,13 @@ export async function startDaemonSessionControlRuntime(
         });
       },
     });
+    if (!disconnectedTerminalHostCandidates.includes(candidate)) return result;
+    if (result.state === 'stopped') {
+      // Supervision has already removed the exact attachment and its marker.
+      forgetDisconnectedTerminalHostCandidates(candidate);
+      return result;
+    }
     disconnectedTerminalHostResultsBySessionId.set(candidate.sessionId, result);
-    if (result.state === 'stopped')
-      terminalizedDisconnectedTerminalHostIds.add(candidate.attachmentId);
     if (
       result.state === 'recoverable_unservable' ||
       result.state === 'unknown'
@@ -7925,11 +7927,7 @@ export async function startDaemonSessionControlRuntime(
           );
           const retainedTerminalCandidate =
             disconnectedTerminalHostCandidates.find(
-              (candidate) =>
-                candidate.sessionId === trackedBeforeExit.happySessionId &&
-                !terminalizedDisconnectedTerminalHostIds.has(
-                  candidate.attachmentId,
-                ),
+              (candidate) => candidate.sessionId === trackedBeforeExit.happySessionId,
             );
           const retainedTerminal = retainedTerminalCandidate
             ? await superviseDisconnectedTerminalHost(retainedTerminalCandidate)
@@ -8016,7 +8014,7 @@ export async function startDaemonSessionControlRuntime(
     if (!options?.expectedTrackedRunner && !resumeAdmission && !recordExplicitIntent) {
       sessionRunnerRespawnManager.markStopRequested(sessionId, request);
     }
-    return await disconnectedTerminalHostResumeLifecycle.runStop(
+    const result = await disconnectedTerminalHostResumeLifecycle.runStop(
       sessionId,
       async () => {
         if (await recordExplicitIntent?.() === false) return { stopResult: { status: 'not_found' as const } };
@@ -8125,9 +8123,7 @@ export async function startDaemonSessionControlRuntime(
         }
         const normalizedSessionId = sessionId.trim();
         const candidate = disconnectedTerminalHostCandidates.find(
-          (value) =>
-            value.sessionId === normalizedSessionId &&
-            !terminalizedDisconnectedTerminalHostIds.has(value.attachmentId),
+          (value) => value.sessionId === normalizedSessionId,
         );
         if (!candidate) return { stopResult: trackedStopResult };
         const runnerProbe = await probeSessionRunnerServiceability({
@@ -8209,6 +8205,10 @@ export async function startDaemonSessionControlRuntime(
           : { stopResult: candidateStopResult };
       },
     );
+    if (result.status === 'stopped' || result.status === 'not_found') {
+      params.getApiMachineForSessions()?.retireDaemonTerminalSessionMutationOutbox(sessionId.trim());
+    }
+    return result;
   };
   const stopSessionExplicit = async (sessionId: string, signal?: AbortSignal): Promise<StopSessionResult> => {
     try {

@@ -41,6 +41,7 @@ const { configurationMock, mockAxiosIsAxiosError, mockAxiosPost, mockIo } = vi.h
     currentCliVersion: '0.2.10-test',
     organizationPolicy: { status: 'absent' },
     happyHomeDir: process.env.RUNNER_TEMP ?? process.env.TMPDIR ?? process.env.TEMP ?? '.',
+    installationIdentityFile: '',
     socketIoTransports: ['polling', 'websocket'] as string[],
   },
   mockAxiosIsAxiosError: vi.fn((error: unknown) => (
@@ -107,6 +108,7 @@ describe('ApiMachineClient transports', () => {
   beforeEach(async () => {
     transportHome = await mkdtemp(join(tmpdir(), 'api-machine-transports-'));
     configurationMock.happyHomeDir = transportHome;
+    configurationMock.installationIdentityFile = join(transportHome, 'installation-identity.json');
     configurationMock.apiServerUrl = 'http://localhost:3005';
     configurationMock.socketIoTransports = ['polling', 'websocket'];
     mockAxiosPost.mockResolvedValue({ status: 200, data: { success: true, applied: true } });
@@ -503,9 +505,57 @@ describe('ApiMachineClient transports', () => {
         }),
       ]);
       await expect(readFile(runtimePaths.queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
+      client.retireDaemonTerminalSessionMutationOutbox('session-1');
+      expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(1);
     } finally {
       await client.shutdown();
       await rm(tempServerDir, { recursive: true, force: true });
+    }
+  });
+
+  it('releases drained terminal mutation journals during 50 Session retirements', async () => {
+    const activeServerDir = await mkdtemp(join(tmpdir(), 'happier-machine-terminal-journal-churn-'));
+    configurationMock.activeServerDir = activeServerDir;
+    const { ApiMachineClient } = await import('./apiMachine');
+    const client = new ApiMachineClient('fake-token', {
+      id: 'test-machine',
+      encryptionKey: new Uint8Array(32),
+      encryptionVariant: 'legacy',
+      metadata: null,
+      metadataVersion: 0,
+      daemonState: null,
+      daemonStateVersion: 0,
+    });
+    const stops = Array.from({ length: 50 }, (_, index) => ({
+      v: 1,
+      sessionId: `session-${index}`,
+      mutationId: `daemon-observed-exit:${index}`,
+      action: 'end_session',
+      turnId: `turn-${index}`,
+      observedAt: 1_234,
+    } as const));
+    mockAxiosPost.mockImplementation(async (_path, mutation: typeof stops[number]) => ({
+      status: 200,
+      data: { success: true, receipt: { ...mutation, decision: 'applied', appliedAt: 1_235 } },
+    }));
+
+    try {
+      await Promise.all(stops.map((mutation) => client.enqueueDaemonTerminalExactTurnEnd(mutation)));
+      await vi.waitFor(() => expect(mockAxiosPost).toHaveBeenCalledTimes(50));
+      for (const { sessionId } of stops) {
+        const { queuePath } = resolveSessionClientDurableMutationJournalPaths({ activeServerDir, custody: 'daemon', sessionId });
+        await vi.waitFor(async () => await expect(readFile(queuePath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' }));
+      }
+      await vi.waitFor(() => expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(0));
+      // The same Session can later restart. A new exact Turn still gets a journal.
+      await client.enqueueDaemonTerminalExactTurnEnd({
+        ...stops[0]!, mutationId: 'daemon-observed-exit:restarted', turnId: 'turn-restarted',
+      });
+      await vi.waitFor(() => expect(mockAxiosPost).toHaveBeenCalledTimes(51));
+      await vi.waitFor(() => expect(client['daemonTerminalSessionMutationOutboxes'].size).toBe(0));
+    } finally {
+      await client.shutdown();
+      await rm(activeServerDir, { recursive: true, force: true });
     }
   });
 
