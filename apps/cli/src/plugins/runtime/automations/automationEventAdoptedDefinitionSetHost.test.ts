@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
+import { admitCheckpointedPluginEventObservationV1 } from '@happier-dev/plugin-sdk/events';
+import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import {
+  AutomationEventSourcesListInputV1Schema,
   AutomationEventStoredDefinitionsReadResultV1Schema,
   AutomationSourceSelectorIdV1Schema,
   AutomationTriggerIdSchema,
@@ -39,6 +42,7 @@ import {
   createAutomationEventAdoptedDefinitionSetHostV1,
   createAutomationEventStoredDefinitionsHttpTransportV1,
 } from './automationEventAdoptedDefinitionSetHost';
+import { createAutomationEventActionExecutor } from './automationEventActionExecutor';
 import { readAdoptedHealthCheckBatch } from '@/deployments/healthChecks/readAdoptedHealthCheckBatch';
 import { acquireRequesterAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -1312,6 +1316,62 @@ describe('adopted definition set Account-currentness cost', () => {
     releaseAuthority();
     await expect(cachedPage).resolves.toEqual({ kind: 'unavailable' });
     expect(transportMocks.get).toHaveBeenCalledTimes(1);
+  });
+
+  it('admits two empty checkpointed sources with zero Home reads under a live Account observation', async () => {
+    const channel = await createRequesterCurrentnessSocketHarness();
+    const serverBaseUrl = 'https://empty-checkpointed-sources.test';
+    const plainCredentials = { token: credentials.token, encryption: null };
+    const currentness = await plainCurrentness();
+    const readCurrentness = transportMocks.get.mockReset().mockImplementation(async (url: string) => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: currentness };
+      throw new Error(`Unexpected GET ${url}`);
+    });
+    const storedReads = vi.fn(async (): Promise<AutomationEventStoredDefinitionsReadResultV1> =>
+      ({ kind: 'page', revision: '7', eventDeclarationRelease, definitions: [], nextCursor: null }));
+    const holder = acquireRequesterAccountEncryptionCurrentness({ accountId: 'account-1', token: credentials.token, serverBaseUrl });
+    try {
+      await runWithServerHttpBaseUrl(serverBaseUrl, async () => {
+        await holder.read();
+        const signal = new AbortController().signal;
+        const owner = createAutomationEventAdoptedDefinitionSetHostV1({
+          credentials: plainCredentials, caller, occurrenceId, sourceCustody,
+          transport: { kind: 'checkpointedPull' }, occurrenceSignal: signal,
+          isOccurrenceCurrent: () => true, revalidateCallerMaterialization: async () => true,
+          revalidateCallerOccurrence: async () => true,
+          readStoredDefinitions: storedReads,
+        });
+        await expect(owner.reconcileCatalog()).resolves.toEqual({ kind: 'adopted', revision: '7' });
+        storedReads.mockClear();
+        readCurrentness.mockClear();
+        const send = createAutomationEventActionExecutor({
+          credentials: plainCredentials, resolveAccountId: async () => 'account-1',
+          revalidateCallerMaterialization: async () => true, revalidateCallerOccurrence: async () => true,
+          resolveAdoptedDefinitionSet: () => owner,
+        });
+        // Compose the SDK and CLI owners across the plugin host Action boundary.
+        const execute = vi.fn(async (actionId: string, input: unknown) => {
+          if (actionId !== 'automation.event.sources.list') throw new Error(`Unexpected Action ${actionId}`);
+          return send({ actionId, input: AutomationEventSourcesListInputV1Schema.parse(input),
+            signal, caller: { ...actionCaller, kind: 'plugin' } });
+        });
+        const context = { signal, services: { actions: { execute } } } as unknown as PluginInvocationContext;
+        const observations = ['all-databases', 'one-database'].map(sourceInstanceId =>
+          admitCheckpointedPluginEventObservationV1({
+            eventRef: { pluginId: caller.pluginId, localId: 'repository-event' },
+            sourceInstanceId, sourceContractVersion: 1, occurrenceId: 'observed-1',
+            occurredAt: 1, observationReceivedAt: 1, observedDelta: 1, payload: {},
+          }, context));
+        await expect(Promise.all(observations)).resolves.toEqual([
+          { kind: 'checkpointSafe' }, { kind: 'checkpointSafe' },
+        ]);
+        expect(execute.mock.calls.map(([actionId]) => actionId)).toEqual([
+          'automation.event.sources.list', 'automation.event.sources.list',
+        ]);
+        expect(storedReads).not.toHaveBeenCalled();
+        expect(readCurrentness).not.toHaveBeenCalled();
+      });
+    } finally { await holder.dispose(); await channel.close(); }
   });
 
   // P03 R3 / review F1: refreshes borrow the held observation, but event
