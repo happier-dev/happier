@@ -1,7 +1,6 @@
 import {
   decodePluginWebhookActionRawBody,
   PluginWebhookActionInputSchema,
-  PluginWebhookActionResultSchema,
   type PluginWebhookActionInput,
   type PluginWebhookActionResult,
 } from '@happier-dev/plugin-sdk/webhooks';
@@ -70,10 +69,10 @@ function isMatchingWebhookContributionCaller(
 }
 
 function invalidWebhookCallerResult(): PluginWebhookActionResult {
-  return PluginWebhookActionResultSchema.parse({
+  return {
     kind: 'deadLetter',
     code: 'github_webhook_caller_invalid',
-  });
+  };
 }
 
 function isGithubAutomationDefinitionForSource(
@@ -237,7 +236,7 @@ async function admitAutomationWebhookEvent(params: Readonly<{
   ));
   if (definitions.length === 0) {
     await reportAutomationWebhookStatus({ context: params.context, reports: catalogReports });
-    return PluginWebhookActionResultSchema.parse({ kind: 'settled', disposition: 'ignored' });
+    return { kind: 'settled', disposition: 'ignored' };
   }
   const reportHealth = async (
     results: PluginActionResultById['automation.event.admit']['results'] | null,
@@ -280,29 +279,29 @@ async function admitAutomationWebhookEvent(params: Readonly<{
     // being reported as a settled acceptance.
     if (isPluginActionApprovalRequestCreated(executed)) {
       await reportHealth(null);
-      return PluginWebhookActionResultSchema.parse({
+      return {
         kind: 'retry',
         code: 'github.automation-unavailable',
-      });
+      };
     }
     admitted = executed;
     if (!isCheckpointSafeAdmissionResult(admitted, definitions.length)) {
       await reportHealth(null);
-      return PluginWebhookActionResultSchema.parse({
+      return {
         kind: 'retry',
         code: 'github.automation-unavailable',
-      });
+      };
     }
   } catch (error) {
     if (params.context.signal.aborted) throw error;
     await reportHealth(null);
-    return PluginWebhookActionResultSchema.parse({
+    return {
       kind: 'retry',
       code: 'github.automation-unavailable',
-    });
+    };
   }
   await reportHealth(admitted.results);
-  return PluginWebhookActionResultSchema.parse({ kind: 'settled', disposition: 'accepted' });
+  return { kind: 'settled', disposition: 'accepted' };
 }
 
 /**
@@ -338,10 +337,10 @@ async function handleGithubWebhookActionV1(
     context.signal.throwIfAborted();
   } catch (error) {
     if (context.signal.aborted) throw error;
-    return PluginWebhookActionResultSchema.parse({
+    return {
       kind: 'deadLetter',
       code: 'github_payload_invalid',
-    });
+    };
   }
   // Only the Automation Event arm has a consumer today. Every other delivery
   // GitHub sends to this endpoint — including a normalized issue comment — is
@@ -352,14 +351,14 @@ async function handleGithubWebhookActionV1(
       if (!observeDeploymentRun) throw new Error('github_deployment_observer_unavailable');
       const disposition = await observeDeploymentRun({ ...normalized.deploymentRun, sourceInstanceId: input.endpoint.sourceInstanceId }, context.signal);
       context.signal.throwIfAborted();
-      return PluginWebhookActionResultSchema.parse({ kind: 'settled', disposition });
+      return { kind: 'settled', disposition };
     } catch (error) {
       context.signal.throwIfAborted();
-      return PluginWebhookActionResultSchema.parse({ kind: 'retry', code: 'github.deployment-unavailable' });
+      return { kind: 'retry', code: 'github.deployment-unavailable' };
     }
   }
   if (normalized.automationEvents.length === 0) {
-    return PluginWebhookActionResultSchema.parse({ kind: 'settled', disposition: 'ignored' });
+    return { kind: 'settled', disposition: 'ignored' };
   }
   try {
     const currentSources = await readCurrentAutomationSources(context);
@@ -369,13 +368,13 @@ async function handleGithubWebhookActionV1(
       if (result.kind !== 'settled') return result;
       if (result.disposition === 'accepted') disposition = 'accepted';
     }
-    return PluginWebhookActionResultSchema.parse({ kind: 'settled', disposition });
+    return { kind: 'settled', disposition };
   } catch (error) {
     if (context.signal.aborted) throw error;
-    return PluginWebhookActionResultSchema.parse({
+    return {
       kind: 'retry',
       code: 'github.automation-unavailable',
-    });
+    };
   }
 }
 

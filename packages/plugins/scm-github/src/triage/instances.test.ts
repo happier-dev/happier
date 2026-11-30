@@ -326,4 +326,46 @@ describe('GitHub Triage discovery', () => {
     });
     expect(stub.listRequests).toHaveLength(0);
   });
+
+  it('overlaps per-account identity reads across multiple connected accounts while preserving deterministic order', async () => {
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((res) => { releaseFirst = res; });
+    let startedCalls = 0;
+
+    const stub = createStubGithubTransport({
+      listing: listing('complete', [FIRST_ACCOUNT, SECOND_ACCOUNT]),
+      respond: async (request) => {
+        if (!request.url.endsWith('/user')) return undefined;
+        const callIndex = ++startedCalls;
+        if (callIndex === 1) {
+          await firstGate;
+          return {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+            body: GITHUB_AUTHENTICATED_USER_RESPONSE,
+          };
+        }
+        return {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+          body: GITHUB_SECOND_AUTHENTICATED_USER_RESPONSE,
+        };
+      },
+    });
+
+    const pending = listGithubTriageInstances(stub.context, { now: fixedClock(1_000) });
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+
+    // Second account must start before first account resolves.
+    expect(startedCalls).toBe(2);
+
+    releaseFirst();
+    const result = TriageListInstancesResultV1Schema.parse(await pending);
+    expect(result.kind).toBe('complete');
+    if (result.kind !== 'complete') return;
+    expect(result.candidates.map((c) => c.binding)).toEqual([
+      { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: FIRST_ACCOUNT },
+      { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, account: SECOND_ACCOUNT },
+    ]);
+  });
 });

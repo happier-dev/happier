@@ -24,7 +24,6 @@ import {
   GithubChangedFilesInputV1Schema,
   GithubChecksInputV1Schema,
   GithubFeedbackInputV1Schema,
-  GithubFeedbackResultV1Schema,
   GithubOverviewInputV1Schema,
   GithubTimelineInputV1Schema,
   type GithubChangedFilesResultV1,
@@ -580,84 +579,140 @@ export async function readGithubFeedback(
       ...(row.editable === true ? { editable: true as const } : {}),
     }));
     const projectedRequests = result.requests.rows.map((row) => ({ ...row }));
-    let commentsRows = [...projectedComments];
-    let threadsRows = [...projectedThreads];
-    let reviewsRows = [...projectedReviews];
-    let requestsRows = [...projectedRequests];
-    let commentsOmitted = 0;
-    let threadsOmitted = 0;
-    let reviewsOmitted = 0;
-    let requestsOmitted = 0;
-    let commentsCursor = result.comments.previousCursor ?? undefined;
-    let threadsCursor = result.threads.previousCursor ?? undefined;
-    let reviewsCursor = result.reviews.previousCursor ?? undefined;
-    let requestsCursor = result.requests.nextCursor ?? undefined;
-    let commentsCursorOmitted = false;
-    let threadsCursorOmitted = false;
-    let reviewsCursorOmitted = false;
-    let requestsCursorOmitted = false;
-    const buildAll = () => Object.freeze({
-      kind: 'all' as const,
-      comments: Object.freeze({
-        rows: commentsRows,
-        omittedRowCount: commentsOmitted,
-        projectionTruncated: commentsOmitted > 0 || commentsRows.some((row) => row.truncated === true),
-        ...(commentsCursor === undefined ? {} : { previousCursor: commentsCursor }),
-        ...(commentsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-      }),
-      threads: Object.freeze({
-        rows: threadsRows,
-        omittedRowCount: threadsOmitted,
-        projectionTruncated: threadsOmitted > 0 || threadsRows.some((row) => row.truncated === true),
-        ...(threadsCursor === undefined ? {} : { previousCursor: threadsCursor }),
-        ...(threadsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-      }),
-      reviews: Object.freeze({
-        rows: reviewsRows,
-        ...(result.reviews.reviewDecision === null ? {} : { reviewDecision: result.reviews.reviewDecision }),
-        omittedRowCount: reviewsOmitted,
-        projectionTruncated: reviewsOmitted > 0 || reviewsRows.some((row) => row.truncated === true),
-        ...(reviewsCursor === undefined ? {} : { previousCursor: reviewsCursor }),
-        ...(reviewsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-      }),
-      requests: Object.freeze({
-        rows: requestsRows,
-        omittedRowCount: requestsOmitted,
-        projectionTruncated: requestsOmitted > 0 || requestsRows.some((row) => row.truncated === true),
-        ...(requestsCursor === undefined ? {} : { nextCursor: requestsCursor }),
-        ...(requestsCursorOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-      }),
-    });
-    let candidate = buildAll();
-    while (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
-      const largest = [
-        { key: 'comments' as const, len: commentsRows.length },
-        { key: 'threads' as const, len: threadsRows.length },
-        { key: 'reviews' as const, len: reviewsRows.length },
-        { key: 'requests' as const, len: requestsRows.length },
-      ].sort((a, b) => b.len - a.len)[0]!;
-      if (largest.len > 0) {
-        if (largest.key === 'comments') { commentsRows = commentsRows.slice(1); commentsOmitted += 1; }
-        else if (largest.key === 'threads') { threadsRows = threadsRows.slice(1); threadsOmitted += 1; }
-        else if (largest.key === 'reviews') { reviewsRows = reviewsRows.slice(1); reviewsOmitted += 1; }
-        else { requestsRows = requestsRows.slice(0, -1); requestsOmitted += 1; }
-      } else if (commentsCursor !== undefined) {
-        commentsCursor = undefined; commentsCursorOmitted = true;
-      } else if (threadsCursor !== undefined) {
-        threadsCursor = undefined; threadsCursorOmitted = true;
-      } else if (reviewsCursor !== undefined) {
-        reviewsCursor = undefined; reviewsCursorOmitted = true;
-      } else if (requestsCursor !== undefined) {
-        requestsCursor = undefined; requestsCursorOmitted = true;
-      } else {
-        break;
+    const lengths = [
+      projectedComments.length,
+      projectedThreads.length,
+      projectedReviews.length,
+      projectedRequests.length,
+    ] as const;
+    const totalRows = lengths[0] + lengths[1] + lengths[2] + lengths[3];
+    const maxLen = Math.max(...lengths);
+
+    /**
+     * Exact drop counts `[comments, threads, reviews, requests]` after `dropCount`
+     * iterations of dropping 1 item from the largest remaining bucket (ties broken
+     * in bucket order `comments`, `threads`, `reviews`, `requests`).
+     */
+    const computeDropCounts = (dropCount: number): readonly [number, number, number, number] => {
+      if (dropCount <= 0) return [0, 0, 0, 0];
+      if (dropCount >= totalRows) return [lengths[0], lengths[1], lengths[2], lengths[3]];
+      let loH = 0;
+      let hiH = maxLen;
+      while (loH < hiH) {
+        const midH = Math.ceil((loH + hiH) / 2);
+        const droppedAtMid = Math.max(0, lengths[0] - midH)
+          + Math.max(0, lengths[1] - midH)
+          + Math.max(0, lengths[2] - midH)
+          + Math.max(0, lengths[3] - midH);
+        if (droppedAtMid >= dropCount) loH = midH;
+        else hiH = midH - 1;
       }
-      candidate = buildAll();
+      const ceiling = loH;
+      const baseDropped = Math.max(0, lengths[0] - (ceiling + 1))
+        + Math.max(0, lengths[1] - (ceiling + 1))
+        + Math.max(0, lengths[2] - (ceiling + 1))
+        + Math.max(0, lengths[3] - (ceiling + 1));
+      let extra = dropCount - baseDropped;
+      const omitted: [number, number, number, number] = [0, 0, 0, 0];
+      for (let i = 0; i < 4; i += 1) {
+        const len = lengths[i]!;
+        if (len >= ceiling + 1) {
+          const targetLen = extra > 0 ? ceiling : ceiling + 1;
+          if (extra > 0) extra -= 1;
+          omitted[i] = len - targetLen;
+        }
+      }
+      return omitted;
+    };
+
+    const cursors = {
+      comments: result.comments.previousCursor ?? undefined,
+      threads: result.threads.previousCursor ?? undefined,
+      reviews: result.reviews.previousCursor ?? undefined,
+      requests: result.requests.nextCursor ?? undefined,
+      commentsOmitted: false,
+      threadsOmitted: false,
+      reviewsOmitted: false,
+      requestsOmitted: false,
+    };
+
+    const buildAllAt = (dropCount: number) => {
+      const [cOmit, tOmit, rOmit, qOmit] = computeDropCounts(dropCount);
+      const cRows = cOmit === 0 ? projectedComments : projectedComments.slice(cOmit);
+      const tRows = tOmit === 0 ? projectedThreads : projectedThreads.slice(tOmit);
+      const rRows = rOmit === 0 ? projectedReviews : projectedReviews.slice(rOmit);
+      const qRows = qOmit === 0 ? projectedRequests : projectedRequests.slice(0, projectedRequests.length - qOmit);
+      return Object.freeze({
+        kind: 'all' as const,
+        comments: Object.freeze({
+          rows: cRows,
+          omittedRowCount: cOmit,
+          projectionTruncated: cOmit > 0 || cRows.some((row) => row.truncated === true),
+          ...(cursors.comments === undefined ? {} : { previousCursor: cursors.comments }),
+          ...(cursors.commentsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        threads: Object.freeze({
+          rows: tRows,
+          omittedRowCount: tOmit,
+          projectionTruncated: tOmit > 0 || tRows.some((row) => row.truncated === true),
+          ...(cursors.threads === undefined ? {} : { previousCursor: cursors.threads }),
+          ...(cursors.threadsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        reviews: Object.freeze({
+          rows: rRows,
+          ...(result.reviews.reviewDecision === null ? {} : { reviewDecision: result.reviews.reviewDecision }),
+          omittedRowCount: rOmit,
+          projectionTruncated: rOmit > 0 || rRows.some((row) => row.truncated === true),
+          ...(cursors.reviews === undefined ? {} : { previousCursor: cursors.reviews }),
+          ...(cursors.reviewsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+        requests: Object.freeze({
+          rows: qRows,
+          omittedRowCount: qOmit,
+          projectionTruncated: qOmit > 0 || qRows.some((row) => row.truncated === true),
+          ...(cursors.requests === undefined ? {} : { nextCursor: cursors.requests }),
+          ...(cursors.requestsOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+        }),
+      });
+    };
+
+    let candidate = buildAllAt(0);
+    if (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
+      if (totalRows > 0) {
+        let lo = 1;
+        let hi = totalRows;
+        let fitted: typeof candidate | null = null;
+        while (lo <= hi) {
+          const mid = (lo + hi) >>> 1;
+          const probe = buildAllAt(mid);
+          if (isExternalActionResultWithinResponseEnvelopeLimitV1(probe)) {
+            fitted = probe;
+            hi = mid - 1;
+          } else {
+            lo = mid + 1;
+          }
+        }
+        candidate = fitted ?? buildAllAt(totalRows);
+      }
+      while (!isExternalActionResultWithinResponseEnvelopeLimitV1(candidate)) {
+        if (cursors.comments !== undefined) {
+          cursors.comments = undefined; cursors.commentsOmitted = true;
+        } else if (cursors.threads !== undefined) {
+          cursors.threads = undefined; cursors.threadsOmitted = true;
+        } else if (cursors.reviews !== undefined) {
+          cursors.reviews = undefined; cursors.reviewsOmitted = true;
+        } else if (cursors.requests !== undefined) {
+          cursors.requests = undefined; cursors.requestsOmitted = true;
+        } else {
+          break;
+        }
+        candidate = buildAllAt(totalRows);
+      }
     }
-    return GithubFeedbackResultV1Schema.parse(candidate);
+    return candidate;
   }
   if (result.kind === 'requests') {
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       result.rows,
       result.nextCursor ?? undefined,
       (rows, omittedRowCount, nextCursor, continuationOmitted) => Object.freeze({
@@ -669,7 +724,7 @@ export async function readGithubFeedback(
         ...(nextCursor === undefined ? {} : { nextCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   if (result.kind === 'reviews') {
     const projectedRows = result.rows.map((row) => ({
@@ -683,7 +738,7 @@ export async function readGithubFeedback(
         ...(row.truncated === true ? { truncated: true as const } : {}),
         ...(row.editable === true ? { editable: true as const } : {}),
       }));
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       projectedRows,
       result.previousCursor ?? undefined,
       (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
@@ -696,7 +751,7 @@ export async function readGithubFeedback(
         ...(previousCursor === undefined ? {} : { previousCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   if (result.kind === 'threads') {
     const projectedRows = result.rows.map((row) => ({
@@ -710,7 +765,7 @@ export async function readGithubFeedback(
         ...(row.previousRepliesCursor === null ? {} : { previousRepliesCursor: row.previousRepliesCursor }),
         ...(row.truncated === true ? { truncated: true as const } : {}),
       }));
-    return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+    return fitActionResultPageV1(
       projectedRows,
       result.previousCursor ?? undefined,
       (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
@@ -722,23 +777,26 @@ export async function readGithubFeedback(
         ...(previousCursor === undefined ? {} : { previousCursor }),
         ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
       }),
-    ).result);
+    ).result;
   }
   const projectedRows = result.rows.map(shapeComment);
-  return GithubFeedbackResultV1Schema.parse(fitActionResultPageV1(
+  return fitActionResultPageV1(
     projectedRows,
     result.previousCursor ?? undefined,
-    (rows, omittedRowCount, previousCursor, continuationOmitted) => Object.freeze({
-      kind: result.kind,
-      ...('threadId' in result ? { threadId: result.threadId } : {}),
-      rows,
-      omittedRowCount,
-      projectionTruncated: omittedRowCount > 0
-        || rows.some((row) => row.truncated === true),
-      ...(previousCursor === undefined ? {} : { previousCursor }),
-      ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
-    }),
-  ).result);
+    (rows, omittedRowCount, previousCursor, continuationOmitted): GithubFeedbackResultV1 => {
+      const common = {
+        rows,
+        omittedRowCount,
+        projectionTruncated: omittedRowCount > 0
+          || rows.some((row) => row.truncated === true),
+        ...(previousCursor === undefined ? {} : { previousCursor }),
+        ...(continuationOmitted ? { incomplete: 'continuationUnavailable' as const } : {}),
+      };
+      return result.kind === 'threadReplies'
+        ? Object.freeze({ kind: 'threadReplies' as const, threadId: result.threadId, ...common })
+        : Object.freeze({ kind: 'comments' as const, ...common });
+    },
+  ).result;
 }
 
 /* --------------------------------------------------------------------- checks */

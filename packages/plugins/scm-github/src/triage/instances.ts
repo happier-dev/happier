@@ -202,20 +202,21 @@ export async function listGithubTriageInstances(
       failures.push(Object.freeze({ binding, failure: toTriageFailure(nativeFailure) }));
     }
   }
-  for (const listedAccount of listed.accounts) {
-    const outcome = await readCandidate(Object.freeze({
+  const accountOutcomes = await Promise.all(listed.accounts.map(async (listedAccount) => {
+    const binding = Object.freeze({
       purpose: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.purpose,
       account: listedAccount.account,
-    }), context, now);
+    });
+    const outcome = await readCandidate(binding, context, now);
+    return { binding, outcome };
+  }));
+  for (const { binding, outcome } of accountOutcomes) {
     if (outcome.kind === 'candidate') {
       candidates.push(outcome.draft);
       continue;
     }
     failures.push(Object.freeze({
-      binding: Object.freeze({
-        purpose: GITHUB_TRIAGE_SOURCE_DESCRIPTOR_V1.purpose,
-        account: listedAccount.account,
-      }),
+      binding,
       failure: toTriageFailure(outcome.failure),
     }));
   }

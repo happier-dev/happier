@@ -2709,4 +2709,88 @@ describe('Packet 3 performance contracts (PR Files instant expand + PR Activity 
       requests: { nextCursor: 'cur-requests', rows: [{ kind: 'user', subject: 'hubber' }] },
     });
   });
+
+  it('fits an overflowing all-feedback bundle in O(log N) envelope checks with exact retained rows and truncation flags', async () => {
+    const commentCount = 40;
+    const reviewCount = 8;
+    const requestCount = 4;
+    const largeBody = 'x'.repeat(Math.ceil(EXTERNAL_ACTION_RESPONSE_MAX_SERIALIZED_BYTES / 25));
+    const stub = createStubGithubTransport({
+      respond: (request) => {
+        if (new URL(request.url).pathname !== '/graphql') return undefined;
+        return jsonResponse({
+          data: {
+            repository: {
+              databaseId: 4210,
+              pullRequest: {
+                reviewDecision: 'APPROVED',
+                comments: {
+                  nodes: Array.from({ length: commentCount }, (_, i) => ({
+                    id: `IC_${i + 1}`,
+                    author: { login: 'ada' },
+                    body: largeBody,
+                    createdAt: `2026-08-10T10:${String(i).padStart(2, '0')}:00Z`,
+                    url: `https://github.com/octo-org/example-app/pull/1284#issuecomment-${i + 1}`,
+                    viewerCanUpdate: false,
+                  })),
+                  pageInfo: { hasPreviousPage: true, startCursor: 'cur-comments' },
+                },
+                reviewThreads: {
+                  nodes: [],
+                  pageInfo: { hasPreviousPage: false, startCursor: null },
+                },
+                reviews: {
+                  nodes: Array.from({ length: reviewCount }, (_, i) => ({
+                    id: `PRR_${i + 1}`,
+                    author: { login: 'linus' },
+                    body: largeBody,
+                    state: 'COMMENTED',
+                    commit: { oid: 'a'.repeat(40) },
+                    submittedAt: '2026-08-10T10:02:00Z',
+                    url: `https://github.com/octo-org/example-app/pull/1284#pullrequestreview-${i + 1}`,
+                    viewerCanUpdate: false,
+                  })),
+                  pageInfo: { hasPreviousPage: true, startCursor: 'cur-reviews' },
+                },
+                reviewRequests: {
+                  nodes: Array.from({ length: requestCount }, (_, i) => ({
+                    requestedReviewer: { __typename: 'User', login: `reviewer-${i + 1}` },
+                  })),
+                  pageInfo: { hasNextPage: true, endCursor: 'cur-requests' },
+                },
+              },
+            },
+          },
+        });
+      },
+    });
+
+    const stringifySpy = vi.spyOn(JSON, 'stringify');
+    try {
+      const result = GithubFeedbackResultV1Schema.parse(await readGithubFeedback({
+        v: 1,
+        instance: configuredInstance(),
+        localRef: PULL_REQUEST_REF,
+        routingToken: REPOSITORY_KEY,
+        connection: 'all',
+      }, stub.context));
+      // Each envelope check serializes `candidate.kind` ('all') once.
+      const envelopeChecks = stringifySpy.mock.calls.filter(([arg]) => arg === 'all').length;
+
+      expect(result.kind).toBe('all');
+      if (result.kind !== 'all') return;
+      expect(isExternalActionResultWithinResponseEnvelopeLimitV1(result)).toBe(true);
+      expect(result.comments.omittedRowCount).toBeGreaterThan(10);
+      expect(result.comments.rows.length + result.comments.omittedRowCount).toBe(commentCount);
+      expect(result.comments.projectionTruncated).toBe(true);
+      // Oldest comments dropped from front; newest comments retained in order.
+      expect(result.comments.rows.at(-1)?.id).toBe(`IC_${commentCount}`);
+      // Binary search over k in [0, 52] uses O(log N) envelope checks (<= 10)
+      // instead of linear O(N) (> 15).
+      expect(envelopeChecks).toBeGreaterThan(0);
+      expect(envelopeChecks).toBeLessThanOrEqual(10);
+    } finally {
+      stringifySpy.mockRestore();
+    }
+  });
 });

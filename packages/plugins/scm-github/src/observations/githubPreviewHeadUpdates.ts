@@ -60,7 +60,7 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
   });
   if (identity === null) return updates;
   const templates = new Map(input.templates.map(template => [JSON.stringify([template.serverId, template.environmentId]), template]));
-  for (const [key, template] of templates) {
+  const perTemplate = await Promise.all([...templates.entries()].map(async ([key, template]) => {
     const observations: HeadUpdate[] = [];
     let cursor: string | undefined;
     do {
@@ -72,11 +72,16 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
       if (!page.ok) throw new Error(page.error);
       if (page.coverage === 'partial') throw new Error('deployment_unavailable');
       const servingByEnvironment = new Map(page.servingDeployments?.map(receipt => [receipt.environmentId, receipt]));
-      for (const child of page.items) {
+      const eligible = page.items.flatMap((child) => {
         const serving = servingByEnvironment.get(child.id);
         if (child.purpose !== 'preview' || child.deletedAtMs !== undefined || child.serverId !== template.serverId
           || child.previewTemplateEnvironmentId !== template.environmentId || !serving || serving.state !== 'succeeded'
-          || serving.operation === 'teardown' || serving.targetLinkId !== child.runtimeTargetLinkId || !serving.contentArtifactId) continue;
+          || serving.operation === 'teardown' || serving.targetLinkId !== child.runtimeTargetLinkId || !serving.contentArtifactId) {
+          return [];
+        }
+        return [{ child, serving }];
+      });
+      const pageObservations = await Promise.all(eligible.map(async ({ child, serving }): Promise<HeadUpdate | null> => {
         const result = await context.services.actions.execute('deployments.receipts.get', {
           serverId: template.serverId, environmentId: child.id, deploymentId: serving.id, projection: 'previewHead',
         }, { signal: context.signal });
@@ -84,16 +89,25 @@ export async function readGithubPreviewHeadUpdates(input: Readonly<{
         if (!result.ok) throw new Error(result.error);
         const head = result.previewHead;
         if (!head || head.templateEnvironmentId !== template.environmentId || head.pullRequestId !== child.previewPullRequestId
-          || !sameScmHostingRepositoryIdentity(head.repository, identity)) continue;
+          || !sameScmHostingRepositoryIdentity(head.repository, identity)) return null;
         const pullRequest = await input.readOpenPullRequest(head.pullRequestNumber, head.pullRequestId);
-        if (!pullRequest || !deploymentPreviewHeadNeedsRedeployV1(head.deployedSha, pullRequest.headSha)) continue;
+        if (!pullRequest || !deploymentPreviewHeadNeedsRedeployV1(head.deployedSha, pullRequest.headSha)) return null;
         // Repeat the same occurrence until the serving Receipt changes. A later force-push
         // back to a previously used SHA is a new occurrence against the new serving Receipt.
-        observations.push({ pullRequest, occurrenceId: computeCanonicalDomainSeparatedDigest('happier.github.preview-sync.v1',
-          [repository.repositoryId, pullRequest.id, child.id, serving.id, pullRequest.headSha]) });
+        return {
+          pullRequest,
+          occurrenceId: computeCanonicalDomainSeparatedDigest('happier.github.preview-sync.v1',
+            [repository.repositoryId, pullRequest.id, child.id, serving.id, pullRequest.headSha]),
+        };
+      }));
+      for (const observation of pageObservations) {
+        if (observation !== null) observations.push(observation);
       }
       cursor = page.nextCursor ?? undefined;
     } while (cursor !== undefined);
+    return [key, observations] as const;
+  }));
+  for (const [key, observations] of perTemplate) {
     updates.set(key, observations);
   }
   return updates;

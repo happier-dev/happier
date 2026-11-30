@@ -10,7 +10,6 @@ import {
   TriageSourceCredentialInputsV1,
   TriageSourceCredentialBindingV1Schema,
   TriageListInstancesInputV1Schema,
-  TriageListScopeUnitsResultV1Schema,
   TriageSourceScopeUnitV1Schema,
   encodeTriagePagingTokenV1,
   decodeTriagePagingTokenV1,
@@ -247,9 +246,12 @@ export async function readGithubTriageScopeDirectory(input: unknown, context: Gi
       v: 1, binding: draft.binding, localInstanceKey: draft.localInstanceKey, query, url: next,
     }) : null;
     const incomplete = listed.length !== page.repositories.length || page.partial || next !== null;
-    return { ...TriageListScopeUnitsResultV1Schema.parse(incomplete
-      ? { kind: 'page', status: 'partial', selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1, token: nextToken } }) }
-      : { kind: 'page', status: 'complete', selection, units: listed }), repositories: page.repositories };
+    return {
+      ...(incomplete
+        ? { kind: 'page' as const, status: 'partial' as const, selection, units: listed, ...(nextToken === null ? {} : { nextCursor: { v: 1 as const, token: nextToken } }) }
+        : { kind: 'page' as const, status: 'complete' as const, selection, units: listed }),
+      repositories: page.repositories,
+    };
   } catch (error) {
     context.signal.throwIfAborted();
     return { kind: 'failed', failure: toTriageFailure(classifyGithubTransportFailure(error)) };
