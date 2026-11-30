@@ -4,6 +4,7 @@ import type { ExternalSessionAttachResponse, ExternalSessionDetachResponse } fro
 import {
     emitExternalSessionTranscriptRefreshInvalidation,
 } from '@/api/session/external/secureRefresh/emitExternalSessionTranscriptRefreshInvalidation';
+import { buildExternalSessionTranscriptRefreshBinding } from '@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding';
 import {
     acquireCanonicalExternalSessionFollowLease,
     canAttemptCanonicalExternalSessionLiveFollow,
@@ -103,6 +104,23 @@ export async function executeExternalSessionAttachAction(
                             context.deviceLocalSecretStorage,
                         emitExternalSessionTranscriptUpdate:
                             context.emitExternalSessionTranscriptUpdate,
+                        // The content-free wake carries this lease's admitted link.
+                        // V1 readAfter loads and verifies current authority before
+                        // it reads any transcript rows.
+                        ...(canObserveTranscript && observation
+                            ? {
+                                resolveTranscriptRefreshBinding: async (input) =>
+                                    input.deviceLocalSecretStorage
+                                        ? buildExternalSessionTranscriptRefreshBinding({
+                                            sessionId: input.sessionId,
+                                            cursor: input.cursor,
+                                            linked: loaded.session,
+                                            observation,
+                                            deviceLocalSecretStorage: input.deviceLocalSecretStorage,
+                                        })
+                                        : null,
+                            }
+                            : {}),
                     });
                 }
                 : undefined,

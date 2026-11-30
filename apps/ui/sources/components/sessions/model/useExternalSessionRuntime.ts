@@ -60,8 +60,6 @@ type ExternalSessionTarget = Readonly<{
     source: NonNullable<ReturnType<typeof readExternalSessionLink>>['source'];
 }>;
 
-const noopSubscribe = () => () => {};
-
 const ALWAYS_ACTIVE = Object.freeze({ get: () => true, subscribe: () => () => {} });
 
 /** The app in the foreground (and its web document visible), as a subscription. */
@@ -111,31 +109,6 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
     const inFlightRefreshRef = React.useRef<Promise<ExternalSessionRuntimeStatus | null> | null>(null);
     const refreshControllerRef = React.useRef<AbortController | null>(null);
     const currentLeaseIdRef = React.useRef<string | null>(null);
-    const tailCursorEnabled = runtimeEnabled && externalSessionTargetKey !== null;
-    const acceptedTailCursor = React.useSyncExternalStore(
-        React.useCallback(
-            (listener) => tailCursorEnabled
-                ? followSignal(activity, (active) => {
-                    if (!active) return;
-                    // Catch up with a cursor accepted while inactive, then follow it.
-                    listener();
-                    return sync.subscribeAcceptedExternalSessionTailCursor(normalizedSessionId, listener);
-                })
-                : noopSubscribe(),
-            [activity, normalizedSessionId, tailCursorEnabled],
-        ),
-        React.useCallback(
-            () => tailCursorEnabled
-                ? sync.getAcceptedExternalSessionTailCursor(normalizedSessionId)
-                : null,
-            [normalizedSessionId, tailCursorEnabled],
-        ),
-        () => null,
-    );
-    const acceptedTailCursorRef = React.useRef<string | null>(acceptedTailCursor);
-    acceptedTailCursorRef.current = acceptedTailCursor;
-    const lastDemandedTailCursorRef = React.useRef<string | null | undefined>(undefined);
-    const requestLeaseEnsureRef = React.useRef<(() => void) | null>(null);
     const generationRef = React.useRef(0);
     const previousServerIdRef = React.useRef<string | null | undefined>(undefined);
     const previousRuntimeScopeRef = React.useRef<string | null>(null);
@@ -347,6 +320,8 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
             let leaseExpiresAtMs: number | null = null;
             let attachInFlight = false;
             let attachPending = false;
+            let lastDemandedTailCursor: string | null | undefined;
+            const readAcceptedTailCursor = () => sync.getAcceptedExternalSessionTailCursor(normalizedSessionId);
             // Attach/detach are Account-scoped durable operations against Account A's
             // machine. Once that Account retires, this viewer must stop emitting: the
             // lease is reclaimed by its TTL rather than released under Account B.
@@ -378,8 +353,9 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                 if (leaseExpiresAtMs === null) return;
                 const remainingMs = leaseExpiresAtMs - Date.now();
                 if (remainingMs <= 0) return;
-                // The daemon owns expiry. Renewal and failed-renewal recovery use
-                // its remaining lifetime, rounded only to the clock's resolution.
+                // The daemon expires abandoned viewer demand, including after an
+                // Account switch prevents detaching it. A live viewer renews (or
+                // retries renewal) halfway through the remaining lifetime.
                 const delayMs = Math.ceil(remainingMs / 2);
                 renewTimeoutId = setTimeout(() => {
                     renewTimeoutId = null;
@@ -395,8 +371,8 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                     do {
                         if (!accountCurrentness.isCurrent()) return;
                         attachPending = false;
-                        const requestedTailCursor = acceptedTailCursorRef.current;
-                        lastDemandedTailCursorRef.current = requestedTailCursor;
+                        const requestedTailCursor = readAcceptedTailCursor();
+                        lastDemandedTailCursor = requestedTailCursor;
                         try {
                             const response = await machineExternalSessionAttach({
                                 machineId: target.machineId,
@@ -439,7 +415,7 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                             scheduleRenew();
                             return;
                         }
-                        if (acceptedTailCursorRef.current !== requestedTailCursor) {
+                        if (readAcceptedTailCursor() !== requestedTailCursor) {
                             attachPending = true;
                         }
                     } while (attachPending && !cancelled && accountCurrentness.isCurrent());
@@ -459,14 +435,19 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
                 }
             };
 
-            requestLeaseEnsureRef.current = requestLeaseEnsure;
+            // A V1 invalidation authenticates the cursor last sent with this
+            // lease. Publish only the viewer's applied cursor, without a render;
+            // the daemon's next-cursor reply may never reach or apply here.
+            const unsubscribeCursor = sync.subscribeAcceptedExternalSessionTailCursor(normalizedSessionId, () => {
+                if (readAcceptedTailCursor() !== lastDemandedTailCursor) requestLeaseEnsure();
+            });
             requestLeaseEnsure();
 
             return () => {
                 cancelled = true;
+                unsubscribeCursor();
                 controller.abort();
                 retirement.dispose();
-                requestLeaseEnsureRef.current = null;
                 clearRenewTimeout();
                 const leaseId = currentLeaseIdRef.current;
                 currentLeaseIdRef.current = null;
@@ -476,11 +457,6 @@ export function useExternalSessionRuntime(params: UseExternalSessionRuntimeParam
         };
         return followSignal(activity, (active) => active ? startLease() : undefined);
     }, [activity, externalSessionTarget, normalizedSessionId, runtimeEnabled, sessionServerId]);
-
-    React.useEffect(() => {
-        if (lastDemandedTailCursorRef.current === acceptedTailCursor) return;
-        requestLeaseEnsureRef.current?.();
-    }, [acceptedTailCursor]);
 
     return React.useMemo(() => ({
         externalSessionLink,

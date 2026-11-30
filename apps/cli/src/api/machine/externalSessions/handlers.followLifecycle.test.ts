@@ -7,6 +7,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } 
 import { accountSettingsParse, type ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import type { RpcHandler } from '@/api/rpc/types';
+import { readOrCreateDeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
@@ -39,7 +40,6 @@ const {
   commitSessionStoredMessageMock,
   updateSessionMetadataWithRetryMock,
   dispatchActivityNotificationAsyncMock,
-  resolveTranscriptRefreshBindingMock,
   fetchAccountEncryptionCurrentnessMock,
 } = vi.hoisted(() => ({
   readCredentialsMock: vi.fn(),
@@ -50,12 +50,7 @@ const {
     attemptedChannels: 1,
     deliveredChannels: 1,
   })),
-  resolveTranscriptRefreshBindingMock: vi.fn(),
   fetchAccountEncryptionCurrentnessMock: vi.fn(),
-}));
-
-vi.mock('@/api/session/external/secureRefresh/resolveExternalSessionTranscriptRefreshBinding', () => ({
-  resolveExternalSessionTranscriptRefreshBinding: resolveTranscriptRefreshBindingMock,
 }));
 
 vi.mock('@/configuration', () => ({
@@ -195,6 +190,7 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     } as Parameters<typeof registerMachineExternalSessionsRpcHandlers>[0]['rpcHandlerManager'];
     installation = registerMachineExternalSessionsRpcHandlers({
       ...options,
+      deviceLocalSecretStorage: await readOrCreateDeviceLocalSecretStorage({ path: join(privateServerDir, 'refresh-key.json') }),
       rpcHandlerManager,
       statusDemand: {
         machineId: 'm1',
@@ -257,22 +253,6 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
       return { version, metadata };
     });
     vi.unstubAllEnvs();
-    resolveTranscriptRefreshBindingMock.mockImplementation(async ({ sessionId }) => ({
-      v: 1,
-      machineId: 'm1',
-      sessionId,
-      link: { generation: 'link-1', remoteSessionId: 'sess-push' },
-      source: {
-        qualifiedIdentity: {
-          v: 1,
-          agent: { pluginId: 'happier.agent.claude', localId: 'claude' },
-          source: { kind: 'claudeConfig', contractVersion: 1 },
-        },
-        generation: 'source-1',
-      },
-      sourceCustody: { kind: 'development', registeredRootId: 'source-root-1' },
-      cursorIdentity: `external_session_cursor_binding_v1:${'a'.repeat(64)}`,
-    }));
     resetActiveAccountSettingsSnapshotForTests();
     setActiveAccountSettingsSnapshot({
       source: 'network',

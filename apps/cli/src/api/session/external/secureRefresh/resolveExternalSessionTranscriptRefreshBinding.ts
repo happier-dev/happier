@@ -1,7 +1,10 @@
 import { ExternalSessionTranscriptRefreshBindingV1Schema } from '@happier-dev/protocol/sessions/external/secureRefreshV1';
 import type { ExternalSessionTranscriptRefreshBindingV1 } from '@happier-dev/protocol';
 
-import { resolveExternalSessionObservationLinkInput } from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
+import {
+    resolveExternalSessionObservationLinkInput,
+    type ExternalSessionObservationLinkInput,
+} from '@/api/session/external/leases/resolveExternalSessionObservationLinkInput';
 import { loadLinkedExternalSession, type LoadedLinkedExternalSession } from '@/api/session/external/takeover/loadLinkedExternalSession';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import { readStoredCredentials } from '@/persistence';
@@ -41,6 +44,38 @@ export function deriveExternalSessionTranscriptRefreshCursorIdentity(params: Rea
     }`;
 }
 
+export function buildExternalSessionTranscriptRefreshBinding(params: Readonly<{
+    sessionId: string;
+    cursor: string;
+    linked: LoadedLinkedExternalSession;
+    observation: ExternalSessionObservationLinkInput;
+    deviceLocalSecretStorage: DeviceLocalSecretStorage;
+}>): ExternalSessionTranscriptRefreshBindingV1 | null {
+    if (!params.observation.sourceCustody) return null;
+    const authority: ExternalSessionTranscriptRefreshAuthority = {
+        machineId: params.linked.machineId,
+        sessionId: params.sessionId,
+        link: {
+            generation: params.linked.linkGeneration,
+            remoteSessionId: params.linked.remoteSessionId,
+        },
+        source: {
+            qualifiedIdentity: params.observation.target.qualifiedLinkIdentity,
+            generation: params.observation.resource.resourceKey,
+        },
+        sourceCustody: params.observation.sourceCustody,
+    };
+    return ExternalSessionTranscriptRefreshBindingV1Schema.parse({
+        v: 1,
+        ...authority,
+        cursorIdentity: deriveExternalSessionTranscriptRefreshCursorIdentity({
+            deviceLocalSecretStorage: params.deviceLocalSecretStorage,
+            cursor: params.cursor,
+            authority,
+        }),
+    });
+}
+
 export async function resolveExternalSessionTranscriptRefreshCurrentness(params: Readonly<{
     sessionId: string;
     cursor: string;
@@ -63,30 +98,14 @@ export async function resolveExternalSessionTranscriptRefreshCurrentness(params:
         sessionId: params.sessionId,
     }).catch(() => null);
     if (!observation) return null;
-    if (!observation.sourceCustody) return null;
-
-    const authority: ExternalSessionTranscriptRefreshAuthority = {
-        machineId: loaded.session.machineId,
+    const binding = buildExternalSessionTranscriptRefreshBinding({
         sessionId: params.sessionId,
-        link: {
-            generation: loaded.session.linkGeneration,
-            remoteSessionId: loaded.session.remoteSessionId,
-        },
-        source: {
-            qualifiedIdentity: observation.target.qualifiedLinkIdentity,
-            generation: observation.resource.resourceKey,
-        },
-        sourceCustody: observation.sourceCustody,
-    };
-    const binding = ExternalSessionTranscriptRefreshBindingV1Schema.parse({
-        v: 1,
-        ...authority,
-        cursorIdentity: deriveExternalSessionTranscriptRefreshCursorIdentity({
-            deviceLocalSecretStorage: params.deviceLocalSecretStorage,
-            cursor: params.cursor,
-            authority,
-        }),
+        cursor: params.cursor,
+        linked: loaded.session,
+        observation,
+        deviceLocalSecretStorage: params.deviceLocalSecretStorage,
     });
+    if (!binding) return null;
     return {
         binding,
         occurrenceId: observation.resource.occurrenceId as PluginRuntimeOccurrenceId,

@@ -178,22 +178,25 @@ async function settleMountedRuntime(enabled: boolean) {
   await flushHookEffects();
 }
 
-async function renderHarness(options?: { preserveClock?: boolean }): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
+async function renderHarness(options?: { preserveClock?: boolean; onRender?: () => void }): Promise<{ getCurrent: () => HookValue; rerender: () => Promise<HookValue>; unmount: () => Promise<void> }> {
   const { useExternalSessionRuntime } = await import('./useExternalSessionRuntime');
   if (acceptedTailCursorState.current) await publishAcceptedCursor();
-  const hook = await renderHook(() => useExternalSessionRuntime({
-    sessionId: 'session-1',
-    metadata: {
-      externalSessionV1: {
-        v: 1,
-        agentId: 'opencode',
-        machineId: 'machine-1',
-        remoteSessionId: 'remote-1',
-        ...(acceptedTailCursorState.current ? { linkedAtMs: 1 } : {}),
-        source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
-      },
-    } as any,
-  }));
+  const hook = await renderHook(() => {
+    options?.onRender?.();
+    return useExternalSessionRuntime({
+      sessionId: 'session-1',
+      metadata: {
+        externalSessionV1: {
+          v: 1,
+          agentId: 'opencode',
+          machineId: 'machine-1',
+          remoteSessionId: 'remote-1',
+          ...(acceptedTailCursorState.current ? { linkedAtMs: 1 } : {}),
+          source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+        },
+      } as any,
+    });
+  });
 
   if (options?.preserveClock) {
     // vi.waitFor advances fake timers. These clock-boundary cases instead
@@ -897,14 +900,42 @@ describe('useExternalSessionRuntime', () => {
     }, { serverId: 'srv_server-owned' });
   });
 
+  it('starts cold viewer demand before Sync supplies its first applied cursor', async () => {
+    const harness = await renderHarnessWithMetadata({
+      externalSessionV1: {
+        v: 1,
+        agentId: 'opencode',
+        machineId: 'machine-1',
+        remoteSessionId: 'remote-1',
+        linkedAtMs: 1,
+        source: { kind: 'opencodeServer', directory: '/tmp/workspace' },
+      },
+    });
+
+    expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(1);
+    expect(machineExternalSessionAttachSpy.mock.calls[0]?.[0]).not.toHaveProperty('acceptedTailCursor');
+
+    acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
+    await act(publishAcceptedCursor);
+
+    expect(machineExternalSessionAttachSpy).toHaveBeenCalledTimes(2);
+    expect(machineExternalSessionAttachSpy.mock.calls[1]?.[0]).toMatchObject({
+      leaseId: 'lease-1',
+      acceptedTailCursor: 'happier_external_cursor_v1:YzA',
+    });
+    await harness.unmount();
+  });
+
   it('attaches and renews viewer demand with the Sync-owned accepted tail cursor', async () => {
     acceptedTailCursorState.current = 'happier_external_cursor_v1:YzA';
-    const harness = await renderHarness();
+    const onRender = vi.fn();
+    const harness = await renderHarness({ onRender });
 
     expect(machineExternalSessionAttachSpy).toHaveBeenCalledWith(expect.objectContaining({
       acceptedTailCursor: 'happier_external_cursor_v1:YzA',
     }), { serverId: 'srv_server-owned' });
 
+    onRender.mockClear();
     acceptedTailCursorState.current = 'happier_external_cursor_v1:YzE';
     await act(async () => {
       await publishAcceptedCursor();
@@ -916,6 +947,7 @@ describe('useExternalSessionRuntime', () => {
       leaseId: 'lease-1',
       acceptedTailCursor: 'happier_external_cursor_v1:YzE',
     }));
+    expect(onRender).not.toHaveBeenCalled();
 
     await harness.unmount();
   });

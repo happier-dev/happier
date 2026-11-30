@@ -5,6 +5,7 @@ import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import type { HostExternalTranscriptFollowEvent } from './privateContract';
+import type { ExternalSessionTranscriptInvalidationV1 } from '@happier-dev/protocol';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
@@ -43,7 +44,7 @@ function createBufferedNativeTranscript() {
   };
 }
 
-it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
+it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_terminal_interrupt_recovery', 'runner_http_fresh_terminal_pending_followup', 'runner_http_fresh_terminal_catalog_refresh', 'runner_transport', 'runner_transport_observer_refused', 'runner_transport_admission_failure', 'runner_transport_retired_acquisition', 'runner_http', 'runner_http_fresh', 'runner_http_fresh_publisher', 'runner_http_fresh_terminal_service', 'runner_http_fresh_terminal_e2ee', 'runner_http_fresh_terminal_concurrent_commit', 'runner_http_cancelled_acquisition', 'runner_http_retired_acquisition', 'thinking_text', 'cold_history', 'oversized_native_row', 'admission_failure', 'observer_retired', 'runner_retired', 'listener_failure', 'observer_refused', 'viewer_invalidation'] as const)('admits a runner-carried Claude codec through real observation and scoped follow (%s)', async kind => {
   const interruptRecovery = kind === 'runner_http_fresh_terminal_interrupt_recovery';
   const pendingFollowup = kind === 'runner_http_fresh_terminal_pending_followup';
   const liveAppend = interruptRecovery || pendingFollowup || kind === 'runner_http_fresh_terminal_catalog_refresh' || kind === 'runner_http_fresh_terminal_inventory_refresh';
@@ -193,6 +194,7 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
   // These two publishers cross Home persistence; no internal owner is mocked.
   const manager = createExternalSessionFollowLeaseManager({ writeFollowStatus: async () => {} });
   const projection = createExternalSessionObservationDaemonProjection({ publishField: async () => {},
+    ...(kind === 'viewer_invalidation' ? { watchFile: () => () => {} } : {}),
     requestTranscriptRefresh: input => manager.requestTranscriptRefresh(input),
     isTranscriptRefreshDemanded: input => manager.hasTranscriptDemand(input) });
   const operation = createExternalSessionFollowHostOperation({ machineId: 'machine', followLeaseManager: manager,
@@ -207,6 +209,13 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       const surface = await resolveExternalSessionSourceSurface('claude', source);
       if (!surface.ok) throw new Error(`Claude source unavailable: ${surface.code}`);
       if (!surface.providerOps.pageTranscript || !surface.providerOps.readAfterTranscript) throw new Error('Claude transcript callbacks unavailable');
+      if (kind === 'viewer_invalidation') {
+        const { buildLinkedExternalSessionMetadataV1 } = await import('@happier-dev/protocol/sessions/external/linked-metadata');
+        rawSession.metadata = JSON.stringify(buildLinkedExternalSessionMetadataV1(sessionMetadata, {
+          v: 1, agentId: 'claude', machineId: 'machine', remoteSessionId, source: surface.source,
+          linkedAtMs: 1, linkData: { projectId },
+        }));
+      }
       const loaded = await loadLinkedExternalSession({ credentials, sessionId, machineId: 'machine',
         expectedIdentity: { agentId: 'claude', machineId: 'machine', remoteSessionId, source: surface.source } });
       expect(loaded.ok).toBe(true);
@@ -214,6 +223,47 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
       const observation = await resolveExternalSessionObservationLinkInput({ sessionId, linked: loaded.session });
       expect(observation).not.toBeNull();
       expect(observation?.resource.occurrenceId).not.toBe('runner-service-binding');
+      if (kind === 'viewer_invalidation') {
+        const { executeExternalSessionAttachAction } = await import('@/session/actions/externalSessions/followLeaseActions');
+        const { executeExternalSessionTranscriptReadAfterAction } = await import('@/session/actions/externalSessions/transcriptActions');
+        const { resolveOccurrenceBoundExternalSessionFollowSurface } = await import('@/session/actions/externalSessions/providerOpsResolution');
+        const { readOrCreateDeviceLocalSecretStorage } = await import('@/daemon/deviceLocalSecretStorage');
+        const { createExternalSessionOperationExclusion } = await import('./operationExclusion');
+        const deviceLocalSecretStorage = await readOrCreateDeviceLocalSecretStorage({ path: join(root, 'refresh-key.json') });
+        const { resource } = await resolveOccurrenceBoundExternalSessionFollowSurface('claude', loaded.session.linkGeneration);
+        const initial = await surface.providerOps.pageTranscript({
+          source: surface.source, remoteSessionId, direction: 'older', maxBytes: 64_000, maxItems: 200,
+        });
+        if (!initial.tailCursor) throw new Error('Claude did not establish the viewer cursor');
+        const cursor = initial.tailCursor;
+        const emitted: ExternalSessionTranscriptInvalidationV1[] = [];
+        const attached = await executeExternalSessionAttachAction({
+          sessionId, machineId: 'machine', agentId: 'claude', remoteSessionId, source: surface.source, acceptedTailCursor: cursor,
+        }, {
+          deviceLocalSecretStorage,
+          followLeaseManager: manager,
+          observationProjection: projection,
+          operationExclusion: createExternalSessionOperationExclusion({ activeServerDir: root, ownerId: 'fixture' }),
+          operationProgress: { activeServerDir: root, publish: async () => {} },
+          emitExternalSessionTranscriptUpdate: (event) => { emitted.push(event); },
+        });
+        expect(attached).toMatchObject({ ok: true, acceptedTailCursor: cursor });
+        const readsBeforeAppend = http.mock.calls.length;
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-new', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-answer', message: { role: 'user', content: 'next prompt' },
+        }) + '\n');
+        await expect(manager.requestTranscriptRefresh({ sessionId, resource })).resolves.toMatchObject({ requested: true });
+        expect(emitted).toHaveLength(1);
+        const request = { v: 1, binding: emitted[0]!.binding, cursor };
+        const response = await executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage });
+        expect(response).toMatchObject({ binding: request.binding, result: { outcome: 'advanced', hasMore: false } });
+        expect(http.mock.calls.slice(readsBeforeAppend).map(([url]) => new URL(String(url)).pathname).sort())
+          .toEqual(['/v1/account/encryption/currentness', `/v2/sessions/${sessionId}`]);
+        // A dropped reply does not move the viewer's applied cursor.
+        await expect(executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage })).resolves.toEqual(response);
+        return;
+      }
       const events: HostExternalTranscriptFollowEvent[] = [];
       const runnerRetirement = new AbortController();
       let listener: (event: HostExternalTranscriptFollowEvent) => void | Promise<void> = (event) => { events.push(event); };
