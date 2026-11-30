@@ -21,8 +21,12 @@ import { registerAccountUsageRoutes } from '@/app/api/routes/account/registerAcc
 import { loadRetainedLegacyUsageReports, loadUsageEventsForQuery } from './query/loadUsageEventsForQuery';
 import { captureUsageModelPriceCatalog, USAGE_MODEL_PRICE_CACHE_KEY } from './usageModelPriceCatalog';
 import { loadUsageMessageCountsBySessionInTx } from './query/loadUsageMessageStatsForQuery';
+import { loadUsageAccountingRowsForQuery } from './query/loadUsageAccountingRowsForQuery';
 import { prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulation } from './query/projectUsageAnalyticsPopulation';
-import { captureUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
+import { projectUsageCoverageEvidence } from './query/projectUsageCoverageEvidence';
+import { captureUsageAnalyticsBatch, captureUsageAnalyticsBatchInTx, projectUsageAnalyticsBatch } from './query/readUsageAnalyticsBatch';
+import { readScopedUsageAccountingEvidence } from './query/scopedUsageEventRow';
+import { UsageQueryTiming } from './query/usageQueryTiming';
 
 type EventReadCount = { reads: number; ormRows: number; rowCounts?: number[]; metadataRows?: number; bodyRows?: number };
 
@@ -46,6 +50,9 @@ function countUsageEventReads(tx: Tx, count: EventReadCount): Tx {
                 const input = args[0] as { strings?: readonly string[]; raw?: readonly string[] } | undefined;
                 const statement = (input?.strings ?? input?.raw ?? []).join('');
                 if (statement.includes('"UsageEvent"')) {
+                    count.reads += 1;
+                    count.rowCounts?.push(rows.length);
+                    if (count.bodyRows === undefined && count.metadataRows === undefined) return rows;
                     const payloadExpression = statement.match(/jsonb_build_array\(([\s\S]*?)\)::text AS payload/)?.[1];
                     const payloadKeys = [...(payloadExpression ?? '').matchAll(/c\."([^"]+)"/g)].map(match => match[1]!);
                     const observed = rows.map(row => {
@@ -54,8 +61,6 @@ function countUsageEventReads(tx: Tx, count: EventReadCount): Tx {
                         const values: unknown[] = JSON.parse(payload);
                         return Object.fromEntries<unknown>(payloadKeys.map((key, index) => [key, values[index]]));
                     });
-                    count.reads += 1;
-                    count.rowCounts?.push(rows.length);
                     if (count.bodyRows !== undefined && observed[0] && Object.hasOwn(observed[0], 'totalTokens')) {
                         count.bodyRows += observed.filter(row => !Object.hasOwn(row, 'captureKind')
                             || Reflect.get(row, 'captureKind') === 'body').length;
@@ -69,6 +74,12 @@ function countUsageEventReads(tx: Tx, count: EventReadCount): Tx {
             return Reflect.get(target, property, receiver);
         },
     });
+}
+
+function withUnorderedCoverageSources(value: UsageAnalyticsQueryResponse): UsageAnalyticsQueryResponse {
+    if (!value.coverage) return value;
+    return { ...value, coverage: { ...value.coverage, sources: [...value.coverage.sources]
+        .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } };
 }
 
 describe('Usage analytics PostgreSQL event transport', () => {
@@ -647,11 +658,6 @@ describe('Usage analytics PostgreSQL event transport', () => {
             breakdowns: ['model', 'source'], includeActivity: true, includeSeries: true, includePriceCatalog: true,
             includeMessageStats: false,
         });
-        function withUnorderedCoverage(value: UsageAnalyticsQueryResponse): UsageAnalyticsQueryResponse {
-            if (!value.coverage) return value;
-            return { ...value, coverage: { ...value.coverage, sources: [...value.coverage.sources]
-                .sort((left, right) => JSON.stringify(left).localeCompare(JSON.stringify(right))) } };
-        }
         async function compare(query: ReturnType<typeof request>) {
             const { candidate, reference } = await inTx(async tx => ({
                 candidate: await captureUsageAnalyticsInTx(tx, account.id, query),
@@ -666,7 +672,7 @@ describe('Usage analytics PostgreSQL event transport', () => {
             }), { readOnly: true, isolationLevel: 'Serializable' });
             const referenceAnswer = await projectUsageAnalyticsAsync(reference, query);
             const candidateAnswer = await projectUsageAnalyticsAsync(candidate, query);
-            expect(withUnorderedCoverage(candidateAnswer)).toEqual(withUnorderedCoverage(referenceAnswer));
+            expect(withUnorderedCoverageSources(candidateAnswer)).toEqual(withUnorderedCoverageSources(referenceAnswer));
             return referenceAnswer;
         }
 
@@ -740,6 +746,143 @@ describe('Usage analytics PostgreSQL event transport', () => {
             await db.simpleCache.deleteMany({ where: { key: USAGE_MODEL_PRICE_CACHE_KEY } });
             applyEnvValues({ HAPPIER_USAGE_MODEL_PRICE_FETCH_ENABLED: 'false' });
         }
+    });
+
+    it('preserves bounded coverage source and reason order when earlier history groups', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'coverage-order', encryptionMode: 'plain', metadata: '{}',
+        } });
+        const history = { accountId: account.id, sessionId: session.id, agentId: 'claude',
+            machineId: 'claude-machine', source: 'native:claude', scope: 'turn_delta',
+            metadata: { usageAccounting: { path: 'native', status: 'partial' } }, totalTokens: 1 };
+        await db.usageEvent.createMany({ data: [
+            { ...history, observedAt: new Date(10) },
+            { ...history, observedAt: new Date(20) },
+            { ...history, sessionId: null, agentId: 'codex', machineId: 'codex-machine',
+                source: 'codex-native-accounting', observedAt: new Date(2_000),
+                metadata: { usageAccounting: { path: 'native', status: 'unknown' } } },
+        ] });
+        const query = UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_000, endMs: 3_000 } });
+        const rows = await inTx(tx => loadUsageAccountingRowsForQuery(tx, account.id, [query]), { readOnly: true });
+        const coverage = projectUsageCoverageEvidence(rows.filter(row => row.captureKind !== 'report'));
+
+        // This is the ordered result of the original bounded statement for these same events.
+        expect(coverage.sources.map(({ source, eventCount }) => [source, eventCount])).toEqual([
+            ['codex-native-accounting', 1], ['native:claude', 2],
+        ]);
+        expect(coverage.reasons).toEqual(['unknown_source', 'incomplete_history']);
+    });
+
+    it('retains grouped native subjects and coverage under Session, project and agent filters at a tied instant', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const session = await db.session.create({ data: {
+            accountId: account.id, tag: 'grouped-native', encryptionMode: 'plain', metadata: '{}',
+        } });
+        const subject = { kind: 'native', machineId: 'claude-machine',
+            agent: { pluginId: 'happier.agent.claude', localId: 'claude' }, sourceRootKey: 'coverage-root',
+            nativeSessionKey: 'coverage-native', linkedSessionId: session.id };
+        const history = { accountId: account.id, sessionId: session.id, agentId: 'claude', machineId: subject.machineId,
+            projectKey: 'coverage-project', source: 'native:claude', scope: 'turn_delta',
+            observedAt: new Date(10), createdAt: new Date(10), totalTokens: 1 };
+        await db.usageEvent.createMany({ data: [
+            ...(['partial', 'unknown'] as const).flatMap((status, index) => [1, 2].map(copy => ({
+                ...history, id: `${account.id}-native-${index}-${copy}`,
+                metadata: { accountingSubject: subject, usageAccounting: { path: 'native', status } },
+            }))),
+            { ...history, sessionId: null, agentId: 'codex', projectKey: 'other-project', source: 'codex-native-accounting',
+                observedAt: new Date(2_000), metadata: { usageAccounting: { path: 'native', status: 'available' } } },
+        ] });
+        const queries = [{ sessionIds: [session.id] }, { projectKeys: [history.projectKey] }, { agentIds: [history.agentId] }]
+            .map(filters => UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: 1_000, endMs: 3_000 }, filters }));
+        const snapshot = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, account.id, queries), { readOnly: true });
+        const grouped = [...snapshot.snapshots.values()][0]?.rawEvidenceRows?.filter(row => row.historicalEventCount !== undefined);
+        expect(grouped?.map(row => [readScopedUsageAccountingEvidence(row).subject, row.historicalEventCount]))
+            .toEqual([[subject, 2], [subject, 2]]);
+        const { results } = await projectUsageAnalyticsBatch(snapshot, queries);
+        expect(results).toHaveLength(queries.length);
+        for (const result of results) {
+            expect(result).toMatchObject({ value: { coverage: {
+                sources: [
+                    { source: 'native:claude', status: 'partial', eventCount: 2 },
+                    { source: 'native:claude', status: 'unknown', eventCount: 2 },
+                ],
+                reasons: ['incomplete_history', 'unknown_source'],
+            } } });
+        }
+    });
+
+    it('reduces unrelated Session history and matches full-body results for two windows', async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID() } });
+        const sessionId = (index: number) => `${account.id}-session-${index}`;
+        await db.session.createMany({ data: Array.from({ length: 3_044 }, (_, index) => ({
+            id: sessionId(index), tag: sessionId(index), accountId: account.id, encryptionMode: 'plain', metadata: '{}',
+        })) });
+        await db.$executeRaw`
+            INSERT INTO "UsageEvent" ("id", "accountId", "sessionId", "machineId", "observedAt", "agentId",
+                "source", "scope", "inputTokens", "totalTokens", "metadata", "updatedAt")
+            SELECT ${account.id} || '-event-' || n, ${account.id},
+                ${account.id} || '-session-' || fixture.session_index,
+                'machine-' || (fixture.session_index % 74),
+                CASE WHEN n <= 100000 THEN timestamp '1970-01-01' + n * interval '1 millisecond'
+                    ELSE timestamp '1970-01-01' + n * interval '1 millisecond' + interval '1 day' END,
+                'codex', 'runtime', 'turn_delta', 1, 1,
+                '{"usageAccounting":{"path":"runtime","status":"available","historyComplete":true}}'::jsonb, now()
+            FROM generate_series(1, 106868) AS n
+            CROSS JOIN LATERAL (SELECT CASE WHEN n <= 100000 THEN n % 3042 ELSE n % 16 END AS session_index) fixture`;
+        const earlierStart = 86_400_000;
+        const earlierEnd = earlierStart + 105_000;
+        const laterStart = earlierStart + 86_400_000;
+        const laterEnd = laterStart + 100;
+        // Two adjacent cumulative bodies straddle a window start, an opaque
+        // native stream carries a baseline, and a released report overlaps
+        // linked modern history in the other window.
+        const modern = { accountId: account.id, agentId: 'codex', source: 'runtime', scope: 'turn_delta' };
+        const native = { ...modern, source: 'native', scope: 'session_cumulative', isCumulative: true,
+            metadata: { usageAccounting: { path: 'native', nativeSessionKey: 'a'.repeat(64), historyComplete: true } } };
+        await db.usageEvent.createMany({ data: [
+            { ...modern, sessionId: sessionId(3_042), scope: 'session_cumulative', isCumulative: true,
+                observedAt: new Date(earlierStart - 1), inputTokens: 10, totalTokens: 10 },
+            { ...modern, sessionId: sessionId(3_042), scope: 'session_cumulative', isCumulative: true,
+                observedAt: new Date(earlierStart), inputTokens: 15, totalTokens: 15 },
+            { ...native, observedAt: new Date(earlierStart - 1), inputTokens: 30, totalTokens: 30 },
+            { ...native, observedAt: new Date(laterStart + 1), inputTokens: 60, totalTokens: 60 },
+            { ...modern, sessionId: sessionId(3_043), observedAt: new Date(earlierEnd + 1), inputTokens: 20, totalTokens: 20 },
+            { ...modern, sessionId: sessionId(3_043), observedAt: new Date(laterStart + 20), inputTokens: 30, totalTokens: 30 },
+        ] });
+        const cutoff = new Date(laterStart + 10);
+        await db.usageReport.create({ data: { accountId: account.id, sessionId: sessionId(3_043), key: 'released',
+            createdAt: cutoff, updatedAt: cutoff, data: { tokens: { input: 100, total: 100 }, cost: { total: 3 } } } });
+
+        const queries = [
+            UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: earlierStart, endMs: earlierEnd }, includeActivity: true }),
+            UsageAnalyticsQueryRequestSchema.parse({ dateRange: { startMs: laterStart, endMs: laterEnd }, includeActivity: true }),
+        ];
+        const count: EventReadCount = { reads: 0, ormRows: 0, rowCounts: [] };
+        const readStartedAt = performance.now();
+        const snapshot = await inTx(tx => captureUsageAnalyticsBatchInTx(countUsageEventReads(tx, count), account.id, queries),
+            { readOnly: true, isolationLevel: 'Serializable' });
+        const readMs = performance.now() - readStartedAt;
+        const timing = new UsageQueryTiming();
+        const result = await projectUsageAnalyticsBatch(snapshot, queries, true, false, timing);
+        console.info(JSON.stringify({ kind: 'usage-session-history', statements: count.reads,
+            rows: count.rowCounts, readMs, foldMs: timing.durations.fold }));
+
+        const unbounded = UsageAnalyticsQueryRequestSchema.parse({});
+        const full = await inTx(tx => captureUsageAnalyticsBatchInTx(tx, account.id, [...queries, unbounded]),
+            { readOnly: true, isolationLevel: 'Serializable' });
+        expect(result.results.every(row => 'value' in row)).toBe(true);
+        const reference = await projectUsageAnalyticsBatch(full, queries, true);
+        // The unbounded storage plan can encounter sources in a different
+        // order. The three-event test checks the bounded order directly.
+        const comparable = (batch: typeof result) => ({ ...batch, results: batch.results.map(row =>
+            'value' in row ? { ...row, value: withUnorderedCoverageSources(row.value) } : row) });
+        expect(comparable(result)).toEqual(comparable(reference));
+        expect(count).toMatchObject({ reads: 1, ormRows: 0 });
+        // The 16 active Sessions have 527 earlier bodies. The 3,026 inactive
+        // Sessions cross the boundary once each, plus 6,868 recent rows (all
+        // on active Sessions), six mixed bodies and one retained report.
+        expect(count.rowCounts).toEqual([527 + 3_026 + 6_868 + 6 + 1]);
     });
 
     it('reads full bodies only for demanded histories while retaining thin historical coverage', async () => {

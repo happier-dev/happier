@@ -56,13 +56,11 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const groupColumns = prismaRuntime.join(groupKeys.map(key => prismaRuntime.raw(`"${key}"`)));
     const historyDimensions = prismaRuntime.join(groupKeys.filter(key =>
         !['sessionId', 'agentId', 'machineId', 'source'].includes(key)).map(key => prismaRuntime.raw(`"${key}"`)));
-    // Independently identified observations outside every window cannot seed replay.
-    // Keep full evidence for legacy bridges, linked/native identity and runtime ordering.
-    const canGroup = prismaRuntime.sql`"sessionId" IS NULL AND "source" <> 'legacy_usage_report'
+    // Only the candidate arm hydrates bodies. For the remaining observations,
+    // keep the Session and native subject operands for coverage membership.
+    // Legacy bridges and runtime stream slots still need individual evidence.
+    const canGroup = prismaRuntime.sql`"source" <> 'legacy_usage_report'
         AND ("metadata" IS NULL OR (jsonb_typeof("metadata") = 'object'
-            AND NOT ("metadata" ? 'accountingSubject')
-            AND ("metadata" #> '{usageAccounting,nativeSessionKey}') IS NULL
-            AND ("metadata" #> '{usageAccounting,nativeSessionId}') IS NULL
             AND ("metadata" #> '{usageAccounting,runtimeEventOrder}') IS NULL))`;
     // An out-of-window row can still precede one query's end and follow another's.
     // Bucket only rows that have the same membership at every requested end.
@@ -84,8 +82,9 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
         SELECT ${identities}, "createdAt", ${historyDimensions}, ${endPartition} AS "endPartition",
             CASE WHEN ${canGroup} THEN NULL ELSE "id" END AS "exactId",
             CASE WHEN ${canGroup} THEN
-                CASE WHEN "metadata" ? 'usageAccounting'
-                    THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
+                CASE WHEN "metadata" ? 'accountingSubject' THEN jsonb_build_object(
+                    'accountingSubject', "metadata" -> 'accountingSubject', 'usageAccounting', "metadata" -> 'usageAccounting')
+                    WHEN "metadata" ? 'usageAccounting' THEN jsonb_build_object('usageAccounting', "metadata" -> 'usageAccounting') END
                 ELSE "metadata" END AS "metadata"
         FROM "UsageEvent" WHERE "accountId" = ${accountId} ${end}
             AND "source" NOT IN (${sources})
@@ -129,9 +128,11 @@ export async function readPackedUsageAccountingRows(tx: Tx, accountId: string,
     const bodies = allHistory ? prismaRuntime.sql`
         FROM "UsageEvent" e WHERE e."accountId" = ${accountId} ${end} AND e."source" NOT IN (${sources})`
         : prismaRuntime.sql`FROM candidates c JOIN "UsageEvent" e ON e."id" = c."id"`;
+    // Keep the candidate arm's first coverage witnesses ahead of historical
+    // evidence. Only the history arm needs a deterministic group order.
     const evidence = allHistory ? prismaRuntime.empty : prismaRuntime.sql`
-        UNION ALL SELECT 'evidence', ${evidenceColumns}, NULL, NULL, NULL, h."historicalEventCount"
-        FROM historical_coverage h`;
+        UNION ALL (SELECT 'evidence', ${evidenceColumns}, NULL, NULL, NULL, h."historicalEventCount"
+        FROM historical_coverage h ORDER BY h."observedAt", h."id")`;
     const reportColumns = prismaRuntime.join(Object.keys(usageEventSelect).map(key =>
         Object.hasOwn(usageReportSelect, key) ? prismaRuntime.raw(`r."${key}"`) : prismaRuntime.sql`NULL`));
     const reportSelect = prismaRuntime.join(Object.keys(usageReportSelect).map(key => prismaRuntime.raw(`"${key}"`)));
