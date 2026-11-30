@@ -31,7 +31,13 @@ export const DiffViewer = React.memo<DiffViewerProps>((props) => {
     // Prose is its own face on every renderer: a reading layout, not a code diff.
     if (props.mode === 'text' && props.face === 'prose') return <ProseDiffViewer {...props} />;
 
-    if (pierreAllowed) {
+    // Pierre draws code: it highlights a file's language and windows a large body. A diff with no file (a plugin's
+    // value change, such as the Workbench Review's cell diff) has no language, and an inline one has nothing to
+    // window, so it keeps the canonical line renderer it already shows while Pierre loads, on every renderer.
+    // It then never pulls Pierre's chunk, worker pool and themes (about 1.0 MB in 11 requests, DBW 2026-11-30).
+    const pierreDraws = pierreAllowed && (props.virtualized === true || Boolean(props.filePath));
+
+    if (pierreDraws) {
         // An inline diff (a hunk card, a tool result) shows its code at once with the canonical line
         // renderer while the Pierre chunk and its worker load, so the reserved body is never an empty
         // card. A virtualized list diff can be very large, so it keeps the pane's loading state.
