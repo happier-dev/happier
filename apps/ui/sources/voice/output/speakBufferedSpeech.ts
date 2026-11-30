@@ -19,10 +19,22 @@ export async function speakBufferedSpeech(opts: {
         ? undefined
         : { maxChars: opts.readAloudChunkChars, mode: 'early-start' },
     });
-    for (const input of batches) {
+    // Providers return a whole audio file per request, so rendering the next piece is what makes
+    // the listener wait. Request piece N+1 as soon as piece N's audio has arrived and let it render
+    // while piece N plays; at most one request is ahead of playback.
+    const request = (input: string) => {
+      const pending = opts.fetchAudio(input, speech.signal);
+      // A failure is reported when playback reaches this piece, not as an unhandled rejection.
+      pending.catch(() => {});
+      return pending;
+    };
+    let upcoming = batches.length > 0 ? request(batches[0]!) : null;
+    for (let index = 0; upcoming; index += 1) {
       if (speech.signal.aborted) return;
-      const bytes = await opts.fetchAudio(input, speech.signal);
+      const bytes = await upcoming;
       if (speech.signal.aborted) return;
+      const nextInput = batches[index + 1];
+      upcoming = nextInput === undefined ? null : request(nextInput);
       await playAudioBytesWithStopper({
         bytes,
         format: opts.format,
