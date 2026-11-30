@@ -1938,13 +1938,8 @@ export const SignedRootActionIdSchema = lazyZodSchema(() => z.custom<SignedRootA
 
 function createPublicActionSpecs() {
   return SIGNED_ROOT_ACTION_SPECS.filter(
-  (spec): spec is NormalizedActionSpec & Readonly<{
-    surfaces: NormalizedActionSpec['surfaces'] & Readonly<{ api: true }>;
-    outputSchema: z.ZodMiniType;
-  }> => (
-    spec.surfaces.api === true
-  ),
-);
+    (spec): spec is typeof spec & Readonly<{ surfaces: Readonly<{ api: true }> }> => spec.surfaces.api === true,
+  );
 }
 
 const PUBLIC_ACTION_SPECS: ReturnType<typeof createPublicActionSpecs> = lazyActionSpecArray(createPublicActionSpecs);
