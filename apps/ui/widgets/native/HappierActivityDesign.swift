@@ -106,6 +106,8 @@ enum ActivityType {
   /// Inline code in an ask: SF Mono reads larger than SF Pro at one size, so it sits one step under `reading`.
   static let code = Font.system(.footnote, design: .monospaced)
   static let glyph = Font.system(size: 14, weight: .semibold)
+  /// "+2" after the dimmed marks of who else waits.
+  static let overflowCount = Font.system(size: 12, weight: .semibold, design: .rounded)
   /// A list row's Session name in a widget: one step under the hero title.
   static let rowTitle = Font.system(.subheadline, design: .rounded).weight(.semibold)
   /// The hero count in an empty or Lock Screen widget.

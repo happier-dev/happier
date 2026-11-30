@@ -3644,7 +3644,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         disconnected: '已中斷連線',
         error: '錯誤',
         online: '線上',
-        working: '正在工作...',
+        working: '正在工作…',
         archiving: '正在封存…',
         backgroundActive: '背景工作中',
         workingExternally: '正在外部工作',

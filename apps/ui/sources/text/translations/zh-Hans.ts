@@ -3148,7 +3148,7 @@ export const zhHans: TranslationStructure = {
     disconnected: "已断开",
     error: "错误",
     online: "在线",
-    working: "正在工作...",
+    working: "正在工作…",
     archiving: "正在归档…",
         backgroundActive: '后台工作中',
         workingExternally: '正在外部工作',

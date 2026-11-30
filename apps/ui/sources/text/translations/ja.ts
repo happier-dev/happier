@@ -3702,7 +3702,7 @@ export const ja: TranslationStructure = {
     disconnected: "切断済み",
     error: "エラー",
     online: "オンライン",
-    working: "作業中...",
+    working: "作業中…",
     archiving: "アーカイブ中…",
         backgroundActive: 'バックグラウンドで作業中',
         workingExternally: '外部で作業中',

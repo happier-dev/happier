@@ -8829,7 +8829,7 @@ encryptedUnavailable: "Зашифрованные данные недоступ�
     disconnected: "Отключено",
     error: "Ошибка",
     online: "В сети",
-    working: "Работаю...",
+    working: "Работаю…",
     archiving: "Архивация…",
         backgroundActive: 'Работает в фоне',
         workingExternally: 'Работает во внешнем агенте',

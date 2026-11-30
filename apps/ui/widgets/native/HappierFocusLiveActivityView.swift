@@ -410,6 +410,16 @@ struct LiveActivityLeadingMark: View {
           ActivityMark(identity: identity, slot: 16, showsDot: false, ring: ring, dimmed: true)
             .offset(x: -slot * 0.14)
         }
+        // The number says how many: marks alone read as decoration, and two Sessions on one agent look the same.
+        if let count = model.snapshot.overflowCount {
+          Text("+\(count)")
+            .font(ActivityType.overflowCount)
+            .monospacedDigit()
+            .foregroundStyle(ActivityInk.tertiary)
+            .frame(height: 16)
+            .padding(.leading, 8)
+            .offset(x: -slot * 0.14)
+        }
       }
     }
     .accessibilityElement(children: .ignore)

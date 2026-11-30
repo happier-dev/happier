@@ -106,18 +106,18 @@
     "status.working": {
       "extractionState": "manual",
       "localizations": {
-        "en": { "stringUnit": { "state": "translated", "value": "Working..." } },
-        "ca": { "stringUnit": { "state": "translated", "value": "Treballant..." } },
+        "en": { "stringUnit": { "state": "translated", "value": "Working…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Treballant…" } },
         "de": { "stringUnit": { "state": "translated", "value": "Arbeitet…" } },
-        "es": { "stringUnit": { "state": "translated", "value": "Trabajando..." } },
+        "es": { "stringUnit": { "state": "translated", "value": "Trabajando…" } },
         "fr": { "stringUnit": { "state": "translated", "value": "En cours…" } },
-        "it": { "stringUnit": { "state": "translated", "value": "Al lavoro..." } },
-        "ja": { "stringUnit": { "state": "translated", "value": "作業中..." } },
-        "pl": { "stringUnit": { "state": "translated", "value": "Pracuje..." } },
-        "pt": { "stringUnit": { "state": "translated", "value": "Trabalhando..." } },
-        "ru": { "stringUnit": { "state": "translated", "value": "Работаю..." } },
-        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在工作..." } },
-        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在工作..." } }
+        "it": { "stringUnit": { "state": "translated", "value": "Al lavoro…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "作業中…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pracuje…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Trabalhando…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Работаю…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在工作…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在工作…" } }
       }
     },
     "workStatus.buckets.finished": {
