@@ -2,7 +2,8 @@ import { decodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKi
 import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
 import { isPresentUserAuthTokenKind } from '@/app/api/utils/requirePresentUser';
 import type { Tx } from '@/storage/inTx';
-import { markAccountChanged } from "@/app/changes/markAccountChanged";
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { markAccountProjectionChanges } from "@/app/changes/markAccountChanged";
 
 export function isSessionApprovalConsentsStoredKind(
   kind: string | null | undefined,
@@ -71,9 +72,10 @@ export async function deleteSessionApprovalConsentsInTx(tx: Tx, input: Readonly<
             kind: { endsWith: `:${SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1}` } },
         select: { id: true, accountId: true, kind: true },
     });
-    for (const record of records) {
-        if (!isSessionApprovalConsentsStoredKind(record.kind)) continue;
-        await markAccountChanged(tx, { accountId: record.accountId, kind: "artifact", entityId: record.id });
-        await tx.artifact.deleteMany({ where: { id: record.id, accountId: record.accountId } });
+    const matching = records.filter(record => isSessionApprovalConsentsStoredKind(record.kind));
+    if (matching.length === 0) return;
+    await markAccountProjectionChanges(tx, "artifact", new Map(matching.map(record => [record.id, [record.accountId]])));
+    for (const ids of portableQueryChunks({ values: matching.map(record => record.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+        await tx.artifact.deleteMany({ where: { id: { in: [...ids] }, accountId: session.accountId } });
     }
 }

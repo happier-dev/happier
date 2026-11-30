@@ -9,8 +9,10 @@ import { inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
-import { writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx, discardAccountPrivateFileCandidate,
-    deleteAccountPrivateFileUpload, discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
+import { writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx, settleAccountPrivateFileUploadsInTx,
+    discardAccountPrivateFileCandidate, deleteAccountPrivateFileUpload, deleteAccountPrivateFileUploads,
+    discussionAttachmentWritingUploadPrefix, discussionAttachmentRejectedUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { readDiscussionMessageWithContextInTx } from './queries';
 import { isDiscussionCredentialCurrentInTx, prepareDiscussionMutationAccounts } from './access';
@@ -67,8 +69,9 @@ export async function discardDiscussionAttachmentCandidate(prepared: Pick<Prepar
 
 export async function cleanupRejectedDiscussionAttachmentUploads(accountId: string): Promise<void> {
     const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: discussionAttachmentRejectedUploadPrefix } } });
-    for (const candidate of candidates) await deleteAccountPrivateFileUpload({ id: candidate.id, accountId,
-        path: candidate.path, reuseKey: candidate.reuseKey });
+    await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
+        id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
+    })));
 }
 
 /** The message writer owns admission and calls this before allocating any sequence. */
@@ -89,7 +92,7 @@ export async function admitDiscussionAttachmentsInTx(tx: Tx, input: Readonly<{
     }
     const prepared = input.prepared ?? [];
     const byBlobId = new Map(prepared.map(item => [item.row.blobId, item]));
-    if (prepared.length !== bindings.length || byBlobId.size !== prepared.length) return false;
+    if (prepared.length !== bindings.length || byBlobId.size !== prepared.length || bindingIds.size !== bindings.length) return false;
     if (input.plainReferences !== null) {
         const references = input.plainReferences;
         if (new Set(references.map(reference => reference.blobId)).size !== bindings.length) return false;
@@ -98,21 +101,56 @@ export async function admitDiscussionAttachmentsInTx(tx: Tx, input: Readonly<{
             if (!candidate || reference.sizeBytes !== candidate.sizeBytes || reference.sha256 !== candidate.contentSha256) return false;
         }
     }
+    const candidates: PreparedDiscussionAttachmentWrite[] = [];
     for (const binding of bindings) {
         const candidate = byBlobId.get(binding.blobId);
-        if (!candidate || candidate.accountId !== input.ownerAccountId || candidate.row.encryptionMode !== input.mode
-            || await tx.discussionAttachment.findUnique({ where: { blobId: binding.blobId }, select: { blobId: true } })
-            || !await tx.uploadedFile.findFirst({ where: { accountId: candidate.accountId, path: candidate.row.storageKey,
-                reuseKey: `${discussionAttachmentWritingUploadPrefix}${binding.blobId}` }, select: { id: true } })) return false;
+        if (!candidate || candidate.accountId !== input.ownerAccountId || candidate.row.encryptionMode !== input.mode) return false;
+        candidates.push(candidate);
+    }
+    if (candidates.length === 0) return true;
+
+    for (const blobIds of portableQueryChunks({ values: candidates.map(candidate => candidate.row.blobId), bindingsPerValue: 1 })) {
+        const existing = await tx.discussionAttachment.findMany({
+            where: { blobId: { in: [...blobIds] } },
+            select: { blobId: true },
+        });
+        if (existing.length > 0) return false;
+    }
+
+    const reuseKeyByPath = new Map<string, string | null>();
+    for (const paths of portableQueryChunks({ values: candidates.map(candidate => candidate.row.storageKey), bindingsPerValue: 1, fixedBindings: 1 })) {
+        const uploaded = await tx.uploadedFile.findMany({
+            where: { accountId: input.ownerAccountId, path: { in: [...paths] } },
+            select: { path: true, reuseKey: true },
+        });
+        for (const row of uploaded) reuseKeyByPath.set(row.path, row.reuseKey);
+    }
+    for (const candidate of candidates) {
+        if (reuseKeyByPath.get(candidate.row.storageKey) !== `${discussionAttachmentWritingUploadPrefix}${candidate.row.blobId}`) {
+            return false;
+        }
     }
     return true;
 }
 
 /** Bind and settle custody in the existing post/create transaction, never in a second writer. */
 export async function bindDiscussionAttachmentsInTx(tx: Tx, messageId: string, prepared: readonly PreparedDiscussionAttachmentWrite[] = []): Promise<void> {
+    if (prepared.length === 0) return;
+    await tx.discussionAttachment.createMany({
+        data: prepared.map(candidate => ({ ...candidate.row, messageId })),
+    });
+    const byAccount = new Map<string, Array<Readonly<{ path: string; writingReuseKey: string }>>>();
     for (const candidate of prepared) {
-        await tx.discussionAttachment.create({ data: { ...candidate.row, messageId } });
-        await completeDiscussionAttachmentCandidateCustodyInTx(tx, candidate);
+        const files = byAccount.get(candidate.accountId) ?? [];
+        files.push({
+            path: candidate.row.storageKey,
+            writingReuseKey: `${discussionAttachmentWritingUploadPrefix}${candidate.row.blobId}`,
+        });
+        byAccount.set(candidate.accountId, files);
+    }
+    for (const [accountId, files] of byAccount) {
+        const settled = await settleAccountPrivateFileUploadsInTx(tx, { accountId, files });
+        if (settled !== 'settled') throw new Error('Discussion upload custody is unavailable');
     }
 }
 

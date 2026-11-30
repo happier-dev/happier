@@ -4,15 +4,16 @@ import { ArtifactBlobReferenceV1Schema, type ArtifactBlobStoredContentV1, type A
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { db } from '@/storage/db';
 import type { PrivateFileWrite } from '@/storage/privateFiles/privateFiles';
-import { inTx, type Tx } from '@/storage/inTx';
+import { inReadSnapshot, inTx, type Tx } from '@/storage/inTx';
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { deletePrivateFile } from '@/storage/blob/files';
 import { normalizePrivateFileKey } from '@/storage/privateFiles/privateFileKeys';
 import { preparePrivateBinaryContent, openPrivateBinaryContent, type PrivateBinaryContentInput } from '@/storage/privateFiles/privateBinaryContent';
 import { readArtifactForCallerInTx } from './artifactAccessService';
 import { artifactBlobRejectedUploadPrefix, artifactBlobWritingUploadPrefix,
     writeAccountPrivateFileCandidate, settleAccountPrivateFileUploadInTx,
-    isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUpload, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
+    isAccountPrivateFileUploadActiveInTx, deleteAccountPrivateFileUploads, discardAccountPrivateFileCandidate } from '@/storage/privateFiles/accountPrivateFileCustody';
 import { log } from '@/utils/logging/log';
 
 export { artifactBlobConversionUploadPrefix, artifactBlobWritingUploadPrefix } from '@/storage/privateFiles/accountPrivateFileCustody';
@@ -22,8 +23,7 @@ export type PreparedArtifactBlobWrite = Readonly<{
     accountId: string; row: ArtifactBlobRow; sizeBytes: number; contentSha256: string; candidate: boolean;
 }>;
 export type ArtifactBlobWriteInput = Omit<ArtifactBlobWriteV1, 'content'> & Readonly<{ content?: PrivateBinaryContentInput }>;
-const rejectedUploadPrefix = artifactBlobRejectedUploadPrefix;
-export const artifactBlobRejectedUploadReuseKey = (artifactId: string) => `${rejectedUploadPrefix}${artifactId}`;
+export const artifactBlobRejectedUploadReuseKey = (artifactId: string) => `${artifactBlobRejectedUploadPrefix}${artifactId}`;
 
 const blobPath = (accountId: string, artifactId: string, blobId: string) => ['storage', 'artifact', accountId, artifactId, 'blob', blobId, 'v1'];
 export const artifactBlobCandidateStorageKey = (artifactId: string, blobId: string, uploadId: string) =>
@@ -134,10 +134,10 @@ export async function discardArtifactBlobCandidate(prepared: PreparedArtifactBlo
 
 /** Retry rejected private deletion at the next upload; Account erasure also consumes this custody. */
 export async function cleanupRejectedArtifactBlobUploads(accountId: string): Promise<void> {
-    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: rejectedUploadPrefix } } });
-    for (const candidate of candidates) {
-        await deleteAccountPrivateFileUpload({ id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey });
-    }
+    const candidates = await db.uploadedFile.findMany({ where: { accountId, reuseKey: { startsWith: artifactBlobRejectedUploadPrefix } } });
+    await deleteAccountPrivateFileUploads(candidates.map(candidate => ({
+        id: candidate.id, accountId, path: candidate.path, reuseKey: candidate.reuseKey,
+    })));
 }
 
 /** A blob can only re-enter the head from a retained revision or as a fresh candidate. */
@@ -150,25 +150,78 @@ export async function captureArtifactOrphanBlobsInTx(tx: Tx, artifactId: string)
     return blobs.filter(row => !retainedIds.has(row.id));
 }
 
+const ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY = 8;
+
 /** Unreferenced rows retain exact cleanup custody until idempotent storage deletion succeeds. */
 export async function cleanupArtifactOrphanBlobs(artifactId: string): Promise<bigint> {
-    const obsolete = await inTx(tx => captureArtifactOrphanBlobsInTx(tx, artifactId), { isolationLevel: "Serializable", readOnly: true });
+    const obsolete = await inReadSnapshot(tx => captureArtifactOrphanBlobsInTx(tx, artifactId));
     return deleteArtifactOrphanBlobs(artifactId, obsolete);
 }
 
 async function deleteArtifactOrphanBlobs(artifactId: string, obsolete: readonly ArtifactBlobRow[]): Promise<bigint> {
+    if (obsolete.length === 0) return 0n;
+    const deletedRows: ArtifactBlobRow[] = [];
+    let firstDeleteError: unknown;
+    let hasDeleteFailure = false;
+    let nextIndex = 0;
+    const workerCount = Math.min(ARTIFACT_ORPHAN_BLOB_DELETE_CONCURRENCY, obsolete.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= obsolete.length) return;
+            const row = obsolete[index]!;
+            try {
+                await deletePrivateFile(row.storageKey);
+                deletedRows.push(row);
+            } catch (error) {
+                if (!hasDeleteFailure) {
+                    hasDeleteFailure = true;
+                    firstDeleteError = error;
+                }
+            }
+        }
+    }));
+
     let freedBytes = 0n;
-    for (const row of obsolete) {
-        await deletePrivateFile(row.storageKey);
-        const removed = await inTx(async tx => {
+    if (deletedRows.length > 0) {
+        const deletedIds = deletedRows.map(row => row.id);
+        const deletedById = new Map(deletedRows.map(row => [row.id, row]));
+        freedBytes = await inTx(async tx => {
             const head = await tx.artifact.findUnique({ where: { id: artifactId }, select: { currentBlobId: true } });
-            if (head?.currentBlobId === row.id || await tx.artifactRevision.findFirst({ where: { artifactId, blobId: row.id } })) {
+            const referencedIds = new Set<string>();
+            if (head?.currentBlobId) referencedIds.add(head.currentBlobId);
+            for (const ids of portableQueryChunks({ values: deletedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                const revisions = await tx.artifactRevision.findMany({
+                    where: { artifactId, blobId: { in: [...ids] } },
+                    select: { blobId: true },
+                });
+                for (const revision of revisions) {
+                    if (revision.blobId) referencedIds.add(revision.blobId);
+                }
+            }
+            if (deletedRows.some(row => referencedIds.has(row.id))) {
                 throw new Error('Artifact blob cleanup lost its unreferenced precondition');
             }
-            return tx.artifactBlob.deleteMany({ where: { id: row.id, artifactId, storageKey: row.storageKey } });
+            const existingRows: Array<Readonly<{ id: string; storageKey: string; storedSizeBytes: bigint }>> = [];
+            for (const ids of portableQueryChunks({ values: deletedIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                existingRows.push(...await tx.artifactBlob.findMany({
+                    where: { artifactId, id: { in: [...ids] } },
+                    select: { id: true, storageKey: true, storedSizeBytes: true },
+                }));
+            }
+            const removable = existingRows.filter(row => deletedById.get(row.id)?.storageKey === row.storageKey);
+            if (removable.length > 0) {
+                for (const ids of portableQueryChunks({ values: removable.map(row => row.id), bindingsPerValue: 1, fixedBindings: 1 })) {
+                    await tx.artifactBlob.deleteMany({ where: { artifactId, id: { in: [...ids] } } });
+                }
+            }
+            let total = 0n;
+            for (const row of removable) total += row.storedSizeBytes;
+            return total;
         });
-        if (removed.count === 1) freedBytes += row.storedSizeBytes;
     }
+    if (hasDeleteFailure) throw firstDeleteError;
     return freedBytes;
 }
 

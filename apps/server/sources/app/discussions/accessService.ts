@@ -28,8 +28,8 @@ import { backgroundDeliveryAuthentication, type SessionAccessAuthentication } fr
 import { mayInjectResourceContextInTx } from "@/app/session/access/sessionContextInjection";
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { applyResourceRecipientKeyEnvelopesInTx, mayManageResourceGrants, projectResourceRecipientCensus,
-    projectResourceRecipientEnvelope, validateResourceGrantPrincipalInTx, validateResourceRecipientEnvelopeCommit,
-    type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
+    projectResourceRecipientEnvelope, validateResourceGrantAccountPrincipalsInTx, validateResourceGrantPrincipalInTx,
+    validateResourceRecipientEnvelopeCommit, type ResourceRecipientEnvelopeStorageAdapter } from "@/app/teams/resourceGrantAccess";
 import { inTx, TransactionReplayRequiredError, type Tx } from "@/storage/inTx";
 import { captureReadSnapshot } from "@/storage/captureReadSnapshot";
 import { acquireDiscussionMutationAccountsInTx, discussionContextStorageAdapter, discussionGrantStorageAdapter, isDiscussionAccountCredentialAdmittedInTx, resolveDiscussionAudienceInTx, resolveDiscussionAudiencesInTx,
@@ -74,10 +74,16 @@ export async function validateInitialDiscussionGrantsInTx(tx: Tx, input: Readonl
     if (mode.status !== "ready") return discussionFailure("discussion_encryption_mode_mismatch");
     const participantAccountIds = (input.request.participants ?? []).flatMap(participant => participant.kind === 'account' ? [participant.accountId] : []);
     if (new Set(participantAccountIds).size !== participantAccountIds.length) return discussionFailure("discussion_subject_ineligible");
-    for (const accountId of participantAccountIds) {
-        const error = await validateResourceGrantPrincipalInTx(tx, { actorAccountId: input.actorAccountId,
-            ownerAccountId: input.actorAccountId, principal: { kind: "account", accountId }, hasExistingGrant: false });
-        if (error) return discussionFailure(`discussion_${error}`);
+    if (participantAccountIds.length > 0) {
+        const errors = await validateResourceGrantAccountPrincipalsInTx(tx, {
+            actorAccountId: input.actorAccountId,
+            ownerAccountId: input.actorAccountId,
+            accountIds: participantAccountIds,
+        });
+        for (const accountId of participantAccountIds) {
+            const error = errors.get(accountId);
+            if (error) return discussionFailure(`discussion_${error}`);
+        }
     }
     // A passage thread reaches the people already entitled to its Doc, including
     // Team/Group readers. Their source grants establish eligibility; they need
@@ -123,9 +129,14 @@ export async function applyInitialDiscussionGrantsInTx(tx: Tx, input: Readonly<{
         data: input.initial.participantAccountIds.map(accountId => ({ principalKind: 'account', discussionId: input.discussionId,
             accountId, accessLevel: "edit" as const, createdByAccountId: input.actorAccountId })),
     });
-    for (const envelope of input.initial.recipientKeyEnvelopes) {
-        await discussionRecipientEnvelopeStorageAdapter.writeRecipientEnvelopeInTx(tx, input.discussionId, envelope);
-    }
+    if (input.initial.recipientKeyEnvelopes.length > 0) await tx.discussionKeyEnvelope.createMany({
+        data: input.initial.recipientKeyEnvelopes.map(envelope => ({
+            discussionId: input.discussionId,
+            recipientAccountId: envelope.recipientAccountId,
+            encryptedDataKey: privacyKit.decodeBase64(envelope.encryptedDataKey),
+            recipientContentPublicKeyFingerprint: envelope.recipientContentPublicKeyFingerprint,
+        })),
+    });
 }
 
 /** Everyone entitled to the resource may inspect its explicit grant roster. */

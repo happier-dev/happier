@@ -3,7 +3,7 @@ import * as privacyKit from "privacy-kit";
 import type { Prisma } from "@prisma/client";
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import { DiscussionAnchorV1Schema, type DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
-import { acquireArtifactPublicationLocksInTx, resolveArtifactAudienceInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
+import { acquireArtifactPublicationLocksInTx, resolveArtifactAudiencesInTx, resolveArtifactPublicationAdmissionIntent } from '@/app/artifacts/artifactAccessService';
 import { resolveDiscussionDocTargetInTx } from './docPassages';
 import type { ResourceContextStorageAdapter } from '@/app/session/access/sessionContextInjection';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from "@happier-dev/protocol/storage/artifactStoredContent";
@@ -83,7 +83,10 @@ async function readDiscussionMutationAudienceInTx(tx: Tx, input: DiscussionMutat
         ...input.additionalAccountIds ?? [],
         ...publicationAudience,
     ];
-    for (const artifactId of artifactIds) additionalAccountIds.push(...await resolveArtifactAudienceInTx(tx, artifactId));
+    if (artifactIds.length > 0) {
+        const artifactAudiences = await resolveArtifactAudiencesInTx(tx, artifactIds);
+        for (const artifactId of artifactIds) additionalAccountIds.push(...artifactAudiences.get(artifactId) ?? []);
+    }
     const audience = await readSessionAccountCursorAudienceInTx(tx, sessionIds, additionalAccountIds);
     return { ownerAccountId: discussion?.ownerAccountId, sessionIds, additionalAccountIds, artifactIds, audience };
 }

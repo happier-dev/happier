@@ -63,12 +63,61 @@ export async function settleAccountPrivateFileUploadInTx(tx: Tx, input: Readonly
     return settled.count === 1 ? 'settled' : 'custody_unavailable';
 }
 
+/** Batch-settle multiple writing-custody rows for one Account atomically with admission. */
+export async function settleAccountPrivateFileUploadsInTx(tx: Tx, input: Readonly<{
+    accountId: string;
+    files: readonly Readonly<{ path: string; writingReuseKey: string }>[];
+}>): Promise<'settled' | 'account_unavailable' | 'custody_unavailable'> {
+    if (input.files.length === 0) return 'settled';
+    if (!await isAccountPrivateFileUploadActiveInTx(tx, input.accountId)) return 'account_unavailable';
+    const paths = [...new Set(input.files.map(file => file.path))];
+    if (paths.length !== input.files.length) return 'custody_unavailable';
+    const settled = await tx.uploadedFile.deleteMany({
+        where: {
+            accountId: input.accountId,
+            path: { in: paths },
+            OR: input.files.map(file => ({ path: file.path, reuseKey: file.writingReuseKey })),
+        },
+    });
+    return settled.count === input.files.length ? 'settled' : 'custody_unavailable';
+}
+
 /** Failed physical deletion leaves its exact Account-owned locator available for retry. */
 export async function deleteAccountPrivateFileUpload(input: Readonly<{
     accountId: string; id: string; path: string; reuseKey?: string | null;
 }>): Promise<void> {
     await deletePrivateFile(input.path);
     await db.uploadedFile.deleteMany({ where: input });
+}
+
+const PRIVATE_FILE_DELETE_CONCURRENCY = 8;
+
+/** Delete rejected upload custody rows in one bounded-parallel wave while retaining failed locators. */
+export async function deleteAccountPrivateFileUploads(
+    uploads: readonly Readonly<{ accountId: string; id: string; path: string; reuseKey?: string | null }>[],
+    concurrency = PRIVATE_FILE_DELETE_CONCURRENCY,
+): Promise<void> {
+    if (uploads.length === 0) return;
+    let nextIndex = 0;
+    let firstError: unknown;
+    let hasError = false;
+    const workerCount = Math.min(concurrency, uploads.length);
+    await Promise.all(Array.from({ length: workerCount }, async () => {
+        for (;;) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= uploads.length) return;
+            try {
+                await deleteAccountPrivateFileUpload(uploads[index]!);
+            } catch (error) {
+                if (!hasError) {
+                    hasError = true;
+                    firstError = error;
+                }
+            }
+        }
+    }));
+    if (hasError) throw firstError;
 }
 
 /** Retain an exact rejected candidate locator before attempting private deletion. */
