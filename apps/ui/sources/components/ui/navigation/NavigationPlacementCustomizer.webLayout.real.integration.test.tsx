@@ -13,9 +13,10 @@ import { CustomModal } from '@/modal/components/CustomModal';
 import { NavigationPlacementCustomizerView, type NavigationPlacementItem } from './NavigationPlacementCustomizer';
 
 // The browser window is the platform boundary; the sheet, list, rows and their sizing stay real.
+const viewport = vi.hoisted(() => ({ width: 390, height: 844 }));
 vi.mock('react-native', async () => ({
     ...(await vi.importActual<Record<string, unknown>>('react-native-web')),
-    useWindowDimensions: () => ({ width: 390, height: 844, scale: 1, fontScale: 1 }),
+    useWindowDimensions: () => ({ ...viewport, scale: 1, fontScale: 1 }),
 }));
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
@@ -36,6 +37,8 @@ function PlacementBody() {
 }
 
 it('gives a phone sheet placement list a measured height and reaches its last control through the sheet scroller', async () => {
+    viewport.width = 390;
+    viewport.height = 844;
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
@@ -66,6 +69,36 @@ it('gives a phone sheet placement list a measured height and reaches its last co
         expect(last.top).toBeGreaterThanOrEqual(viewport.top);
         expect(last.bottom).toBeLessThanOrEqual(viewport.bottom);
         expect(last.receivesPointer).toBe(true);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('fits a desktop single-row customizer to its content within the modal bound', async () => {
+    viewport.width = 1440;
+    viewport.height = 900;
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    function Body() {
+        return <NavigationPlacementCustomizerView surfaceId="composer" items={items.slice(0, 1)}
+            preferences={{ orderedIds: [], placements: {} }} onChange={() => {}}
+            showHeader={false} testID="desktop-placements" />;
+    }
+    try {
+        await act(async () => root.render(<CustomModal visible onClose={() => {}}
+            config={{ id: 'desktop-customize', type: 'custom', component: Body, chrome: {
+                kind: 'card', title: 'Customize composer', scrollHost: 'bounded', bodyScroll: 'none',
+                dimensions: { size: 'lg' }, testID: 'desktop-card',
+                footer: <RoundButton title="Done" size="small" onPress={() => {}} />,
+            } }} />));
+        const layout = await measureWebLayout(document.body, {
+            viewport, settle: replay => act(replay),
+        });
+        // The reported regression consumed almost the entire 900px viewport for one row.
+        expect(layout.rect('desktop-card').height).toBeLessThan(viewport.height / 2);
+        expect(layout.rect('desktop-placements.placement:action-0:pinned').receivesPointer).toBe(true);
     } finally {
         await act(async () => root.unmount());
         host.remove();

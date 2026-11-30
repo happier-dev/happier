@@ -133,6 +133,12 @@ describe('TranscriptSelectionToolbar', () => {
 
         await pressByTestId(screen, 'enter-a');
 
+        // Every full-width host between the pill and transcript must pass the empty band through.
+        const wrappers = screen.findAll(node => typeof node.type === 'string'
+            && node.props.style?.width === '100%');
+        expect(wrappers.length).toBeGreaterThan(0);
+        for (const wrapper of wrappers) expect(wrapper.props.pointerEvents).toBe('box-none');
+
         const countNode = screen.findByTestId('transcript-selection-toolbar-count');
         expect(countNode).not.toBeNull();
         expect(countNode!.props.accessibilityLabel).toBe('1 message selected');

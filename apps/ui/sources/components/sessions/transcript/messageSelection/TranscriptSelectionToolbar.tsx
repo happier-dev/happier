@@ -174,6 +174,7 @@ export function TranscriptSelectionToolbar(props: Readonly<{
 
     return (
         <View
+            pointerEvents="box-none"
             accessibilityLiveRegion="polite"
             style={typeof props.maxWidth === 'number' && Number.isFinite(props.maxWidth)
                 ? { width: '100%', maxWidth: props.maxWidth, alignSelf: 'center' }

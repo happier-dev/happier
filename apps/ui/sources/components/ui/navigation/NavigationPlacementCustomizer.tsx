@@ -190,7 +190,7 @@ export function NavigationPlacementCustomizer(props: CustomizerProps & CustomMod
     </View>, [setPreferences, props.onClose, props.testID]);
     React.useEffect(() => {
         props.setChrome?.({ kind: 'card', title: customizerTitle(props), subtitle: props.description ?? t('navigationPlacement.description'),
-            scrollHost: 'body', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
+            scrollHost: scrollsInBody ? 'body' : 'bounded', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
     }, [footer, props.setChrome, props.surfaceId, props.title, props.description, scrollsInBody]);
     return <NavigationPlacementCustomizerView {...props} scope={scope} preferences={owner.preferences}
         placementsBySurface={placementsBySurface} onChange={setPreferences} showHeader={false} scrollsInBody={scrollsInBody} />;
@@ -357,7 +357,7 @@ export function NavigationPlacementCustomizerView(props: CustomizerProps & Reado
                 onChange: props.onChange,
             }) })}
         </View> : null}
-    <ItemList testID={testID} {...(inBody ? IN_BODY_LIST_PROPS : null)}>
+    <ItemList testID={testID} {...(inBody ? IN_BODY_LIST_PROPS : { style: CONTENT_LIST_STYLE })}>
         {props.showHeader !== false ? <PageHeader title={customizerTitle(props)} description={props.description ?? t('navigationPlacement.description')} /> : null}
         <PlacementRows dragSurfaceId={props.surfaceId} address={customizerAddress(props)} items={props.items}
             fixedItems={props.fixedItems} placementLabels={props.placementLabels} activeGroup={props.activeGroup}
@@ -416,7 +416,7 @@ export function DetailNavigationCustomizer(props: DetailNavigationCustomizerProp
     React.useEffect(() => {
         props.setChrome?.({ kind: 'card', title: t('navigationPlacement.detailTitle', { name: props.pageTitle }),
             subtitle: t('navigationPlacement.detailDescription'),
-            scrollHost: 'body', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
+            scrollHost: scrollsInBody ? 'body' : 'bounded', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
     }, [footer, props.setChrome, props.pageTitle, scrollsInBody]);
     const deviceTabs = React.useMemo(() => [
         { id: 'desktop' as const, label: t('navigationPlacement.desktop'), icon: <Icon name="desktop" size={ICON_SIZE.sm} color={theme.colors.text.secondary} /> },
@@ -430,7 +430,7 @@ export function DetailNavigationCustomizer(props: DetailNavigationCustomizerProp
                 accessibilityLabel={t('navigationPlacement.deviceLabel')} testIDPrefix={`${testID}.device`} />
         </View>
         {/* Keyed by device: switching device opens the other list at its top. */}
-        <ItemList key={device} testID={`${testID}.${device}`} {...(scrollsInBody ? IN_BODY_LIST_PROPS : null)}>
+        <ItemList key={device} testID={`${testID}.${device}`} {...(scrollsInBody ? IN_BODY_LIST_PROPS : { style: CONTENT_LIST_STYLE })}>
             {sections.map(section => <DetailPlacementSection key={`${device}:${section.id}`} section={section}
                 dragSurfaceId={`${props.pageKind}.${device}.${section.id}`} scope={scope}
                 scrollRef={scrollsInBody ? sheetScroll : undefined} testID={`${testID}.${section.id}`} />)}
@@ -470,7 +470,8 @@ function DetailPageTabsPosition(props: Readonly<{ pageKind: string; testID: stri
     </ItemGroup>;
 }
 
-const PINNED_COLUMN_STYLE = { flex: 1, minHeight: 0 } as const;
+const PINNED_COLUMN_STYLE = { flexShrink: 1, minHeight: 0 } as const;
+const CONTENT_LIST_STYLE = { flexGrow: 0, flexShrink: 1, flexBasis: 'auto' } as const;
 
 /**
  * Whether a customizer's rows scroll in its sheet's body. A phone opens it as a bottom sheet (`phonePresentation:
