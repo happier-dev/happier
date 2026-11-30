@@ -1,12 +1,18 @@
+import { readFile } from 'node:fs/promises';
 import { afterEach, expect, it, vi } from 'vitest';
 
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { readStoredCredentials, readStoredCredentialsForServerId, updateSettings, writeCredentialsTokenOnlyForServerId } from '@/persistence';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { admitWidgetActionSurfaceV1 } from '@happier-dev/protocol/widgets';
 import { seedTestServerProfile } from '@/testkit/serverProfiles';
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>();
+  return { ...fs, readFile: vi.fn(fs.readFile) };
+});
 
 it('uses the authenticated Home application carrier for an explicitly selected Action profile', async () => {
   await withTempDir('happier-action-home-carrier-', async homeDir => {
@@ -23,11 +29,15 @@ it('uses the authenticated Home application carrier for an explicitly selected A
         endpoints: [{ kind: 'https', url: applicationUrl }] } });
     await writeCredentialsTokenOnlyForServerId(profile.id, { token: 'fixture-carrier-token' });
 
+    vi.mocked(readFile).mockClear();
     const target = await resolveActionCliCredentialTarget({ requestedServerId: profile.id, requireServerIdentityId: true,
       deps: { readCredentialsFn: readStoredCredentials, readCredentialsForServerIdFn: readStoredCredentialsForServerId,
         getServerProfileFn: getServerProfile } });
     expect(target).toMatchObject({ credentials: { token: 'fixture-carrier-token' }, canonicalServerUrl,
       fixedServer: { serverId: profile.id, serverIdentityId: 'srv_carrier', serverApiUrl: applicationUrl } });
+    const filesRead = vi.mocked(readFile).mock.calls.map(([path]) => path);
+    expect(filesRead.filter(path => path === configuration.settingsFile)).toHaveLength(1);
+
   });
 });
 

@@ -1,5 +1,5 @@
 import type { StoredCredentials } from '@/persistence';
-import { resolveServerProfileHomeIdentityId, type ServerProfile } from '@/server/serverProfiles';
+import { resolveServerProfileHomeIdentityId, type getServerProfile } from '@/server/serverProfiles';
 import { observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { configuration } from '@/configuration';
 import { resolveServerProfileApiUrl } from '@/configuration/serverSelection';
@@ -10,7 +10,7 @@ export { ACTION_CLI_SERVER_ID_FLAG } from './parseCommandInput';
 export type ActionCliCredentialTargetDeps = Readonly<{
   readCredentialsFn: () => Promise<StoredCredentials | null>;
   readCredentialsForServerIdFn: (serverId: string) => Promise<StoredCredentials | null>;
-  getServerProfileFn: (serverId: string) => Promise<ServerProfile>;
+  getServerProfileFn: typeof getServerProfile;
 }>;
 
 export type ActionCliFixedServerTarget = Readonly<{
@@ -67,9 +67,13 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
   /** Portable endpoint for exported commands, not a device-local connection override. */
   canonicalServerUrl?: string;
 }>> {
-  const prepareProfile = async (profile: ServerProfile | null, credentials: StoredCredentials | null) => {
+  const readProfile = (id: string) => params.deps.getServerProfileFn(id, { includeVerifiedHomeIdentity: true });
+  const prepareProfile = async (profile: Awaited<ReturnType<typeof readProfile>> | null, credentials: StoredCredentials | null) => {
     if (!profile || !credentials || profile.homeConnectionDescriptorAuthority === 'exact' && profile.homeConnectionDescriptor) {
-      return { profile, serverIdentityId: profile ? await resolveServerProfileHomeIdentityId(profile.id) ?? undefined : undefined };
+      const identity = profile?.verifiedHomeIdentityId === undefined && profile
+        ? await resolveServerProfileHomeIdentityId(profile.id)
+        : profile?.verifiedHomeIdentityId;
+      return { profile, serverIdentityId: identity ?? undefined };
     }
     // URL-only profiles can authenticate a Home even while its descriptor is
     // withheld. Keep that identity invocation-scoped at the observation owner.
@@ -81,11 +85,12 @@ export async function resolveActionCliCredentialTarget(params: Readonly<{
   };
   if (params.requestedServerId === null) {
     const credentials = await params.deps.readCredentialsFn();
-    const { serverIdentityId } = await prepareProfile(await params.deps.getServerProfileFn(configuration.activeServerId).catch(() => null), credentials);
+    if (!credentials) return { credentials: null, fixedServer: null };
+    const { serverIdentityId } = await prepareProfile(await readProfile(configuration.activeServerId).catch(() => null), credentials);
     return { credentials, fixedServer: null,
       ...(serverIdentityId ? { serverIdentityId } : {}) };
   }
-  const selectedProfile = await params.deps.getServerProfileFn(params.requestedServerId);
+  const selectedProfile = await readProfile(params.requestedServerId);
   const credentials = await params.deps.readCredentialsForServerIdFn(selectedProfile.id);
   const prepared = await prepareProfile(selectedProfile, credentials);
   const profile = prepared.profile ?? selectedProfile;

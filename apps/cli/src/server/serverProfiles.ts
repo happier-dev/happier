@@ -469,19 +469,26 @@ async function withProfileUsage(profile: ServerProfile, usedAt?: number): Promis
   return { ...profile, lastUsedAt: observations[profile.id] ?? 0 };
 }
 
-export async function getServerProfile(identifierRaw: string): Promise<ServerProfile> {
+type ServerProfileWithIdentity = ServerProfile & Readonly<{ verifiedHomeIdentityId?: string | null }>;
+
+export async function getServerProfile(
+  identifierRaw: string,
+  options?: Readonly<{ includeVerifiedHomeIdentity: true }>,
+): Promise<ServerProfileWithIdentity> {
   const identifier = asStringId(identifierRaw);
-  const settings: any = await readSettings();
-  const servers = settings?.servers && typeof settings.servers === 'object' ? settings.servers : {};
-  const resolvedId = findProfileIdByIdentifier(servers as any, identifier);
+  const servers = (await readSettings()).servers ?? {};
+  const resolvedId = findProfileIdByIdentifier(servers, identifier);
   if (!resolvedId) {
     throw Object.assign(new Error(`Server profile not found: ${identifier}`), { code: 'invalid_arguments' });
   }
-  const profile = coerceProfile((servers as any)[resolvedId]);
+  const profile = coerceProfile(servers[resolvedId]);
   if (!profile) {
     throw new Error(`Server profile is invalid: ${resolvedId}`);
   }
-  return withProfileUsage(profile);
+  const profileWithUsage = await withProfileUsage(profile);
+  return options?.includeVerifiedHomeIdentity
+    ? { ...profileWithUsage, verifiedHomeIdentityId: resolveSavedServerProfileHomeIdentityId(servers, profile.id) }
+    : profileWithUsage;
 }
 
 export function getActiveServerProfile(options: Readonly<{ required: false }>): Promise<ServerProfile | null>;
