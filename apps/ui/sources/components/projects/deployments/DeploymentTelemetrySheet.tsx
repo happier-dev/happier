@@ -294,8 +294,11 @@ export function DeploymentTelemetrySheet(
   const rejectedMachineId = refusal?.error === 'telemetry_role_inactive'
     && refusal.details && typeof refusal.details === 'object' && 'machineId' in refusal.details
     ? refusal.details.machineId : null;
-  const roleOffMachineId = rejectedMachineId ?? (collectorId && !collectors.some(machine => machine.id === collectorId) ? collectorId : null);
-  const roleOffMachine = canManage && requests ? allMachines.find(machine => machine.id === roleOffMachineId) : undefined;
+  // The Machine can publish the new role before its RPC reply. Keep the
+  // editor mounted for the selected Machine so that publication cannot cancel the Action.
+  const recoveryMachine = canManage && requests
+    ? allMachines.find(machine => machine.id === (rejectedMachineId ?? collectorId))
+    : undefined;
   return (
     <ListPresentationProvider value="page" pageInsets="contained">
       <View
@@ -334,9 +337,9 @@ export function DeploymentTelemetrySheet(
             disabled={saving || !canManage || !requests}
             onSelectMachine={(machine) => change(setCollectorId)(machine.id)}
           />
-          {roleOffMachine ? (
-            <CollectorRoleRecovery key={roleOffMachine.id} machine={roleOffMachine} environment={environment} onDraftOpened={props.onClose}
-              machineName={getMachineDisplayName(roleOffMachine, allMachines)} lifetime={lifetime}
+          {recoveryMachine ? (
+            <CollectorRoleRecovery key={recoveryMachine.id} machine={recoveryMachine} environment={environment} onDraftOpened={props.onClose}
+              machineName={getMachineDisplayName(recoveryMachine, allMachines)} lifetime={lifetime}
               disabled={saving} onEnabled={() => setRefusal(null)} />
           ) : null}
           {offerTeamCollector && requests && canManage ? (

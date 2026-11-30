@@ -5,6 +5,7 @@ import {
   createDeploymentEnvironmentHeaderV1,
 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1 } from '@happier-dev/protocol/machines/roles/machineRolesV1';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import {
   act,
   renderScreen,
@@ -15,6 +16,7 @@ import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactSt
 import { createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { installSessionActionRpcBoundary } from '@/dev/testkit/harness/sessionActionRpcBoundary';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -235,6 +237,61 @@ describe('Environment telemetry sheet', () => {
       await screen.unmount();
       context.dispose();
       await account.dispose();
+    }
+  });
+
+  it('keeps the role recovery alive when the Machine publishes its active role before the RPC reply', async () => {
+    const { settingsParse } = await import('@/sync/domains/settings/settings');
+    const account = await createSecretSettingsTestHarness({ settings: settingsParse({
+      actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'machines.roles.set': ['ui'] } },
+    }) });
+    const context = await captureLazyActionAccountContext(account.scope.serverId);
+    const [pluginId, roleId] = DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1.split('/');
+    const machine = createHydratedPlainMachineFixture({ id: 'collector-old', accountId: account.scope.accountId,
+      machine: { activeAt: Date.now(), daemonState: { machineRoles: { plugins: [{
+        pluginId: pluginId!, declaration: { id: roleId!, title: 'Telemetry', description: 'Collect telemetry' },
+      }] } } },
+    });
+    const rpc = Promise.withResolvers<AbortSignal>();
+    const reply = Promise.withResolvers<void>();
+    const policy = { active: [DATABASE_TELEMETRY_MACHINE_ROLE_ID_V1] };
+    const socketRequests = installSessionActionRpcBoundary(async (request, { signal }) => {
+      expect(request.method).toBe(`${machine.id}:${RPC_METHODS.MACHINES_ROLES_SET}`);
+      rpc.resolve(signal);
+      await reply.promise;
+      return { status: 'applied', policy, metadataVersion: machine.metadataVersion + 1 };
+    });
+    await publishMachineInventoryForTest(account.scope, [machine]);
+    const setTelemetry = vi.fn(async () => ({
+      ok: true as const, environmentId: 'production', revision: 2, state: 'redeploy_required' as const,
+    }));
+    const screen = await renderScreen(<ModalProvider><View testID="host" /></ModalProvider>);
+    try {
+      await act(async () => {
+        showDeploymentTelemetrySheet({ detail: setUpDetail(), lifetime: context.accountLifetime,
+          environmentName: 'Production', setTelemetry, setBindings: vi.fn(), onSaved: vi.fn() });
+      });
+      await act(async () => {
+        screen.pressByTestId('project-deployments.telemetry.enable-role');
+      });
+      await vi.waitFor(() => expect(socketRequests).toHaveLength(1));
+      const signal = await rpc.promise;
+      await act(async () => {
+        await publishMachineInventoryForTest(account.scope, [{
+          ...machine, metadata: { ...machine.metadata!, rolesV1: policy }, metadataVersion: machine.metadataVersion + 1,
+        }]);
+      });
+      expect(signal.aborted).toBe(false);
+      await act(async () => { reply.resolve(); });
+      await screen.pressByTestIdAsync('project-deployments.telemetry.save');
+      expect(setTelemetry).toHaveBeenCalledOnce();
+    } finally {
+      reply.resolve();
+      await act(async () => { Modal.hideAll(); });
+      await screen.unmount();
+      context.dispose();
+      await account.dispose();
+      installDisconnectedServerSocketBoundary();
     }
   });
 
