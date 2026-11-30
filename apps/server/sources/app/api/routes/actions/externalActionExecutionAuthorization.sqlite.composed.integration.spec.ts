@@ -4245,10 +4245,12 @@ describe("external Action execution authorization", () => {
         } finally { await app.close(); }
     });
 
-    it.each(['session.sections.archive', 'session.delete'] as const)('%s completes an owned active Session through its reviewed signed Stop child', async actionId => {
+    it.each([
+        ['session.sections.archive', 'stops an owned active Session through its reviewed signed child'],
+        ['session.delete', 'refuses native deletion at a Machine outside the original root binding'],
+    ] as const)('%s %s', async (actionId) => {
         const fixture = await createFixture({ qualifiedPat: true });
-        // The persisted caller preference admits Delete without starting a second
-        // approval workflow; its declared exact Stop child still uses the real issuer.
+        // Waive the approval dialog so the signed Delete reaches native Machine admission.
         if (actionId === 'session.delete') await db.account.update({ where: { id: fixture.account.id }, data: {
             settings: JSON.stringify({ t: 'plain', v: { actionsSettingsV1: { v: 1,
                 approvalWaivedSurfaces: { 'session.delete': ['cli'] } } } }), settingsVersion: 1,
@@ -4451,19 +4453,36 @@ describe("external Action execution authorization", () => {
                 surface: 'cli', authority: resolveExternalActionRootInvocationAuthority(prepared!.authorization), serverId: homeId,
                 runtimeAccountId: fixture.account.id, actionRequestId: envelope.requestId, originalActionEnvelope: envelope,
                 externalActionExecutionAuthorization: prepared!.authorization, externalActionTarget: root.binding.target }));
-            expect(result, JSON.stringify({ result, nativeStops, receiverContexts, issued: issued.slice(start), packets: admittedPackets.map(packet => packet.method), relayAcknowledgements, receiverDiagnostics })).toEqual({ ok: true,
-                result: actionId === 'session.delete' ? { success: true } : { archivedSessionIds: [member.id], failures: [], unknownSessionIds: [] } });
+            const diagnostics = JSON.stringify({ result, nativeStops, receiverContexts, issued: issued.slice(start),
+                packets: admittedPackets.map(packet => packet.method), relayAcknowledgements, receiverDiagnostics });
+            if (actionId === 'session.delete') {
+                // Native Delete is bound to its receiving Machine. Only its reviewed Stop
+                // child can cross Machines under the source root.
+                expect(root.binding).toMatchObject({ machineId: fixture.machine.id, installationId: fixture.machine.installationId });
+                expect(worker.id).not.toBe(root.binding.machineId);
+                expect(result, diagnostics).toMatchObject({
+                    ok: false,
+                    errorCode: 'machine_target_not_current',
+                    error: expect.stringContaining('root_target_mismatch'),
+                    failureCause: { phase: 'dispatch' },
+                });
+                expect(issued.slice(start).filter(request => request.path === `/v1/sessions/${member.id}`)).toEqual([]);
+                expect(nativeStops).toEqual([]);
+                expect(admittedPackets).toEqual([]);
+                expect(await db.session.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ active: true, archivedAt: null });
+                expect(await db.session.findUniqueOrThrow({ where: { id: foreignSession.id } })).toMatchObject({ active: true, archivedAt: null });
+                return;
+            }
+            expect(result, diagnostics).toEqual({ ok: true, result: { archivedSessionIds: [member.id], failures: [], unknownSessionIds: [] } });
             expect(nativeStops).toEqual([member.id]);
             expect(receiverContexts).toEqual([{ bypassApprovals: undefined, confirmation: undefined, target: { kind: 'session', sessionId: member.id } }]);
             expect(admittedPackets).toHaveLength(1);
             expect(admittedPackets[0]?.method).toBe(`${worker.id}:${RPC_METHODS.STOP_SESSION}`);
             expect(admittedPackets[0]?.callerInputAuthorization?.binding).toMatchObject({ actionId, machineId: fixture.machine.id });
-            const path = actionId === 'session.delete' ? `/v1/sessions/${member.id}` : `/v2/sessions/${member.id}/archive`;
-            const effect = actionId === 'session.delete' ? actionId : 'session.archive';
+            const path = `/v2/sessions/${member.id}/archive`;
             expect(issued.slice(start).filter(request => request.path === path))
-                .toEqual([{ path, status: 409, effect }, { path, status: 200, effect }]);
-            if (actionId === 'session.delete') expect(await db.session.findUnique({ where: { id: member.id } })).toBeNull();
-            else expect(await db.session.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ active: false, archivedAt: expect.any(Date) });
+                .toEqual([{ path, status: 409, effect: 'session.archive' }, { path, status: 200, effect: 'session.archive' }]);
+            expect(await db.session.findUniqueOrThrow({ where: { id: member.id } })).toMatchObject({ active: false, archivedAt: expect.any(Date) });
             expect(await db.session.findUniqueOrThrow({ where: { id: foreignSession.id } })).toMatchObject({ active: true, archivedAt: null });
             const packet = admittedPackets[0];
             if (!packet?.machineAdmission || !packet.workspaceSyncSourceExecution || !packet.callerInputAuthorization) {
@@ -4475,7 +4494,7 @@ describe("external Action execution authorization", () => {
                 daemonToken: token, serverHttpBaseUrl: origin });
             // Prove retirement, not merely the now-inactive/archived Session:
             // the same exact signed proof is current immediately before revocation.
-            if (actionId !== 'session.delete') expect(await isReceiverCurrent()).toBe(true);
+            expect(await isReceiverCurrent()).toBe(true);
             await db.machine.update({ where: { id: worker.id }, data: { revokedAt: new Date() } });
             expect(await isReceiverCurrent()).toBe(false);
             expect(nativeStops).toEqual([member.id]);
