@@ -216,6 +216,9 @@ function replyHarness() {
     const reply = {
         code: vi.fn(function code() { return reply; }),
         header: vi.fn(function header() { return reply; }),
+        type: vi.fn(function type() { return reply; }),
+        elapsedTime: 0,
+        serialize: JSON.stringify,
         send: vi.fn((payload) => payload),
     };
     return reply;
@@ -373,6 +376,7 @@ describe("plugin Availability routes", () => {
         ]}`)!.handler({
             ...request,
             body: {},
+            query: {},
         }, replyHarness());
         await app.routes.get(`POST ${PluginAvailabilityActionHttpPathsV1[
             "account.plugins.availability.uiArtifact.read"

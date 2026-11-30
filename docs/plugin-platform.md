@@ -6260,6 +6260,10 @@ page and returns it as `intentCensus` alongside the compact inventory. The
 reader continues with `intents.list` when another page is needed or when a Home
 returns only the inventory. The compact response remains independently
 negotiated through `Accept`.
+Successful materialization reads emit `Server-Timing` for inventory, wire
+projection, JSON serialization and total server preparation. The optional
+`intent` timing measures the first intent page when requested. Compression,
+transfer and client decoding occur after server preparation.
 Individual unreadable projections appear in `failedPluginIds`. A caller that consumes
 only intent and release facts sends `omitDeclarations: true`: the CLI execution-selection
 reads get no `currentDeclaration` or `machineDeclarations` (11 KB instead of 8.3 MB for 29

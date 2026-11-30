@@ -257,28 +257,45 @@ export function registerPluginAvailabilityRoutes(
         preHandler: app.authenticate,
     }, async (request, reply) => {
         try {
+            const timings: string[] = [];
+            const record = (phase: string, duration: number) => timings.push(`${phase};dur=${duration.toFixed(3)}`);
             const accountId = requestUserId(request);
+            const inventoryStarted = performance.now();
             const materializations = await operations.readMaterializations({ accountId, input: request.body });
+            record('inventory', performance.now() - inventoryStarted);
             const includeIntents = request.query[PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY] === '1';
-            const body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
+            const projectionStarted = performance.now();
+            let body = encodePluginAccountAvailabilityMaterializationsReadV1(materializations, {
                 compactCensus: request.headers.accept === PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE,
             });
-            if (!includeIntents) return body;
+            record('projection', performance.now() - projectionStarted);
 
-            const knownPluginIds = new Set<string>();
-            for (const snapshot of materializations.snapshots) {
-                for (const row of snapshot.materializations) knownPluginIds.add(row.pluginId);
+            if (includeIntents) {
+                const intentStarted = performance.now();
+                const knownPluginIds = new Set<string>();
+                for (const snapshot of materializations.snapshots) {
+                    for (const row of snapshot.materializations) knownPluginIds.add(row.pluginId);
+                }
+                try {
+                    const intentCensus = await operations.listIntentIds({ accountId, input: { knownPluginIds: [...knownPluginIds] } });
+                    body = { ...body, intentCensus };
+                } catch (error) {
+                    // Preserve the admitted inventory and let the existing census
+                    // retry classify the failure through the ordinary intent route.
+                    request.log.warn({ code: error instanceof PluginAvailabilityOperationError ? error.code : undefined },
+                        'Combined plugin Availability census could not include its first intent page');
+                }
+                record('intent', performance.now() - intentStarted);
             }
-            try {
-                const intentCensus = await operations.listIntentIds({ accountId, input: { knownPluginIds: [...knownPluginIds] } });
-                return { ...body, intentCensus };
-            } catch (error) {
-                // Preserve the admitted inventory and let the existing census
-                // retry classify the failure through the ordinary intent route.
-                request.log.warn({ code: error instanceof PluginAvailabilityOperationError ? error.code : undefined },
-                    'Combined plugin Availability census could not include its first intent page');
-                return body;
-            }
+
+            // Serialize once before sending the header. Compression and network
+            // delivery happen after these server preparation timings.
+            const serializeStarted = performance.now();
+            const json = reply.serialize(body);
+            record('serialize', performance.now() - serializeStarted);
+            record('total', reply.elapsedTime);
+            return reply.header('Server-Timing', timings.join(', '))
+                .type('application/json; charset=utf-8').send(json);
         } catch (error) {
             await sendOperationError(reply, error);
             return reply;

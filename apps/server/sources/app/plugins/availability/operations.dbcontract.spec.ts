@@ -3,7 +3,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginAvailabilityActionHttpPathsV1, PluginReleaseFactsV1Schema } from "@happier-dev/protocol";
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from "@happier-dev/protocol/plugins/availability";
-import { PluginAvailabilityCollectionWritersClaimActionOutputV1Schema } from "@happier-dev/protocol/plugins/availability/actions";
+import {
+    PluginAvailabilityCollectionWritersClaimActionOutputV1Schema,
+    PluginAvailabilityMaterializationsReadActionOutputV1Schema,
+} from "@happier-dev/protocol/plugins/availability/actions";
 import {
     PLUGIN_COLLECTION_CANDIDATE_PREPARATION_RETIRE_HTTP_PATH_V1,
     PLUGIN_COLLECTION_CANDIDATE_PREPARATION_SOURCE_PAGE_HTTP_PATH_V1,
@@ -112,15 +115,36 @@ describe("plugin Availability report transaction contract", () => {
             db.$transaction = new Proxy(transaction, {
                 apply(_target, _receiver, args) { return Reflect.apply(client.$transaction, client, args); },
             });
-            const result = await createPluginAvailabilityOperations({ resolveServerIdentityId: async () => serverIdentityId })
-                .readMaterializations({ accountId, input: { pluginIds: [pluginId] } });
-            expect(result.inventoryComplete).toBe(true);
-            expect(result.snapshots.map(({ machineId, materializations }) => [machineId, materializations.map(row => row.pluginId)]))
-                .toEqual([[first, [pluginId]], [second, [pluginId]], [empty, []]]);
-            const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql));
-            expect(reads).toHaveLength(3);
-            expect(reads.filter(sql => /"PluginMachineMaterialization"/.test(sql))).toHaveLength(1);
-            expect(reads.some(sql => /JOIN LATERAL|JSONB_AGG/i.test(sql))).toBe(false);
+            const operations = createPluginAvailabilityOperations({ resolveServerIdentityId: async () => serverIdentityId });
+            await withAuthenticatedTestApp(app => registerPluginAvailabilityRoutes(app, { operations }), async app => {
+                const path = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.materializations.read"];
+                const post = (url: string) => app.inject({
+                    method: "POST", url,
+                    headers: { "x-test-user-id": accountId },
+                    payload: { pluginIds: [pluginId] },
+                });
+                const response = await post(path);
+                expect(response.statusCode, response.body).toBe(200);
+                expect(response.headers["content-type"]).toContain("application/json");
+                expect(response.headers["server-timing"]).toMatch(
+                    /^inventory;dur=\d+\.\d+, projection;dur=\d+\.\d+, serialize;dur=\d+\.\d+, total;dur=\d+\.\d+$/,
+                );
+                const result = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(response.json());
+                expect(result.inventoryComplete).toBe(true);
+                expect(result.snapshots.map(({ machineId, materializations }) => [machineId, materializations.map(row => row.pluginId)]))
+                    .toEqual([[first, [pluginId]], [second, [pluginId]], [empty, []]]);
+                const reads = statements.filter(sql => /^\s*SELECT\b/i.test(sql));
+                expect(reads).toHaveLength(3);
+                expect(reads.filter(sql => /"PluginMachineMaterialization"/.test(sql))).toHaveLength(1);
+                expect(reads.some(sql => /JOIN LATERAL|JSONB_AGG/i.test(sql))).toBe(false);
+
+                const combined = await post(`${path}?includeIntentCensus=1`);
+                expect(combined.statusCode, combined.body).toBe(200);
+                expect(combined.headers["server-timing"]).toMatch(/, intent;dur=\d+\.\d+, serialize;dur=/);
+                const { intentCensus, ...inventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(combined.json());
+                expect(inventory).toEqual(result);
+                expect(intentCensus?.intentReads.map(({ pluginId }) => pluginId)).toEqual([pluginId]);
+            });
         } finally {
             db.$transaction = transaction;
             await client.$disconnect();
