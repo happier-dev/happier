@@ -8,6 +8,7 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/c
 import { createDeploymentReadTransport, readDeploymentDatabaseTargets } from '@/components/projects/deployments/deploymentReadTransport';
 import { connectedAccountPurposeServiceTargets } from '@/sync/domains/connectedServices/connectedAccountPurposeTargetChoices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { t } from '@/text';
 
 import { projectHomeWidgetMetricPin, type HomeWidgetMetricAction, type HomeWidgetMetricPin, type HomeWidgetReadAction,
     type WorkbenchProjectRead } from './homeWidgetMetricData';
@@ -56,7 +57,7 @@ async function readTelemetryAndWorkbenchMetrics(input: Inventory): Promise<HomeW
         if (!databaseAction) return [];
         const page = await readDeploymentDatabaseTargets(lifetime, machineId, targetInput, signal);
         return page.targets.map(({ target, label, placement }) => projectHomeWidgetMetricPin({
-            scope, action: databaseAction, privacy, key: [target], title: label, source: 'Database',
+            scope, action: databaseAction, privacy, key: [target], title: label, source: t('projects.deployments.services.columnDatabase'),
             machineId: placement.machineId, readInput: () => ({ target, request: { kind: 'stats.read', group: 'size' } }),
         }));
     };
