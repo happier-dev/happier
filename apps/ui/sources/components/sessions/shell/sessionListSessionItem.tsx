@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { useLeavingSessionRowLabel } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
 import { Platform } from 'react-native';
 
 import type { SessionListIndexItem } from '@/sync/domains/sessionList/sessionListIndex';
@@ -66,6 +67,9 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
     const { rowViewModel } = props;
     const organize = useSessionListOrganizeMode();
     const attentionInteraction = React.useContext(SessionListAttentionInteractionContext);
+    // "Leaves 31 Dec" takes the subtitle slot for a session in the leaving batch: one lookup in the
+    // list's published leaving view, no per-row store read.
+    const leavingLabel = useLeavingSessionRowLabel(props.item.sessionId, props.item.serverId);
     if (!rowViewModel) {
         return null;
     }
@@ -109,8 +113,8 @@ export function SessionListSessionItem(props: SessionListSessionItemProps) {
             selectionKey={sessionKey}
             occurrenceId={buildSessionListIndexNodeId(props.item)}
             inAttentionShelf={props.item.occurrenceRole === 'needsYou'}
-            subtitleOverride={rowViewModel.subtitleOverride}
-            subtitleEllipsizeMode={rowViewModel.subtitleEllipsizeMode}
+            subtitleOverride={leavingLabel ?? rowViewModel.subtitleOverride}
+            subtitleEllipsizeMode={leavingLabel ? 'tail' : rowViewModel.subtitleEllipsizeMode}
             serverId={props.item.serverId}
             serverName={props.item.serverName}
             currentUserId={props.currentUserId}

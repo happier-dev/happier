@@ -1,0 +1,153 @@
+import * as React from 'react';
+import { View } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { StyleSheet } from 'react-native-unistyles';
+
+import { IconButton } from '@/components/ui/buttons/IconButton';
+import { RoundButton } from '@/components/ui/buttons/RoundButton';
+import { reanimatedMotionTokens as motionTokens } from '@/components/ui/motion/reanimatedMotionTokens';
+import { Text } from '@/components/ui/text/Text';
+import { Typography } from '@/constants/Typography';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { writeLeavingFootDismissal } from '@/sync/domains/session/retention/leavingFootDismissal';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import type { Machine } from '@/sync/domains/state/storageTypes';
+import { useMachineListForServerSelection } from '@/sync/store/hooks';
+import { t } from '@/text';
+
+import { formatLeavingDate } from './keepOrLetGoCopy';
+import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
+import { useLeavingSessionsView } from './leavingSessionsView';
+
+const stylesheet = StyleSheet.create((theme) => ({
+    well: {
+        marginHorizontal: 12,
+        marginTop: 8,
+        marginBottom: 12,
+        paddingVertical: 10,
+        paddingLeft: 14,
+        paddingRight: 8,
+        borderRadius: 14,
+        backgroundColor: theme.colors.surface.inset,
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 10,
+    },
+    text: {
+        flex: 1,
+        minWidth: 0,
+        gap: 2,
+    },
+    title: {
+        ...Typography.variant('label', 'semiBold'),
+        color: theme.colors.text.primary,
+    },
+    detail: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
+    },
+}));
+
+/** Rises 8 px with a fade, once per batch (the caller keys it); a fade alone with reduced motion. */
+function FootArrival(props: Readonly<{ children: React.ReactNode; style: React.ComponentProps<typeof View>['style']; testID: string }>) {
+    const reducedMotion = useReducedMotionPreference();
+    const progress = useSharedValue(0);
+    React.useEffect(() => {
+        progress.value = withTiming(1, { duration: motionTokens.durationMs.base, easing: motionTokens.easing.standard });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    const animatedStyle = useAnimatedStyle(() => ({
+        opacity: progress.value,
+        transform: [{ translateY: reducedMotion ? 0 : (1 - progress.value) * 8 }],
+    }));
+    return (
+        <Animated.View testID={props.testID} style={[props.style, animatedStyle]}>
+            {props.children}
+        </Animated.View>
+    );
+}
+
+const MachineLeavingFoot = React.lazy(() => import('./MachineLeavingFoot'));
+
+function selectKeptDeparturePublications(machines: readonly Machine[]): string {
+    return JSON.stringify(machines.flatMap(machine => {
+        const dueAt = machine.daemonState?.keptDueAtMs;
+        return canManageMachine(machine) && typeof dueAt === 'number' ? [[machine.id, dueAt]] : [];
+    }));
+}
+
+function LocalHistoryLeavingFoot({ serverId }: Readonly<{ serverId: string }>) {
+    const publications = useMachineListForServerSelection(serverId, selectKeptDeparturePublications);
+    const machines: [string, number][] = JSON.parse(publications);
+    if (!machines.length) return null;
+    const now = Date.now();
+    return (
+        <React.Suspense fallback={null}>
+            {machines.map(([machineId, dueAt]) => dueAt <= now && <MachineLeavingFoot key={machineId}
+                machineId={machineId} serverId={serverId} render={renderMachineFoot} />)}
+        </React.Suspense>
+    );
+}
+
+export const LeavingFoot = React.memo(function LeavingFoot() {
+    const styles = stylesheet;
+    const view = useLeavingSessionsView();
+    const activeServer = useActiveServerSnapshot();
+    const dismissals = useLocalSetting('leavingFootDismissals');
+    const serverId = view?.serverId ?? activeServer.serverId;
+    const dismissal = dismissals[serverId];
+    const nowMs = Date.now();
+
+    const showLeaving = view !== null
+        && !(dismissal?.leavingThrough !== undefined && dismissal.leavingThrough >= view.newestLeavesAt);
+    const dismissLabel = t('keepOrLetGo.dismiss');
+
+    if (showLeaving) {
+        const newestLeavesAt = view.newestLeavesAt;
+        return (
+            <FootArrival key={`leaving:${newestLeavesAt}`} testID="leaving-foot" style={styles.well}>
+                <View style={styles.text}>
+                    <Text style={styles.title} numberOfLines={1}>
+                        {t('keepOrLetGo.footLeavingTitle', { count: view.count })}
+                    </Text>
+                    <Text style={styles.detail} numberOfLines={1}>
+                        {t('keepOrLetGo.footLeavingDetail', { date: formatLeavingDate(view.soonestLeavesAt, nowMs) })}
+                    </Text>
+                </View>
+                <RoundButton
+                    size="small"
+                    display="inverted"
+                    title={t('keepOrLetGo.review')}
+                    onPress={showKeepOrLetGoSheet}
+                    testID="leaving-foot-review"
+                />
+                <IconButton
+                    variant="plain"
+                    iconName="x"
+                    size={24}
+                    accessibilityLabel={dismissLabel}
+                    onPress={() => writeLeavingFootDismissal(serverId, { leavingThrough: newestLeavesAt })}
+                    testID="leaving-foot-dismiss"
+                />
+            </FootArrival>
+        );
+    }
+
+    return <LocalHistoryLeavingFoot serverId={activeServer.serverId} />;
+});
+
+function renderMachineFoot(count: number, machineName: string | null, onReview: () => void) {
+    return (
+        <FootArrival testID="local-history-leaving-foot" style={stylesheet.well}>
+            <View style={stylesheet.text}>
+                <Text style={stylesheet.title} numberOfLines={1}>
+                    {t('machineStorage.localHistory.dueCount', { count })}
+                </Text>
+                {machineName ? <Text style={stylesheet.detail} numberOfLines={1}>{machineName}</Text> : null}
+            </View>
+            <RoundButton size="small" display="inverted" title={t('keepOrLetGo.review')} testID="local-history-leaving-foot-review" onPress={onReview} />
+        </FootArrival>
+    );
+}

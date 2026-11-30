@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { LeavingFoot } from '@/components/sessions/keepOrLetGo/LeavingFoot';
+import { LeavingSessionsProvider } from '@/components/sessions/keepOrLetGo/leavingSessionsView';
 import type { SessionListStorageFilter } from '@/sync/domains/session/sessionStorageKind';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
@@ -314,7 +316,9 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
         if (sessionListSurfaceDataActive) handlePaneState(sessionListPaneState);
     }, [handlePaneState, sessionListPaneState, sessionListSurfaceDataActive]);
 
+    // Only the Happier (cloud) source has sessions that leave; the read runs while the pane is data-active.
     return (
+        <LeavingSessionsProvider enabled={storageKind === 'persisted' && sessionListSurfaceDataActive}>
         <SessionListAttentionInteractionContext.Provider value={attentionInteraction}>
             <SessionsListPaneContentView
                 {...props}
@@ -325,5 +329,7 @@ export const SessionsListPaneContent = React.memo((props: SessionsListPaneConten
                 filterController={filterController}
             />
         </SessionListAttentionInteractionContext.Provider>
+        {sessionListSurfaceDataActive && !sessionListPaneState.showLoading && <LeavingFoot />}
+        </LeavingSessionsProvider>
     );
 });
