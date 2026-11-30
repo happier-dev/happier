@@ -4,7 +4,7 @@ import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
 import { createCliActionExecutorFromCredentials } from '../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
-import { teamCreateFailureLabel, teamMutationFailureLabel } from '../../../../apps/ui/sources/components/settings/teams/teamMutationPresentation';
+import { presentTeamCreateFailure, teamMutationFailureLabel } from '../../../../apps/ui/sources/components/settings/teams/teamMutationPresentation';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { startTeamSetupFFixture, type TeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { startDatabaseWorkbenchPostgres } from '../../src/testkit/process/databaseWorkbenchPostgres';
@@ -26,8 +26,7 @@ it('a member can approve a Team mutation, then reject or cancel it without an ef
   await fixture.claimHomeOwner(member);
   const machine = await fixture.enrollDaemon(member);
   await fixture.assertKnownGoodMachineControl(member, machine);
-  expect(await member.execute('machines.command.run', { command: 'echo team-approval-control' }, {
-    presentUserConfirmation: { actionId: 'machines.command.run' },
+  expect(await member.executeReviewed('machines.command.run', { command: 'echo team-approval-control' }, {
     externalActionTarget: { kind: 'machine', machineId: machine.target.machineId,
       project: { machineId: machine.target.machineId, directory: machine.workspaceDir } },
   })).toMatchObject({ ok: true, result: { exitCode: 0, stdout: expect.stringContaining('team-approval-control') } });
@@ -74,7 +73,7 @@ it('a member can approve a Team mutation, then reject or cancel it without an ef
       expect(isActionApprovalDeclinedErrorCode('team_forbidden')).toBe(false);
       const failure = { kind: 'forbidden' as const, retryable: false, code: result.errorCode };
       expect(teamMutationFailureLabel(failure)).toBeNull();
-      expect(teamCreateFailureLabel(failure, false)).toBeNull();
+      expect(presentTeamCreateFailure(failure)).toEqual({ message: null });
       expect(teamMutationFailureLabel({ ...failure, code: 'team_forbidden' })).not.toBeNull();
     }
     const read = await member.execute('teams.get', { v: 1, teamId: team.id });
