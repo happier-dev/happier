@@ -12,6 +12,9 @@ import type { PluginUiResourceProjection } from './resourceStore.js';
 const proposalWindowProjection: PluginUiResourceProjection<HappierReviewFindingWindow & Readonly<{ loadingMore?: boolean; loadMoreFailed?: boolean }>> = {
   decode: content => JSON.parse(new TextDecoder().decode(content.bytes)),
 };
+const selectSnapshot = <T,>(snapshot: T): T => snapshot;
+const EMPTY_PROPOSALS: readonly ReviewCommentProposalWithBodyV1[] = Object.freeze([]);
+const EMPTY_READY_READ: ReviewCommentProposalReadV1 = Object.freeze({ status: 'ready', proposals: EMPTY_PROPOSALS });
 
 export type ReviewCommentProposalWithBodyV1 = Omit<ReviewCommentV1, 'body' | 'snapshot'> & Readonly<{
   body: string;
@@ -62,7 +65,7 @@ export function useReviewCommentProposalsForEntry(
   const exactEntry = query.entry.kind !== 'pullRequest' || query.entry.url !== undefined;
   const resource = useLivePluginResourceProjection(
     { hostRead: 'reviews.comments.list', input: { reviewId: query.reviewId ?? '' } },
-    proposalWindowProjection, snapshot => snapshot,
+    proposalWindowProjection, selectSnapshot,
     { enabled: query.reviewId !== undefined && exactEntry },
   );
   const [state, setState] = React.useState<ReviewCommentProposalReadV1>({
@@ -141,18 +144,38 @@ export function useReviewCommentProposalsForEntry(
     };
   }, [entryKey, host, linkedSessionIdsKey, reviewId]);
 
-  if (reviewId === undefined) return state;
-  if (!exactEntry) return { status: 'ready', proposals: [] };
   const window = resource.value.value;
-  const failed = Boolean(resource.value.error) || window?.status === 'failed' || window?.loadMoreFailed;
-  const loadMore = () => { void resource.refresh({ continuation: Boolean(window?.cursor) }).catch(() => {}); };
-  return {
-    status: failed ? 'failed' : !window || window.status === 'idle' || window.status === 'loading' || window.loadingMore
-      ? 'loading' : 'ready',
-    proposals: (window?.comments ?? []).filter((proposal): proposal is ReviewCommentProposalWithBodyV1 =>
+  const resourceError = resource.value.error;
+  const resourceRefresh = resource.refresh;
+  const hasCursor = Boolean(window?.cursor);
+  const windowComments = window?.comments;
+  const resourceProposals = React.useMemo<readonly ReviewCommentProposalWithBodyV1[]>(() => {
+    if (reviewId === undefined || !exactEntry || !windowComments || windowComments.length === 0) {
+      return EMPTY_PROPOSALS;
+    }
+    const entry = JSON.parse(entryKey) as ReviewCommentProposalQueryV1['entry'];
+    const filtered = windowComments.filter((proposal): proposal is ReviewCommentProposalWithBodyV1 =>
       proposal.state === 'proposed' && hasPublishableContent(proposal) && Boolean(proposal.linkedRefs?.some(ref =>
-        query.entry.kind === 'pullRequest' ? ref.kind === 'pullRequest' && ref.url === query.entry.url
-          : ref.kind === 'issue' && ref.id === query.entry.id))),
-    ...(failed || window?.cursor ? { loadMore } : {}),
-  };
+        entry.kind === 'pullRequest' ? ref.kind === 'pullRequest' && ref.url === entry.url
+          : ref.kind === 'issue' && ref.id === entry.id)));
+    return filtered.length === 0 ? EMPTY_PROPOSALS : Object.freeze(filtered);
+  }, [entryKey, exactEntry, reviewId, windowComments]);
+  const resourceLoadMore = React.useCallback(() => {
+    void resourceRefresh({ continuation: hasCursor }).catch(() => {});
+  }, [hasCursor, resourceRefresh]);
+  const resourceRead = React.useMemo<ReviewCommentProposalReadV1>(() => {
+    const failed = Boolean(resourceError) || window?.status === 'failed' || window?.loadMoreFailed;
+    const status: ReviewCommentProposalReadV1['status'] = failed ? 'failed'
+      : !window || window.status === 'idle' || window.status === 'loading' || window.loadingMore
+        ? 'loading' : 'ready';
+    return Object.freeze({
+      status,
+      proposals: resourceProposals,
+      ...(failed || hasCursor ? { loadMore: resourceLoadMore } : {}),
+    });
+  }, [hasCursor, resourceError, resourceLoadMore, resourceProposals, window]);
+
+  if (reviewId === undefined) return state;
+  if (!exactEntry) return EMPTY_READY_READ;
+  return resourceRead;
 }

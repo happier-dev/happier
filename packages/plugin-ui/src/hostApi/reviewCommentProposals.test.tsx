@@ -1,6 +1,7 @@
 import type { PluginUiHostApi } from '@happier-dev/plugin-sdk/ui';
 import { createReviewCommentLinkedIssueIdV1 } from '@happier-dev/plugin-sdk/reviews';
 import renderer from 'react-test-renderer';
+import * as React from 'react';
 import { act } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -248,6 +249,54 @@ describe('useReviewCommentProposalsForEntry', () => {
     });
     await vi.waitFor(() => expect(reads.at(-1)).toEqual({ status: 'ready', proposals: [] }));
     expect(executeAction).not.toHaveBeenCalled();
+    act(() => tree?.unmount());
+  });
+
+  it('keeps proposals, loadMore, and result referentially stable across re-renders for the same Review window', async () => {
+    const payload = new TextEncoder().encode(JSON.stringify({
+      status: 'ready',
+      comments: [PROPOSAL],
+      cursor: 'next-page',
+    }));
+    const hostApi = {
+      executeAction: vi.fn(async () => { throw new Error('not used'); }),
+      readResource: vi.fn(async () => ({
+        bytes: payload,
+        mediaType: 'application/json',
+        version: 'v1',
+      })),
+    } as unknown as PluginUiHostApi;
+    const reads: ReviewCommentProposalReadV1[] = [];
+    let effectRuns = 0;
+    function Probe({ tick }: Readonly<{ tick: number }>) {
+      const read = useReviewCommentProposalsForEntry({
+        reviewId: 'review-1',
+        linkedSessionIds: ['session-1'],
+        entry: { kind: 'pullRequest', url: 'https://gitlab.com/group/project/-/merge_requests/42' },
+      });
+      React.useEffect(() => {
+        effectRuns += 1;
+      }, [read.proposals, read.loadMore]);
+      reads.push(read);
+      return tick >= 0 ? null : null;
+    }
+    let tree: renderer.ReactTestRenderer | undefined;
+    await act(async () => {
+      tree = renderer.create(<PluginHostApiProvider hostApi={hostApi}><Probe tick={0} /></PluginHostApiProvider>);
+    });
+    await vi.waitFor(() => {
+      expect(reads.at(-1)).toMatchObject({ status: 'ready', proposals: [{ id: 'comment-1' }] });
+    });
+    const settled = reads.at(-1)!;
+    const effectsAfterSettle = effectRuns;
+    await act(async () => {
+      tree!.update(<PluginHostApiProvider hostApi={hostApi}><Probe tick={1} /></PluginHostApiProvider>);
+    });
+    const afterUpdate = reads.at(-1)!;
+    expect(afterUpdate).toBe(settled);
+    expect(afterUpdate.proposals).toBe(settled.proposals);
+    expect(afterUpdate.loadMore).toBe(settled.loadMore);
+    expect(effectRuns).toBe(effectsAfterSettle);
     act(() => tree?.unmount());
   });
 });
