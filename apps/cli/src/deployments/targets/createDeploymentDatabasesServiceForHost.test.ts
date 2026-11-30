@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { AccountSettingsSchema } from '@happier-dev/protocol';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
@@ -12,7 +12,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { getCACertificates, setDefaultCACertificates } from 'node:tls';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import axios from 'axios';
 import nacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -46,6 +46,7 @@ import { PLUGIN_MANIFEST } from '../../../../../packages/plugins/deployment-neon
 import { PLUGIN_MANIFEST as SUPABASE_MANIFEST } from '../../../../../packages/plugins/deployment-supabase/src/manifest';
 import { supabaseDatabaseRuntime } from '../../../../../packages/plugins/deployment-supabase/src/data/database';
 import { createNativePostgresqlFixture, nativePostgresqlAvailable } from './ownServer/nativePostgresql.testkit';
+import { DeploymentBindingsPatchInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 
 // Exercise the real engine and dialect, substituting only the external mysql2 connection.
 const { createConnection } = vi.hoisted(() => ({ createConnection: vi.fn() }));
@@ -515,7 +516,8 @@ describe('managed database attachment at the deployment owner', () => {
             expect(createConnection).toHaveBeenCalledTimes(opened);
         } finally { await owners.dispose(); }
     });
-    it.skipIf(!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl'))('uses Supabase bound roles for typed Structure and Rows and keeps the unbound management fallback', async () => {
+    it.skipIf(!nativePostgresqlAvailable || !existsSync('/usr/bin/openssl')).each(['settings', 'binding'] as const)(
+        'uses Supabase bound roles and protects a reviewed login across a concurrent %s change', async (changed) => {
         const root = await mkdtemp(join(tmpdir(), 'happier-supabase-direct-'));
         const cleanup: (() => Promise<void>)[] = [];
         try {
@@ -536,8 +538,10 @@ describe('managed database attachment at the deployment owner', () => {
                 INSERT INTO items VALUES (9007199254740993, 'fixture-row');
                 CREATE ROLE workbench_reader LOGIN PASSWORD 'fixture-reader';
                 GRANT SELECT ON items TO workbench_reader;
-                CREATE ROLE workbench_writer LOGIN PASSWORD 'fixture-writer';
+                CREATE ROLE workbench_writer LOGIN CREATEROLE PASSWORD 'fixture-writer';
                 GRANT SELECT, UPDATE ON items TO workbench_writer;
+                GRANT USAGE ON SCHEMA public TO workbench_writer WITH GRANT OPTION;
+                GRANT SELECT ON items TO workbench_writer WITH GRANT OPTION;
             `);
             const stored = createDeploymentTargetRoleAdmissionFixture('branches.list');
             stored.state.environment.environment.capabilities.editData = true;
@@ -605,11 +609,12 @@ describe('managed database attachment at the deployment owner', () => {
             const host = { ...stored.host, credentials: { encryption: null, token: `header.${encodeBase64(
                 new TextEncoder().encode(JSON.stringify({ sub: stored.host.credentialOwnerAccountId })), 'base64url')}.signature` },
                 readConnectedAccountPurposes: () => ({ owner: purposeOwner }) };
-            const service = createDeploymentDatabasesServiceForHost({ seed: {
+            const context: ActionExecutorContext = { ...stored.request.context, authority: 'present_user', surface: 'cli' };
+            const createService = (approvalContext = context) => createDeploymentDatabasesServiceForHost({ seed: {
                 plugin: { id: 'happier.database.workbench', version: '0.0.0' },
                 contribution: { id: 'targets-list', qualifiedId: 'happier.database.workbench/actions/targets-list' },
                 occurrenceId: 'workbench', correlationId: 'supabase-direct', surface: 'cli', signal: new AbortController().signal,
-                approvalContext: { ...stored.request.context, authority: 'present_user' }, isOccurrenceCurrent: () => true,
+                approvalContext, isOccurrenceCurrent: () => true,
                 databaseEngines: createDatabaseEnginesService({ targets: [], registry: { targetRegistrations: [],
                     async activateContributionsOnDemand() { return []; } } }),
             }, contributes: { deploymentTargets: [{ pluginId, identity: { pluginId, localId: definition.id }, definition,
@@ -622,6 +627,7 @@ describe('managed database attachment at the deployment owner', () => {
                 readHost: async () => host, readCurrentOccurrenceId: () => 'provider',
                 createServices: owners.createServices, resolveInvocationHostPolicy: owners.resolveInvocationHostPolicy,
             });
+            const service = createService();
             const relation = { schema: 'public', name: 'items' };
             const structure = { operation: 'relation.structure', target, relation } satisfies DatabaseOperationInputV1;
             const rows = { operation: 'rows.read', target, relation, columns: ['id', 'label'], order: [], page: { rows: 10 } } satisfies DatabaseOperationInputV1;
@@ -663,6 +669,79 @@ describe('managed database attachment at the deployment owner', () => {
             grants.mockClear();
             await expect(execute(rows)).rejects.toMatchObject({ code: 'read_role_setup_required' });
             expect(grants).not.toHaveBeenCalled();
+
+            stored.state.environment.environment.capabilities.manageBindings = true;
+            const startingRevision = stored.state.environment.environment.revision;
+            const preview = await service.createReadAccess!({ target, mode: 'preview' });
+            if (preview.status !== 'review') throw new Error('Expected native PostgreSQL role review');
+            const apply = { target, mode: 'apply', role: preview.role, statements: preview.statements } as const;
+            const action = parseQualifiedPluginActionId(DATABASE_READ_ACCESS_CREATE_ACTION_ID_V1)!;
+            const readRoles = () => postgres.execute("SELECT rolname FROM pg_roles WHERE rolname LIKE 'happier_ro_%' ORDER BY rolname");
+            expect((await readRoles()).stdout).not.toContain(preview.role);
+            vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null } });
+            const readGrant = grants.getMockImplementation()!;
+            const savedIds: string[] = [];
+            grants.mockImplementation(async (...args) => {
+                const [request] = args;
+                if (request.url !== 'https://home.test/v1/account/saved-secrets/resources') return readGrant(...args);
+                expect((await readRoles()).stdout).toContain(preview.role);
+                const { resourceId } = SharedSavedSecretCreateInputV1Schema.parse(request.data);
+                savedIds.push(resourceId);
+                return { status: 200, data: { resourceId, revision: 1 } };
+            });
+            const attempts: ReturnType<typeof DeploymentBindingsPatchInputV1Schema.parse>[] = [];
+            const reviewed = createService({ ...context, hostReviewedChild: createHostReviewedChildPortV1({
+                actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action, input: apply }, context, reviewAdmitted: true,
+            }), executeHostReviewedChildAction: async (_id, input) => {
+                const patch = DeploymentBindingsPatchInputV1Schema.parse(input);
+                attempts.push(patch);
+                const revision = stored.state.environment.environment.revision;
+                if (patch.expectedRevision !== revision) return { ok: false, errorCode: 'deployment_conflict',
+                    error: 'deployment_conflict', failureCause: { phase: 'deployment.bindings.prepare',
+                        errorClass: 'Error', errorCode: 'deployment_conflict', httpStatus: null } };
+                return { ok: true, result: { ok: true, environmentId: environment.environmentId, revision: revision + 1 } };
+            } });
+            const lock = spawn(postgres.psqlPath, ['-XqAt', '-v', 'ON_ERROR_STOP=1', '--dbname', postgres.connectionString('postgres')]);
+            const exited = once(lock, 'exit');
+            lock.stdin.on('error', () => {});
+            let lockOutput = '';
+            lock.stdout.setEncoding('utf8').on('data', (chunk: string) => { lockOutput += chunk; });
+            lock.stdin.write('BEGIN;\nSELECT oid FROM pg_class WHERE oid = \'public.items\'::regclass FOR NO KEY UPDATE;\n\\echo locked\n');
+            let settlement: Promise<unknown> | undefined;
+            try {
+                await vi.waitFor(() => expect(lockOutput).toContain('locked'));
+                settlement = reviewed.createReadAccess!(apply).catch(error => error);
+                await vi.waitFor(async () => {
+                    const waiting = await postgres.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'workbench_writer' AND wait_event = 'transactionid' AND query LIKE 'GRANT%'");
+                    expect(waiting.stdout).toMatch(/^\s*1\s*$/mu);
+                });
+                expect((await readRoles()).stdout).not.toContain(preview.role);
+                const current = structuredClone(stored.state.environment);
+                current.environment.revision = startingRevision + 1;
+                if (changed === 'binding') current.content.bindings.push({ purpose: 'dataRole', targetLinkId: target.targetLinkId,
+                    role: 'readOnlyPassword', source: { kind: 'secret', ref: formatSharedSavedSecretRefV1('concurrent-login'), resourceRevision: 1 } });
+                stored.state.environment = current;
+            } finally {
+                lock.stdin.end('ROLLBACK;\n');
+                await exited;
+            }
+            const result = await settlement;
+            expect(savedIds).toHaveLength(1);
+            expect(attempts[0]?.set[0]).toMatchObject({ purpose: 'dataRole', role: 'readOnlyPassword',
+                source: { ref: formatSharedSavedSecretRefV1(savedIds[0]!), resourceRevision: 1 } });
+            expect((await readRoles()).stdout.match(/happier_ro_\w+/gu)).toEqual([preview.role]);
+            if (changed === 'binding') {
+                expect(result).toMatchObject({ code: 'database_read_role_binding_failed', data: {
+                    failureCause: { phase: 'deployment.bindings.prepare', errorCode: 'deployment_conflict' },
+                    details: { role: preview.role, savedSecretRef: formatSharedSavedSecretRefV1(savedIds[0]!), resourceRevision: 1 },
+                } });
+                expect(attempts.map(attempt => attempt.expectedRevision)).toEqual([startingRevision]);
+            } else {
+                expect(result).toMatchObject({ ok: true, status: 'configured' });
+                expect(attempts.map(attempt => attempt.expectedRevision)).toEqual([startingRevision, startingRevision + 1]);
+                expect(attempts[1]?.set).toEqual(attempts[0]?.set);
+            }
         } finally {
             try { for (const close of cleanup.reverse()) await close(); }
             finally { await rm(root, { recursive: true, force: true }); }

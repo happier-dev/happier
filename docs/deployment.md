@@ -1366,6 +1366,13 @@ declaration, with no retry in another mode:
   attacker between the controller and the endpoint could impersonate the server
   and capture the login.
 
+After role creation, the controller saves the connection URL and uses the
+reviewed binding child to attach it. On a deployment revision conflict, the
+controller retries the binding at the current revision while the destination
+and its read-only binding are unchanged. If setup still fails, the failure
+retains the typed cause and the Saved Secret selection when available.
+Workbench opens the existing-login picker from that result.
+
 A provider endpoint failure that is a typed plugin error reaches the person as
 is; other failures settle as `database_connection_unavailable`.
 

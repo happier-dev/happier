@@ -159,8 +159,7 @@ export function createManagedReadAccessForHost(ports: Ports) {
                     ...(inner?.failureCause ? { failureCause: inner.failureCause }
                         : inner ? { failureCause: { phase: 'database.read_access.binding', errorClass: 'Error' as const,
                             errorCode: inner.code, httpStatus: null } } : {}),
-                    message: saved ? 'The database login and its Saved Secret were created, but binding it did not complete. Use the existing read-only login to finish.'
-                        : 'The database login was created, but its Saved Secret was not saved.', effectAttempted: true });
+                    message: 'The read-only login was created, but Workbench could not finish setting it up.', effectAttempted: true });
             }
             return { ok: true, status: 'configured', ...selected.reported };
         },

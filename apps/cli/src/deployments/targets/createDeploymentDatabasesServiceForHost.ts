@@ -37,7 +37,7 @@ import { createAccountInvocationContext } from '@/plugins/runtime/invocation/cre
 import { admitDeploymentTargetCredentialPrincipalForHost } from './admitDeploymentTargetCredentialPrincipalForHost';
 import { readCurrentDeploymentTargetLinkForHost, readDeploymentTargetEnvironmentForHost,
     type DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
-import { createManagedDataRoleSecretReaderForHost } from '../secrets/createManagedDataRoleSecretReaderForHost';
+import { createManagedDataRoleSecretReaderForHost, readManagedDataRoleBinding } from '../secrets/createManagedDataRoleSecretReaderForHost';
 import { createManagedReadAccessForHost } from './managedReadAccessForHost';
 import { invokeHostReviewedChildV1, readHostAdmittedReviewedParentV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import * as deploymentActions from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -248,7 +248,7 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
         const { target, admission, selected } = admitted;
         const endpoint = bound.runtime.readRoleEndpoint;
         const engine = selected?.engine;
-        if (target.kind !== 'managed_deployment' || !endpoint || (engine !== 'postgresql' && engine !== 'mysql')) {
+        if (target.kind !== 'managed_deployment' || !selected || !endpoint || (engine !== 'postgresql' && engine !== 'mysql')) {
             return refuse('deployment_target_role_unavailable');
         }
         const { host, detail, context } = admission;
@@ -311,19 +311,38 @@ export function createDeploymentDatabasesServiceForHost(input: DeploymentDatabas
                 if (!parent || !executeChild) return refuse('admission_unavailable');
                 const approval = readDeploymentEnvironmentApprovalScopeV1(detail.environment);
                 if ('ok' in approval) throw new PluginError({ code: approval.errorCode, failureCause: approval.failureCause });
-                const result = await invokeHostReviewedChildV1({ parent, context, environmentId: detail.environment.id,
-                    ...(approval.scope ? { environmentApprovalScope: approval.scope } : {}),
-                    child: { action: deploymentActions.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
-                        role: deploymentActions.DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
-                        input: normalizeStrictJsonValue({ serverId: target.environment.serverId, environmentId: detail.environment.id,
-                            expectedRevision: detail.environment.revision,
-                            set: [{ purpose: 'dataRole', targetLinkId: target.targetLinkId, role: 'readOnlyPassword',
-                                source: { kind: 'secret', ...secret } }], remove: [] }) },
-                    execute: (value, childContext, actionId) => executeChild(actionId, value, childContext),
-                });
-                if (!result.ok) throw new PluginError({ code: result.errorCode, failureCause: result.failureCause });
-                const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
-                if (!saved.ok) return refuse(saved.error);
+                const bindAtRevision = async (expectedRevision: number) => {
+                    const result = await invokeHostReviewedChildV1({ parent, context, environmentId: detail.environment.id,
+                        ...(approval.scope ? { environmentApprovalScope: approval.scope } : {}),
+                        child: { action: deploymentActions.DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1,
+                            role: deploymentActions.DEPLOYMENT_DATABASE_READ_ACCESS_BINDINGS_CHILD_ROLE_V1,
+                            input: normalizeStrictJsonValue({ serverId: target.environment.serverId, environmentId: detail.environment.id,
+                                expectedRevision,
+                                set: [{ purpose: 'dataRole', targetLinkId: target.targetLinkId, role: 'readOnlyPassword',
+                                    source: { kind: 'secret', ...secret } }], remove: [] }) },
+                        execute: (value, childContext, actionId) => executeChild(actionId, value, childContext),
+                    });
+                    if (!result.ok) throw new PluginError({ code: result.errorCode, failureCause: result.failureCause });
+                    const saved = DeploymentBindingsSetResultV1Schema.parse(result.result);
+                    if (!saved.ok) return refuse(saved.error);
+                };
+                try {
+                    await bindAtRevision(detail.environment.revision);
+                } catch (error) {
+                    signal.throwIfAborted();
+                    if (!isPluginError(error) || error.code !== 'deployment_conflict') throw error;
+                    const current = await readDeploymentTargetEnvironmentForHost({ ...target.environment, targetLinkId: target.targetLinkId, context }, host);
+                    // Retry the approved binding only while it still targets the same database.
+                    const link = readCurrentDeploymentTargetLinkForHost(current, target.targetLinkId, host);
+                    if (current.environment.revision === detail.environment.revision
+                        || current.environment.controllerMachineId !== detail.environment.controllerMachineId
+                        || link.targetLink.revision !== selected.selected.targetLink.revision
+                        || !sameStrictJsonValue(
+                            readManagedDataRoleBinding(current.content.bindings, target.targetLinkId, 'readOnlyPassword'),
+                            readManagedDataRoleBinding(detail.content.bindings, target.targetLinkId, 'readOnlyPassword'),
+                        )) throw error;
+                    await bindAtRevision(current.environment.revision);
+                }
             },
             async open(engine, privateUrl, tls, signal, access) {
                 if (engine === 'postgresql') {

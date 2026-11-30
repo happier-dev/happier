@@ -17,7 +17,7 @@ function missing(): never {
 }
 
 /** The admitted link and requested role select one binding; plugins never select a secret reference. */
-function readManagedDataRoleBinding(bindings: readonly EnvironmentSecretBindingV1[], targetLinkId: string,
+export function readManagedDataRoleBinding(bindings: readonly EnvironmentSecretBindingV1[], targetLinkId: string,
     role: NonNullable<Parameters<NonNullable<SecretsService['readDataRole']>>[0]>['role']): ManagedDataRoleBinding | undefined {
     return bindings.find((binding): binding is ManagedDataRoleBinding => binding.purpose === 'dataRole'
         && !('service' in binding) && binding.targetLinkId === targetLinkId && binding.role === role);

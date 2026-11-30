@@ -43,7 +43,7 @@ describe('SQLite selected-file operations', () => {
         try {
             const { connection, execute } = await fixture();
             const read = { operation: 'statement.run', target, mode: 'read',
-                statement: { sql: 'SELECT count(*) FROM records', parameters: [] } } as const;
+                statement: { sql: 'SELECT count(*) FROM records', parameters: [] } } satisfies DatabaseOperationInputV1;
             for (let index = 0; index < 5; index++) {
                 expect(await execute(read)).toMatchObject({ ok: true });
             }

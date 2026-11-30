@@ -1191,6 +1191,8 @@ describe('Database workbench surfaces', () => {
     ['postgresql', 'PostgreSQL', 'binding failure without a secret', 'direct'],
     ['postgresql', 'PostgreSQL', 'recoverable binding failure', 'browser approval'],
     ['mysql', 'MySQL', 'binding failure without a secret', 'browser approval'],
+    ['postgresql', 'PostgreSQL', 'binding failure without a selection', 'direct'],
+    ['postgresql', 'PostgreSQL', 'wrapped recoverable binding failure', 'direct'],
   ] as const)('identifies Railway %s (%s) through setup, review and %s settlement (%s)',
     async (engine, engineName, outcome, approval) => {
     const target = { kind: 'managed_deployment', environment: { serverId: 'home', environmentId: 'env', projectSourceId: 'source' },
@@ -1215,7 +1217,8 @@ describe('Database workbench surfaces', () => {
     const savedSecretRef = formatSharedSavedSecretRefV1('billing-reader');
     const resourceRevision = 3;
     const attachTitle = 'Use existing read-only login';
-    const bindingFailureMessage = outcome === 'recoverable binding failure'
+    const hasRecoverySelection = outcome === 'recoverable binding failure' || outcome === 'wrapped recoverable binding failure';
+    const bindingFailureMessage = outcome !== 'binding failure without a secret'
       ? 'The database login and its Saved Secret were created, but binding it did not complete. Use the existing read-only login to finish.'
       : 'The database login was created, but its Saved Secret was not saved.';
     let configured = false;
@@ -1235,7 +1238,7 @@ describe('Database workbench surfaces', () => {
       if (outcome !== 'applied') {
         const failure = { ok: false as const, errorCode: 'database_read_role_binding_failed', error: bindingFailureMessage,
           effectAttempted: true, details: { role: 'happier_read',
-            ...(outcome === 'recoverable binding failure' ? { savedSecretRef, resourceRevision } : {}) },
+            ...(hasRecoverySelection ? { savedSecretRef, resourceRevision } : {}) },
           failureCause: { phase: 'deployment.bindings.prepare.destination', errorClass: 'Error' as const,
             errorCode: 'deployment_conflict', httpStatus: null } };
         const contributedFailure = projectContributedActionFailure({
@@ -1358,14 +1361,16 @@ describe('Database workbench surfaces', () => {
           await execute.mock.results[1]?.value;
           expect(approvedFailureRecorded).toBe(true);
         }
-        if (outcome === 'binding failure without a secret') {
-          if (approval === 'direct') expect(await fixture.getByText(bindingFailureMessage)).toBeTruthy();
-          expect(await fixture.queryByRole('button', { name: attachTitle })).toBeUndefined();
-          expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeTruthy();
+        if (!hasRecoverySelection) {
+          expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
+          expect(document.body.textContent).not.toContain('its Saved Secret were created');
+          await fixture.press(await fixture.getByRole('button', { name: attachTitle }));
+          expect(await fixture.getByText('Choose a saved URL')).toBeTruthy();
+          expect(execute.mock.calls).toHaveLength(2);
           return;
         }
-        // The login exists and is saved: using it is the one way forward, and a second login is not offered.
-        expect(document.body.textContent).toContain('happier_read');
+        expect(document.body.textContent).toContain('could not finish setting it up');
+        expect(await fixture.getByRole('button', { name: 'Details' })).toBeTruthy();
         expect(await fixture.queryByRole('button', { name: 'Create read-only login' })).toBeUndefined();
         expect(await fixture.getAllByRole('button', { name: attachTitle })).toHaveLength(1);
         await fixture.press(await fixture.getByRole('button', { name: attachTitle }));

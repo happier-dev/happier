@@ -7,7 +7,7 @@ import {
   type DatabaseManagedDeploymentTargetV1,
   type DatabaseReadAccessSetupResultV1,
 } from '@happier-dev/plugin-sdk/database';
-import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionLocalIdV1, isPluginActionApprovalRequestCreated, readPluginActionFailureAuthorPayload } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { PluginUiActionControlExecution } from '@happier-dev/plugin-sdk/ui';
 import { Action, Button, CodeBlock, ErrorState, PageHeader, Row, ScrollArea, Stack, SurfaceState, Text, usePluginTranslation } from '@happier-dev/plugin-ui';
@@ -31,9 +31,13 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   const [review, setReview] = React.useState<Extract<DatabaseReadAccessSetupResultV1, { status: 'review' }> | null>(null);
   const [attaching, setAttaching] = React.useState(false);
   const [secret, setSecret] = React.useState<SavedSecretChoiceSelection | null>(null);
+  const [recovery, setRecovery] = React.useState<Readonly<{
+    execution: PluginActionExecution;
+    selection: SavedSecretChoiceSelection | null;
+  }> | null>(null);
   const [notice, setNotice] = React.useState<
     | Readonly<{ kind: 'pending' | 'unexpected'; text: string }>
-    | Readonly<{ kind: 'failure'; execution: PluginActionExecution; recovery: SavedSecretChoiceSelection | null; writeSetupSettled?: true }>
+    | Readonly<{ kind: 'failure'; execution: PluginActionExecution; writeSetupSettled?: true }>
     | null
   >(null);
   // The identity line names the database by the label the rail shows (its address name only when the open carried none),
@@ -46,7 +50,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   const unexpected = t('plugins.database.readSetup.unknown', 'Could not verify the setup result.');
   const unavailable = t('plugins.database.readSetup.actionUnavailable', 'This host can’t confirm the read-only login.');
 
-  function openAttach(selection = secret) {
+  function openAttach(selection: SavedSecretChoiceSelection | null) {
     setNotice(null);
     setSecret(selection);
     setAttaching(true);
@@ -69,17 +73,23 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
     } else if (isPluginActionConfirmationDeclined(result)) {
       setNotice(null);
     } else if (result.status === 'error' || result.status === 'outcomeUnknown') {
-      const details = result.code === 'database_read_role_binding_failed' ? result.details : undefined;
-      const recovery = details && typeof details === 'object' && 'savedSecretRef' in details && 'resourceRevision' in details
-        ? DatabaseReadAccessAttachInputV1Schema.safeParse({ target, savedSecretRef: details.savedSecretRef, resourceRevision: details.resourceRevision })
-        : null;
-      setNotice({ kind: 'failure', execution: result,
-        recovery: recovery?.success ? { ref: recovery.data.savedSecretRef, resourceRevision: recovery.data.resourceRevision } : null });
+      if (expected === 'configured' && !attaching && result.code === 'database_read_role_binding_failed') {
+        const message = t('plugins.database.failure.database_read_role_binding_failed',
+          'The read-only login was created, but Workbench could not finish setting it up.');
+        const details = readPluginActionFailureAuthorPayload(result.details).details ?? result.details;
+        const selection = details && typeof details === 'object' && 'savedSecretRef' in details && 'resourceRevision' in details
+          ? DatabaseReadAccessAttachInputV1Schema.safeParse({ target, savedSecretRef: details.savedSecretRef,
+            resourceRevision: details.resourceRevision }) : undefined;
+        setNotice(null);
+        setReview(null);
+        setRecovery({ execution: { ...result, message, authoredMessage: message },
+          selection: selection?.success ? { ref: selection.data.savedSecretRef, resourceRevision: selection.data.resourceRevision } : null });
+      } else {
+        setNotice({ kind: 'failure', execution: result });
+      }
     }
   }
 
-  // The login already exists and is saved: using it is the one way forward, never a second login.
-  const recovery = notice?.kind === 'failure' ? notice.recovery : null;
   // The last refusal guides recovery. The Action decides the Environment's current editing policy on each request.
   const editingOff = notice?.kind === 'failure'
     && (notice.execution.status === 'error' || notice.execution.status === 'outcomeUnknown')
@@ -95,11 +105,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
   // offered while it stands. The host's Environment wake clears the refusal, so Create returns once editing is on.
   const clearNotice = React.useCallback(() => setNotice(null), []);
   const editingOffWatch = editingOff ? host?.renderEnvironmentAccessObserver?.({ target, onChanged: clearNotice }) : null;
-  const failure = recovery
-    ? <ErrorState layout="line" title={t('plugins.database.readSetup.recovery',
-        'The read-only login {role} was created and saved, but Workbench couldn’t start using it. Use that login to finish setting up.',
-        { role: review?.role ?? '' })} />
-    : writeSetup ? writeSetup
+  const failure = writeSetup ? writeSetup
     // Editing off is the Environment's policy, not a failure: the same line, drawn as a refusal by policy.
     : notice?.kind === 'failure' ? <Action.Failure execution={notice.execution} {...(editingOff ? { kind: 'denied' as const } : {})} />
     : notice?.kind === 'unexpected' ? <ErrorState layout="line" title={notice.text} /> : undefined;
@@ -111,13 +117,14 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
         : t('plugins.database.readSetup.description', 'Choose a read-only login so you can browse this database’s tables.')}
       note={identity}
       // The host's write setup is a column of its own; the empty state's centred axis holds it, as it holds a line.
-      body={writeSetup && !recovery ? <Stack align="center">{writeSetup}</Stack> : failure}
+      body={recovery ? <Action.Failure execution={recovery.execution} />
+        : writeSetup ? <Stack align="center">{writeSetup}</Stack> : failure}
       live={notice?.kind === 'pending' ? { text: notice.text } : undefined}
       alternative={<Row gap="small" wrap justify="center">
         {editingOffWatch}
-        <Button title={attachTitle} variant={editingOff ? 'primary' : 'secondary'} size="small" disabled={notice?.kind === 'pending'}
-          onPress={() => openAttach()} />
-        {editingOff ? null : <Action.Control action={createAction} title={createTitle} variant={writeSetupStands ? 'secondary' : 'primary'}
+        <Button title={attachTitle} variant={editingOff || recovery ? 'primary' : 'secondary'} size="small" disabled={notice?.kind === 'pending'}
+          onPress={() => openAttach(recovery ? recovery.selection : secret)} />
+        {editingOff || recovery ? null : <Action.Control action={createAction} title={createTitle} variant={writeSetupStands ? 'secondary' : 'primary'}
           disabled={notice?.kind === 'pending'}
           controller={{
             prepare: () => { setNotice(null); return { input: projectNativeJsonValueForTransport({ target, mode: 'preview' }) }; },
@@ -147,8 +154,7 @@ export function ReadAccessSetup({ target, display, onConfigured }: Readonly<{
     {failure}
     {notice?.kind === 'pending' ? <Text tone="secondary" value={notice.text} /> : null}
     <Stack gap="small" align="flex-start">
-      {recovery ? <Button title={attachTitle} variant="primary" onPress={() => openAttach(recovery)} />
-        : input === null ? null : <Action.Control
+      {input === null ? null : <Action.Control
         action={attaching ? attachAction : createAction}
         title={attaching ? t('plugins.database.readSetup.confirmAttach', 'Use this login') : createTitle}
         variant={writeSetupStands ? 'secondary' : 'primary'}
