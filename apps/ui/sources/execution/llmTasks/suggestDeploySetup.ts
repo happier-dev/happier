@@ -134,32 +134,58 @@ export async function suggestDeploySetup(params: Readonly<{
             const inventoryIssue = catalog.issues?.find(issue => issue.section === 'machines');
             if (inventoryIssue) return { kind: 'failed', code: inventoryIssue.code, stage: 'setup' };
         }
-        const unavailable: DeploySuggestionUnavailableMachine[] = [];
-        for (const listed of catalog.machines) {
-            if (params.signal?.aborted) return { kind: 'stopped' };
-            // A row read while its record was still opening carries no name and no home yet: that is not "unavailable".
-            const homeDir = listed.homeDir ?? (listed.online && listed.label === undefined
-                ? await readOpenedMachineHomeDir(params.serverId, listed.machineId, params.signal) : null);
-            if (params.signal?.aborted) return { kind: 'stopped' };
-            const machine = homeDir ? { ...listed, homeDir } : listed;
-            if (!machine.online || !machine.homeDir) {
-                unavailable.push({ machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}), online: machine.online,
-                    reason: machine.online ? 'home_directory_unavailable' : 'offline', unavailableAgents: [] });
-                continue;
-            }
-            // A no-tools task needs no project folder: the Machine's home always exists (its new-project parent may not).
-            const host: LlmTaskHostV1 = { kind: 'workspace', workspace: { serverId: params.serverId,
-                machineId: machine.machineId, rootPath: machine.homeDir } };
-            const resolved = await resolveWorkspaceLlmTaskRunner(host, params.choice ?? null, 'deploy_suggestion');
-            if (params.signal?.aborted) return { kind: 'stopped' };
-            if (!resolved.ok) {
-                if (resolved.errorCode !== 'LLM_TASK_RUNNER_UNAVAILABLE' || !resolved.reason) {
-                    return { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable', stage: 'setup' };
+        if (params.signal?.aborted) return { kind: 'stopped' };
+        type MachineProbeResult =
+            | Readonly<{ kind: 'ready'; machine: (typeof catalog.machines)[number] & Readonly<{ homeDir: string }>; host: LlmTaskHostV1;
+                resolved: Extract<Awaited<ReturnType<typeof resolveWorkspaceLlmTaskRunner>>, { ok: true }> }>
+            | Readonly<{ kind: 'unavailable'; entry: DeploySuggestionUnavailableMachine }>
+            | Readonly<{ kind: 'failed'; code: string }>
+            | Readonly<{ kind: 'stopped' }>
+            | Readonly<{ kind: 'error'; error: unknown }>;
+
+        // Overlap homeDir hydration + runner resolution across all online machines in 1 parallel batch,
+        // then pick the first eligible machine in original catalog order.
+        const probes = await Promise.all(catalog.machines.map(async (listed): Promise<MachineProbeResult> => {
+            try {
+                if (params.signal?.aborted) return { kind: 'stopped' };
+                // A row read while its record was still opening carries no name and no home yet: that is not "unavailable".
+                const homeDir = listed.homeDir ?? (listed.online && listed.label === undefined
+                    ? await readOpenedMachineHomeDir(params.serverId, listed.machineId, params.signal) : null);
+                if (params.signal?.aborted) return { kind: 'stopped' };
+                const machine = homeDir ? { ...listed, homeDir } : listed;
+                if (!machine.online || !machine.homeDir) {
+                    return { kind: 'unavailable', entry: { machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}),
+                        online: machine.online, reason: machine.online ? 'home_directory_unavailable' : 'offline', unavailableAgents: [] } };
                 }
-                unavailable.push({ machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}), online: true,
-                    reason: resolved.reason, unavailableAgents: resolved.unavailableAgents ?? [] });
+                // A no-tools task needs no project folder: the Machine's home always exists (its new-project parent may not).
+                const host: LlmTaskHostV1 = { kind: 'workspace', workspace: { serverId: params.serverId,
+                    machineId: machine.machineId, rootPath: machine.homeDir } };
+                const resolved = await resolveWorkspaceLlmTaskRunner(host, params.choice ?? null, 'deploy_suggestion');
+                if (params.signal?.aborted) return { kind: 'stopped' };
+                if (!resolved.ok) {
+                    if (resolved.errorCode !== 'LLM_TASK_RUNNER_UNAVAILABLE' || !resolved.reason) {
+                        return { kind: 'failed', code: resolved.errorCode ?? 'runner_unavailable' };
+                    }
+                    return { kind: 'unavailable', entry: { machineId: machine.machineId, ...(machine.label ? { label: machine.label } : {}),
+                        online: true, reason: resolved.reason, unavailableAgents: resolved.unavailableAgents ?? [] } };
+                }
+                return { kind: 'ready', machine: { ...machine, homeDir: machine.homeDir }, host, resolved };
+            } catch (error) {
+                return { kind: 'error', error };
+            }
+        }));
+        if (params.signal?.aborted) return { kind: 'stopped' };
+
+        const unavailable: DeploySuggestionUnavailableMachine[] = [];
+        for (const probe of probes) {
+            if (probe.kind === 'stopped') return { kind: 'stopped' };
+            if (probe.kind === 'error') throw probe.error;
+            if (probe.kind === 'failed') return { kind: 'failed', code: probe.code, stage: 'setup' };
+            if (probe.kind === 'unavailable') {
+                unavailable.push(probe.entry);
                 continue;
             }
+            const { machine, host, resolved } = probe;
             // The runner is named inside sentences ("Runs on …"); a Machine without a name yet reads as the owner's "this machine".
             const runner = { machineId: machine.machineId, label: machine.label ?? getMachineSentenceName(null),
                 agentTargetKey: resolved.runner.modelSelection.agentTargetKey,

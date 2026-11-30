@@ -52,10 +52,10 @@ it('uses the first ready online Machine once and checks model output against the
         onProgress: event => progress.push(event) });
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'recommendations', recommendations: [recommendation],
         dropped: [{ index: 1, reason: 'unknown_id' }], catalog });
-    expect(machines).toEqual(['signed-out', 'ready']);
+    expect(machines).toEqual(['signed-out', 'ready', 'unused']);
     expect(starts).toBe(1);
     // The dialog validates against the catalog it gave the model, through the check's own validator: no check call.
-    expect(execute.mock.calls.map(row => row[0])).toEqual(['agents.models.list', 'agents.models.list', 'execution.run.start']);
+    expect(execute.mock.calls.map(row => row[0])).toEqual(['agents.models.list', 'agents.models.list', 'agents.models.list', 'execution.run.start']);
     expect(progress).toContainEqual(expect.objectContaining({ kind: 'run', runId: 'run_1', machineId: 'ready' }));
     const start = execute.mock.calls.find(row => row[0] === 'execution.run.start')!;
     // A no-tools task runs in the Machine's home folder, which always exists (F-CWD: `<home>/src` may not).
@@ -328,4 +328,42 @@ it('waits for an online Machine whose record is still opening instead of calling
         expect(await result).toMatchObject({ kind: 'recommendations', recommendations: [recommendation] });
         expect(execute.mock.calls.find(row => row[0] === 'execution.run.start')![1]).toMatchObject({ cwd: opened.metadata!.homeDir });
     } finally { storage.setState(storage.getInitialState(), true); }
+});
+
+it('overlaps runner resolution across online machines in 1 parallel batch and picks the first eligible in catalog order (Providers #7)', async () => {
+    const firstGate = Promise.withResolvers<void>();
+    const secondGate = Promise.withResolvers<void>();
+    const startedProbes: string[] = [];
+    const executor = createActionExecutor(createActionExecutorBoundaryFixture({
+        agentsModelsList: async args => {
+            const id = args.machineId ?? '';
+            startedProbes.push(id);
+            if (id === 'signed-out') {
+                await firstGate.promise;
+                return { llmTaskRunner: { ok: false, errorCode: 'LLM_TASK_RUNNER_UNAVAILABLE', reason: 'no_ready_agent', unavailableAgents: [] } };
+            }
+            if (id === 'ready') {
+                await secondGate.promise;
+                return { llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
+            }
+            // 'unused' resolves immediately, before 'signed-out' and 'ready'.
+            return { llmTaskRunner: { ok: true, source: 'auto', runner, title: 'Claude' } };
+        },
+        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'ready' }),
+        executionRunStart: async () => ({ runId: 'run_1', callId: 'call_1', sidechainId: 'call_1' }),
+        executionRunWait: async () => ({ ok: true, status: 'succeeded', result: terminal({ recommendations: [recommendation] }) }),
+    }));
+    execute.mockImplementation(executor.execute);
+    const pending = suggestDeploySetup({ serverId: 'home', description: 'Bakery', catalog });
+
+    // All 3 online machines must start probing concurrently BEFORE firstGate resolves.
+    await vi.waitFor(() => expect(startedProbes).toEqual(['signed-out', 'ready', 'unused']));
+    firstGate.resolve();
+    secondGate.resolve();
+
+    const result = await pending;
+    expect(result).toMatchObject({ kind: 'recommendations', recommendations: [recommendation] });
+    // Despite 'unused' resolving fastest, 'ready' is picked because it precedes 'unused' in catalog order.
+    const start = execute.mock.calls.find(row => row[0] === 'execution.run.start')!;
+    expect(start[2]).toMatchObject({ executionRunTargetMachineId: 'ready' });
 });

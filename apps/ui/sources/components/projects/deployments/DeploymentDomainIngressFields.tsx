@@ -150,6 +150,17 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
           setTunnelChoice(null);
           // One press finds the zone and the tunnels in it (TUNNEL-LIVE-1119 "pick the tunnel, the domain, the app").
           if (matched && !zonesOnly) {
+            const parsedTunnels = parseTunnelSelections(value);
+            const matchesZone = parsedTunnels.options.every(option => {
+              const config = option.selection.config;
+              const controllerZoneId = isRecord(config) && isRecord(config.controller) ? config.controller.zoneId : undefined;
+              return controllerZoneId === undefined || controllerZoneId === matched.zoneId;
+            });
+            if (parsedTunnels.valid && (parsedTunnels.offersCreate || parsedTunnels.options.length > 0) && matchesZone) {
+              setTunnels({ key: JSON.stringify({ ...input, zoneId: matched.zoneId }), kind: 'ready', options: parsedTunnels.options });
+              setTunnelChoice(parsedTunnels.offersCreate || parsedTunnels.options.length === 1 ? '0' : null);
+              return;
+            }
             if (flight.current === controller) flight.current = null;
             void inspect('tunnels', matched.zoneId);
             return;
@@ -161,26 +172,9 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
         setTunnels(null);
         setTunnelChoice(null);
       } else {
-        const rows = isRecord(value) && value.kind === 'ready' && Array.isArray(value.options) ? value.options : null;
-        const options: TunnelOption[] = [];
-        let valid = rows !== null;
-        for (const row of rows ?? []) {
-          if (!isRecord(row) || typeof row.label !== 'string') { valid = false; break; }
-          const parsed = AccessProviderSelectionV1Schema.safeParse(row.selection);
-          if (!parsed.success) { valid = false; break; }
-          options.push({ label: row.label, selection: parsed.data });
-        }
-        // The provider's own create choice (a tunnel Happier creates and manages) comes first and is the default: a new
-        // hostname gets its own tunnel unless the person picks an existing one below it (PAGE-ACCEPT R6-D3).
-        const create = isRecord(value) && isRecord(value.createOption) && typeof value.createOption.label === 'string'
-          ? AccessProviderSelectionV1Schema.safeParse(value.createOption.selection) : null;
-        const offersCreate = valid && create?.success === true && isRecord(value) && isRecord(value.createOption);
-        if (offersCreate && create?.success && isRecord(value) && isRecord(value.createOption)) {
-          options.unshift({ label: t('projects.deployments.domainIngressCreateTunnel', { name: String(value.createOption.label) }),
-            selection: create.data });
-        }
-        setTunnels(valid ? { key: readTunnelKey, kind: 'ready', options } : { key: readTunnelKey, ...unavailable });
-        setTunnelChoice(valid && (offersCreate || options.length === 1) ? '0' : null);
+        const parsedTunnels = parseTunnelSelections(value);
+        setTunnels(parsedTunnels.valid ? { key: readTunnelKey, kind: 'ready', options: parsedTunnels.options } : { key: readTunnelKey, ...unavailable });
+        setTunnelChoice(parsedTunnels.valid && (parsedTunnels.offersCreate || parsedTunnels.options.length === 1) ? '0' : null);
       }
     } catch (error) {
       // A read this form stopped settles as stopped (Retry is offered), never as a provider refusal.
@@ -327,6 +321,29 @@ export function useDeploymentDomainIngressFields(props: Readonly<{
       </>}
     </View>
   ) : null };
+}
+
+/** Parses tunnel options and optional createChoice from a ready selections-read payload. */
+function parseTunnelSelections(value: unknown): Readonly<{ valid: boolean; options: TunnelOption[]; offersCreate: boolean }> {
+  const rows = isRecord(value) && value.kind === 'ready' && Array.isArray(value.options) ? value.options : null;
+  const options: TunnelOption[] = [];
+  let valid = rows !== null;
+  for (const row of rows ?? []) {
+    if (!isRecord(row) || typeof row.label !== 'string') { valid = false; break; }
+    const parsed = AccessProviderSelectionV1Schema.safeParse(row.selection);
+    if (!parsed.success) { valid = false; break; }
+    options.push({ label: row.label, selection: parsed.data });
+  }
+  // The provider's own create choice (a tunnel Happier creates and manages) comes first and is the default: a new
+  // hostname gets its own tunnel unless the person picks an existing one below it (PAGE-ACCEPT R6-D3).
+  const create = isRecord(value) && isRecord(value.createOption) && typeof value.createOption.label === 'string'
+    ? AccessProviderSelectionV1Schema.safeParse(value.createOption.selection) : null;
+  const offersCreate = valid && create?.success === true && isRecord(value) && isRecord(value.createOption);
+  if (offersCreate && create?.success && isRecord(value) && isRecord(value.createOption)) {
+    options.unshift({ label: t('projects.deployments.domainIngressCreateTunnel', { name: String(value.createOption.label) }),
+      selection: create.data });
+  }
+  return { valid, options, offersCreate };
 }
 
 /** The longest zone the hostname is, or sits under; none when the hostname names no listed zone. */

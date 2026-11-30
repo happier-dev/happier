@@ -67,20 +67,59 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         target.snapshot = next;
         for (const subscriber of target.subscribers.keys()) subscriber(target.snapshot);
     }
-    function readDefinitions(id: string, target: Target) {
-        if (target.definitionsRead) return target.definitionsRead;
-        const pending = listWorkflowTriggerPage({ healthSource: { environmentId: target.environmentId } },
-            { accountLifetime: lifetime, signal }).then(page => {
-            if (!signal.aborted && targets.get(id) === target) {
-                publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: page.healthSources ?? EMPTY } });
+    function readDefinitionsBatch(entries: readonly (readonly [string, Target])[]): Promise<void> {
+        const inFlight: Promise<void>[] = [];
+        const toFetch: (readonly [string, Target])[] = [];
+        for (const entry of entries) {
+            const [, target] = entry;
+            if (target.definitionsRead) inFlight.push(target.definitionsRead);
+            else toFetch.push(entry);
+        }
+        if (toFetch.length === 0) return Promise.all(inFlight).then(() => undefined);
+        const healthSource = toFetch.length === 1
+            ? { environmentId: toFetch[0]![1].environmentId }
+            : { sourceInstanceIds: toFetch.map(([id]) => id) };
+        const pending = listWorkflowTriggerPage({ healthSource }, { accountLifetime: lifetime, signal }).then(page => {
+            if (signal.aborted) return;
+            const allSources = page.healthSources ?? EMPTY;
+            if (toFetch.length === 1) {
+                const [id, target] = toFetch[0]!;
+                if (targets.get(id) === target) {
+                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: allSources } });
+                }
+                return;
+            }
+            const bySource = new Map<string, Source[]>();
+            for (const source of allSources) {
+                let list = bySource.get(source.sourceInstanceId);
+                if (!list) {
+                    list = [];
+                    bySource.set(source.sourceInstanceId, list);
+                }
+                list.push(source);
+            }
+            for (const [id, target] of toFetch) {
+                if (targets.get(id) === target) {
+                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: bySource.get(id) ?? EMPTY } });
+                }
             }
         }, failure => {
-            if (!signal.aborted && targets.get(id) === target) {
-                publish(target, { ...target.snapshot, definitions: { status: 'failed', sources: EMPTY, failure } });
+            if (signal.aborted) return;
+            for (const [id, target] of toFetch) {
+                if (targets.get(id) === target) {
+                    publish(target, { ...target.snapshot, definitions: { status: 'failed', sources: EMPTY, failure } });
+                }
             }
-        }).finally(() => { target.definitionsRead = undefined; });
-        target.definitionsRead = pending;
-        return pending;
+        }).finally(() => {
+            for (const [, target] of toFetch) {
+                if (target.definitionsRead === pending) target.definitionsRead = undefined;
+            }
+        });
+        for (const [, target] of toFetch) target.definitionsRead = pending;
+        return inFlight.length > 0 ? Promise.all([...inFlight, pending]).then(() => undefined) : pending;
+    }
+    function readDefinitions(id: string, target: Target) {
+        return readDefinitionsBatch([[id, target]]);
     }
     async function refresh() {
         if (signal.aborted || reading) return;
@@ -105,8 +144,9 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     }
                     continue;
                 }
-                await Promise.all(selected.map(async ([id, target]) => {
-                    if (signal.aborted || targets.get(id) !== target || dirty.has(id)) return;
+                const inScopeEntries: Array<{ id: string; target: Target; result: Result; basis: Result['projection']['members'] }> = [];
+                for (const [id, target] of selected) {
+                    if (signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
                     const result = results.get(id);
                     // A checkpoint's subject can be absent on older rows. Its exact storage key and
                     // current admitted definition still prove scope, so those rows need no backfill.
@@ -114,14 +154,20 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                         && result.source.subject.kind === 'environment' && result.source.subject.environmentId === target.environmentId);
                     if (!inScope) {
                         publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined });
-                        return;
+                        continue;
                     }
-                    const basis = retainDeep(target.memberBasis, result.projection.members);
-                    if (target.definitionsRead) await target.definitionsRead;
-                    if (target.snapshot.definitions.status !== 'ready' || (target.memberBasis && basis !== target.memberBasis)) {
-                        await readDefinitions(id, target);
-                    }
-                    if (!lifetime.isCurrent() || signal.aborted || targets.get(id) !== target || dirty.has(id)) return;
+                    inScopeEntries.push({ id, target, result, basis: retainDeep(target.memberBasis, result.projection.members) });
+                }
+                const pendingReads = inScopeEntries.flatMap(({ target }) => target.definitionsRead ? [target.definitionsRead] : []);
+                if (pendingReads.length > 0) await Promise.all(pendingReads);
+                const needingDefinitions = inScopeEntries
+                    .filter(({ id, target, basis }) =>
+                        !signal.aborted && targets.get(id) === target && !dirty.has(id)
+                        && (target.snapshot.definitions.status !== 'ready' || (target.memberBasis && basis !== target.memberBasis)))
+                    .map(({ id, target }) => [id, target] as const);
+                if (needingDefinitions.length > 0) await readDefinitionsBatch(needingDefinitions);
+                for (const { id, target, result, basis } of inScopeEntries) {
+                    if (!lifetime.isCurrent() || signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
                     target.memberBasis = basis;
                     const statusProjection = { members: basis,
                         checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status })) };
@@ -138,20 +184,24 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                         });
                     });
                     publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection });
-                }));
+                }
             }
         } finally { reading = false; }
     }
     const stopDefinitionChanges = subscribeHomeAccountChange(event => {
         if (event.workflowTriggersAffect === false) return;
-        for (const [id, target] of targets) {
+        const affected = [...targets.entries()].filter(([, target]) =>
             // A retained result can outlive its Automation. Renew the exact admission on source changes.
-            if (!target.snapshot.result && ![...target.subscribers.values()].some(Boolean)) continue;
-            void (target.definitionsRead ?? Promise.resolve()).then(() => {
-                if (signal.aborted || targets.get(id) !== target) return;
-                void readDefinitions(id, target).then(() => mark(id));
+            Boolean(target.snapshot.result) || [...target.subscribers.values()].some(Boolean));
+        if (affected.length === 0) return;
+        void Promise.all(affected.map(([, target]) => target.definitionsRead ?? Promise.resolve())).then(() => {
+            if (signal.aborted) return;
+            const current = affected.filter(([id, target]) => targets.get(id) === target);
+            if (current.length === 0) return;
+            void readDefinitionsBatch(current).then(() => {
+                for (const [id] of current) mark(id);
             });
-        }
+        });
     }, { serverIds: [lifetime.scope.serverId],
         reconnect: { readNotCurrent: () => [...targets.values()].some(target => target.snapshot.definitions.status === 'failed') } });
     const stopAvailability = reader.subscribe(() => {

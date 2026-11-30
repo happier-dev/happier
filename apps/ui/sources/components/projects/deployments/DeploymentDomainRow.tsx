@@ -26,7 +26,8 @@ import { StatusWord, type StatusPillVariant } from '@/components/ui/status/Statu
 import { Text } from '@/components/ui/text/Text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { Typography } from '@/constants/Typography';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationStore, isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
+import { actionOperationAddressKey } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import { useActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { getActionOperation } from '@/sync/ops/actionOperations';
@@ -213,8 +214,15 @@ function useDomainOperationReads(items: readonly DomainItem[], accountId: string
       else next.delete(readKey);
       return next;
     });
+    const operationsByKey = actionOperationStore.getSnapshot().operationsByKey;
     for (const [serverId, machineId, operationId] of JSON.parse(addresses) as [string, string, string][]) {
       const readKey = domainReadKey(serverId, accountId, machineId, operationId);
+      const cached = operationsByKey.get(actionOperationAddressKey({ serverId, operationId }));
+      if (cached && cached.snapshotComplete === true && isActionOperationTerminal(cached.snapshot.state)
+        && cached.snapshot.scope.accountId === accountId && cached.snapshot.scope.machineId === machineId) {
+        settle(readKey, null);
+        continue;
+      }
       void getActionOperation({ serverId, accountId, machineId, operationId, requireCurrentDomainFacts: true, signal: abort.signal })
         .then(result => {
           if (abort.signal.aborted) return;
@@ -225,7 +233,7 @@ function useDomainOperationReads(items: readonly DomainItem[], accountId: string
           settle(readKey, null);
           if (result.operation.operationId !== operationId
             || result.operation.scope.accountId !== accountId || result.operation.scope.machineId !== machineId) return;
-          actionOperationStore.mergeSnapshots({ serverId, snapshots: [result.operation] });
+          actionOperationStore.mergeSnapshots({ serverId, snapshots: [result.operation], snapshotComplete: true });
         }, () => {
           // An unavailable read cannot turn an unresolved native removal into a retryable failure.
         });
@@ -239,18 +247,13 @@ function domainReadKey(serverId: string, accountId: string, machineId: string, o
   return JSON.stringify([serverId, accountId, machineId, operationId]);
 }
 
-/** The shared Domain owner's lifecycle and recovery facts for one row; a legacy capture keeps its desired state. */
-function useDomainRowFacts(item: DomainRowItem, context: DomainRowContext) {
-  return readDomainRowFacts(item, context, useDomainRowOperation(item));
-}
-
 type DomainRowFacts = ReturnType<typeof readDomainRowFacts>;
 
 /** The row's exact operation record from the pushed store (none for a row without an operation address). */
 function useDomainRowOperation(item: DomainRowItem | null) {
   const address = item?.domain.operationAddress ?? null;
   const serverId = address ? resolveServerProfileScopeIdForIdentifier(address.serverId) : null;
-  return useActionOperation({ serverId, operationId: address?.operationId ?? '' });
+  return useActionOperation(address ? { serverId, operationId: address.operationId } : null);
 }
 
 function readDomainRowFacts(item: DomainRowItem, context: DomainRowContext, record: ReturnType<typeof useActionOperation>) {
@@ -263,6 +266,11 @@ function readDomainRowFacts(item: DomainRowItem, context: DomainRowContext, reco
   const missing = context.actions?.missingCredentials?.(item) ?? NO_ROLES;
   // One state per row, from the Domain attention owner the live address reads too.
   return { ...facts, missing, attention: deploymentDomainAttention(item, facts.state, item.attached, missing) };
+}
+
+/** Reads the row's hoisted facts from `useDomainRowItem` (1N subscriptions instead of 5N). */
+function domainRowFacts(item: DomainRowItem, context: DomainRowContext): DomainRowFacts {
+  return (item as DomainRowWithControls).domainRowFacts ?? readDomainRowFacts(item, context, null);
 }
 
 /**
@@ -287,20 +295,27 @@ function domainRowControlsShown(item: DomainRowItem, facts: DomainRowFacts, cont
 
 /** The list's row context, for the module-level row hook. */
 const DomainRowContextScope = React.createContext<DomainRowContext | null>(null);
-type DomainRowWithControls = Readonly<{ domainRowControls?: boolean }>;
+type DomainRowWithControls = Readonly<{ domainRowControls?: boolean; domainRowFacts?: DomainRowFacts }>;
 
-/** Collection `useRowItem`: the row's facts at its boundary, carried as whether its controls slot has anything. */
+/** Collection `useRowItem`: the row's facts at its boundary, carried as its facts and whether its controls slot has anything. */
 function useDomainRowItem<Row extends DomainRowItem | BuiltInAddressRow>(row: Row): Row {
   const context = React.useContext(DomainRowContextScope);
   const domain = context && !isBuiltInAddress(row) ? row : null;
   const record = useDomainRowOperation(domain);
-  const shown = domain && context ? domainRowControlsShown(domain, readDomainRowFacts(domain, context, record), context) : false;
-  return React.useMemo(() => domain ? { ...row, domainRowControls: shown } : row, [domain, row, shown]);
+  const facts = React.useMemo(
+    () => (domain && context ? readDomainRowFacts(domain, context, record) : undefined),
+    [context, domain, record],
+  );
+  const shown = domain && context && facts ? domainRowControlsShown(domain, facts, context) : false;
+  return React.useMemo(
+    () => (domain ? { ...row, domainRowControls: shown, domainRowFacts: facts } : row),
+    [domain, facts, row, shown],
+  );
 }
 
 /** State: what needs the person, in its colour; a settled healthy address says it is serving, quietly. */
 function DomainStateCell(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
-  const { attention, state } = useDomainRowFacts(props.item, props.context);
+  const { attention, state } = domainRowFacts(props.item, props.context);
   const testID = `project-deployments.environment.domains.${props.item.domain.id}.state`;
   if (attention) return <Status tone={attention.variant} label={attention.label} presentation="inline" testID={testID} />;
   return state === 'active'
@@ -422,7 +437,7 @@ function DomainByline(props: Readonly<{ item: DomainRowItem; context: DomainRowC
   const { theme } = useUnistyles();
   const { item, context } = props;
   // A phone has no State column: the state word leads the line, in the one wrapping run (DomainStateLine's anatomy).
-  const { attention, state } = useDomainRowFacts(item, context);
+  const { attention, state } = domainRowFacts(item, context);
   const stateWord = props.columns ? null : attention ? { variant: attention.variant, label: attention.label }
     : state === 'active' ? { variant: 'neutral' as const, label: t('projects.deployments.editors.domainServing') } : null;
   const { content } = item;
@@ -453,7 +468,7 @@ function DomainByline(props: Readonly<{ item: DomainRowItem; context: DomainRowC
 /** Check again beside an address that needs the person, then its investigation and a failed change's details. */
 function DomainRowControls(props: Readonly<{ item: DomainRowItem; context: DomainRowContext }>) {
   const { item, context } = props;
-  const facts = useDomainRowFacts(item, context);
+  const facts = domainRowFacts(item, context);
   const { attention, state, failure } = facts;
   // A phone-width window gives the investigation its own line (the threshold the investigation's own buttons stack at).
   const narrowWindow = useWindowDimensions().width < PAGE_LIST_METRICS.rowStackBelowWidthPx;
@@ -523,7 +538,7 @@ function DomainRowMenu(props: Readonly<{ item: DomainRowItem; context: DomainRow
   const { theme } = useUnistyles();
   const { item, context } = props;
   const { actions } = context;
-  const { retryRemoval, missing } = useDomainRowFacts(item, context);
+  const { retryRemoval, missing } = domainRowFacts(item, context);
   const [open, setOpen] = React.useState(false);
   const anchorRef = React.useRef<View>(null);
   const id = `project-deployments.environment.domains.${item.domain.id}.menu`;

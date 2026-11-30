@@ -22,6 +22,7 @@ import {
   isConfiguredCheckResultsPartial,
   type ManagedConfiguredCheckRow,
 } from '@/components/store/inventory/managedOperationalInventory';
+import type { ManagedInventorySectionsState } from '@/components/store/inventory/ManagedInventorySections';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { ICON_SIZE, Icon } from '@/components/ui/icons/Icon';
 import { ItemList } from '@/components/ui/lists/ItemList';
@@ -84,39 +85,68 @@ export function MonitoringScreen() {
             openKey={null}
             onOpenChange={NO_OPEN}
           >
-            {(state) => {
-              const rows = state.rows.filter(
-                (row): row is ManagedConfiguredCheckRow =>
-                  row.kind === 'configuredCheck',
-              );
-              const family = state.families.find(
-                (candidate) => candidate.kind === 'configuredCheck',
-              );
-              const pending = servicesFamilyCoverage(
-                family,
-                rows.length > 0,
-                'monitoring.checks',
-                isConfiguredCheckResultsPartial,
-              );
-              return (
-                <MonitoringBody
-                  rows={rows}
-                  scope={scope}
-                  view={view}
-                  onView={setView}
-                  selection={selection}
-                  pending={pending}
-                  reading={rows.length === 0 && pending !== null}
-                  more={servicesFamilyMore(
-                    family,
-                    isConfiguredCheckResultsPartial,
-                  )}
-                />
-              );
-            }}
+            {(state) => (
+              <MonitoringSectionBody
+                state={state}
+                scope={scope}
+                view={view}
+                onView={setView}
+                selection={selection}
+              />
+            )}
           </MachineManagedInventorySection>
         </ItemList>
       }
+    />
+  );
+}
+
+function MonitoringSectionBody(
+  props: Readonly<{
+    state: ManagedInventorySectionsState;
+    scope: ServerAccountScope | null;
+    view: MonitoringView;
+    onView: (view: MonitoringView) => void;
+    selection: ServiceCheckSelection;
+  }>,
+) {
+  const { state } = props;
+  const rows = React.useMemo(
+    () =>
+      state.rows.filter(
+        (row): row is ManagedConfiguredCheckRow =>
+          row.kind === 'configuredCheck',
+      ),
+    [state.rows],
+  );
+  const family = state.families.find(
+    (candidate) => candidate.kind === 'configuredCheck',
+  );
+  const hasRows = rows.length > 0;
+  const pending = React.useMemo(
+    () =>
+      servicesFamilyCoverage(
+        family,
+        hasRows,
+        'monitoring.checks',
+        isConfiguredCheckResultsPartial,
+      ),
+    [family, hasRows],
+  );
+  const more = React.useMemo(
+    () => servicesFamilyMore(family, isConfiguredCheckResultsPartial),
+    [family],
+  );
+  return (
+    <MonitoringBody
+      rows={rows}
+      scope={props.scope}
+      view={props.view}
+      onView={props.onView}
+      selection={props.selection}
+      pending={pending}
+      reading={!hasRows && pending !== null}
+      more={more}
     />
   );
 }
