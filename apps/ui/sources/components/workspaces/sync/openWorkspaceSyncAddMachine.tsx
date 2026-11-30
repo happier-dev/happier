@@ -45,7 +45,6 @@ import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionE
 import { createWorkspaceSyncRelationship, approveWorkspaceSyncRelationshipCreate, resolveWorkspaceSyncDestinationPlacement, workspaceSyncActionError } from '@/sync/ops/workspaceSyncRelationshipCreate';
 import { useWorkspaceSyncTargetFolderState } from './useWorkspaceSyncTargetFolderState';
 import { useWorkspaceSyncRequesterAvailability } from '@/hooks/machine/useWorkspaceSyncRequesterAvailability';
-import { sync } from '@/sync/sync';
 import { t } from '@/text';
 import { machineMetadataPlatformToTarget } from '@/utils/path/machinePlatform';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -193,10 +192,6 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             ? t('files.transfers.failureReasons.carrierUnavailable') : undefined,
         [workerCopiesWithoutCarrier],
     );
-    React.useEffect(() => {
-        if (sync.getCredentials()) void sync.refreshMachinesThrottled({ force: true });
-    }, [props.source.serverId]);
-
     const [machineId, setMachineId] = React.useState<string | null>(props.options.targetMachineId ?? null);
     const replacement = props.options.replace;
     const [targetPath, setTargetPath] = React.useState(replacement?.beta.workspaceRef?.rootPath ?? '');

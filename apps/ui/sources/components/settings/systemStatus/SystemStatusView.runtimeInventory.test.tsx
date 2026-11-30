@@ -18,6 +18,7 @@ import {
 } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
+import { publishMachineActivities } from '@/sync/domains/machines/machineActivity';
 
 // The status projection now needs the actual Home credential authority, not only display rows.
 const home = createHomeGovernanceHarness();
@@ -156,7 +157,10 @@ const { isMachineSelectableForFleet } = await import('@/sync/domains/machines/ad
 const beforeStorage = storage.getState();
 const beforeVoice = getVoiceSessionSnapshot();
 
-async function renderStatus() {
+async function renderStatus(unansweredMachineId?: string) {
+    publishMachineActivities(Object.values(state.machineListByServerId).flatMap(machines => machines
+        .filter(machine => machine.id !== unansweredMachineId)
+        .map(machine => ({ machine, activity: machine, projections: [] }))));
     storage.setState(current => ({
         isDataReady: true,
         profileScope: { serverId: 'srv_1', accountId: 'acct_1' },
@@ -166,6 +170,13 @@ async function renderStatus() {
         machineListStatusByServerId: Object.fromEntries(Object.keys(state.machineListByServerId).map(serverId => [serverId, 'idle' as const])),
     }));
     return renderScreen(React.createElement(SystemStatusView));
+}
+
+async function checkDaemons(screen: Awaited<ReturnType<typeof renderStatus>>) {
+    const refreshItem = screen.find(node =>
+        node.props?.title === 'systemStatus.actions.refreshMachineAttribution' && typeof node.props?.onPress === 'function');
+    await pressTestInstanceAsync(refreshItem, 'refresh machine attribution');
+    await flushHookEffects({ cycles: 2, turns: 2 });
 }
 
 afterEach(() => { storage.setState(beforeStorage, true); setVoiceSessionSnapshot(beforeVoice); });
@@ -340,7 +351,7 @@ describe('SystemStatusView runtime inventory', () => {
     it('renders the current CLI, daemon, and runtime inventory summary', async () => {
         const screen = await renderStatus();
 
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        await checkDaemons(screen);
 
         const text = screen.getTextContent();
         expect(text).toContain('machine.runtimeInventory');
@@ -367,18 +378,11 @@ describe('SystemStatusView runtime inventory', () => {
         expect(screen.getTextContent()).not.toContain('systemStatus.machine.daemonAttributionUnknown');
     });
 
-    it('withdraws mounted machine presence to unknown without folding it among genuinely offline machines', async () => {
-        const known = { ...state.createMachine('Studio'), id: 'present' };
+    it('keeps unanswered presence separate from a genuinely offline machine', async () => {
+        const unanswered = { ...state.createMachine('Studio'), id: 'unanswered' };
         const offline = { ...state.createMachine('Sleeping'), id: 'sleeping', active: false, activeAt: 0 };
-        state.machineListByServerId = { srv_1: [known, offline] };
-        const screen = await renderStatus();
-        await flushHookEffects({ cycles: 2, turns: 2 });
-        const { withdrawMachinePresenceForScope, captureMachinePresenceObservation } = await import('@/sync/domains/machines/reachability/machineReachability');
-        await act(async () => {
-            const scope = { serverId: 'srv_1', accountId: 'acct_1' };
-            withdrawMachinePresenceForScope(scope);
-            captureMachinePresenceObservation(scope)(['sleeping']);
-        });
+        state.machineListByServerId = { srv_1: [unanswered, offline] };
+        const screen = await renderStatus(unanswered.id);
         await flushHookEffects({ cycles: 2, turns: 2 });
         expect(screen.getTextContent()).toContain('Studio');
         expect(screen.getTextContent()).toContain('common.notChecked');
@@ -426,7 +430,7 @@ describe('SystemStatusView runtime inventory', () => {
             return { ...result, doctorSnapshot: { ...result.doctorSnapshot, accountId: 'acct_other' } };
         });
         const screen = await renderStatus();
-        await flushHookEffects({ cycles: 4, turns: 4 });
+        await checkDaemons(screen);
 
         const text = screen.getTextContent();
         expect(text).toContain('Drifted');
@@ -506,17 +510,9 @@ describe('SystemStatusView runtime inventory', () => {
     it('refreshes machine attribution using machine targets rather than target keys', async () => {
         const screen = await renderStatus();
 
-        await flushHookEffects({ cycles: 2, turns: 2 });
-        machineCollectBugReportDiagnosticsMock.mockClear();
+        await checkDaemons(screen);
 
-        const refreshItem = screen.find((node) => (
-            node.props?.title === 'systemStatus.actions.refreshMachineAttribution' &&
-            typeof node.props?.onPress === 'function'
-        ));
-        await pressTestInstanceAsync(refreshItem, 'refresh machine attribution');
-        await flushHookEffects({ cycles: 2, turns: 2 });
-
-        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1',
+        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: 'machine-1',
             timeoutMs: 4000,
             serverId: 'srv_1',
         }));
@@ -574,19 +570,28 @@ describe('SystemStatusView runtime inventory', () => {
 
         const screen = await renderStatus();
 
-        await flushHookEffects({ cycles: 2, turns: 2 });
+        await checkDaemons(screen);
 
         expect(screen.getTextContent()).not.toContain('systemStatus.mismatch');
     });
 
-    it('refreshes a machine inventory from the row long press using the machine target', async () => {
+    it('opens a 20-machine fleet with no doctor RPCs and checks only the machine selected by long press', async () => {
+        state.machineListByServerId = {
+            srv_1: Array.from({ length: 20 }, (_, index) => ({
+                ...state.createMachine(`Fleet machine ${index}`), id: `fleet-${index}`,
+            })),
+        };
         const screen = await renderStatus();
 
         await flushHookEffects({ cycles: 2, turns: 2 });
-        machineCollectBugReportDiagnosticsMock.mockClear();
+        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledTimes(0);
+        const fleetDisclosure = screen.find(node =>
+            node.props?.title === 'systemStatus.machines.calmOnline' && typeof node.props?.onPress === 'function');
+        await pressTestInstanceAsync(fleetDisclosure, 'open calm machines');
+        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledTimes(0);
 
         const machineRow = screen.find((node) => (
-            node.props?.title === 'Machine One' &&
+            node.props?.title === 'Fleet machine 19' &&
             typeof node.props?.onLongPress === 'function'
         ));
         await act(async () => {
@@ -594,10 +599,12 @@ describe('SystemStatusView runtime inventory', () => {
         });
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledWith(expect.objectContaining({ machineId: 'machine-1',
+        expect(machineCollectBugReportDiagnosticsMock).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ machineId: 'fleet-19',
             timeoutMs: 4000,
             serverId: 'srv_1',
         }));
+        expect(screen.getTextContent()).toContain('machine.runtimeInventory');
+        clearCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'fleet-19' });
     });
 
     it('keeps runtime inventory scoped per server when two servers expose the same machine id', async () => {

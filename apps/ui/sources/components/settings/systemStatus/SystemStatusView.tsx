@@ -123,7 +123,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
   const machineHomeIds = React.useMemo(() => Object.keys(machineListByServerId), [machineListByServerId]);
   const machineScopeBindings = useServerCredentialAccountScopeBindings(machineHomeIds);
   // The Overview's machine rules: the same reachability decision (a failed request overrides pushed presence) and the same list.
-  const reachabilityRevision = useMachineReachabilityRevision();
+  useMachineReachabilityRevision();
   const presenceNowMs = useMachinePresenceNowMs(React.useMemo(() => Object.values(machineListByServerId).flatMap((list) => (Array.isArray(list) ? list : [])), [machineListByServerId]));
   const machineListStatusByServerId = useMachineListStatusByServerId();
 
@@ -135,24 +135,7 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
     }
   }, [activeServerSnapshot.generation]);
 
-  const activeServerOnlineMachineTargets = React.useMemo(() => {
-    const serverMachines = Array.isArray(machineListByServerId[activeServerSnapshot.serverId])
-      ? (machineListByServerId[activeServerSnapshot.serverId] ?? [])
-      : [];
-    return serverMachines
-      .filter((machine) => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked' && isMachineReachable(execution.isCurrent() ? execution.binding?.scope : null, machine, presenceNowMs))
-      .slice(0, 3)
-      .map((machine) => ({
-        serverId: activeServerSnapshot.serverId,
-        machineId: machine.id,
-      }));
-  }, [activeServerSnapshot.serverId, execution.binding, execution.isCurrent, machineListByServerId, presenceNowMs, reachabilityRevision]);
-
-  const activeServerOnlineMachineTargetKeys = React.useMemo(() => (
-    activeServerOnlineMachineTargets.map((target) => buildMachineDoctorSnapshotTargetKey(target))
-  ), [activeServerOnlineMachineTargets]);
-  // Check daemons is an explicit read. Its own request can restore reachability;
-  // passive prefetch above still requires the canonical admission decision.
+  // An explicit check can also restore reachability.
   const activeServerMachineCheckTargets = React.useMemo(() => (
     (machineListByServerId[activeServerSnapshot.serverId] ?? [])
       .filter(machine => isMachineVisibleForLaunchSelection(machine) && machine.availability?.kind !== 'locked')
@@ -176,11 +159,10 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
 
   const {
     machineDoctorSnapshotByTargetKey,
+    fetchMachineDoctorSnapshotForTarget,
     fetchMachineDoctorSnapshots,
   } = useMachineDoctorSnapshotCollection({
     machineDoctorTargetsByKey,
-    prefetchMachineTargetKeys: activeServerOnlineMachineTargetKeys,
-    enabled: true,
   });
 
   const refreshMachineAttribution = React.useCallback(async (invocation: DiagnosticInvocation) => {
@@ -636,10 +618,10 @@ export const SystemStatusView = React.memo(function SystemStatusView() {
                     }}
                     onLongPress={() => {
                       if (!binding?.isCurrent()) return;
-                      fireAndForget(fetchMachineDoctorSnapshots([{
+                      fireAndForget(fetchMachineDoctorSnapshotForTarget({
                         serverId,
                         machineId: machine.id,
-                      }]), { tag: 'SystemStatusView.fetchDoctorSnapshotForMachine' });
+                      }), { tag: 'SystemStatusView.fetchDoctorSnapshotForMachine' });
                     }}
                   />
                   {fetchEntry.status === 'ready' ? (

@@ -11,6 +11,8 @@ import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequ
 
 import { createHydratedPlainMachineFixture, invokeTestInstanceHandler, pressTestInstanceAsync, renderScreen, standardCleanup } from '@/dev/testkit';
 import { applyProjectAccountRowsFixture, createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
+import { createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createWorkspaceSyncHarness, type WorkspaceSyncRpcRequest } from '@/dev/testkit/harness/workspaceSyncHarness';
 import { projectWorkspaceSyncRelationshipSummaries, projectWorkspaceSyncRelationships } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
 
@@ -289,6 +291,35 @@ async function startAddMachineLink(options: Readonly<{
 }
 
 describe('Project Add machine modal', () => {
+    it('opens with a populated machine inventory without another Home census', async () => {
+        const serverUrl = 'https://workspace-sync.test';
+        const census = () => workspace.home.requests.filter(request =>
+            request.method === 'GET' && request.path.split('?')[0] === '/v1/machines');
+        workspace.home.answer(workspace.serverId, '/v1/machines', {
+            body: Object.values(storage.getState().machines).map(machine =>
+                createPlainMachineRowFixture({ id: machine.id, accountId: workspace.accountId, machine })),
+        });
+        const connection = await restoreServerAccountForTest({
+            serverUrl, accountId: workspace.accountId, request: workspace.home.request,
+        });
+        try {
+            const { sync } = await import('@/sync/sync');
+            await sync.refreshMachinesThrottled({ force: true });
+            expect(census().length).toBeGreaterThan(0);
+            await workspace.seedProject();
+            const before = census().length;
+
+            owner.openWorkspaceSyncAddMachine(source(), vi.fn());
+            const { screen } = await renderOpenedModal();
+            expect(screen.findByType(MachineSelector).props.machines.map((machine: { id: string }) => machine.id))
+                .toContain('machine-b');
+            expect(census().length - before).toBe(0);
+        } finally {
+            standardCleanup();
+            await connection.dispose();
+        }
+    });
+
     it('publishes only visible folder/content drafts and cancel, never submit', async () => {
         owner.openWorkspaceSyncAddMachine(source(), vi.fn());
         const { screen, onClose, getReader } = await renderOpenedModal(true);
