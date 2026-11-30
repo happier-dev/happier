@@ -115,6 +115,13 @@ export function getProviderConnectionCheckSnapshot(scope: ServerAccountScope, cr
     const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
     return data?.kind === 'connection-check' ? data.value : null;
 }
+/** Reuse for a new reader only when the latest check succeeded and still satisfies demand. */
+export function getReusableProviderConnectionCheckSnapshot(scope: ServerAccountScope, credentialKey: string, queryKey: string): ConnectionCheck | null {
+    const snapshot = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey));
+    if (!snapshot || snapshot.requested !== snapshot.accepted) return null;
+    const data = snapshot.data;
+    return data?.kind === 'connection-check' && !data.readRequired ? data.value : null;
+}
 export function isProviderConnectionCheckReadRequired(scope: ServerAccountScope, credentialKey: string, queryKey: string): boolean {
     const data = modelProjections.get(modelProjectionKey(scope, credentialKey, queryKey))?.data;
     return data?.kind === 'connection-check' && data.readRequired === true;

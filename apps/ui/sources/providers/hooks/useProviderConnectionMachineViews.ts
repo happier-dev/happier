@@ -10,8 +10,14 @@ import { providerErrorFromRpcFailure } from '@/providers/actions/client';
 import { useProviderActionClient } from '@/providers/actions/useProviderActionClient';
 import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
-import { beginProviderConnectionCheckRead, getProviderConnectionCheckSnapshot, isProviderConnectionCheckReadRequired, providerConnectionCheckQueryKey,
-    subscribeProviderModelProjectionSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
+import {
+    beginProviderConnectionCheckRead,
+    getProviderConnectionCheckSnapshot,
+    getReusableProviderConnectionCheckSnapshot,
+    isProviderConnectionCheckReadRequired,
+    providerConnectionCheckQueryKey,
+    subscribeProviderModelProjectionSnapshot,
+} from '@/sync/store/settings/providerCatalogSnapshot';
 import {
     captureActiveServerAccountScopeLifetime,
     type ActiveServerAccountScopeLifetime,
@@ -216,11 +222,12 @@ export function useProviderConnectionMachineViews(input: Readonly<{
             }
             try {
                 const queryKey = providerConnectionCheckQueryKey(machineId, input.connectionId);
-                if (opening && key === detailTargetKey && binding.credentialKey
-                    && !isProviderConnectionCheckReadRequired(binding.scope, binding.credentialKey, queryKey)) {
-                    const current = getProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, queryKey);
-                    if (current) return settle(key, { status: 'success',
-                        connection: current.connections.find(connection => connection.connectionId === input.connectionId) ?? null });
+                if (opening && key === detailTargetKey && binding.credentialKey) {
+                    const current = getReusableProviderConnectionCheckSnapshot(binding.scope, binding.credentialKey, queryKey);
+                    if (current) return settle(key, {
+                        status: 'success',
+                        connection: current.connections.find(connection => connection.connectionId === input.connectionId) ?? null,
+                    });
                 }
                 const publish = binding.credentialKey ? beginProviderConnectionCheckRead(binding.scope, binding.credentialKey, queryKey) : null;
                 const result = await describeProviderConnections({

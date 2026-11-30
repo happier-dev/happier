@@ -227,6 +227,33 @@ describe('useProviderConnectionMachineViews', () => {
         expect(hook.getCurrent().peers.byTargetKey['srv_a\u0000machine-a']?.status).toBe('success');
     });
 
+    it('reads the selected Machine again when a newer detail check failed', async () => {
+        let available = true;
+        providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE, async () => {
+            if (!available) throw new RpcError('Machine disconnected', RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE);
+            return createProviderConnectionsDescribeFixture({
+                connections: [createProviderConnectionViewFixture({ connectionId: 'pc_a', displayName: 'Accepted Machine' })],
+            });
+        });
+        const { useProviderConnectionMachineViews } = await import('./useProviderConnectionMachineViews');
+        const { useProviderConnections } = await import('./useProviderConnections');
+        const targets = [row('srv_a', 'machine-a', serverId)];
+        const hook = await renderHook(({ open }: { open: boolean }) => ({
+            detail: useProviderConnections({ enabled: true, machineId: 'machine-a', serverId, connectionId: 'pc_a' }),
+            peers: useProviderConnectionMachineViews({ enabled: true, active: open, connectionId: 'pc_a',
+                targets, detailTarget: targets[0].target }),
+        }), { initialProps: { open: false } });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().detail.data?.connections[0]?.displayName).toBe('Accepted Machine'));
+        available = false;
+        await act(async () => { await hook.getCurrent().detail.refresh('machine'); });
+        expect(hook.getCurrent().detail.machineError).toMatchObject({ code: 'provider_machine_unavailable' });
+        await hook.rerender({ open: true });
+        await waitForHomeGovernance(() => expect(hook.getCurrent().peers.loading).toBe(false));
+        expect(hook.getCurrent().peers.byTargetKey['srv_a\u0000machine-a']).toMatchObject({
+            status: 'error', error: { code: 'provider_machine_unavailable' },
+        });
+    });
+
     it('shares the selected Machine check with its peer row and retains it on a new detail demand', async () => {
         const pending: Array<(value: ReturnType<typeof createProviderConnectionsDescribeFixture>) => void> = [];
         providerHarness.intercept(RPC_METHODS.DAEMON_PROVIDERS_CONNECTIONS_DESCRIBE,
