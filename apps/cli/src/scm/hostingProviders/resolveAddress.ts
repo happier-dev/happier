@@ -9,9 +9,10 @@ import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtim
 import { createHostScmHostingProviderRuntimeServices } from './runtimeServices';
 import type { ResolvedScmHostingProviderRegistry } from './registry';
 
-/** The same registry/plugin routing used by status snapshots; no repository or auth probe. */
+/** Resolve the locator through hosting routing. An interactive address read can also request the provider's default branch. */
 export async function resolveScmHostingRepositoryAddress(input: Readonly<{
     address: string;
+    includeDefaultBranch?: true;
     registry?: ResolvedScmHostingProviderRegistry;
     signal?: AbortSignal;
 }>): Promise<ScmHostingRepositoryResolveAddressResponseV1> {
@@ -28,7 +29,7 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
     }
     const transport = parseScmRemoteUrl(remoteUrl);
     if (!transport) return { success: true, kind: 'unsupported' };
-    const resolve = (registry: Pick<HostingProviderResolvedRegistry, 'detectRemote'>): ScmHostingRepositoryResolveAddressResponseV1 => {
+    const resolve = async (registry: Pick<HostingProviderResolvedRegistry, 'detectRemote' | 'getRepositoryClone'>): Promise<ScmHostingRepositoryResolveAddressResponseV1> => {
         input.signal?.throwIfAborted();
         const detected = registry.detectRemote({ remoteName: null, remoteUrl });
         if (detected.kind !== 'resolved') return { success: true, kind: 'unknown' };
@@ -42,7 +43,17 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
                 ...(provider.repositoryWebUrl ? { webUrl: provider.repositoryWebUrl } : {}),
             }, protocol,
         });
-        return selector.success ? { success: true, kind: 'resolved', selector: selector.data } : { success: true, kind: 'invalid' };
+        if (!selector.success) return { success: true, kind: 'invalid' };
+        if (!input.includeDefaultBranch) return { success: true, kind: 'resolved', selector: selector.data };
+        // A missing metadata read leaves the resolved address usable with a person-supplied ref.
+        const clone = registry.getRepositoryClone(provider.id);
+        const description = await clone?.describeCloneTargets({ provider, repository: selector.data.repository, signal: input.signal })
+            .catch(() => null);
+        input.signal?.throwIfAborted();
+        const defaultBranch = description?.repository.defaultBranch;
+        return { success: true, kind: 'resolved', selector: defaultBranch
+            ? { ...selector.data, repository: { ...selector.data.repository, defaultBranch } }
+            : selector.data };
     };
     if (input.registry) return resolve(input.registry);
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease({});
@@ -53,6 +64,6 @@ export async function resolveScmHostingRepositoryAddress(input: Readonly<{
         input.signal?.throwIfAborted();
         const services = createHostScmHostingProviderRuntimeServices(lease.registry);
         const registry = await services.resolveScmHostingProviderRegistry!();
-        return resolve(registry);
+        return await resolve(registry);
     } finally { await lease.release(); }
 }

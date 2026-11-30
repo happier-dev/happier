@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { ScmHostingProviderContributionSchema } from '@happier-dev/protocol';
 import type { PluginApi } from '@happier-dev/plugin-sdk';
-import type { HostingProviderRuntimeRegistration as ScmHostingProviderRuntimeRegistration } from '@happier-dev/plugin-sdk/scm/hosting';
+import type { HostingProviderRuntimeRegistration as ScmHostingProviderRuntimeRegistration, HostingProviderRuntimeServices } from '@happier-dev/plugin-sdk/scm/hosting';
+import { ScmHostingRepositoryResolveAddressResponseV1Schema } from '@happier-dev/protocol/scm/repositoryClone';
+import { registerScmHandlers } from '@/rpc/handlers/scm';
+import type { RpcHandler } from '@/api/rpc/types';
 import {
     PLUGIN_MANIFEST as GITHUB_PLUGIN_MANIFEST,
     activate as activateGithub,
@@ -22,12 +25,14 @@ type PluginScmHostingProviderRuntime = Parameters<
 const cleanups: Array<() => void | Promise<void>> = [];
 
 afterEach(async () => {
+    vi.unstubAllGlobals();
     while (cleanups.length > 0) await cleanups.pop()?.();
 });
 
 async function createBundledRegistry(input: Readonly<{
     manifest: typeof GITHUB_PLUGIN_MANIFEST | typeof GITLAB_PLUGIN_MANIFEST;
     activate: typeof activateGithub | typeof activateGitlab;
+    runtimeServices?: HostingProviderRuntimeServices;
 }>) {
     const registrations: ScmHostingProviderRuntimeRegistration[] = [];
     const cleanup = await input.activate({
@@ -59,6 +64,7 @@ async function createBundledRegistry(input: Readonly<{
     if (typeof cleanup === 'function') cleanups.push(cleanup);
 
     return createScmHostingProviderRegistry({
+        runtimeServices: input.runtimeServices,
         providers: (input.manifest.contributes.scmHostingProviders ?? []).map((provider) => {
             const definition = ScmHostingProviderContributionSchema.parse(provider);
             return {
@@ -78,6 +84,39 @@ async function createBundledRegistry(input: Readonly<{
 }
 
 describe('bundled SCM hosting-provider identity', () => {
+    it('can match a local origin without contacting the hosting provider', async () => {
+        const registry = await createBundledRegistry({ manifest: GITHUB_PLUGIN_MANIFEST, activate: activateGithub,
+            runtimeServices: { resolveScmHostingTokenMaterialization: async () => ({ kind: 'missing', reason: 'account_unbound' }) } });
+        const fetchRepository = vi.fn(async () => new Response(null, { status: 404 }));
+        vi.stubGlobal('fetch', fetchRepository);
+        const result = await resolveScmHostingRepositoryAddress({ address: 'https://github.com/owner/public-app', registry });
+        expect(result).toMatchObject({ kind: 'resolved', selector: { repository: { nameWithOwner: 'owner/public-app' } } });
+        expect(fetchRepository).not.toHaveBeenCalled();
+    });
+
+    it('returns the observed default branch of a pasted public GitHub repository without a GitHub connection', async () => {
+        const registry = await createBundledRegistry({
+            manifest: GITHUB_PLUGIN_MANIFEST,
+            activate: activateGithub,
+            runtimeServices: { resolveScmHostingTokenMaterialization: async () => ({ kind: 'missing', reason: 'account_unbound' }) },
+        });
+        const fetchRepository = vi.fn(async (url: string, init?: RequestInit) => {
+            expect(url).toBe('https://api.github.com/repos/owner/public-app');
+            expect(new Headers(init?.headers).has('authorization')).toBe(false);
+            return Response.json({ full_name: 'owner/public-app', html_url: 'https://github.com/owner/public-app',
+                clone_url: 'https://github.com/owner/public-app.git', visibility: 'public', private: false, default_branch: 'trunk' });
+        });
+        vi.stubGlobal('fetch', fetchRepository);
+        const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+        registerScmHandlers({ registerHandler(method, callback) {
+            handlers.set(method, callback as RpcHandler<unknown, unknown>);
+        } }, '/unused', { hostingProviderRegistry: registry });
+        const result = await handlers.get('scm.hostingRepository.resolveAddress')!({ address: 'https://github.com/owner/public-app' });
+        expect(ScmHostingRepositoryResolveAddressResponseV1Schema.parse(result)).toMatchObject({
+            kind: 'resolved', selector: { repository: { nameWithOwner: 'owner/public-app', defaultBranch: 'trunk' } },
+        });
+        expect(fetchRepository).toHaveBeenCalledTimes(1);
+    });
     it.each([
         {
             name: 'GitHub',

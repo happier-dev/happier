@@ -168,6 +168,7 @@ async function runLocalScmAction(params: ExecuteScmActionOperationParams & Reado
         case 'scm.hostingRepository.resolveAddress':
             return resolveScmHostingRepositoryAddress({
                 address: (params.input as ScmHostingRepositoryResolveAddressRequestV1).address,
+                includeDefaultBranch: true,
                 registry: params.hostingProviderRegistry, signal: params.signal,
             });
         case 'scm.diffSummary.result.list': {
