@@ -36,19 +36,33 @@ async function records(input: DeploymentDomainDnsRecordInputV1, context: PluginA
   }
   const missing = input.values.filter(value => !configured.has(value));
   if (!write) return { kind: missing.length === 0 ? 'configured' : 'pending' };
-  for (const content of missing) {
-    const reply = await requestZone(io, input.zoneId, '/dns_records', ['write', 'POST'], {
+  const settled = await Promise.allSettled(missing.map(content =>
+    requestZone(io, input.zoneId, '/dns_records', ['write', 'POST'], {
       name, type: input.type, content, ttl: input.ttl, proxied: false,
-    });
+    }),
+  ));
+  let firstError: unknown;
+  let hasError = false;
+  for (const entry of settled) {
+    if (entry.status === 'rejected') {
+      if (!hasError) { hasError = true; firstError = entry.reason; }
+      continue;
+    }
+    const reply = entry.value;
     if ('code' in reply) {
       if (reply.code === 'outcome_unknown') return { kind: 'unknown', code: reply.code };
-      throw new PluginError({ code: reply.code, retryable: reply.retryable, details: { phase: reply.phase } });
+      if (!hasError) {
+        hasError = true;
+        firstError = new PluginError({ code: reply.code, retryable: reply.retryable, details: { phase: reply.phase } });
+      }
+      continue;
     }
     // The acknowledged write is the result; there is no post-write authority/readback loop.
     if (!isObject(reply.value) || typeof reply.value.id !== 'string' || !reply.value.id) {
       return { kind: 'unknown', code: 'provider_response_invalid' };
     }
   }
+  if (hasError) throw firstError;
   return { kind: 'configured' };
 }
 

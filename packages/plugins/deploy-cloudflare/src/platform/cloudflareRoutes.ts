@@ -122,24 +122,26 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
   const collectionUrl = `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(input.accountId)}/cfd_tunnel`;
   const dnsUrl = `https://api.cloudflare.com/client/v4/zones/${encodeURIComponent(input.zoneId)}/dns_records`;
   let attempted = false, changed = false, exactTunnelAbsent = false;
+  let pendingWrites = 0;
   let operation = '';
   let connector: Readonly<{ connector: unknown }> | undefined;
   const ownership = new Map(input.dnsOwnership.map(row => [row.hostname, row.recordId]));
-  function readRecord(value: ProtocolJsonValue, path = 'result'): NativeObject {
-    if (!object(value)) throw invalidOutput(operation, path, 'object');
+  function readRecord(value: ProtocolJsonValue, path = 'result', op = operation): NativeObject {
+    if (!object(value)) throw invalidOutput(op, path, 'object');
     return value;
   }
   async function request(method: RouteMethod, url: string, body?: ProtocolJsonValue): Promise<NativeObject> {
-    operation = cloudflareResponseOperation(method, url);
+    const op = cloudflareResponseOperation(method, url);
+    operation = op;
     input.signal.throwIfAborted();
-    if (method !== 'GET') attempted = true;
+    if (method !== 'GET') { attempted = true; pendingWrites += 1; }
     const response = await input.http.request({ method, url, redirect: 'error', credentialBinding: input.credentialBindings[method],
       ...(body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: new TextEncoder().encode(JSON.stringify(body)) }),
     }, { signal: input.signal });
     // The invocation's existing HTTP service owns credential injection and
     // currentness; this vendor codec never accepts a raw API credential.
     if (response.status === 401 || response.status === 403) {
-      attempted = false;
+      if (method !== 'GET' && --pendingWrites === 0) attempted = false;
       throw new CloudflareProviderRefusal(response.status === 403 ? 'denied' : 'credential_unavailable');
     }
     if (response.status === 404 && method === 'GET' && input.desired.length === 0
@@ -148,8 +150,8 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
       return {};
     }
     if (response.status < 200 || response.status >= 300) throw new CloudflareProviderRefusal('provider_unavailable');
-    const decoded = readCloudflareResponse(response.body, operation);
-    if (method !== 'GET') { changed = true; attempted = false; }
+    const decoded = readCloudflareResponse(response.body, op);
+    if (method !== 'GET') { changed = true; if (--pendingWrites === 0) attempted = false; }
     input.signal.throwIfAborted();
     return decoded;
   }
@@ -163,18 +165,19 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
     return { config: native.config ?? {} };
   }
   async function dnsRecords(hostname: string) {
+    const dnsListOp = 'GET /zones/{zone_id}/dns_records';
     const result: NativeObject[] = [];
     for (let page = 1; ; page += 1) {
       const query = new URLSearchParams({ name: hostname, page: String(page) });
       const response = await request('GET', `${dnsUrl}?${query}`);
-      if (!Array.isArray(response.result)) throw invalidOutput(operation, 'result', 'array');
+      if (!Array.isArray(response.result)) throw invalidOutput(dnsListOp, 'result', 'array');
       for (const [index, entry] of response.result.entries()) {
-        const record = readRecord(entry, `result[${index}]`);
-        if (record.name !== hostname) throw invalidOutput(operation, `result[${index}].name`, 'requested hostname string');
-        if (typeof record.id !== 'string') throw invalidOutput(operation, `result[${index}].id`, 'string');
+        const record = readRecord(entry, `result[${index}]`, dnsListOp);
+        if (record.name !== hostname) throw invalidOutput(dnsListOp, `result[${index}].name`, 'requested hostname string');
+        if (typeof record.id !== 'string') throw invalidOutput(dnsListOp, `result[${index}].id`, 'string');
         result.push(record);
       }
-      if (!cloudflareHasNextPage(response, page, operation)) return result;
+      if (!cloudflareHasNextPage(response, page, dnsListOp)) return result;
     }
   }
   function sameOwnedRecord(record: NativeObject, hostname: string, recordId: string, cname: string) {
@@ -229,9 +232,12 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
     if (prepared.kind === 'refused') return prepared;
     if (ownership.size !== input.dnsOwnership.length) throw new CloudflareProviderRefusal('route_conflict');
     const hostnames = new Set([...input.owned, ...input.desired].map(route => route.hostname));
+    const hostnameList = [...hostnames];
     const observed = new Map<string, NativeObject[]>();
-    for (const hostname of hostnames) {
-      const records = await dnsRecords(hostname);
+    const prefetched = await Promise.all(hostnameList.map(hostname => dnsRecords(hostname)));
+    for (let i = 0; i < hostnameList.length; i++) {
+      const hostname = hostnameList[i]!;
+      const records = prefetched[i]!;
       let recordId = ownership.get(hostname);
       // Name-selected removal has no retained record IDs. The ingress owner
       // above checked every present owned route's expected service; only the
@@ -259,22 +265,35 @@ export async function reconcileOwnedCloudflareRoutes(input: (CloudflareRouteRequ
     // request. Cloudflare offers no compare-and-swap; another GET cannot add one.
     if (prepared.config !== previous.config) await request('PUT', configurationUrl, { config: prepared.config });
     const nextRules = prepared.config.ingress;
-    for (const hostname of hostnames) {
+    const dnsMutations = await Promise.allSettled(hostnameList.map(async hostname => {
       const retained = Array.isArray(nextRules) && nextRules.some(rule => object(rule) && rule.hostname === hostname);
       const records = observed.get(hostname)!;
       const recordId = ownership.get(hostname);
       if (retained && records.length === 0 && input.desired.some(route => route.hostname === hostname)) {
         if ((await dnsRecords(hostname)).length !== 0) throw new CloudflareProviderRefusal('plan_changed');
-        const record = readRecord((await request('POST', dnsUrl, { type: 'CNAME', name: hostname, content: cname, proxied: true })).result);
+        const record = readRecord((await request('POST', dnsUrl, { type: 'CNAME', name: hostname, content: cname, proxied: true })).result, 'result', 'POST /zones/{zone_id}/dns_records');
         if (typeof record.id !== 'string' || !sameOwnedRecord(record, hostname, record.id, cname)) throw new CloudflareProviderRefusal('outcome_unknown');
         // The validated POST acknowledgement establishes the created record.
-        ownership.set(hostname, record.id);
+        return { kind: 'set' as const, hostname, recordId: record.id };
       } else if (!retained && recordId) {
-        const removed = readRecord((await request('DELETE', `${dnsUrl}/${encodeURIComponent(recordId)}`)).result);
+        const removed = readRecord((await request('DELETE', `${dnsUrl}/${encodeURIComponent(recordId)}`)).result, 'result', 'DELETE /zones/{zone_id}/dns_records/{record_id}');
         if (removed.id !== recordId) throw new CloudflareProviderRefusal('outcome_unknown');
-        ownership.delete(hostname);
+        return { kind: 'delete' as const, hostname };
+      }
+      return null;
+    }));
+    let firstMutationError: unknown;
+    let hasMutationError = false;
+    for (const outcome of dnsMutations) {
+      if (outcome.status === 'fulfilled') {
+        if (outcome.value?.kind === 'set') ownership.set(outcome.value.hostname, outcome.value.recordId);
+        else if (outcome.value?.kind === 'delete') ownership.delete(outcome.value.hostname);
+      } else if (!hasMutationError) {
+        hasMutationError = true;
+        firstMutationError = outcome.reason;
       }
     }
+    if (hasMutationError) throw firstMutationError;
     let tunnelDisposition: DeploymentDomainTunnelDispositionV1 | undefined;
     if (input.retireTunnel !== undefined) {
       const reason = input.tunnelOwnership === undefined ? 'ownership_unknown'

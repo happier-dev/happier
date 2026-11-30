@@ -201,3 +201,58 @@ it('keeps ownership when an acknowledged deletion is still visible on Railway', 
     expect(h.requests.filter(request => request.query.includes('mutation'))).toHaveLength(1);
   } finally { await kit.dispose(); }
 });
+
+it('materializes planned.set secrets concurrently while preserving deterministic update order', async () => {
+  const h = boundary([
+    response(page([])),
+    response({ variableCollectionUpsert: true }),
+    response(page([
+      variable('SECRET_A', 'a-id', { isSealed: true, updatedAt: newRevision }),
+      variable('SECRET_B', 'b-id', { isSealed: true, updatedAt: newRevision }),
+    ])),
+  ]);
+  let inFlight = 0;
+  let peak = 0;
+  let releaseFirst!: () => void;
+  const firstGate = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const unsupported = async (): Promise<never> => { throw new Error('Unexpected secret mutation'); };
+  const kit = await createPluginTestkit({
+    manifest: plugin.manifest,
+    module: plugin,
+    services: {
+      http: h.http,
+      secrets: {
+        async readSavedSecret(ref) {
+          inFlight += 1;
+          peak = Math.max(peak, inFlight);
+          try {
+            if (ref === 'happier:shared-secret:v1:a') {
+              await Promise.race([firstGate, new Promise<void>(resolve => setTimeout(resolve, 150))]);
+              return 'val-a';
+            }
+            releaseFirst();
+            return 'val-b';
+          } finally {
+            inFlight -= 1;
+          }
+        },
+        get: unsupported, set: unsupported, delete: unsupported, status: unsupported, saveShared: unsupported,
+      },
+    },
+  });
+  try {
+    const result = await kit.invokeAction('variables-sync', {
+      ...syncInput,
+      set: [
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_A', source: { kind: 'secret', ref: 'happier:shared-secret:v1:a', resourceRevision: 1 } }),
+        createDeploymentVariableBindingV1({ phase: 'runtime', name: 'SECRET_B', source: { kind: 'secret', ref: 'happier:shared-secret:v1:b', resourceRevision: 1 } }),
+      ],
+    });
+    expect(peak).toBe(2);
+    expect(result).toMatchObject({ failures: [], owned: [
+      { ...ownership('SECRET_A', 'a-id', newRevision), desiredRevision: 2 },
+      { ...ownership('SECRET_B', 'b-id', newRevision), desiredRevision: 2 },
+    ] });
+    expect(Object.keys((h.requests[1].variables as { input: { variables: Record<string, string> } }).input.variables)).toEqual(['SECRET_A', 'SECRET_B']);
+  } finally { await kit.dispose(); }
+});

@@ -170,7 +170,8 @@ it('splits Pages uploads after a full byte bucket and publishes once', async () 
     expect(uploads.map(request => {
       const items = JSON.parse(new TextDecoder().decode(request.body)) as { key: string }[];
       return items.map(item => item.key);
-    })).toEqual([[0, 1], [2]].map(bucket => bucket.map(index => index.toString(16).padStart(32, '0'))));
+    }).sort((a, b) => a[0]!.localeCompare(b[0]!)))
+      .toEqual([[0, 1], [2]].map(bucket => bucket.map(index => index.toString(16).padStart(32, '0'))));
     expect(h.requests.filter(request => request.method === 'POST' && request.url.endsWith('/deployments'))).toHaveLength(1);
   } finally { await h.dispose(); }
 });

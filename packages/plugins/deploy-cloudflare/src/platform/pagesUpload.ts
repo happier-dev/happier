@@ -15,6 +15,31 @@ import { cloudflareRoleSchema, type CloudflareRoleInput, type PagesSelection } f
 // Wrangler 4.156.0 bounds Pages buckets by raw asset bytes and file count.
 const maxBucketBytes = 40 * 1024 * 1024;
 const maxBucketFiles = 2000;
+const maxAssetReadConcurrency = 16;
+const maxAssetBucketUploadConcurrency = 3;
+
+async function mapBounded<T, R>(items: readonly T[], concurrency: number, fn: (item: T) => Promise<R>,
+  options?: Readonly<{ signal?: AbortSignal; shouldStop?: () => boolean }>): Promise<R[]> {
+  const results = new Array<R>(items.length);
+  let next = 0;
+  let failed = false;
+  let firstError: unknown;
+  async function worker() {
+    while (!failed && !options?.signal?.aborted && !options?.shouldStop?.() && next < items.length) {
+      const index = next++;
+      try {
+        results[index] = await fn(items[index]!);
+      } catch (error) {
+        if (!failed) { failed = true; firstError = error; }
+        return;
+      }
+    }
+  }
+  await Promise.allSettled(Array.from({ length: Math.min(concurrency, items.length) }, worker));
+  if (failed) throw firstError;
+  options?.signal?.throwIfAborted();
+  return results;
+}
 
 async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInputV1, PagesSelection>, context: PluginInvocationContext): Promise<DeploymentTargetRoleResultV1> {
   const io = { http: context.services.http, signal: context.signal, now: () => Date.now() };
@@ -45,25 +70,38 @@ async function upload(input: CloudflareRoleInput<DeploymentTargetUploadDeployInp
     throw new PluginError({ code: 'provider_response_invalid', details: { phase: 'send' } });
   }
   const needed = new Set(missing.value as string[]);
-  let batch: Array<{ key: string; value: string; base64: true; metadata: { contentType: string } }> = [];
-  let batchBytes = 0;
-  for (const asset of prepared.assets) {
-    if (!needed.delete(asset.hash)) continue;
+  const neededAssets = prepared.assets.filter(asset => needed.delete(asset.hash));
+  const sized = await mapBounded(neededAssets, maxAssetReadConcurrency, async asset => {
     const path = join(prepared.outputPath, asset.path);
     const { size } = await stat(path);
-    if (batch.length && (batchBytes + size > maxBucketBytes || batch.length === maxBucketFiles)) {
-      const uploaded = await requestPagesAssets(io, 'upload', jwt, batch);
-      if ('code' in uploaded) return pagesResult(uploaded);
-      batch = [];
-      batchBytes = 0;
+    return { asset, path, size };
+  }, { signal: context.signal });
+  const buckets: Array<typeof sized> = [];
+  let current: typeof sized = [];
+  let currentBytes = 0;
+  for (const entry of sized) {
+    if (current.length && (currentBytes + entry.size > maxBucketBytes || current.length === maxBucketFiles)) {
+      buckets.push(current);
+      current = [];
+      currentBytes = 0;
     }
-    const bytes = await readFile(path, { signal: context.signal });
-    batch.push({ key: asset.hash, value: bytes.toString('base64'), base64: true, metadata: { contentType: asset.contentType } });
-    batchBytes += bytes.byteLength;
+    current.push(entry);
+    currentBytes += entry.size;
   }
-  if (batch.length) {
+  if (current.length) buckets.push(current);
+  let stopUploads = false;
+  const uploadReplies = await mapBounded(buckets, maxAssetBucketUploadConcurrency, async bucket => {
+    const batch = await mapBounded(bucket, maxAssetReadConcurrency, async ({ asset, path }) => {
+      const bytes = await readFile(path, { signal: context.signal });
+      return { key: asset.hash, value: bytes.toString('base64'), base64: true as const, metadata: { contentType: asset.contentType } };
+    }, { signal: context.signal, shouldStop: () => stopUploads });
+    if (stopUploads) return undefined;
     const uploaded = await requestPagesAssets(io, 'upload', jwt, batch);
-    if ('code' in uploaded) return pagesResult(uploaded);
+    if ('code' in uploaded) stopUploads = true;
+    return uploaded;
+  }, { signal: context.signal, shouldStop: () => stopUploads });
+  for (const uploaded of uploadReplies) {
+    if (uploaded && 'code' in uploaded) return pagesResult(uploaded);
   }
   const registered = await requestPagesAssets(io, 'upsert-hashes', jwt, { hashes });
   if ('code' in registered) return pagesResult(registered);

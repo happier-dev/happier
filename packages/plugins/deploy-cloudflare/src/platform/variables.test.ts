@@ -508,10 +508,8 @@ it('synchronizes only acknowledged Worker destinations and keeps the collector b
       telemetryDestination: { decision: 'remove', owned: [traces, logs] } }))
       .toMatchObject({ telemetryDestination: { owned: [], failures: [] } });
     expect(mutations).toEqual([`POST ${root}`, `POST ${root}`, `POST ${root}`,
-      `GET ${root} 1`, `GET ${root} 2`, `PATCH ${root}/trace-owned`,
-      `GET ${root} 1`, `GET ${root} 2`, `PATCH ${root}/log-owned`,
-      `GET ${root} 1`, `GET ${root} 2`, `DELETE ${root}/trace-owned`,
-      `GET ${root} 1`, `GET ${root} 2`, `DELETE ${root}/log-owned`]);
+      `GET ${root} 1`, `GET ${root} 2`, `PATCH ${root}/trace-owned`, `PATCH ${root}/log-owned`,
+      `GET ${root} 1`, `GET ${root} 2`, `DELETE ${root}/trace-owned`, `DELETE ${root}/log-owned`]);
     expect(reads).toBe(1);
   } finally { await kit.dispose(); }
 });

@@ -156,7 +156,7 @@ it('releases only the selected Link’s owned destinations during Worker deletio
       { type: 'traces', slug: 'trace-owned' }, { type: 'logs', slug: 'log-owned' },
     ] })).resolves.toMatchObject({ state: 'succeeded', providerResourceAbsent: true });
     expect(requests.map(({ method, url }) => [method, url])).toEqual([
-      ['GET', destinations + '?page=1&perPage=50'], ['GET', destinations + '?page=1&perPage=50'],
+      ['GET', destinations + '?page=1&perPage=50'],
       ['DELETE', destinations + '/log-owned'],
       ['DELETE', root], ['GET', root],
     ]);

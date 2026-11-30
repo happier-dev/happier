@@ -131,12 +131,23 @@ export async function verifyCloudflareToken(token: string, context: Context, sig
     // These finite reads establish only selected-resource readability. Cloudflare
     // remains the authority for deployment and other writes at their operation.
     // Cloudflare v4 scripts/projects/cloudflared list contracts checked 2026-11-04.
-    for (const [feature, path] of Object.entries(cloudflareFeatureReadPaths)) {
-      if (path !== null && features.includes(feature)) await read(context, token, `${base}${path}`, signal);
+    const featurePaths = Object.entries(cloudflareFeatureReadPaths)
+      .filter((entry): entry is [string, string] => entry[1] !== null && features.includes(entry[0]))
+      .map(([, path]) => `${base}${path}`);
+    const checkZone = features.includes('DNS') && isCloudflareId(zoneId);
+    const probeResults = await Promise.allSettled([
+      ...featurePaths.map(path => read(context, token, path, signal)),
+      ...(checkZone ? [read(context, token, `/zones/${zoneId}`, signal)] : []),
+    ]);
+    signal.throwIfAborted();
+    for (let i = 0; i < featurePaths.length; i++) {
+      const settled = probeResults[i]!;
+      if (settled.status === 'rejected') throw settled.reason;
     }
-    if (features.includes('DNS') && isCloudflareId(zoneId)) {
-      const zone = await read(context, token, `/zones/${zoneId}`, signal);
-      if (!cloudflareZoneIdentity(zone, accountId, zoneId)) return missingPermissions();
+    if (checkZone) {
+      const zoneSettled = probeResults[featurePaths.length]!;
+      if (zoneSettled.status === 'rejected') throw zoneSettled.reason;
+      if (!cloudflareZoneIdentity(zoneSettled.value, accountId, zoneId)) return missingPermissions();
     }
     return { status: 'verified', accountId, ...(expiresAtMs === undefined ? {} : { expiresAtMs }),
       identity: { status: 'connected', displayName: accountId, providerIdentity: { accountId, email: null, organizationId: null }, scopes: features } };

@@ -185,8 +185,17 @@ const destinationNameSuffix = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
  * The v4 API exposes a paginated list and no read by slug. Discard headers.
  * https://developers.cloudflare.com/api/resources/workers/subresources/observability/subresources/destinations/methods/list/
  */
-async function readOwnedDestinationName(io: DeploymentContext, accountId: string,
-  targetLinkId: string, destination: Destination): Promise<string | null> {
+async function readOwnedDestinationNames(io: DeploymentContext, accountId: string,
+  targetLinkId: string, destinations: readonly Destination[]): Promise<Map<Destination, string | PluginError>> {
+  const results = new Map<Destination, string | PluginError>();
+  if (destinations.length === 0) return results;
+  const remaining = new Set(destinations);
+  const bySlug = new Map<string, Destination[]>();
+  for (const destination of destinations) {
+    const group = bySlug.get(destination.slug);
+    if (group) group.push(destination);
+    else bySlug.set(destination.slug, [destination]);
+  }
   const perPage = 50; // Cloudflare's documented maximum.
   for (let page = 1; ; page++) {
     const reply = await request(io, accountId, `${destinationPath}?page=${page}&perPage=${perPage}`, 'observe');
@@ -194,14 +203,21 @@ async function readOwnedDestinationName(io: DeploymentContext, accountId: string
     if (!Array.isArray(reply.value) || reply.value.length > perPage) refuse('provider_response_invalid');
     for (const row of reply.value) {
       if (!isObject(row) || typeof row.slug !== 'string' || typeof row.name !== 'string') refuse('provider_response_invalid');
-      if (row.slug !== destination.slug) continue;
-      const prefix = destinationNamePrefix(targetLinkId, destination.type);
-      if (!row.name.startsWith(prefix) || !destinationNameSuffix.test(row.name.slice(prefix.length))) {
-        refuse('deployment_access_denied');
+      const matched = bySlug.get(row.slug);
+      if (!matched) continue;
+      for (const destination of matched) {
+        if (!remaining.has(destination)) continue;
+        const prefix = destinationNamePrefix(targetLinkId, destination.type);
+        if (!row.name.startsWith(prefix) || !destinationNameSuffix.test(row.name.slice(prefix.length))) {
+          results.set(destination, new PluginError({ code: 'deployment_access_denied' }));
+        } else {
+          results.set(destination, row.name);
+        }
+        remaining.delete(destination);
       }
-      return row.name;
+      if (remaining.size === 0) return results;
     }
-    if (reply.value.length < perPage) return null;
+    if (reply.value.length < perPage) return results;
   }
 }
 
@@ -226,16 +242,31 @@ function destinationFailure(error: unknown): DestinationFailure {
  * resources. Absent is success. A failed deletion retains its ownership. */
 export async function removeWorkerTelemetryDestinations(io: DeploymentContext, accountId: string,
   targetLinkId: string, destinations: readonly Destination[]): Promise<DestinationSync> {
+  if (destinations.length === 0) return { owned: [], configured: [], failures: [] };
+  let names: Map<Destination, string | PluginError>;
+  try {
+    names = await readOwnedDestinationNames(io, accountId, targetLinkId, destinations);
+  } catch (error) {
+    const code = destinationFailure(error);
+    return { owned: [...destinations], configured: [], failures: destinations.map(destination => ({ type: destination.type, code })) };
+  }
+  const outcomes = await Promise.all(destinations.map(async destination => {
+    const lookedUp = names.get(destination);
+    if (lookedUp === undefined) return null;
+    if (lookedUp instanceof PluginError) return { destination, code: destinationFailure(lookedUp) };
+    try {
+      await requestTeardownResource(io, accountId, destinationPathForSlug(destination.slug), ['write', 'DELETE']);
+      return null;
+    } catch (error) {
+      return { destination, code: destinationFailure(error) };
+    }
+  }));
   const owned: Destination[] = [];
   const failures: DestinationSync['failures'] = [];
-  for (const destination of destinations) {
-    try {
-      if (await readOwnedDestinationName(io, accountId, targetLinkId, destination) === null) continue;
-      await requestTeardownResource(io, accountId, destinationPathForSlug(destination.slug), ['write', 'DELETE']);
-    } catch (error) {
-      owned.push(destination);
-      failures.push({ type: destination.type, code: destinationFailure(error) });
-    }
+  for (const outcome of outcomes) {
+    if (!outcome) continue;
+    owned.push(outcome.destination);
+    failures.push({ type: outcome.destination.type, code: outcome.code });
   }
   return { owned, configured: [], failures };
 }
@@ -256,14 +287,12 @@ async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIn
   const failures: DestinationSync['failures'] = [];
   if (intent.decision === 'activate' && owned.length === 0) return { owned, configured, failures };
 
-  let bearer: Promise<string> | undefined;
-  for (const type of types) {
-    const handle = owned.find(row => row.type === type);
-    const dataset = 'opentelemetry-' + type;
-    const configuration = { type: 'logpush', url: new URL('/v1/' + type, intent.collectorUrl).href };
-    try {
-      if (intent.decision === 'allocate') {
-        if (handle) continue;
+  if (intent.decision === 'allocate') {
+    const results = await Promise.all(types.map(async type => {
+      if (owned.some(row => row.type === type)) return null;
+      const dataset = 'opentelemetry-' + type;
+      const configuration = { type: 'logpush', url: new URL('/v1/' + type, intent.collectorUrl).href };
+      try {
         const name = destinationNamePrefix(input.targetLinkId, type) + globalThis.crypto.randomUUID();
         const reply = await request(io, providerAccountId, destinationPath, 'send', ['write', 'POST'], {
           // Allocation is disabled and has no collector credential before the Link records the slug.
@@ -275,26 +304,59 @@ async function syncWorkerTelemetryDestination(input: Sync, intent: DestinationIn
         if (!isObject(value) || typeof value.slug !== 'string' || !value.slug || value.name !== name
           || value.enabled !== false || !isObject(value.configuration) || value.configuration.logpushDataset !== dataset)
           refuse('provider_response_invalid');
-        owned.push({ type, slug: value.slug });
-      } else if (handle) {
-        const name = await readOwnedDestinationName(io, providerAccountId, input.targetLinkId, handle);
-        if (name === null) refuse('provider_request_failed');
-        if (!context.services.secrets) refuse('secret_use_client_required');
-        bearer ??= context.services.secrets.readSavedSecret(intent.bearer.ref,
-          { resourceRevision: intent.bearer.resourceRevision, signal: context.signal });
-        const reply = await request(io, providerAccountId, destinationPathForSlug(handle.slug), 'send', ['write', 'PATCH'], {
-          enabled: true, configuration: { ...configuration, headers: { Authorization: 'Bearer ' + await bearer }, replaceHeaders: true },
-        });
-        if ('code' in reply) throw new PluginError({ code: reply.code });
-        const value = reply.value;
-        if (!isObject(value) || value.slug !== handle.slug || value.name !== name
-          || value.enabled !== true || !isObject(value.configuration) || value.configuration.logpushDataset !== dataset)
-          refuse('provider_response_invalid');
-        configured.push({ ...handle, name: value.name });
+        return { ok: true as const, destination: { type, slug: value.slug } };
+      } catch (error) {
+        return { ok: false as const, failure: { type, code: destinationFailure(error) } };
       }
-    } catch (error) {
-      failures.push({ type, code: destinationFailure(error) });
+    }));
+    for (const entry of results) {
+      if (!entry) continue;
+      if (entry.ok) owned.push(entry.destination);
+      else failures.push(entry.failure);
     }
+    return { owned, configured, failures };
+  }
+
+  const targets = types.flatMap(type => {
+    const handle = owned.find(row => row.type === type);
+    return handle ? [{ type, handle }] : [];
+  });
+  if (targets.length === 0) return { owned, configured, failures };
+  let names: Map<Destination, string | PluginError>;
+  try {
+    names = await readOwnedDestinationNames(io, providerAccountId, input.targetLinkId, targets.map(row => row.handle));
+  } catch (error) {
+    const code = destinationFailure(error);
+    return { owned, configured, failures: targets.map(({ type }) => ({ type, code })) };
+  }
+  let bearer: Promise<string> | undefined;
+  const results = await Promise.all(targets.map(async ({ type, handle }) => {
+    const dataset = 'opentelemetry-' + type;
+    const configuration = { type: 'logpush', url: new URL('/v1/' + type, intent.collectorUrl).href };
+    try {
+      const lookedUp = names.get(handle);
+      if (lookedUp === undefined) refuse('provider_request_failed');
+      if (lookedUp instanceof PluginError) throw lookedUp;
+      const name = lookedUp;
+      if (!context.services.secrets) refuse('secret_use_client_required');
+      bearer ??= context.services.secrets.readSavedSecret(intent.bearer.ref,
+        { resourceRevision: intent.bearer.resourceRevision, signal: context.signal });
+      const reply = await request(io, providerAccountId, destinationPathForSlug(handle.slug), 'send', ['write', 'PATCH'], {
+        enabled: true, configuration: { ...configuration, headers: { Authorization: 'Bearer ' + await bearer }, replaceHeaders: true },
+      });
+      if ('code' in reply) throw new PluginError({ code: reply.code });
+      const value = reply.value;
+      if (!isObject(value) || value.slug !== handle.slug || value.name !== name
+        || value.enabled !== true || !isObject(value.configuration) || value.configuration.logpushDataset !== dataset)
+        refuse('provider_response_invalid');
+      return { ok: true as const, configured: { ...handle, name: value.name } };
+    } catch (error) {
+      return { ok: false as const, failure: { type, code: destinationFailure(error) } };
+    }
+  }));
+  for (const entry of results) {
+    if (entry.ok) configured.push(entry.configured);
+    else failures.push(entry.failure);
   }
   return { owned, configured, failures };
 }

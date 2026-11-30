@@ -105,10 +105,11 @@ async function sync(input: Sync, context: PluginAccountActionContext): Promise<S
   const graphql = railwayGraphql(context);
   const observed = await observe(graphql, coordinates, context);
   const planned = createDeploymentTargetVariableSyncV1(input, [...observed.values()]);
+  const materialized = await Promise.all(planned.set.map(binding => planned.materialize(binding, context)));
   const updates = new Map<string, string>();
-  for (const binding of planned.set) {
-    const materialized = await planned.materialize(binding, context);
-    if (materialized) updates.set(binding.name, materialized.value);
+  for (let i = 0; i < planned.set.length; i++) {
+    const entry = materialized[i];
+    if (entry) updates.set(planned.set[i]!.name, entry.value);
   }
 
   async function apply(keys: readonly string[], effect: () => Promise<void>): Promise<boolean> {
