@@ -452,7 +452,12 @@ export function useSessionListEntityDragDrop(input: UseSessionListEntityDragDrop
     // A person's new view must not paint or operate the previous scope's carry.
     React.useLayoutEffect(() => () => sourceRef.current?.dispose(), [runtime, input.presentationScopeKey]);
     // Current list membership is read through the source descriptor, including while the pointer is still.
-    React.useEffect(() => { runtime.refresh(); });
+    // Stay idle when no carry is active so streaming/idle Session List commits do not schedule or run refresh().
+    const activeCarryCommitToken = runtime.getSnapshot().phase === 'carrying' ? {} : null;
+    React.useEffect(() => {
+        if (runtime.getSnapshot().phase !== 'carrying') return;
+        runtime.refresh();
+    }, [runtime, activeCarryCommitToken]);
 
     const beginCarry = React.useCallback((snapshot: SessionListDragSnapshot, mode: 'pointer' | 'keyboard'): SessionListCarry | null => {
         const source = prepareSource(snapshot);

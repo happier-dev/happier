@@ -256,4 +256,51 @@ describe('Session list canonical carry retirement', () => {
         expect(initial.setSessionListGroupOrderV1).not.toHaveBeenCalled();
         await hook.unmount();
     });
+
+    it('does not call runtime.refresh() on idle re-renders while still refreshing active carries', async () => {
+        const initial = input();
+        const hook = await renderInteractions(initial);
+        const runtime = hook.getCurrent().entityDragDrop.runtime;
+        const refreshSpy = vi.spyOn(runtime, 'refresh');
+        try {
+            refreshSpy.mockClear();
+
+            for (let index = 0; index < 5; index += 1) {
+                await hook.rerender({
+                    ...initial,
+                    listItems: [
+                        ...items,
+                        {
+                            type: 'session',
+                            sessionId: `stream-${index}`,
+                            serverId: scope.serverId,
+                            storageKind: 'persisted',
+                            groupKey: 'project',
+                            groupKind: 'project',
+                            folderId: null,
+                            folderDepth: 0,
+                            workspace,
+                        },
+                    ],
+                });
+            }
+            expect(refreshSpy).toHaveBeenCalledTimes(0);
+
+            act(() => { hook.getCurrent().handleDragStart(sessionKey); });
+            expect(runtime.getSnapshot().phase).toBe('carrying');
+            refreshSpy.mockClear();
+
+            await hook.rerender({ ...initial, listItems: [items[0]!] });
+            expect(refreshSpy).toHaveBeenCalledTimes(1);
+            expect(runtime.getSnapshot().phase).toBe('idle');
+
+            refreshSpy.mockClear();
+            await hook.rerender(initial);
+            await hook.rerender({ ...initial });
+            expect(refreshSpy).toHaveBeenCalledTimes(0);
+        } finally {
+            refreshSpy.mockRestore();
+            await hook.unmount();
+        }
+    });
 });
