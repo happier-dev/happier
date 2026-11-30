@@ -1,0 +1,90 @@
+
+/* Model Providers & Routing only. */
+.ed--providers .ed-hero__words--center .ed-eyebrow { margin-bottom: 14px; }
+
+/* The provider wall is the shared grouped brand wall (editorial.css .ed-eco--groups); no page overrides. */
+
+/* Interactive Bespoke Stage: #runs-through ("Runs Through, Effort & Child Inheritance"). */
+.ed--providers .rt-stage { display: grid; gap: 22px; }
+.ed--providers .rt-rail { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.ed--providers .rt-rail li { flex: 0 0 auto; }
+.ed--providers .rt-tab { position: relative; display: inline-flex; align-items: center; gap: 8px; min-height: 38px; padding: 7px 15px; border-radius: 999px; border: 1px solid var(--line); background: transparent; font: 400 14.5px/1.2 var(--sans); color: var(--fg-3); cursor: pointer; transition: color .2s, background-color .2s, border-color .2s; }
+.ed--providers .rt-tab:hover { color: var(--fg); border-color: var(--line-2); }
+.ed--providers .rt-tab canvas { display: block; flex: none; width: 18px; height: 18px; }
+.ed--providers .rt-tab[aria-selected="true"] { color: var(--fg); background: var(--fill-2); border-color: var(--line-2); }
+.ed--providers .rt-tab::after { content: ""; position: absolute; left: 50%; bottom: -1px; width: 18px; height: 2px; margin-left: -9px; border-radius: 2px; background: var(--sun); opacity: 0; transform: scaleX(.4); transition: opacity .25s, transform .25s var(--ease-out); }
+.ed--providers .rt-tab[aria-selected="true"]::after { opacity: 1; transform: none; }
+.ed--providers .rt-body { padding: 0; }
+.ed--providers .rt-panel[hidden] { display: none; }
+/* A session window built from the shared .aui primitive (header, transcript, real composer chips) beside what it means. */
+.ed--providers .rt-panel { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: clamp(24px, 4vw, 56px); align-items: center; }
+.ed--providers .rt-win { min-height: 0; }
+.ed--providers .rt-win .aui-feed { -webkit-mask-image: none; mask-image: none; }
+.ed--providers .rt-win .aui-comp__chip[data-hot] + .aui-comp__chip { color: var(--fg); }
+.ed--providers .rt-facts { min-width: 0; }
+.ed--providers .rt-facts .rt-details { margin: 0; }
+.ed--providers .rt-facts .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ed--providers .rt-chip-bar { display: inline-flex; align-items: center; gap: 10px; max-width: 100%; padding: 10px 16px; border-radius: 12px; background: var(--bg-1); border: 1px solid var(--line-2); box-shadow: 0 1px 0 rgba(255, 255, 255, .04) inset; }
+.ed--providers .rt-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 22%, transparent); }
+.ed--providers .rt-dot--local { background: var(--sun); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sun) 22%, transparent); }
+.ed--providers .rt-chip-text { font: 500 13.5px/1.4 var(--mono); color: var(--fg); overflow-wrap: anywhere; }
+.ed--providers .rt-details { margin: 18px 0 0; max-width: 68ch; font-size: 16px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.ed--providers .rt-grid { margin: 24px 0 0; padding: 20px 0 0; border-top: 1px solid var(--line); display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 18px 24px; }
+.ed--providers .rt-cell { min-width: 0; }
+.ed--providers .rt-cell dt { font: 400 11.5px/1.3 var(--mono); letter-spacing: 0.08em; text-transform: uppercase; color: var(--fg-3); }
+.ed--providers .rt-cell dd { margin: 6px 0 0; display: grid; gap: 4px; }
+.ed--providers .rt-cell dd b { font: 500 14.5px/1.35 var(--sans); color: var(--fg); }
+.ed--providers .rt-cell dd span { font-size: 13.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.ed--providers .rt-cell--guard dd b { color: var(--sun-ink); }
+@media (max-width: 960px) {
+  .ed--providers .rt-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ed--providers .rt-panel { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 560px) {
+  .ed--providers .rt-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .ed--providers .rt-chip-text { font-size: 12.5px; }
+  .ed--providers .rt-win .aui-comp__row { flex-wrap: wrap; row-gap: 6px; }
+  .ed--providers .rt-win .aui-comp__chip { max-width: 100%; }
+  .ed--providers .rt-win .aui-comp__chip span { overflow: hidden; text-overflow: ellipsis; }
+}
+
+/* Inline code inside gets, spotlights, tabs, extras, ledger, and FAQ. */
+.ed--providers .ed-gets__row code,
+.ed--providers .ed-spot__pts code,
+.ed--providers .ed-tabs__info code,
+.ed--providers .ed-ex__item code,
+.ed--providers .ed-specs code,
+.ed--providers .ed-lg__p code,
+.ed--providers .ed-qa code { padding: 1px 6px; border-radius: 6px; font: 400 .86em/1.2 var(--mono); color: var(--fg); background: var(--fill-2); }
+
+/* Cross-links inside Tabbed Feature Showcase descriptions. */
+.ed--providers .ed-inline-link { display: inline-flex; align-items: center; gap: 4px; margin-top: 8px; font-weight: 500; color: var(--sun-ink); text-decoration: none; }
+.ed--providers .ed-inline-link:hover { text-decoration: underline; text-underline-offset: 3px; }
+
+/* Close eyebrow & secondary link above/below the planet close CTA. */
+.ed--providers .ed-close__in .ed-eyebrow { margin-bottom: 10px; }
+.ed--providers .ed-close__cta-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 14px 22px; margin-top: 24px; }
+
+/* Account pool recreation (R13): the Pools detail screen on the shared .aui sheet primitive. */
+.ed--providers .pv-sheet { width: 100%; }
+.ed--providers .pv-sheet .aui-body { padding-top: 18px; }
+.ed--providers .pv-sheet__head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 0 4px 6px; }
+.ed--providers .pv-sheet__id { display: grid; gap: 3px; min-width: 0; }
+.ed--providers .pv-sheet__id b { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+.ed--providers .pv-sheet__id small { font-size: 12.5px; line-height: 1.4; color: var(--fg-3); }
+.ed--providers .pv-acct { display: inline-flex; align-items: center; gap: 10px; flex: none; }
+.ed--providers .pv-acct__q { display: grid; gap: 4px; justify-items: end; }
+.ed--providers .pv-acct__q small, .ed--providers .pv-acct__warn { font-size: 11.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.ed--providers .pv-acct__warn { color: var(--attention); }
+.ed--providers .pv-meter { display: block; width: 88px; height: 4px; border-radius: 4px; background: var(--fill-2); overflow: hidden; }
+.ed--providers .pv-meter i { display: block; height: 100%; border-radius: inherit; background: var(--fg-3); }
+.ed--providers .pv-meter--live i { background: var(--sun); }
+@media (max-width: 760px) {
+  .ed--providers .pv-meter { width: 56px; }
+}
+
+/* Phones (R13): sheet rows wrap their words instead of truncating, as the app's rows do on a phone. */
+@media (max-width: 760px) {
+  .ed--providers .pv-sheet .aui-row__t b, .ed--providers .pv-sheet .aui-row__t small { white-space: normal; text-wrap: pretty; }
+  .ed--providers .pv-sheet .aui-row { flex-wrap: wrap; row-gap: 6px; }
+}

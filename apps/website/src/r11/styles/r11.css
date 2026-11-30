@@ -1,0 +1,50 @@
+@import './lab.css';
+@import './phone.css';
+@import './alpha.css';
+
+/* Bridge html.light class (existing apps/website themeStore) alongside :root[data-theme="light"] */
+html.light {
+  color-scheme: light;
+  --bg: #ffffff; --bg-1: #f7f7f8; --bg-2: #f4f4f5; --bg-3: #e4e4e7;
+  --fg: #111111; --fg-2: #3f3f46; --fg-3: #71717a; --fg-4: rgba(17, 17, 17, 0.28);
+  --line: rgba(0, 0, 0, 0.08); --line-2: rgba(0, 0, 0, 0.14); --fill: rgba(0, 0, 0, 0.03); --fill-2: rgba(0, 0, 0, 0.055);
+  --sun: #c56a00; --sun-ink: #8f4c00; --ember: #c8431c; --azure: #2f5bd8; --attention: #945200; --live: #17733f; --on-sun: #fff8ee;
+  --btn: #111111; --on-btn: #ffffff; --sheet: rgba(247, 247, 248, 0.72); --sheet-edge: rgba(0, 0, 0, 0.08);
+  --glass-fill: rgba(255, 255, 255, 0.48); --glass-fill-strong: rgba(255, 255, 255, 0.72); --glass-fill-menu: rgba(255, 255, 255, 0.88); --glass-filter: blur(24px) saturate(1.25);
+  --edge: rgba(0, 0, 0, 0.07); --edge-top: rgba(0, 0, 0, 0.06); --edge-bottom: rgba(12, 12, 12, 0.11);
+  --finish-top: rgba(34, 34, 34, 0); --finish-bottom: rgba(34, 34, 34, 0.024);
+  --rim-hi: rgba(34, 34, 34, 0.08); --rim-mid: rgba(34, 34, 34, 0.025); --sheen: rgba(255, 255, 255, 0.4);
+  --shadow-float: 0 24px 70px rgba(0, 0, 0, 0.08), 0 6px 20px rgba(0, 0, 0, 0.04); --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-window: 0 40px 90px -24px rgba(0, 0, 0, 0.2), 0 12px 30px -12px rgba(0, 0, 0, 0.12), 0 0 0 0.5px rgba(0, 0, 0, 0.16);
+  --card-fill: rgba(255, 255, 255, 0.72); --card-edge-top: rgba(0, 0, 0, 0.05); --card-edge-bottom: rgba(4, 4, 4, 0.09);
+  --fg-primary: #111111;
+  --fg-primary-soft: rgba(17, 17, 17, 0.6);
+  --muted: #71717a;
+  --card: rgba(255, 255, 255, 0.72);
+  --card-border: rgba(0, 0, 0, 0.08);
+}
+
+html.dark {
+  --fg-primary: #f2efe9;
+  --fg-primary-soft: rgba(242, 239, 233, 0.58);
+  --muted: rgba(242, 239, 233, 0.56);
+  --card: rgba(255, 255, 255, 0.03);
+  --card-border: rgba(242, 239, 233, 0.08);
+}
+
+/* Lab-only corner switcher is never shown on production happier.dev */
+.labmode { display: none !important; }
+
+/* Ensure ambient #sky (z-index: -2) and #field (z-index: -1) paint continuously from y=0 to footer
+   instead of being occluded by globals.css's opaque 100%-height body box */
+html { background: var(--bg) !important; height: auto !important; min-height: 100%; }
+body { background: transparent !important; height: auto !important; min-height: 100%; }
+#root { height: auto !important; min-height: 100%; }
+
+/* Ensure Tailwind base resets don't zero out editorial typography */
+.r11-shell {
+  position: relative;
+  min-height: 100svh;
+  color: var(--fg);
+  font-family: var(--sans);
+}

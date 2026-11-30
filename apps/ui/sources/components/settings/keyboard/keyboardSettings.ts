@@ -4,32 +4,17 @@ import { readPluginKeyboardCommands } from '@/keyboard/pluginCommands';
 import type { KeyboardCommand, KeyboardCommandId } from '@/keyboard/types';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readCatalogActionKeyboardCommandMetadata, readSavedWorkflowKeyboardCommandId } from '@happier-dev/protocol/actions/settings/keyboardCommandMetadata';
-import type { TranslationKeyNoParams } from '@/text';
 import { readAppDestinationKeyboardCommand } from '@/keyboard/appDestinationCommands';
 
 import {
+    KEYBOARD_COMMAND_GROUP_TITLE_KEYS,
     KEYBOARD_SHORTCUT_COMMAND_GROUP_ORDER,
     resolveKeyboardShortcutCommandGroupId,
-    type KeyboardShortcutCommandGroupId,
-} from './keyboardShortcutsSettingsModel';
+} from '@/keyboard/commandGroups';
 
 import { commandStorage } from '@happier-dev/protocol/actions/settings/accountSettingBindings';
 
-export const KEYBOARD_COMMAND_GROUP_TITLE_KEYS: Readonly<Record<KeyboardShortcutCommandGroupId, TranslationKeyNoParams>> = {
-    annotate: 'settingsKeyboard.commands.annotationGroup',
-    panes: 'settingsKeyboard.paneGroups.panes',
-    terminal: 'settingsKeyboard.paneGroups.terminal',
-    search: 'settingsKeyboard.paneGroups.search',
-    files: 'settingsKeyboard.paneGroups.files',
-    code: 'settingsKeyboard.paneGroups.code',
-    review: 'settingsKeyboard.groupReview',
-    general: 'settingsKeyboard.groupApp',
-    sessions: 'settingsKeyboard.groupSessions',
-    composer: 'settingsKeyboard.groupComposer',
-    transcript: 'settingsKeyboard.groupTranscript',
-    splitView: 'settingsKeyboard.groupSplitView',
-    browser: 'settingsKeyboard.groupBrowser',
-};
+export { KEYBOARD_COMMAND_GROUP_TITLE_KEYS };
 
 /** One section per command group; each command is a setting anchored by its command id. */
 const commandSections: Record<string, SettingsSectionDeclaration> = Object.fromEntries(

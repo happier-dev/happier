@@ -17,6 +17,7 @@ import { build } from 'esbuild';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { websiteDeployment } from './siteDeployment.mjs';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const OUT = join(ROOT, 'src/i18n/generated/routeMeta.en.json');
@@ -40,7 +41,10 @@ try {
         // `import.meta.env.VITE_POSTHOG_KEY`. That is a Vite substitution and
         // plain Node has no `import.meta.env` at all, so the import throws
         // before a single route is read. Nothing here needs the value.
-        define: { 'import.meta.env': '{}' },
+        define: {
+            'import.meta.env': '{}',
+            'import.meta.env.HAPPIER_SITE_ORIGIN': JSON.stringify(websiteDeployment().siteOrigin),
+        },
         logLevel: 'silent',
     });
 

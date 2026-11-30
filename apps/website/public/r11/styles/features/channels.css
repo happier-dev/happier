@@ -1,0 +1,1734 @@
+/* Channels only. Every rule is scoped under .ed--channels and uses theme tokens, so dark and light both hold. */
+.ed--channels .ed-head {
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+.ed--channels .ed-head h2 {
+  max-width: min(32ch, 1040px);
+  text-wrap: balance;
+}
+.ed--channels .ed-head .ed-lede {
+  max-width: 64ch;
+}
+.ed--channels .ed-lede code,
+.ed--channels .ed-spot__pts code,
+.ed--channels .ed-gets__row code,
+.ed--channels .ed-qa__a code,
+.ed--channels .tm__note code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.3 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+  overflow-wrap: anywhere;
+}
+
+/* Ecosystem wall: 11 open 48px dotted marks. */
+.ed--channels .ed-eco__wall {
+  display: grid;
+  grid-template-columns: repeat(11, minmax(0, 1fr));
+  gap: clamp(22px, 2.4vw, 32px) clamp(6px, 1vw, 14px);
+  width: 100%;
+  max-width: 1180px;
+}
+.ed--channels .ed-eco__fig {
+  min-width: 0;
+}
+.ed--channels .ed-eco__fig span {
+  white-space: normal;
+  text-wrap: balance;
+}
+@media (max-width: 1080px) {
+  .ed--channels .ed-eco__wall {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .ed--channels .ed-eco__wall {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px 8px;
+  }
+  .ed--channels .ed-eco__fig canvas[data-mark] {
+    width: 40px !important;
+    height: 40px !important;
+  }
+  .ed--channels .ed-eco__fig canvas[data-dot-icon] {
+    width: 38px !important;
+    height: 38px !important;
+  }
+  .ed--channels .ed-eco__fig span {
+    margin-top: 9px;
+    font-size: 12.5px;
+  }
+}
+
+
+/* Shared chrome for bespoke blocks */
+.ed--channels .tm__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 20px;
+  flex-wrap: wrap;
+  margin-bottom: 16px;
+}
+.ed--channels .tm__foot {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px 32px;
+  flex-wrap: wrap;
+  margin-top: 18px;
+}
+.ed--channels .tm__status {
+  min-height: 1.5em;
+  max-width: 60ch;
+  margin: 0;
+  font-size: 15.5px;
+  line-height: 1.48;
+  color: var(--fg);
+  text-wrap: pretty;
+}
+.ed--channels .tm__note {
+  max-width: 62ch;
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+.ed--channels .seg {
+  flex-wrap: wrap;
+}
+.ed--channels .seg button {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.ed--channels .seg button canvas {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ed--channels .seg button:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--channels .seg button[aria-checked='true'] {
+  background: var(--fill-2);
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+
+/* ── Top-lit glass (Happier 0.3 surfaces). Dark: a translucent, blurred card whose top edge catches the light.
+   Light: crisp white with soft shadow, no rim glow. Every bespoke card on this page wears it through `.cgl`. ─────── */
+.ed--channels .cgl {
+  position: relative;
+  isolation: isolate;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-1) 86%, transparent);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.09),
+    0 0 0 1px var(--line-2) inset,
+    var(--shadow-window);
+}
+.ed--channels .cgl::after {
+  content: '';
+  position: absolute;
+  z-index: 2;
+  inset: 0 14% auto;
+  height: 1px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.34), transparent);
+  pointer-events: none;
+}
+:root[data-theme='light'] .ed--channels .cgl,
+html.light .ed--channels .cgl {
+  background: #fff;
+  box-shadow:
+    0 0 0 1px rgba(25, 23, 20, 0.08),
+    0 1px 2px rgba(40, 30, 20, 0.05),
+    0 22px 50px -22px rgba(60, 40, 20, 0.26);
+}
+:root[data-theme='light'] .ed--channels .cgl::after,
+html.light .ed--channels .cgl::after {
+  display: none;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--channels .cgl {
+    background: #fff;
+    box-shadow:
+      0 0 0 1px rgba(25, 23, 20, 0.08),
+      0 1px 2px rgba(40, 30, 20, 0.05),
+      0 22px 50px -22px rgba(60, 40, 20, 0.26);
+  }
+  :root:not([data-theme='dark']) .ed--channels .cgl::after {
+    display: none;
+  }
+}
+
+/* ── Showcase: Thread sync (#thread-sync). The chat app (its marks above it) and the Happier Session (the wordmark
+   above it), joined by one encrypted wire. ─────────────────────────────────────────────────────────────────────── */
+.ed--channels .cts__stage {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(112px, 11vw, 150px) minmax(0, 1fr);
+  align-items: stretch;
+  gap: clamp(10px, 1.4vw, 18px);
+  padding: clamp(18px, 3vw, 44px);
+}
+.ed--channels .cts__col {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-rows: 44px minmax(0, 1fr);
+  gap: 14px;
+  min-width: 0;
+}
+.ed--channels .cts__head {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin: 0;
+}
+.ed--channels .cts__bm {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--bg-1) 70%, transparent);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  opacity: 0.5;
+  transition:
+    opacity 0.3s var(--ease-out),
+    transform 0.4s var(--ease-out),
+    box-shadow 0.3s;
+}
+.ed--channels .cts__bm canvas {
+  display: block;
+  width: 28px;
+  height: 28px;
+}
+.ed--channels .cts__bm[data-on] {
+  opacity: 1;
+  transform: translateY(-2px);
+  background: color-mix(in srgb, var(--bg-1) 92%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px var(--line-2) inset,
+    0 10px 24px -12px rgba(0, 0, 0, 0.5);
+}
+.ed--channels .cts__head--happier img {
+  display: block;
+  height: 24px;
+  width: auto;
+}
+.ed--channels .cts__win {
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+}
+
+/* The wire: one line, a lock badge on it, and three packets that travel in for the question and out for the answer. */
+.ed--channels .cts__flow {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  padding-top: 58px;
+}
+.ed--channels .cts__wire {
+  position: absolute;
+  left: -18px;
+  right: -18px;
+  top: calc(50% + 29px);
+  height: 2px;
+  margin-top: -1px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, transparent, color-mix(in srgb, var(--live) 46%, var(--line-2)) 18%, color-mix(in srgb, var(--live) 46%, var(--line-2)) 82%, transparent);
+}
+.ed--channels .cts__wire i {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  margin: -4px 0 0 -4px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--live) 70%, transparent);
+  opacity: 0;
+}
+.ed--channels .cts__lock {
+  display: grid;
+  justify-items: center;
+  gap: 4px;
+  width: 100%;
+  padding: 12px 8px 11px;
+  text-align: center;
+}
+.ed--channels .cts__locki {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 15%, transparent);
+  transition: box-shadow 0.4s var(--ease-out);
+}
+.ed--channels .cts__lock b {
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: var(--fg);
+  text-wrap: balance;
+}
+.ed--channels .cts__lock small {
+  font-size: 11px;
+  line-height: 1.3;
+  color: var(--fg-3);
+  text-wrap: balance;
+}
+.ed--channels .cts__stage[data-flow='hold'] .cts__locki {
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--live) 10%, transparent);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ed--channels .cts__stage[data-flow='in'] .cts__wire i,
+  .ed--channels .cts__stage[data-flow='out'] .cts__wire i {
+    animation: cts-pkt 1.5s cubic-bezier(0.45, 0, 0.35, 1) infinite;
+  }
+  .ed--channels .cts__stage[data-flow='out'] .cts__wire i {
+    animation-direction: reverse;
+  }
+  .ed--channels .cts__wire i:nth-child(2) {
+    animation-delay: 0.22s !important;
+  }
+  .ed--channels .cts__wire i:nth-child(3) {
+    animation-delay: 0.44s !important;
+  }
+}
+@keyframes cts-pkt {
+  0% { left: 0; opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { left: 100%; opacity: 0; }
+}
+@keyframes cts-pkt-v {
+  0% { top: 0; opacity: 0; }
+  15% { opacity: 1; }
+  85% { opacity: 1; }
+  100% { top: 100%; opacity: 0; }
+}
+
+.ed--channels .cts__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 56px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.ed--channels .cts__brand {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: var(--fill-2);
+}
+.ed--channels .cts__brand canvas {
+  display: block;
+  width: 20px;
+  height: 20px;
+}
+.ed--channels .cts__brand--agent {
+  background: color-mix(in srgb, var(--sun) 16%, transparent);
+}
+.ed--channels .cts__brand--agent canvas {
+  width: 18px;
+  height: 18px;
+}
+.ed--channels .cts__ttl {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.ed--channels .cts__ttl b {
+  overflow: hidden;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--channels .cts__ttl small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--channels .cts__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+.ed--channels .cts__badge i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+/* A fixed frame: messages arrive at the bottom and older ones scroll inside, so the page never moves. `flex: none`
+   keeps the height (a 0% basis in the window's column would size the feed to its messages instead). */
+.ed--channels .cts__feed {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  height: clamp(330px, 30vw, 392px);
+  padding: 0 16px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.ed--channels .cts__items {
+  margin-top: auto;
+  display: grid;
+  gap: 10px;
+  padding-block: 14px;
+}
+.ed--channels .cts__it {
+  min-width: 0;
+  transition:
+    opacity 0.32s var(--ease-out),
+    transform 0.38s var(--ease-out);
+}
+.ed--channels .cts__it.is-new {
+  opacity: 0;
+  transform: translateY(8px);
+}
+
+.ed--channels .cts__msg {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+.ed--channels .cts__av {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  font: 600 12px/1 var(--sans);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.ed--channels .cts__av canvas {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.ed--channels .cts__msg--bot .cts__av {
+  background: color-mix(in srgb, var(--sun) 16%, transparent);
+}
+.ed--channels .cts__msg p {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  margin: 0;
+}
+.ed--channels .cts__msg b {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 7px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--channels .cts__msg b small {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--fg-3);
+}
+.ed--channels .cts__msg b em {
+  padding: 1px 6px;
+  border-radius: 5px;
+  font: 500 10.5px/1.4 var(--sans);
+  font-style: normal;
+  color: var(--fg-3);
+  background: var(--fill-2);
+}
+.ed--channels .cts__msg b em.cts__ok {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+}
+.ed--channels .cts__msg b em.cts__via {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-2);
+}
+.ed--channels .cts__via canvas {
+  display: block;
+  width: 12px;
+  height: 12px;
+}
+.ed--channels .cts__msg span {
+  font-size: 13.5px;
+  line-height: 1.48;
+  color: var(--fg);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.ed--channels .cts__msg code,
+.ed--channels .cts__reply code,
+.ed--channels .cts__chip code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  font: 500 12px/1.35 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+  overflow-wrap: anywhere;
+}
+.ed--channels .cts__tag {
+  justify-self: start;
+  margin-top: 2px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--live);
+}
+.ed--channels .cts__tag--thread {
+  color: var(--fg-3);
+  font-weight: 400;
+}
+
+.ed--channels .cts__status {
+  display: inline-flex;
+  justify-self: start;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  margin: 0 0 0 38px;
+  padding: 5px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  background: var(--fill);
+}
+.ed--channels .cts__status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sun);
+}
+.ed--channels .cts__status[data-done] i {
+  background: var(--live);
+}
+.ed--channels .cts__status small {
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.ed--channels .cts__it:has(> .cts__status),
+.ed--channels .cts__it:has(> .cts__reply) {
+  display: grid;
+}
+.ed--channels .cts__reply {
+  display: inline-flex;
+  justify-self: end;
+  max-width: 100%;
+  padding: 6px 10px;
+  border-radius: 11px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+
+.ed--channels .cts__line {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 0 38px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+}
+.ed--channels .cts__line i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--sun);
+}
+.ed--channels .cts__line--ok i {
+  background: var(--live);
+}
+.ed--channels .cts__ask {
+  display: grid;
+  gap: 6px;
+  margin-left: 38px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--attention) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--attention) 32%, transparent)
+    inset;
+  transition:
+    background-color 0.3s,
+    box-shadow 0.3s;
+}
+.ed--channels .cts__ask[data-done] {
+  background: color-mix(in srgb, var(--live) 9%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--live) 30%, transparent) inset;
+}
+.ed--channels .cts__askh {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--attention);
+}
+.ed--channels .cts__ask[data-done] .cts__askh {
+  color: var(--live);
+}
+.ed--channels .cts__askh i {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ed--channels .cts__askc {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+.ed--channels .cts__acts {
+  display: flex;
+  gap: 8px;
+}
+.ed--channels .cts__btn {
+  height: 30px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 600 12.5px/1 var(--sans);
+  color: var(--on-sun);
+  background: var(--sun);
+  transition:
+    transform 0.14s var(--ease-out),
+    filter 0.18s;
+}
+.ed--channels .cts__btn:hover {
+  filter: brightness(1.06);
+}
+.ed--channels .cts__btn:active {
+  transform: scale(0.97);
+}
+.ed--channels .cts__btn:focus-visible,
+.ed--channels .cts__chip:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+.ed--channels .cts__compose {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  min-height: 50px;
+  padding: 9px 14px;
+  border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--fill) 50%, transparent);
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--channels .cts__ph {
+  color: var(--fg-3);
+}
+.ed--channels .cts__chip {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--sun) 14%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 48%, transparent) inset;
+  transition:
+    box-shadow 0.18s,
+    transform 0.14s var(--ease-out);
+}
+.ed--channels .cts__chip code {
+  background: none;
+  padding: 0;
+  color: var(--sun-ink);
+}
+.ed--channels .cts__chip:hover {
+  box-shadow: 0 0 0 1.5px var(--sun) inset;
+}
+.ed--channels .cts__chip:active {
+  transform: scale(0.97);
+}
+
+/* ── How a message travels (#how-a-message-travels). One Happier boundary holds the sender check and the routing,
+   so they read as Happier's own steps, not hops between services. Board units match flowModel's comment:
+   wide x 330–670 · y 130–360 of 1000 × 600; narrow x 13–91% · y 128–262 of 480. ────────────────────────────────── */
+.ed--channels .dg--stage .dg__map::before,
+.ed--channels .dg--stage .dg__map::after {
+  content: '';
+  position: absolute;
+  pointer-events: none;
+}
+.ed--channels .dg--stage .dg__map::before {
+  left: 33%;
+  width: 34%;
+  top: calc((100% - var(--pb, 64px)) * 0.2167);
+  height: calc((100% - var(--pb, 64px)) * 0.3833);
+  border-radius: 24px;
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--sun) 9%, transparent), transparent 70%),
+    color-mix(in srgb, var(--bg-1) 46%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    0 0 0 1px color-mix(in srgb, var(--sun) 30%, var(--line-2)) inset,
+    0 24px 60px -30px rgba(0, 0, 0, 0.5);
+}
+.ed--channels .dg--stage .dg__map::after {
+  left: calc(33% + 16px);
+  top: calc((100% - var(--pb, 64px)) * 0.2167 + 14px);
+  width: 76px;
+  height: 17px;
+  background: url('/r11/assets/logo-light.png') left center / contain no-repeat;
+  opacity: 0.92;
+}
+:root[data-theme='light'] .ed--channels .dg--stage .dg__map::after,
+html.light .ed--channels .dg--stage .dg__map::after {
+  background-image: url('/r11/assets/logo-dark.png');
+}
+:root[data-theme='light'] .ed--channels .dg--stage .dg__map::before,
+html.light .ed--channels .dg--stage .dg__map::before {
+  background:
+    radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--sun) 7%, transparent), transparent 70%),
+    rgba(255, 255, 255, 0.7);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--sun) 30%, rgba(25, 23, 20, 0.1)) inset,
+    0 20px 50px -28px rgba(60, 40, 20, 0.3);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--channels .dg--stage .dg__map::after {
+    background-image: url('/r11/assets/logo-dark.png');
+  }
+  :root:not([data-theme='dark']) .ed--channels .dg--stage .dg__map::before {
+    background:
+      radial-gradient(120% 80% at 50% 0%, color-mix(in srgb, var(--sun) 7%, transparent), transparent 70%),
+      rgba(255, 255, 255, 0.7);
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--sun) 30%, rgba(25, 23, 20, 0.1)) inset,
+      0 20px 50px -28px rgba(60, 40, 20, 0.3);
+  }
+}
+@media (max-width: 720px) {
+  .ed--channels .dg--stage .dg__map::before {
+    left: 13%;
+    width: 78%;
+    top: calc((100% - var(--pbn, 46px)) * 0.2667);
+    height: calc((100% - var(--pbn, 46px)) * 0.2792);
+    border-radius: 18px;
+  }
+  .ed--channels .dg--stage .dg__map::after {
+    left: calc(13% + 12px);
+    top: calc((100% - var(--pbn, 46px)) * 0.2667 + 10px);
+    width: 60px;
+    height: 13px;
+  }
+}
+
+/* ── Spotlight cards (#thread-router, #verified-email, #delivery-honesty) ──────────────────────────────────────── */
+.ed--channels .ed-spot__pic > .chs {
+  width: min(100%, 580px);
+  margin-inline: auto;
+}
+.ed--channels .chs {
+  display: grid;
+  gap: 12px;
+  padding: 16px;
+  text-align: left;
+  font-size: 13px;
+  color: var(--fg);
+}
+.ed--channels .chs__h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.ed--channels .chs__ic,
+.ed--channels .clf__ic {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 10px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .chs__ic canvas {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.ed--channels .chs__t {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+}
+.ed--channels .chs__t b {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.ed--channels .chs__t small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--channels .chs__pill,
+.ed--channels .clf__pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  color: var(--fg-2);
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .chs__pill i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ed--channels .chs__pill--ok,
+.ed--channels .clf__pill--ok {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+  box-shadow: none;
+}
+.ed--channels .clf__pill--attn {
+  color: var(--attention);
+  background: color-mix(in srgb, var(--attention) 14%, transparent);
+  box-shadow: none;
+}
+.ed--channels .chs__foot {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 0;
+  padding-top: 10px;
+  border-top: 1px solid var(--line);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--channels .chs__foot span + span::before {
+  content: '·';
+  margin-right: 14px;
+  color: var(--fg-4);
+}
+.ed--channels .chr__label,
+.ed--channels .clf__lbl {
+  margin: 2px 0 -4px;
+  font: 500 11px/1.2 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+
+/* Router */
+.ed--channels .chr__routes,
+.ed--channels .chr__threads,
+.ed--channels .che__log {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--channels .chr__routes li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 7px 10px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+.ed--channels .chr__n {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font: 600 11px/1 var(--mono);
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 15%, transparent);
+}
+.ed--channels .chr__who {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--channels .chr__to {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  font-size: 12.5px;
+}
+.ed--channels .chr__to > svg {
+  color: var(--fg-4);
+}
+.ed--channels .chr__to canvas,
+.ed--channels .chr__sesh canvas {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.ed--channels .chr__to b {
+  font-weight: 500;
+}
+.ed--channels .chr__to em {
+  font-style: normal;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.ed--channels .chr__row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1.05fr);
+  align-items: center;
+  gap: 8px;
+}
+.ed--channels .chr__mail,
+.ed--channels .chr__ses {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 11px;
+}
+.ed--channels .chr__mail {
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .chr__ses {
+  background: color-mix(in srgb, var(--live) 6%, var(--fill));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--live) 24%, var(--line)) inset;
+}
+.ed--channels .chr__mail b,
+.ed--channels .chr__sesh b {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--channels .chr__mail small,
+.ed--channels .chr__ses small {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--channels .chr__sesh {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.ed--channels .chr__lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  flex: none;
+  margin-left: auto;
+  padding: 2px 7px 2px 5px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+.ed--channels .chr__lock svg {
+  width: 11px;
+  height: 11px;
+}
+.ed--channels .chr__arrow {
+  display: grid;
+  place-items: center;
+  color: var(--fg-3);
+}
+.ed--channels .chr__row.is-new .chr__mail {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 40%, transparent) inset;
+  background: color-mix(in srgb, var(--sun) 7%, var(--fill));
+}
+
+/* Email settings */
+.ed--channels .che__rows {
+  display: grid;
+  margin: 0;
+  border-radius: 12px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .che__rows > div {
+  display: grid;
+  grid-template-columns: 8.6em minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+  padding: 9px 12px;
+}
+.ed--channels .che__rows > div + div {
+  border-top: 1px solid var(--line);
+}
+.ed--channels .che__rows dt {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--channels .che__rows dd {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: 0;
+  min-width: 0;
+  font-size: 13px;
+}
+.ed--channels .che__rows dd small {
+  width: 100%;
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.ed--channels .che__tag,
+.ed--channels .che__chip {
+  padding: 2px 7px;
+  border-radius: 6px;
+  font: 500 11px/1.4 var(--mono);
+  color: var(--fg-2);
+  background: var(--fill-2);
+}
+.ed--channels .che__chip {
+  font-family: var(--sans);
+  font-size: 12px;
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .che__seg,
+.ed--channels .clf__seg {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--fill-2);
+}
+.ed--channels .che__seg span,
+.ed--channels .clf__seg span {
+  padding: 4px 9px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--channels .che__seg [aria-current],
+.ed--channels .clf__seg [aria-current] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow:
+    0 0 0 1px var(--line-2) inset,
+    0 2px 6px -2px rgba(0, 0, 0, 0.3);
+}
+.ed--channels .che__sws {
+  gap: 6px 14px;
+}
+.ed--channels .che__sw {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+}
+.ed--channels .che__sw i {
+  position: relative;
+  width: 26px;
+  height: 15px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .che__sw i::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+}
+.ed--channels .che__sw[data-on] i {
+  background: var(--live);
+  box-shadow: none;
+}
+.ed--channels .che__sw[data-on] i::after {
+  left: 13px;
+}
+.ed--channels .che__log li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--fill);
+}
+.ed--channels .che__log li > span:last-child {
+  display: grid;
+  min-width: 0;
+}
+.ed--channels .che__log b {
+  font-size: 13px;
+  font-weight: 500;
+}
+.ed--channels .che__log small {
+  font-size: 11.5px;
+  color: var(--fg-3);
+}
+.ed--channels .che__st {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font-size: 11px;
+  font-weight: 700;
+}
+.ed--channels .che__log [data-ok] .che__st {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 15%, transparent);
+}
+.ed--channels .che__log [data-no] .che__st {
+  color: var(--ember);
+  background: color-mix(in srgb, var(--ember) 14%, transparent);
+}
+.ed--channels .che__log [data-no] b {
+  color: var(--fg-2);
+  text-decoration: line-through;
+  text-decoration-color: var(--fg-4);
+}
+
+.ed--channels .ed-channel-recovery {
+  display: grid;
+  gap: 12px;
+  width: min(100%, 520px);
+  margin-inline: auto;
+}
+.ed--channels .ed-channel-recovery > .ed-shot:first-child {
+  --cap-r: 4px;
+}
+
+/* ── Guided setup (#link-flow): the shared step rail (editorial.css "Step rail") over one live setup card. ─────────────────────────────── */
+/* The progress line runs behind the numbers, from step 1's centre to step 5's, filled up to the current step. */
+
+.ed--channels .clf__stage {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-items: center;
+  gap: clamp(22px, 3.6vw, 52px);
+  padding: clamp(22px, 3.4vw, 48px);
+}
+.ed--channels .clf__copy {
+  z-index: 1;
+  display: grid;
+  gap: 12px;
+  padding: 22px 24px;
+}
+.ed--channels .clf__copy h3 {
+  font-size: clamp(22px, 2vw, 28px);
+  line-height: 1.15;
+  letter-spacing: -0.024em;
+}
+.ed--channels .clf__nav {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.ed--channels .clf__nav button {
+  height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 500 13px/1 var(--sans);
+  color: var(--fg);
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .clf__nav button[data-clf-next] {
+  color: var(--on-sun);
+  background: var(--sun);
+  box-shadow: none;
+}
+.ed--channels .clf__nav button:hover:not(:disabled) {
+  box-shadow: 0 0 0 1px var(--fg-4) inset;
+}
+.ed--channels .clf__nav button:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+.ed--channels .clf__nav button:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+.ed--channels .clf__card {
+  z-index: 1;
+  display: grid;
+  align-content: start;
+  gap: 12px;
+  min-height: 330px;
+  padding: 16px 18px 18px;
+}
+.ed--channels .clf__card-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: -2px -2px 2px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+.ed--channels .clf__card-h b {
+  flex: 1;
+  font-size: 14.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--channels .clf__win {
+  display: inline-flex;
+  gap: 5px;
+}
+.ed--channels .clf__win i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .clf__pill svg {
+  width: 11px;
+  height: 11px;
+}
+.ed--channels .clf__list {
+  display: grid;
+  gap: 6px;
+}
+.ed--channels .clf__item,
+.ed--channels .clf__select {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+  padding: 9px 11px;
+  border-radius: 12px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  font-size: 13px;
+  color: var(--fg);
+}
+.ed--channels .clf__select {
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line-2) inset, 0 1px 2px rgba(0, 0, 0, 0.12);
+}
+.ed--channels .clf__select > span:nth-child(2),
+.ed--channels .clf__it {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--channels .clf__item b,
+.ed--channels .clf__select b {
+  font-weight: 500;
+}
+.ed--channels .clf__item small,
+.ed--channels .clf__select small {
+  display: block;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+.ed--channels .clf__ic {
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+}
+.ed--channels .clf__ic canvas,
+.ed--channels .clf__summary canvas {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.ed--channels .clf__caret {
+  color: var(--fg-3);
+}
+.ed--channels .clf__search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: 11px;
+  font-size: 13.5px;
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--azure) 55%, transparent) inset;
+}
+.ed--channels .clf__search > span:first-child {
+  color: var(--fg-3);
+  font-size: 16px;
+}
+.ed--channels .clf__search i {
+  width: 1.5px;
+  height: 16px;
+  margin-left: -6px;
+  background: var(--azure);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .ed--channels .clf__search i { animation: clf-caret 1s steps(2) infinite; }
+}
+@keyframes clf-caret { 50% { opacity: 0; } }
+.ed--channels .clf__radio {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1.5px var(--line-2) inset;
+}
+.ed--channels .clf__radio[data-on] {
+  box-shadow: 0 0 0 5px var(--sun) inset;
+}
+.ed--channels .clf__list--pick .clf__item:first-child {
+  background: color-mix(in srgb, var(--sun) 7%, var(--fill));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 36%, transparent) inset;
+}
+.ed--channels .clf__codebox {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .clf__codebox > div {
+  display: grid;
+  gap: 6px;
+}
+.ed--channels .clf__codelbl {
+  display: block;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--channels .clf__code {
+  font: 600 24px/1 var(--mono);
+  letter-spacing: 0.12em;
+  color: var(--sun-ink);
+}
+.ed--channels .clf__qr {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(7, 7px);
+  gap: 2px;
+  padding: 7px;
+  border-radius: 9px;
+  background: #fff;
+}
+.ed--channels .clf__qr i {
+  display: block;
+  width: 7px;
+  height: 7px;
+  border-radius: 1.5px;
+  background: #191714;
+}
+.ed--channels .clf__qr i.o {
+  background: transparent;
+}
+.ed--channels .clf__people {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ed--channels .clf__person {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3px 11px 3px 3px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .clf__person i {
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  font: 600 11px/1 var(--sans);
+  font-style: normal;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--azure) 22%, var(--bg-1));
+}
+.ed--channels .clf__person--add {
+  padding: 3px 11px;
+  color: var(--fg-3);
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--channels .clf__fine {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--channels .clf__pol {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 7px 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+.ed--channels .clf__pol > span:first-child {
+  color: var(--fg-2);
+}
+.ed--channels .clf__opts {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 2px;
+  border-radius: 10px;
+  background: var(--fill-2);
+}
+.ed--channels .clf__opt {
+  height: 28px;
+  padding: 0 11px;
+  border-radius: 8px;
+  font: 500 12.5px/1 var(--sans);
+  color: var(--fg-3);
+}
+.ed--channels .clf__opt[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 55%, transparent) inset, 0 2px 6px -2px rgba(0, 0, 0, 0.3);
+}
+.ed--channels .clf__meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+.ed--channels .clf__meter i {
+  width: 18px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--fill-2);
+  transition: background-color 0.3s;
+}
+.ed--channels .clf__meter[data-level='1'] i:nth-child(-n + 1),
+.ed--channels .clf__meter[data-level='2'] i:nth-child(-n + 2) {
+  background: var(--live);
+}
+.ed--channels .clf__meter[data-level='1'] i:nth-child(1) {
+  background: var(--attention);
+}
+.ed--channels .clf__meter b {
+  margin-left: 6px;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.ed--channels .clf__summary {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 10px;
+}
+.ed--channels .clf__sum-a,
+.ed--channels .clf__sum-b {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 12px;
+  border-radius: 12px;
+  font-size: 13.5px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .clf__sum-b {
+  background: color-mix(in srgb, var(--live) 7%, var(--fill));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--live) 26%, transparent) inset;
+}
+.ed--channels .clf__sum-x {
+  color: var(--fg-3);
+}
+.ed--channels .clf__facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--channels .clf__facts li {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 12px;
+  color: var(--fg-2);
+  background: var(--fill-2);
+}
+.ed--channels .clf__testbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 600 12.5px/1 var(--sans);
+  color: var(--on-sun);
+  background: var(--sun);
+  transition: transform 0.16s var(--ease-out);
+}
+.ed--channels .clf__testbtn:active {
+  transform: scale(0.96);
+}
+.ed--channels .clf__testbtn[data-done] {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 15%, transparent);
+}
+.ed--channels .clf__opt:focus-visible,
+.ed--channels .clf__testbtn:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+/* ── Responsive ─────────────────────────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 1040px) {
+  .ed--channels .clf__stage {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 24px;
+  }
+}
+@media (max-width: 960px) {
+  /* Thread sync stacks: chat app, the encrypted wire running down, then the Session. */
+  .ed--channels .cts__stage {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 20px;
+  }
+  .ed--channels .cts__flow {
+    min-height: 120px;
+    padding-top: 0;
+  }
+  .ed--channels .cts__wire {
+    left: 50%;
+    right: auto;
+    top: -14px;
+    bottom: -14px;
+    width: 2px;
+    height: auto;
+    margin: 0 0 0 -1px;
+    background: linear-gradient(180deg, transparent, color-mix(in srgb, var(--live) 46%, var(--line-2)) 18%, color-mix(in srgb, var(--live) 46%, var(--line-2)) 82%, transparent);
+  }
+  .ed--channels .cts__wire i {
+    top: 0;
+    left: 50%;
+  }
+  .ed--channels .cts__stage[data-flow] .cts__wire i {
+    animation-name: cts-pkt-v;
+  }
+  .ed--channels .cts__lock {
+    width: auto;
+    grid-template-columns: auto auto;
+    grid-template-rows: auto auto;
+    align-items: center;
+    column-gap: 10px;
+    padding: 10px 16px 10px 10px;
+    text-align: left;
+  }
+  .ed--channels .cts__locki {
+    grid-row: 1 / 3;
+  }
+  .ed--channels .cts__lock b,
+  .ed--channels .cts__lock small {
+    justify-self: start;
+  }
+  .ed--channels .cts__feed {
+    height: 300px;
+  }
+}
+@media (max-width: 760px) {
+  .ed--channels .cts__stage {
+    padding: 12px 8px 16px;
+    gap: 10px;
+  }
+  .ed--channels .cts__head {
+    gap: 6px;
+  }
+  .ed--channels .cts__bm {
+    width: 38px;
+    height: 38px;
+    border-radius: 11px;
+  }
+  .ed--channels .cts__bm canvas {
+    width: 22px;
+    height: 22px;
+  }
+  .ed--channels .cts__feed {
+    height: 280px;
+    padding: 0 12px;
+  }
+  .ed--channels .clf__stage {
+    padding: 14px 10px 18px;
+  }
+  .ed--channels .clf__copy {
+    padding: 18px;
+  }
+  .ed--channels .clf__card {
+    min-height: 0;
+    padding: 14px;
+  }
+  .ed--channels .clf__summary {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--channels .clf__sum-x {
+    justify-self: center;
+    rotate: 90deg;
+  }
+  .ed--channels .chs {
+    padding: 12px;
+  }
+  .ed--channels .chr__routes li {
+    flex-wrap: wrap;
+  }
+  .ed--channels .chr__row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+  .ed--channels .chr__arrow {
+    rotate: 90deg;
+    height: 14px;
+  }
+  .ed--channels .che__rows > div {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 4px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--channels .cts__it,
+  .ed--channels .cts__ask,
+  .ed--channels .cts__bm {
+    transition: none;
+  }
+}
+
+/* ── Round 12 refinements ─────────────────────────────────────────────────────────────────────────────────────────
+   Thread sync: the chat app's own mark and name above the chat side, one Happier wordmark above the session (the right
+   image for the theme), and a locked packet that visibly carries the message across the encrypted wire. */
+.ed--channels .cts__head--app { gap: 9px; }
+.ed--channels .cts__appmark { display: grid; place-items: center; width: 28px; height: 28px; }
+.ed--channels .cts__appmark canvas { display: block; width: 26px; height: 26px; }
+.ed--channels .cts__head--app b { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--fg); }
+.ed--channels .cts__head--happier img.logo-dark { display: none; }
+:root[data-theme='light'] .ed--channels .cts__head--happier img.logo-light { display: none; }
+:root[data-theme='light'] .ed--channels .cts__head--happier img.logo-dark { display: block; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--channels .cts__head--happier img.logo-light { display: none; }
+  :root:not([data-theme='dark']) .ed--channels .cts__head--happier img.logo-dark { display: block; }
+}
+.ed--channels .cts__pkt {
+  position: absolute; top: 50%; left: 0; display: grid; place-items: center; width: 26px; height: 26px; margin: -13px 0 0 -13px;
+  border-radius: 50%; color: var(--bg); background: var(--live); box-shadow: 0 0 0 4px color-mix(in srgb, var(--live) 22%, transparent);
+  opacity: 0;
+}
+.ed--channels .cts__pkt svg { width: 13px; height: 13px; }
+@media (prefers-reduced-motion: no-preference) {
+  .ed--channels .cts__stage[data-flow='in'] .cts__pkt,
+  .ed--channels .cts__stage[data-flow='out'] .cts__pkt { animation: cts-pkt 1.5s cubic-bezier(0.45, 0, 0.35, 1) infinite; animation-delay: 0.1s; }
+  .ed--channels .cts__stage[data-flow='out'] .cts__pkt { animation-direction: reverse; }
+}
+@media (max-width: 860px) {
+  .ed--channels .cts__pkt { display: none; }
+}
+
+/* App-like lists in the router, email, delivery and setup demos: one sheet with inset hairlines, the way the app draws
+   rows (apps/ui ItemGroup), instead of a separate bordered box per row; sentence-case section titles; no tile behind
+   provider marks; no invented window buttons. */
+.ed--channels .chr__label,
+.ed--channels .clf__lbl {
+  font: 500 12.5px/1.3 var(--sans);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--fg-2);
+}
+.ed--channels .clf__win { display: none; }
+.ed--channels .clf__ic { background: none; box-shadow: none; }
+.ed--channels .chr__routes,
+.ed--channels .che__log,
+.ed--channels .clf__list {
+  gap: 0;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--channels .chr__routes li,
+.ed--channels .che__log li,
+.ed--channels .clf__list .clf__item {
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+.ed--channels .chr__routes li + li,
+.ed--channels .che__log li + li,
+.ed--channels .clf__list .clf__item + .clf__item { box-shadow: inset 0 1px 0 var(--line); }
+
+
+/* #briefs: one app surface per stop in the shared loop figure slot (data/channels.js BRIEF_FIGS). */
+.ed--channels .ch-brief { width: 100%; }
+.ed--channels .ch-brief__row { display: flex; justify-content: flex-end; gap: 8px; }

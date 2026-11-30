@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 /**
  * Prose lifted out of the page components by scripts/i18n-lift-jsx.mjs.
  *
@@ -124,7 +125,7 @@ export const PAGE_PROSE = {
         p1: "Everything below is server configuration: environment variables on that container, enforced by that container, with no Happier-operated service in the path. The default posture of a fresh server is end-to-end encrypted storage and open signup, on the assumption that most people put it behind Tailscale. If you are reading this page you almost certainly want the opposite of the second half of that sentence.",
         p2: "What that encrypted default means underneath — which key is generated where, what your relay is left holding, and the columns it can read without one — is <1>the encryption architecture</1>, written for the developer rather than for you. It is the page to send anyone who asks what the server can see; this one stays on what you can enforce.",
         p3: "MIT. Not source-available, not open-core with the auth stack behind a commercial tier, not AGPL. Everything on this page is in the same repository as the client, under the same licence, and none of it is gated on a contract with us. If your organisation’s policy is that copyleft does not come inside the building, that policy does not stop here.",
-        p4: "None of the controls above sits behind a purchase: there is no enterprise tier to buy and no seat count to negotiate for any of them. Depending on your procurement process that is either the reassuring part of this page or the concerning one. What you get instead is the source, an MIT licence and a container image.",
+        p4: "Every control above is free on a self-hosted server, and you set your own limits on how many people use it. Depending on your procurement process that is either the reassuring part of this page or the concerning one. What you get instead is the source, an MIT licence and a container image.",
         p5: "The honest order is: stand the relay up on a throwaway host, point one developer at it, and read <1>GET /v1/features</1> to see exactly what that server is advertising to its clients. That response is the contract, and it is the fastest way to confirm a policy you set is a policy the clients will actually honour.",
         p6: "The <1>Docker deployment guide</1> covers the image, the volume and the Postgres override. The <2>server auth reference</2> covers every variable named above, including the recipes for a public server that requires GitHub or an OIDC provider.",
         p7: "Self-hosted relay",
@@ -183,6 +184,8 @@ export const PAGE_PROSE = {
         p3: "Enterprise",
         p4: "Docs",
         p5: "Install Happier",
+        p6: "Philosophy",
+        p7: "Plans",
     },
     primaryCta: {
         p0: "Already set up? Open the app<1></1>",
@@ -239,7 +242,7 @@ export const PAGE_PROSE = {
     },
     usageLimitsPage: {
         p0: "A provider refuses a turn and Happier shows “Usage limit reached”, with the reset time when the provider supplied one. From there: wait — “Resume when limit resets” keeps the session and picks it up on its own — or “Check limit now” to re-probe, or stop waiting. Waiting is the one that keeps your afternoon: Happier holds the reset time, re-checks it for you, starts the session again if it had exited in the meantime, and sends a prompt to carry on from the interrupted context. Tick “Always wait and resume” once and you stop being asked — every limit after that is handled the same way with nobody watching. A Codex session goes one further and arms the wait by itself once “Continue automatically” is set.",
-        p1: "That banner appears for Claude Code, Codex, OpenCode, Gemini and Pi. No other agent in the registry reports usage limits to Happier in a form it can act on, so what you get there is whatever the provider’s own CLI prints.",
+        p1: "That banner appears for Claude Code, Codex, OpenCode and Pi when they use a connected service that reports usage limits to Happier. Otherwise, the CLI shows its own usage information.",
         p2: "The defaults a new pool starts with. All of them are editable per pool.",
         p3: "One row per account you can connect. Being able to use a pool and being able to change account inside a running turn are two different capabilities, and the second one is rarer.",
         p4: "Connecting the accounts comes first, and that part has a <1>configuration reference</1>: how each provider’s sign-in works, which agent can consume which credential, and where the quota snapshots come from.",
@@ -261,7 +264,7 @@ export const PAGE_PROSE = {
         p20: "Build a pool in the app, start a session on it from the CLI",
     },
     verifyInstaller: {
-        p0: "Signed releases — verify before you run it",
+        p0: "Signed releases: verify before you run it",
         p1: "The installer does not trust its own download. It fetches the release archive and the published <1>checksums.txt</1>, checks the archive’s SHA-256 against it, then verifies that checksums file with <2>minisign</2> against a key that ships inside the script. Either check failing aborts the install before anything is written to disk.",
         p2: "Signing key {RELEASE_PUBKEY_ID}:",
         p3: "It is also served at <1>happier.dev/happier-release.pub</1>. The two should be identical — if they are not, do not install.",
@@ -334,7 +337,7 @@ export const GET_STARTED_STEPS = [
         id: 'session',
         title: 'Start a session',
         description:
-            'Launch any of the 13 agents through Happier and it is live on every signed-in device at once.',
+            `Launch any of the ${NAMED_AGENTS.length} agents through Happier and it is live on every signed-in device at once.`,
     },
 ] as const;
 
@@ -413,15 +416,13 @@ export const EXPLORER_TABS = [
 export const HERO = {
     headlineLineOne: 'Claude Code, Codex',
     headlineLineTwo: 'OpenCode, Pi',
-    headlineLineTwoAside: '& 9 more',
+    headlineLineTwoAside: `& ${NAMED_AGENTS.length - 4} more`,
     /**
      * Does the aside count the REMAINDER or the TOTAL?
      *
-     * English says "& 9 more" — 4 named + 9 = 13. Chinese enumerations
-     * idiomatically state the total after 等 ("等 13 种"), which asserts the
-     * same fact by different arithmetic. Without this field the count guard
-     * checks 4 + 13 = 13 against the Chinese and either fails on correct
-     * copy or, as it did until now, never looks at anything but English.
+     * English shows the agents still unnamed. Chinese enumerations state the
+     * total after 等. The count guard uses this field to check the right value
+     * for each locale.
      */
     headlineLineTwoAsideCounts: 'remainder' as 'remainder' | 'total',
     // "work" narrowed the promise to the working day and carried the wrong

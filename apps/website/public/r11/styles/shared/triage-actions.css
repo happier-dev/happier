@@ -1,0 +1,57 @@
+/* PRs & Issues triage controls shared by the /features/issues demos (segments, send, pick boxes, the Then toggle).
+   Your own Actions (the five-beat demo) is styled by shared/custom-actions.css. */
+/* ── Shared controls for both bespoke blocks ───────────────────────────────────────────────────────────────────────── */
+.ho__top { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+.ho__seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: 12px; background: var(--gl-sub); box-shadow: var(--gl-top), var(--gl-edge); }
+.ho__seg button { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 13px; border-radius: 9px; font-size: 13.5px; font-weight: 500; color: var(--fg-2); transition: background-color .18s, color .18s, box-shadow .18s; }
+.ho__seg button:hover { color: var(--fg); }
+.ho__seg button[aria-checked="true"] { background: var(--fill-2); color: var(--fg); box-shadow: var(--gl-top), inset 0 0 0 1px var(--line); }
+.ho__seg canvas { display: block; flex: none; width: 16px; height: 16px; }
+.ho__seg button:focus-visible, .ho__agents button:focus-visible, .ho__send:focus-visible, .bk__btn:focus-visible, .bk__pick input:focus-visible + i, .bk__pop button:focus-visible, .bk__retry:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ho__send { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 32px; padding: 0 14px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--on-sun); background: var(--sun); white-space: nowrap; transition: transform .16s var(--ease-out), filter .2s, opacity .2s; }
+.ho__send:hover { filter: brightness(1.06); }
+.ho__send:active { transform: scale(.96); }
+.ho__send:disabled { opacity: .4; cursor: default; filter: none; transform: none; }
+.ho__row { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; margin-top: 12px; }
+
+/* ── Round 4 · top-lit glass for every bespoke window on this page: a luminous top edge in dark, a crisp hairline on pure
+   white in light. Inner groups are tinted fills with dividers, never outlined boxes. ─────────────────────────────────── */
+.ed--issues { --gl-top: inset 0 1px 0 rgba(255, 255, 255, .12); --gl-edge: inset 0 0 0 1px rgba(255, 255, 255, .06); --gl-fill: color-mix(in srgb, var(--bg-1) 86%, transparent); --gl-sub: rgba(255, 255, 255, .035); --gl-rule: rgba(255, 255, 255, .065); --gl-lift: 0 34px 80px -34px rgba(0, 0, 0, .7), 0 10px 28px -14px rgba(0, 0, 0, .5); }
+:root[data-theme="light"] .ed--issues { --gl-top: inset 0 1px 0 #fff; --gl-edge: inset 0 0 0 1px rgba(24, 20, 16, .085); --gl-fill: #fff; --gl-sub: rgba(24, 20, 16, .028); --gl-rule: rgba(24, 20, 16, .075); --gl-lift: 0 1px 2px rgba(24, 20, 16, .05), 0 22px 44px -26px rgba(24, 20, 16, .26); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .ed--issues { --gl-top: inset 0 1px 0 #fff; --gl-edge: inset 0 0 0 1px rgba(24, 20, 16, .085); --gl-fill: #fff; --gl-sub: rgba(24, 20, 16, .028); --gl-rule: rgba(24, 20, 16, .075); --gl-lift: 0 1px 2px rgba(24, 20, 16, .05), 0 22px 44px -26px rgba(24, 20, 16, .26); } }
+
+.ca__then { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-2); cursor: pointer; }
+.ca__then input { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.ca__tg { position: relative; flex: none; width: 30px; height: 18px; border-radius: 999px; background: var(--fill-2); box-shadow: var(--gl-top), inset 0 0 0 1px var(--line-2); transition: background-color .2s; }
+.ca__tg::after { content: ""; position: absolute; left: 3px; top: 3px; width: 12px; height: 12px; border-radius: 50%; background: var(--fg-2); transition: transform .22s var(--ease-out), background-color .2s; }
+.ca__then input:checked + .ca__tg { background: var(--sun); box-shadow: none; }
+.ca__then input:checked + .ca__tg::after { transform: translateX(12px); background: var(--on-sun); }
+.bk__stage { display: grid; place-items: center; padding: clamp(22px, 4vw, 64px); }
+.bk__pick { position: relative; display: grid; place-items: center; width: 22px; height: 22px; cursor: pointer; }
+.bk__pick input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.bk__pick i { display: grid; place-items: center; width: 18px; height: 18px; border-radius: 6px; color: transparent; box-shadow: 0 0 0 1.5px var(--fg-4) inset; transition: background-color .16s, color .16s, box-shadow .16s; }
+.bk__pick input:checked + i { color: var(--on-sun); background: var(--sun); box-shadow: none; }
+.bk__src canvas { display: block; width: 18px; height: 18px; }
+.bk__t { display: grid; gap: 2px; min-width: 0; }
+.bk__t b { overflow: hidden; font-size: 14px; font-weight: 500; line-height: 1.35; color: var(--fg); white-space: nowrap; text-overflow: ellipsis; }
+.bk__t small { overflow: hidden; font-size: 12.5px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.bk__st { display: inline-flex; align-items: center; gap: 6px; justify-self: end; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: var(--fg-3); }
+.bk__st[data-tone="live"] { color: var(--live); }
+.bk__st[data-tone="warn"] { color: var(--attention); }
+.bk__spin { width: 11px; height: 11px; border-radius: 50%; border: 1.6px solid var(--fg-4); border-top-color: var(--fg-2); animation: bk-spin .8s linear infinite; }
+@keyframes bk-spin { to { transform: rotate(360deg); } }
+.bk__btn { display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; white-space: nowrap; }
+.bk__btn svg { color: var(--fg-3); }
+
+/* R12 · #explain-evidence on the shared app material: the inner glass vars resolve to the app's sheet. */
+.ed--issues .rp { --gl-fill: var(--rp-page); --gl-sub: var(--rp-sheet); --gl-rule: var(--rp-hair); --gl-top: 0 0 0 0 transparent; --gl-edge: inset 0 0 0 1px var(--rp-edge); --gl-lift: none; }
+.ed--issues .rp-win > .ex__body { margin: 0 6px 6px; border-radius: 10px; overflow: hidden; background: var(--rp-page); }
+.ed .ho__row small { font-size: 12.5px; color: var(--fg-3); }
+.ed .ho__hint { margin: 0; font-size: 13.5px; color: var(--fg-3); }
+@media (max-width: 760px) {
+  .ho__seg { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .ho__seg button { justify-content: center; padding: 0 8px; font-size: 12.5px; }
+  .bk__stage { padding: 14px 10px 18px; }
+  .bk__st { grid-column: 3; justify-self: start; white-space: normal; flex-wrap: wrap; }
+  .bk__t b { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+}

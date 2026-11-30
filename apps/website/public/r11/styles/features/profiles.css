@@ -1,0 +1,399 @@
+/* Public Profiles & Activity only. Every profile picture here is a real capture of the public page, card or badge
+   (src/r11/data/profiles.js names the producer); this file only frames, arranges and themes them. */
+.ed--profiles {
+  /* The public page's own paper (HAPPIER_DEFAULT_SURFACE_COLORS, sampled from the captures). */
+  --pp-paper: #1b191a;
+}
+:root[data-theme='light'] .ed--profiles {
+  --pp-paper: #fff;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--profiles {
+    --pp-paper: #fff;
+  }
+}
+
+/* Theme editions: dark by default, light under the site's light theme. */
+.ed--profiles .pp-t-light {
+  display: none !important;
+}
+:root[data-theme='light'] .ed--profiles .pp-t-light {
+  display: block !important;
+}
+:root[data-theme='light'] .ed--profiles .pp-t-dark {
+  display: none !important;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--profiles .pp-t-light {
+    display: block !important;
+  }
+  :root:not([data-theme='dark']) .ed--profiles .pp-t-dark {
+    display: none !important;
+  }
+}
+
+/* Inline code + links inside shared sections. */
+.ed--profiles .ed-gets__row code,
+.ed--profiles .ed-spot__pts code,
+.ed--profiles .ed-ex__item code,
+.ed--profiles .ed-qa code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+
+/* A capture keeps its box before it loads. */
+.ed--profiles .pp-pic {
+  display: block;
+  aspect-ratio: var(--ar);
+}
+.ed--profiles .pp-pic img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+/* The browser a visitor reads the page in. */
+.ed--profiles .pp-win {
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  background: var(--pp-paper);
+}
+.ed--profiles .pp-bar {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--line);
+  background: color-mix(in srgb, var(--pp-paper) 92%, var(--fg) 8%);
+}
+.ed--profiles .pp-bar__dots {
+  display: flex;
+  flex: none;
+  gap: 6px;
+}
+.ed--profiles .pp-bar__dots i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--fill-2);
+}
+.ed--profiles .pp-bar__url {
+  flex: 0 1 280px;
+  margin: 0 auto;
+  padding: 4px 12px;
+  overflow: hidden;
+  border-radius: 7px;
+  font: 400 12px/1.2 var(--mono);
+  color: var(--fg-2);
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: var(--fill);
+}
+.ed--profiles .pp-bar::after {
+  content: '';
+  flex: none;
+  width: 42px;
+}
+
+/* ── Hero ─────────────────────────────────────────────────────────────────────────────────────────────────────────── */
+.ed--profiles .ed-hero__stage {
+  position: relative;
+  z-index: 1;
+  width: min(100%, 1000px);
+  min-width: 0;
+}
+
+/* ── Try it: a page preview beside the app's settings sheet ──────────────────────────────────────────────────────── */
+.ed--profiles .pp-try {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px;
+  align-items: start;
+  gap: clamp(20px, 3vw, 36px);
+}
+.ed--profiles .pp-try__scroll {
+  max-height: min(78vh, 780px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+}
+.ed--profiles .pp-try__scroll:focus-visible {
+  outline: 2px solid var(--fg-2);
+  outline-offset: -2px;
+}
+.ed--profiles .pp-try__side {
+  position: sticky;
+  top: 96px;
+}
+.ed--profiles .pp-try__side .aui-body {
+  padding-top: 18px;
+}
+.ed--profiles .pp-try__seg {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  margin-top: 6px;
+}
+.ed--profiles .pp-try__seg > button {
+  justify-content: center;
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+.ed--profiles .pp-emb__side .pp-try__seg {
+  justify-self: start;
+}
+.ed--profiles .pp-try__h {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--profiles .pp-sw {
+  display: inline-flex;
+  flex: none;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  border-radius: 999px;
+}
+.ed--profiles .pp-sw:focus-visible {
+  outline: 2px solid var(--fg-2);
+  outline-offset: 3px;
+}
+.ed--profiles .pp-sw .aui-switch,
+.ed--profiles .pp-sw .aui-switch i {
+  transition:
+    background-color 0.18s var(--ease-out, ease-out),
+    left 0.18s var(--ease-out, ease-out);
+}
+.ed--profiles .pp-say {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+
+/* The composed page: the real header, the preset's real blocks in the page's own two-column grid, the real footer.
+   Insets and gaps are the page's own in a 944 px window (12 px between blocks, a 16 px inset around the 912 px column;
+   on a phone 12 px gaps and 16 px insets in 390 px), so blocks reflow as they do when an item turns private. */
+.ed--profiles .pp-page {
+  container-type: inline-size;
+}
+.ed--profiles .pp-grid {
+  display: grid;
+  align-items: start;
+}
+.ed--profiles .pp-page--wide .pp-grid {
+  grid-template-columns: 1fr 1fr;
+  gap: 1.271cqi;
+  padding: 0 1.695cqi 1.271cqi;
+}
+.ed--profiles .pp-page--phone .pp-grid {
+  gap: 3.077cqi;
+  padding: 3.077cqi 4.103cqi;
+}
+.ed--profiles .pp-page--wide .pp-blk[data-size='full'] {
+  grid-column: 1 / -1;
+}
+.ed--profiles .pp-blk[hidden],
+.ed--profiles .pp-totals[hidden] {
+  display: none;
+}
+.ed--profiles .pp-totals {
+  display: block;
+}
+
+/* ── Chart gallery ───────────────────────────────────────────────────────────────────────────────────────────────── */
+.ed--profiles .pp-gal__tabs {
+  margin-bottom: 24px;
+}
+.ed--profiles .pp-gal__panel {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  align-items: start;
+  gap: 20px;
+}
+.ed--profiles .pp-gal__panel[hidden] {
+  display: none;
+}
+.ed--profiles .pp-gal__item {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  min-width: 0;
+}
+.ed--profiles .pp-gal__item--wide {
+  grid-column: 1 / -1;
+}
+.ed--profiles .pp-gal__shot {
+  padding: clamp(14px, 2vw, 22px);
+  border-radius: 14px;
+  background: var(--pp-paper);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--profiles .pp-gal__item figcaption {
+  display: grid;
+  gap: 2px;
+  padding: 0 4px;
+}
+.ed--profiles .pp-gal__item figcaption b {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--profiles .pp-gal__item figcaption span {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+
+/* ── Card and badges in a README ─────────────────────────────────────────────────────────────────────────────────── */
+.ed--profiles .pp-emb {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+  align-items: start;
+  gap: clamp(20px, 3vw, 36px);
+}
+.ed--profiles .pp-readme {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--pp-paper);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--profiles .pp-readme__file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--line);
+  font: 500 12.5px/1.2 var(--mono);
+  color: var(--fg-2);
+}
+.ed--profiles .pp-readme__body {
+  display: grid;
+  gap: 14px;
+  padding: 24px clamp(18px, 3vw, 32px) 30px;
+}
+.ed--profiles .pp-readme__body p {
+  margin: 0;
+}
+.ed--profiles .pp-readme__h1 {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--fg);
+}
+.ed--profiles .pp-readme__h2 {
+  margin-top: 8px !important;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--profiles .pp-readme__p {
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--profiles .pp-readme__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ed--profiles .pp-readme__badges img,
+.ed--profiles .pp-emb__badges img {
+  display: block;
+  width: 187px;
+  height: 20px;
+}
+.ed--profiles .pp-readme__card img {
+  display: block;
+  width: min(100%, 495px);
+  height: auto;
+}
+.ed--profiles .pp-emb__side {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.ed--profiles .pp-emb__badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0 0 10px;
+  padding: 0;
+  list-style: none;
+}
+.ed--profiles .pp-emb__code pre {
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-size: 12px;
+}
+
+/* ── Spotlight app recreations: settings sheets built on the shared .aui primitive ────────────────────────────────── */
+.ed--profiles .pp-sheet {
+  width: 100%;
+}
+.ed--profiles .pp-sheet .aui-body {
+  padding-top: 18px;
+}
+
+/* ── Tablets and phones ──────────────────────────────────────────────────────────────────────────────────────────── */
+@media (max-width: 960px) {
+  .ed--profiles .pp-try,
+  .ed--profiles .pp-emb {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* The controls lead, then the page they change. */
+  .ed--profiles .pp-try__side {
+    position: static;
+    order: -1;
+  }
+}
+@media (max-width: 720px) {
+  .ed--profiles .pp-gal__panel {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 24px;
+  }
+  .ed--profiles .pp-gal__shot {
+    padding: 10px;
+  }
+  .ed--profiles .pp-try__scroll {
+    max-height: min(72vh, 640px);
+  }
+  .ed--profiles .pp-bar__url {
+    flex-basis: auto;
+  }
+  .ed--profiles .pp-bar::after {
+    display: none;
+  }
+  .ed--profiles .pp-sheet .aui-row__t b,
+  .ed--profiles .pp-sheet .aui-row__t small,
+  .ed--profiles .pp-try__side .aui-row__t b,
+  .ed--profiles .pp-try__side .aui-row__t small {
+    white-space: normal;
+    text-wrap: pretty;
+  }
+  .ed--profiles .pp-sheet .aui-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--profiles .pp-sw .aui-switch,
+  .ed--profiles .pp-sw .aui-switch i {
+    transition: none;
+  }
+}

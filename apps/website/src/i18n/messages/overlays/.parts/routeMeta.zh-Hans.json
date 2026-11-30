@@ -1,16 +1,16 @@
 {
   "/": {
     "title": "Happier：Claude Code、Codex 开源应用",
-    "description": "从手机、浏览器或桌面运行 Claude Code、Codex 等 13 个智能体。开源、端到端加密、可自托管，用你自己的订阅。",
+    "description": "从手机、浏览器或桌面运行 Claude Code、Codex 等 {agentCount} 个智能体。开源、端到端加密、可自托管，用你自己的订阅。",
     "ogTitle": "Happier —— 一个客户端，面向每一个 AI 编码智能体。",
-    "ogDescription": "Claude Code、Codex、OpenCode、Cursor 以及另外 9 个 —— 收在一个端到端加密的应用里，在每台设备上，用你自己的订阅。开源，可自托管。",
-    "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。Claude Code、Codex、OpenCode、Cursor、Gemini、Copilot 以及另外 7 个。"
+    "ogDescription": "Claude Code、Codex、OpenCode、Cursor 以及另外 {agentCount-4} 个 —— 收在一个端到端加密的应用里，在每台设备上，用你自己的订阅。开源，可自托管。",
+    "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。Claude Code、Codex、OpenCode、Cursor、Antigravity、Copilot。"
   },
   "/agents": {
-    "title": "Happier 运行的 13 个 AI 编码智能体",
-    "description": "一个开源应用，运行 13 个命令行编码智能体：Claude Code、Codex、OpenCode、Pi 等，在你自己的电脑上，用你自己的账户。",
+    "title": "Happier 运行的 {agentCount} 个 AI 编码智能体",
+    "description": "一个开源应用，运行 {agentCount} 个命令行编码智能体：Claude Code、Codex、OpenCode、Pi 等，在你自己的电脑上，用你自己的账户。",
     "ogTitle": "Happier 运行的每一个 AI 编码智能体",
-    "ogDescription": "13 个命令行编码智能体，一个应用，覆盖手机、浏览器和桌面。每一个都跑在你自己的电脑上，用你自己的订阅或 API 密钥。",
+    "ogDescription": "{agentCount} 个命令行编码智能体，一个应用，覆盖手机、浏览器和桌面。每一个都跑在你自己的电脑上，用你自己的订阅或 API 密钥。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor 提供了不需要编辑器窗口的无头智能体。Happier 在你的电脑上运行它，并把对话放到你的手机上。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI 在每台设备上 — Happier",
-    "description": "Google 的开源终端智能体在你自己的环境里运行，也包括你自己的 Cloud 项目。Happier 把会话加密地送到你的手机上。",
-    "ogTitle": "在你使用的每台设备上运行 Gemini CLI",
-    "ogDescription": "Google 的开源终端智能体，如果你的组织就是这样运作的，它会对着你自己的 Google Cloud 项目运行，并且可以从手机上读取。",
-    "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI，从手机驱动",
     "description": "在你的电脑或构建机上运行 Copilot 命令行智能体，并从任何地方驱动它。独立的开源客户端，不是 GitHub 的产品。",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI，在手机、笔记本和浏览器上",
-    "description": "一个开源应用，用于 Kilo CLI 和另外 12 个命令行编码智能体，在你自己的电脑上用你自己的账户。没有席位，没有功能门槛。",
+    "description": "一个开源应用，用于 Kilo CLI 和另外 {agentCount-1} 个命令行编码智能体，在你自己的电脑上用你自己的账户。没有席位，没有功能门槛。",
     "ogTitle": "在手机、笔记本和浏览器上使用 Kilo CLI",
-    "ogDescription": "一个开源应用，用于 Kilo 以及你可能装了的另外 12 个命令行编码智能体。",
+    "ogDescription": "一个开源应用，用于 Kilo 以及你可能装了的另外 {agentCount-1} 个命令行编码智能体。",
     "ogImageAlt": "Happier 字标，下方写着：一个客户端，面向每一个 AI 编码智能体。"
   },
   "/agents/kiro": {

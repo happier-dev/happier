@@ -108,7 +108,7 @@ async function loadModules(modules) {
 const CLI_SUBCOMMANDS = new Set([
     'attach', 'connect', 'daemon', 'doctor', 'tools', 'auth', 'login', 'logout',
     'status', 'update', 'machine', 'session', 'sessions', 'help', 'version',
-    'claude', 'codex', 'opencode', 'cursor', 'gemini', 'copilot', 'qwen',
+    'claude', 'codex', 'opencode', 'cursor', 'antigravity', 'copilot', 'qwen',
     'kimi', 'kilo', 'kiro', 'auggie', 'pi', 'grok',
 ]);
 

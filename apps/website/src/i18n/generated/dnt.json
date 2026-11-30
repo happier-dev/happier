@@ -143,30 +143,6 @@
       "`cursor-agent`"
     ]
   },
-  "agents.AGENTS.gemini.lead.1": {
-    "dnt": [
-      "`gemini auth`"
-    ]
-  },
-  "agents.AGENTS.gemini.lead.2": {
-    "dnt": [
-      "`.gemini/skills`"
-    ]
-  },
-  "agents.AGENTS.gemini.whatItDoes.0": {
-    "dnt": [
-      "`happier gemini`",
-      "happier gemini"
-    ]
-  },
-  "agents.AGENTS.gemini.faq.0.a": {
-    "dnt": [
-      "`gemini`",
-      "`@google/gemini-cli`",
-      "`~/.happier/tools/providers/gemini/`",
-      "~/.happier/tools/providers/gemini/"
-    ]
-  },
   "agents.AGENTS.copilot.lead.0": {
     "dnt": [
       "`gh auth login`"
@@ -592,10 +568,10 @@
       "`happier`",
       "`happier codex`",
       "`happier opencode`",
-      "`happier gemini`",
+      "`happier antigravity`",
       "happier codex",
       "happier opencode",
-      "happier gemini"
+      "happier antigravity"
     ]
   },
   "terminalFeature.TERMINAL_MOVES.app-first.body": {

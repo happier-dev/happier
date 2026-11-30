@@ -1,4 +1,4 @@
-import { AGENTS } from './agents';
+import { NAMED_AGENTS } from '../r11/agentRoster';
 
 /**
  * /vs/codex-remote — the Codex half of the comparison pair.
@@ -42,7 +42,7 @@ import { AGENTS } from './agents';
  *     agents over ACP (zed.dev/docs/ai/external-agents).
  */
 
-const OTHER_AGENTS = AGENTS.length - 1;
+const OTHER_AGENTS = NAMED_AGENTS.length - 1;
 
 export const CODEX_SECTION = {
     /**
@@ -289,8 +289,8 @@ export const CODEX_SCOPE_LIMIT = {
     // "And the job it was never meant to do" defined the section by a negative
     // and named no product. The section is about scope — which agent each
     // client drives — and the count comes from the registry, like the body's.
-    heading: `Remote drives Codex. Happier drives ${AGENTS.length} agents.`,
-    body: `Remote drives Codex, and Codex cloud runs Codex. That is what a vendor remote is: every vendor that ships one ships it for its own agent, and there is nothing strange about that. The cross-vendor case gets built on an open protocol instead — Zed runs Claude, Codex, OpenCode, Copilot, Cursor and Pi Coding Agent in the editor over ACP, and Happier speaks ACP too, across your devices rather than inside one editor. Reaching one vendor’s agent from your phone and running ${AGENTS.length} vendors’ agents out of one inbox are different jobs. Happier is built for the second one.`,
+    heading: `Remote drives Codex. Happier drives ${NAMED_AGENTS.length} agents.`,
+    body: `Remote drives Codex, and Codex cloud runs Codex. That is what a vendor remote is: every vendor that ships one ships it for its own agent, and there is nothing strange about that. The cross-vendor case gets built on an open protocol instead — Zed runs Claude, Codex, OpenCode, Copilot, Cursor and Pi Coding Agent in the editor over ACP, and Happier speaks ACP too, across your devices rather than inside one editor. Reaching one vendor’s agent from your phone and running ${NAMED_AGENTS.length} coding agents out of one inbox are different jobs. Happier is built for the second one.`,
 } as const;
 
 export type CodexComparisonRow = {
@@ -316,7 +316,7 @@ export const CODEX_COMPARISON_ROWS: ReadonlyArray<CodexComparisonRow> = [
         id: 'agents',
         capability: 'Agents it drives',
         codex: 'Codex',
-        happier: `${AGENTS.length} agents + any ACP CLI`,
+        happier: `${NAMED_AGENTS.length} agents + any ACP CLI`,
     },
     {
         id: 'hostOs',

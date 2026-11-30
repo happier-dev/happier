@@ -19,7 +19,7 @@ export type Copy = Readonly<{
     notifyWhenAgentWaits: ExampleCopy; dailySummaryInSession: ExampleCopy; memoryUpkeepInSession: ExampleCopy;
     installDepsInWorktree: ExampleCopy; testAfterEveryTurn: ExampleCopy; noSessions: string;
     checkForDrift: ExampleCopy; runJobOnSchedule: ExampleCopy;
-    deploymentMove: ExampleCopy; backupVerify: ExampleCopy; nightlyBackups: ExampleCopy; restoreDrill: ExampleCopy; dailyHealthDigest: ExampleCopy; restartWhenNeeded: ExampleCopy;
+    deploymentMove: ExampleCopy; deploymentDataMove: ExampleCopy; backupVerify: ExampleCopy; nightlyBackups: ExampleCopy; restoreDrill: ExampleCopy; dailyHealthDigest: ExampleCopy; restartWhenNeeded: ExampleCopy;
     /** What a session-bound example does when it is offered inside that Session (no session to choose). */
     sessionNotifyDescription: string; sessionDailySummaryDescription: string; sessionTestDescription: string;
     /** The quiet mark beside an example the catalog added recently (lab `b-habit T`, Memory upkeep). */
@@ -53,6 +53,7 @@ export const workflowExamplesTranslationsEnglish: Pick<Record<'en'|'de'|'es'|'fr
         checkForDrift: { title: "Check for drift", description: "Compare a deployed service with its expected setup. Nothing is changed." },
         runJobOnSchedule: { title: "Run a job on a schedule", description: "Choose a service and edit the command in the draft, then turn on its schedule. No agent is involved." },
         deploymentMove: { title: 'Move to another Machine', description: 'Move a stateless repository app without Domains. Keep the source until destination health is verified, then retire only its replaced Machine and retain its data.' },
+        deploymentDataMove: { title: "Move a database", description: "Pause source writes, verify a final backup, restore and check the destination, then connect and deploy the app in a Workflow. Old data stays. An uncertain cutover needs your decision." },
         backupVerify: { title: "Verify a backup", description: "Check one backup snapshot at the level you choose. Nothing is restored or changed." },
         nightlyBackups: { title: "Nightly backups", description: "Back up your data, verify every new snapshot, then keep only what your retention allows. Turn on its schedule to run it each night." },
         restoreDrill: { title: 'Restore drill', description: "Proves your backups restore: puts a copy in a separate environment, checks its data, then stops it." },

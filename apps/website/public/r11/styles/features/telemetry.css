@@ -1,0 +1,466 @@
+/* Telemetry (R13). Hero and wall follow the Databases page; #views is a recreation of the Environment page's Telemetry
+   tab (DeploymentTelemetryPanel.tsx) built on the shared demo primitives (.ed-sheet stage, .ed-seg tabs, .ed-chip state,
+   .ed-glass metric cards). Rows sit on inset hairlines; numbers are tabular; mono only for routes, SQL and log lines. */
+.ed--telemetry .ed-hero__words--center h1 {
+  max-width: min(980px, 100%);
+}
+.ed--telemetry .ed-hero__words--center .ed-hero__lede {
+  max-width: min(760px, 100%);
+}
+.ed--telemetry .ed-eco__wall {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: clamp(22px, 2.6vw, 34px) clamp(12px, 2vw, 28px);
+  width: 100%;
+  max-width: 1020px;
+}
+.ed--telemetry .ed-eco__fig {
+  min-width: 0;
+}
+.ed--telemetry .ed-eco__fig span {
+  white-space: normal;
+  text-wrap: balance;
+}
+@media (max-width: 960px) {
+  .ed--telemetry .ed-eco__wall {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 639px) {
+  .ed--telemetry .ed-eco__wall {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px 10px;
+  }
+  .ed--telemetry .ed-eco__fig span {
+    font-size: 12px;
+  }
+}
+
+/* ── #views: the Telemetry tab ─────────────────────────────────────────────────────────────────────────────────────── */
+.tlp {
+  padding: clamp(18px, 2.4vw, 30px);
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 18px;
+  min-width: 0;
+}
+.tlp > *,
+.tlp__bar > *,
+.tlp__panel {
+  min-width: 0;
+}
+.tlp__top {
+  display: grid;
+  gap: 6px;
+}
+.tlp__id {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.tlp__id b {
+  font: 500 19px/1.2 var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+.tlp__id > span {
+  font-size: 14px;
+  color: var(--fg-3);
+}
+.tlp__kept {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+.tlp__kept b {
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.tlp__bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.tlp__tabs {
+  max-width: 100%;
+}
+.tlp__win > span {
+  min-height: 26px;
+  padding: 0 10px;
+  font-size: 12.5px;
+}
+.tlp__body {
+  min-height: 330px;
+}
+.tlp__panel {
+  animation: tlp-in 0.22s var(--ease-out, ease-out);
+}
+@keyframes tlp-in {
+  from {
+    opacity: 0.4;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .tlp__panel {
+    animation: none;
+  }
+}
+
+.tlp-table {
+  display: grid;
+  font-size: 14px;
+  color: var(--fg);
+}
+.tlp-tr {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 84px 76px 64px 104px;
+  align-items: center;
+  column-gap: 14px;
+  min-height: 52px;
+  padding: 8px 4px;
+  position: relative;
+  font-variant-numeric: tabular-nums;
+}
+.tlp-tr + .tlp-tr::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 4px;
+  right: 4px;
+  height: 1px;
+  background: var(--line);
+}
+.tlp-tr--head {
+  min-height: 32px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.tlp-tr > span:not(:first-child) {
+  text-align: right;
+  justify-self: end;
+}
+.tlp-route {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font: 400 13.5px/1.35 var(--mono);
+}
+.tlp-route b {
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.tlp-route .ed-chip,
+.tlp-q .ed-chip {
+  font-family: var(--sans);
+}
+.tlp-warn {
+  color: var(--attention, var(--sun-ink));
+}
+.tlp-fail {
+  color: var(--ember);
+}
+.tlp-dim {
+  color: var(--fg-3);
+  font-size: 12.5px;
+}
+.tlp-spark {
+  display: block;
+  width: 96px;
+  height: 26px;
+  fill: none;
+  stroke: var(--fg-3);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.tlp-spark--warn {
+  stroke: var(--sun);
+}
+.tlp-spark--fail {
+  stroke: var(--ember);
+}
+.tlp-table--q .tlp-tr {
+  grid-template-columns: minmax(0, 1fr) 72px 72px;
+}
+.tlp-table--l .tlp-tr {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) 96px 120px;
+}
+.tlp-q {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.tlp-q code {
+  font: 400 13px/1.45 var(--mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+
+.tlp-trace {
+  display: grid;
+  gap: 12px;
+}
+.tlp-trace__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.tlp-trace__head span {
+  display: grid;
+  gap: 3px;
+}
+.tlp-trace__head b {
+  font: 500 14.5px/1.3 var(--mono);
+  color: var(--fg);
+}
+.tlp-trace__head small {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.tlp-btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 9px;
+  font: 500 13px/1 var(--sans);
+  color: var(--on-btn);
+  background: var(--btn);
+  pointer-events: none;
+}
+.tlp-trace__k {
+  margin: 4px 0 0;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.tlp-wf {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 2px;
+}
+.tlp-wf__row {
+  display: grid;
+  grid-template-columns: minmax(0, 300px) minmax(0, 1fr);
+  align-items: center;
+  column-gap: 14px;
+  min-height: 34px;
+  padding: 0 4px;
+  border-radius: 8px;
+}
+.tlp-wf__row.is-rep {
+  background: color-mix(in srgb, var(--sun) 9%, transparent);
+}
+.tlp-wf__n {
+  font: 400 12.5px/1.35 var(--mono);
+  color: var(--fg-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tlp-wf__n em {
+  font: 500 12px/1 var(--sans);
+  font-style: normal;
+  color: var(--attention, var(--sun-ink));
+}
+.tlp-wf__track {
+  position: relative;
+  height: 12px;
+}
+.tlp-wf__track i {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  border-radius: 4px;
+  background: color-mix(in srgb, var(--fg) 26%, transparent);
+}
+.tlp-wf__row.is-db .tlp-wf__track i {
+  background: color-mix(in srgb, var(--azure) 60%, transparent);
+}
+.tlp-wf__row.is-rep .tlp-wf__track i {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--sun) 0 3px,
+    transparent 3px 5px
+  );
+}
+.tlp-wf__row:first-child .tlp-wf__track i {
+  background: color-mix(in srgb, var(--fg) 14%, transparent);
+}
+.tlp-trace__note {
+  margin: 2px 0 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+
+.tlp-logs {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+}
+.tlp-logs li {
+  display: grid;
+  grid-template-columns: 70px 52px minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 12px;
+  padding: 9px 4px;
+  position: relative;
+}
+.tlp-logs li + li::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 4px;
+  right: 4px;
+  height: 1px;
+  background: var(--line);
+}
+.tlp-logs time {
+  font: 400 12.5px/1.4 var(--mono);
+  color: var(--fg-3);
+  font-variant-numeric: tabular-nums;
+}
+.tlp-lvl {
+  font: 500 12px/1.4 var(--sans);
+  color: var(--fg-3);
+}
+.tlp-logs li[data-lvl='warn'] .tlp-lvl {
+  color: var(--attention, var(--sun-ink));
+}
+.tlp-logs li[data-lvl='error'] .tlp-lvl,
+.tlp-logs li[data-lvl='error'] code {
+  color: var(--ember);
+}
+.tlp-logs code {
+  font: 400 12.5px/1.45 var(--mono);
+  color: var(--fg-2);
+  overflow-wrap: anywhere;
+}
+
+.tlp-llm {
+  display: grid;
+  gap: 14px;
+}
+.tlp-llm__sum {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.tlp-llm__sum span {
+  display: grid;
+  gap: 4px;
+}
+.tlp-llm__sum b {
+  font: 500 22px/1.1 var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+.tlp-llm__sum small {
+  font-size: 12.5px;
+  line-height: 1.35;
+  color: var(--fg-3);
+}
+
+.tlp-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.tlp-metric {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto auto;
+  gap: 10px 12px;
+  padding: 16px 18px;
+}
+.tlp-metric__t {
+  display: grid;
+  gap: 3px;
+  font: 500 14px/1.3 var(--sans);
+  color: var(--fg);
+}
+.tlp-metric__t small {
+  font-weight: 400;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.tlp-metric > b {
+  font: 500 24px/1.1 var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.tlp-metric .tlp-spark {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 40px;
+}
+
+@media (max-width: 760px) {
+  .tlp-tr {
+    grid-template-columns: minmax(0, 1fr) 64px 60px;
+  }
+  .tlp-tr > span:nth-child(4) {
+    display: none;
+  }
+  .tlp-hide-n {
+    display: none !important;
+  }
+  .tlp-table--q .tlp-tr {
+    grid-template-columns: minmax(0, 1fr) 54px 60px;
+  }
+  .tlp-table--q .tlp-tr > span:nth-child(4),
+  .tlp-table--q .tlp-tr > span:nth-child(3) {
+    display: revert;
+  }
+  .tlp-table--l .tlp-tr {
+    grid-template-columns: minmax(0, 1fr) 84px 92px;
+  }
+  .tlp-table--l .tlp-tr > span:nth-child(4) {
+    display: revert;
+  }
+  .tlp-wf__row {
+    grid-template-columns: minmax(0, 1fr);
+    row-gap: 4px;
+    padding: 6px 4px;
+  }
+  .tlp-logs li {
+    grid-template-columns: 62px minmax(0, 1fr);
+  }
+  .tlp-logs .tlp-lvl {
+    display: none;
+  }
+  .tlp-metrics {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .tlp-llm__sum {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .tlp__tabs {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .tlp__tabs > button {
+    flex: none;
+  }
+}

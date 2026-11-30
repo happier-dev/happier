@@ -1,0 +1,280 @@
+import { DISCORD_INVITE_URL } from '../data/community';
+import { NAMED_AGENTS } from './agentRoster';
+/**
+ * Canonical navigation and route-locale classification for the Happier 0.3 website.
+ *
+ * Every internal link in the R11 nav, mega-menu, mobile drawer, and footer reads
+ * from this single module so routes never drift and `scripts/assert-locale-links.mjs`
+ * stays green across all localized and English-only routes.
+ */
+
+export type MegaItem = {
+    slug: string;
+    href: string;
+    icon: string;
+    label: string;
+    hint: string;
+    /**
+     * `door`: the Features menu shows this page behind a right-column door that already links it instead of in its
+     * group's column. The /features hub and the phone menu always list it in its group.
+     */
+    menu?: 'door';
+};
+
+export type MegaGroup = {
+    id: string;
+    label: string;
+    items: MegaItem[];
+};
+
+export type MegaDoor = {
+    slug: string;
+    href: string;
+    icon: string;
+    iconSize: number;
+    label: string;
+    body: string;
+    tint?: string;
+    isAll?: boolean;
+};
+
+/**
+ * Routes that exist in all published locales (the 21 pre-0.3 localized routes).
+ * Every other internal route is currently English-only (`locales: ['en']`) and
+ * therefore renders with `hrefLang="en"` when linked from a non-English page.
+ */
+const LOCALIZED_PREFIXES = [
+    '/',
+    '/agents',
+    '/enterprise',
+    '/security',
+    '/features/terminal',
+    '/features/usage-limits',
+    '/vs/claude-code-remote-control',
+    '/vs/codex-remote',
+];
+
+export function isLocalizedRoute(href: string): boolean {
+    // The directory cards (#agent-<id>, agentRoster.ts) exist only on the English /agents page.
+    if (href.startsWith('/agents#agent-')) return false;
+    const bare = href.split('#')[0].split('?')[0] || '/';
+    if (bare === '/') return true;
+    if (bare.startsWith('/agents/')) return true;
+    return LOCALIZED_PREFIXES.includes(bare);
+}
+
+/**
+ * Resolve an internal link for the current locale.
+ * - Localized routes get `localeHref(href)` so the reader stays in their language.
+ * - English-only routes stay at their bare English URL with `hrefLang: 'en'`.
+ */
+export function resolveSiteLink(
+    href: string,
+    locale: string,
+    localeHref: (path: string) => string,
+): { href: string; hrefLang?: string } {
+    if (/^(https?:|mailto:|#)/.test(href)) {
+        return { href };
+    }
+    if (isLocalizedRoute(href)) {
+        return { href: localeHref(href) };
+    }
+    return locale === 'en' ? { href } : { href, hrefLang: 'en' };
+}
+
+/** Canonical mapping from R11 feature slug to its live website URL. */
+export function featureHrefFor(slug: string): string {
+    if (slug === 'usage') return '/features/usage-limits';
+    return `/features/${slug}`;
+}
+
+export const R11_MEGA_GROUPS: MegaGroup[] = [
+    {
+        id: 'build',
+        label: 'Build with agents',
+        items: [
+            { slug: 'agents', href: '/features/agents', icon: 'subagents', label: 'Agents and subagents', hint: `${NAMED_AGENTS.length} coding agents working together` },
+            { slug: 'sessions', href: '/features/sessions', icon: 'chat', label: 'Sessions', hint: 'Queue, steer, fork & organize' },
+            { slug: 'actions', href: '/features/actions', icon: 'lock', label: 'Actions & approvals', hint: 'Decide what agents may do' },
+            { slug: 'bots', href: '/features/bots', icon: 'bot', label: 'Bots', hint: 'Teammates on schedules & in chat' },
+            { slug: 'workflows', href: '/features/workflows', icon: 'workflow', label: 'Workflows', hint: 'Repeat a job on demand or trigger' },
+            { slug: 'reviews', href: '/features/reviews', icon: 'review', label: 'Reviews', hint: 'People and agents on the same diff' },
+            { slug: 'issues', href: '/features/issues', icon: 'issue', label: 'PRs and Issues', hint: 'Turn issues & alerts into sessions' },
+        ],
+    },
+    {
+        id: 'together',
+        label: 'Work together',
+        items: [
+            { slug: 'discussions', href: '/features/discussions', icon: 'chat', label: 'Discussions', hint: 'People, Bots & agents in one room' },
+            { slug: 'boards', href: '/features/boards', icon: 'apps', label: 'Boards & widgets', hint: 'Kanban, dashboards & custom HTML' },
+            { slug: 'artifacts', href: '/features/artifacts', icon: 'bookmark', label: 'Artifacts', hint: 'Versioned docs, comments & sharing' },
+            { slug: 'channels', href: '/features/channels', icon: 'channels', label: 'Channels', hint: 'Slack, Discord, Telegram & more' },
+            { slug: 'teams', href: '/features/teams', icon: 'team', label: 'Teams and sharing', hint: 'Share sessions, machines & keys' },
+            { slug: 'voice', href: '/features/voice', icon: 'voice', label: 'Voice', hint: 'Talk it through, hands free' },
+            { slug: 'profiles', href: '/features/profiles', icon: 'team', label: 'Public profiles', hint: 'Activity cards & README badges' },
+        ],
+    },
+    {
+        id: 'hands',
+        label: 'Hands on',
+        items: [
+            { slug: 'computer-use', href: '/features/computer-use', icon: 'pointer', label: 'Computer use', hint: 'See and drive any real desktop' },
+            { slug: 'desktop', href: '/features/desktop', icon: 'apps', label: 'Desktop notch & tray', hint: 'Notch HUD, menu bar & capture' },
+            { slug: 'mobile', href: '/features/mobile', icon: 'voice', label: 'Mobile & tablet', hint: 'iPhone, iPad & Android apps' },
+            { slug: 'browser', href: '/features/browser', icon: 'browser', label: 'Browser preview', hint: 'Watch it test the page it built' },
+            { slug: 'terminal', href: '/features/terminal', icon: 'terminal', label: 'Terminal', hint: 'Tabs, splits and phone D-pad' },
+            { slug: 'files', href: '/features/files', icon: 'file', label: 'Files and editor', hint: 'Read, edit, diff and commit' },
+            { slug: 'search', href: '/features/search', icon: 'search', label: 'Search and find', hint: 'Find any session, file or command' },
+        ],
+    },
+    {
+        id: 'compute',
+        label: 'Compute & workspaces',
+        items: [
+            { slug: 'machines', href: '/features/machines', icon: 'machines', label: 'Machines and sandboxes', hint: 'VMs, containers & cloud sandboxes' },
+            { slug: 'remote-workspaces', href: '/features/remote-workspaces', icon: 'folder', label: 'Remote workspaces', hint: 'Open remote folders over SSH' },
+            { slug: 'servers', href: '/features/servers', icon: 'server', label: 'Servers', hint: 'Provision & harden your own VPS' },
+        ],
+    },
+    {
+        id: 'models',
+        label: 'Models, keys & plugins',
+        items: [
+            { slug: 'providers', href: '/features/providers', icon: 'cube', label: 'Model providers', hint: 'Gateways, APIs & local models' },
+            { slug: 'usage', href: '/features/usage-limits', icon: 'gauge', label: 'Usage and cost', hint: 'Spend, quotas & account pools' },
+            { slug: 'secrets', href: '/features/secrets', icon: 'key', label: 'Credentials and secrets', hint: 'Services, pools & sealed secrets' },
+            { slug: 'plugins', href: '/features/plugins', icon: 'apps', label: 'Plugins, MCP & Code Mode', hint: 'MCP servers, skills & Code Mode' },
+        ],
+    },
+    {
+        id: 'ship',
+        label: 'Ship and operate',
+        items: [
+            { slug: 'deployments', href: '/features/deployments', icon: 'rocket', label: 'Deployments', hint: 'Repo to production, with previews' },
+            { slug: 'databases', href: '/features/databases', icon: 'database', label: 'Databases', hint: 'Deploy, inspect, tune & back up' },
+            { slug: 'monitoring', href: '/features/monitoring', icon: 'pulse', label: 'Monitoring', hint: 'Health checks, alerts & triage' },
+            { slug: 'telemetry', href: '/features/telemetry', icon: 'capture', label: 'Telemetry', hint: 'Traces, logs & queries from your apps' },
+            { slug: 'self-hosting', href: '/features/self-hosting', icon: 'cloud', label: 'Self-hosting and Home', hint: 'Run your own Home, one command', menu: 'door' },
+        ],
+    },
+    {
+        // Last in the list so the Features menu places it under Compute & workspaces (models and ship span both rows).
+        id: 'extend',
+        label: 'Build on Happier',
+        items: [
+            { slug: 'extensibility', href: '/features/extensibility', icon: 'cube', label: 'Extensibility & Plugin SDK', hint: 'Build agents, UI and plugins' },
+            { slug: 'cli-sdk', href: '/features/cli-sdk', icon: 'terminal', label: 'CLI, API & SDK', hint: 'Drive Happier from scripts' },
+        ],
+    },
+];
+
+/** How many feature pages the menu lists: every count on the site reads this, never a literal. */
+export const FEATURE_COUNT = R11_MEGA_GROUPS.reduce((n, group) => n + group.items.length, 0);
+
+export const R11_MEGA_DOORS: MegaDoor[] = [
+    {
+        slug: 'features',
+        href: '/features',
+        icon: 'apps',
+        iconSize: 24,
+        label: `All ${FEATURE_COUNT} features`,
+        body: 'Every capability on one page',
+        isAll: true,
+    },
+    {
+        slug: 'security',
+        href: '/security',
+        icon: 'lock',
+        iconSize: 24,
+        label: 'Security & E2EE',
+        body: 'What the relay can and cannot see',
+        tint: '#7a7cf0',
+    },
+    {
+        slug: 'software-factory',
+        href: '/features/software-factory',
+        icon: 'factory',
+        iconSize: 26,
+        label: 'Software factory',
+        body: 'Issues to reviewed, live previews',
+        tint: '#f2a35a',
+    },
+    {
+        slug: 'why',
+        href: '/why',
+        icon: 'heart',
+        iconSize: 26,
+        label: 'Why Happier',
+        body: '20 reasons people switch and stay',
+        tint: '#d9a46c',
+    },
+    {
+        slug: 'self-hosting',
+        href: '/features/self-hosting',
+        icon: 'homes',
+        iconSize: 26,
+        label: 'Self-hosting & plans',
+        body: 'Self-host free, or Cloud from $2.99/mo',
+        tint: '#58c99a',
+    },
+];
+
+export const R11_TOP_LINKS = [
+    { id: 'agents', label: 'Agents', href: '/agents' },
+    { id: 'store', label: 'Store', href: '/store' },
+    { id: 'enterprise', label: 'Enterprise', href: '/enterprise' },
+    { id: 'open', label: 'Philosophy', href: '/open' },
+    { id: 'plans', label: 'Plans', href: '/plans' },
+    { id: 'docs', label: 'Docs', href: 'https://docs.happier.dev', external: true },
+] as const;
+
+export const R11_FOOTER_COLUMNS = [
+    {
+        id: 'product',
+        title: 'Product',
+        links: [
+            { label: 'Why Happier', href: '/why' },
+            { label: `All ${FEATURE_COUNT} features`, href: '/features' },
+            { label: 'Software factory', href: '/features/software-factory' },
+            { label: 'Agents', href: '/agents' },
+            { label: 'Store', href: '/store' },
+            { label: 'Plans', href: '/plans' },
+            { label: 'Download', href: '/download' },
+        ],
+    },
+    {
+        id: 'trust',
+        title: 'Trust & scale',
+        links: [
+            { label: 'Enterprise', href: '/enterprise' },
+            { label: 'Security & encryption', href: '/security' },
+            { label: 'Self-hosting', href: '/features/self-hosting' },
+            { label: 'How Happier stays free', href: '/open' },
+            { label: 'Supporters', href: '/supporters' },
+            { label: 'Contributors', href: '/contributors' },
+            { label: 'Badges', href: '/badges' },
+        ],
+    },
+    {
+        id: 'resources',
+        title: 'Resources',
+        links: [
+            { label: 'Changelog', href: '/changelog' },
+            { label: 'Documentation', href: 'https://docs.happier.dev', external: true },
+            { label: 'Guides', href: 'https://guides.happier.dev', external: true },
+            { label: 'GitHub', href: 'https://github.com/happier-dev/happier', external: true },
+            { label: 'Discord', href: DISCORD_INVITE_URL, external: true },
+            { label: 'MIT License', href: 'https://github.com/happier-dev/happier/blob/main/LICENCE', external: true },
+        ],
+    },
+] as const;
+
+/** The legal pages, in the footer's base row on every page (the 0.2 site's FOOTER_LEGAL_LINKS). */
+export const R11_FOOTER_LEGAL_LINKS = [
+    { label: 'Privacy', href: 'https://docs.happier.dev/legal/privacy' },
+    { label: 'Terms', href: 'https://docs.happier.dev/legal/terms' },
+    { label: 'Terms of sale', href: 'https://docs.happier.dev/legal/terms-of-sale' },
+    { label: 'Refunds', href: 'https://docs.happier.dev/legal/refunds' },
+    { label: 'Imprint', href: 'https://docs.happier.dev/legal/imprint' },
+] as const;

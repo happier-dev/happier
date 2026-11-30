@@ -1,8 +1,42 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en" class="dark" data-theme="dark">
     <head>
         <meta charset="UTF-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+        <script>
+            (() => {
+                try {
+                    if (location.pathname !== '/' && location.pathname !== '/index.html') return;
+                    const q = new URLSearchParams(location.search).get('intro');
+                    if (q === '0') return;
+                    let seen = false;
+                    let lab = {};
+                    try {
+                        seen = localStorage.getItem('happier-intro-seen') === '1';
+                        lab = JSON.parse(localStorage.getItem('happier-lab-r10-v1') || '{}');
+                    } catch {}
+                    if (
+                        (q === '1' || !seen) &&
+                        !matchMedia('(prefers-reduced-motion: reduce)').matches &&
+                        !matchMedia('(prefers-reduced-transparency: reduce)').matches &&
+                        lab.motion !== 'off' &&
+                        document.visibilityState !== 'hidden' &&
+                        !location.hash
+                    ) {
+                        document.documentElement.dataset.intro = 'pending';
+                    }
+                } catch {}
+            })();
+        </script>
+        <style>
+            html[data-intro="pending"] #root {
+                opacity: 0;
+                animation: intro-root-failsafe 0.25s ease-out 3.5s forwards;
+            }
+            @keyframes intro-root-failsafe {
+                to { opacity: 1; }
+            }
+        </style>
 
         <!--
           PER-ROUTE HEAD. Everything between the head markers below is
@@ -70,10 +104,10 @@
         <link rel="preload" as="font" type="font/woff2" href="/fonts/inter-latin-var.woff2" crossorigin />
 
         <!--head-->
-        <title>Happier — open-source app for Claude Code, Codex &amp; 11 more</title>
+        <title>Happier — open-source app for AI coding agents</title>
         <meta
             name="description"
-            content="Run Claude Code, Codex and 11 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions."
+            content="Run Claude Code, Codex and other coding agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable."
         />
         <link rel="canonical" href="%HAPPIER_SITE_ORIGIN%/" />
         <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
@@ -85,7 +119,7 @@
         <meta property="og:title" content="Happier — One client for every AI coding agent." />
         <meta
             property="og:description"
-            content="Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable."
+            content="Run Claude Code, Codex, OpenCode and Cursor in one end-to-end encrypted app, on every device, with your own subscriptions."
         />
         <meta property="og:image" content="%HAPPIER_SITE_ORIGIN%/images/og.png" />
         <meta property="og:image:type" content="image/png" />
@@ -95,13 +129,13 @@
              renders. Keep the two in sync if the card is redrawn. -->
         <meta
             property="og:image:alt"
-            content="The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot and 7 more."
+            content="The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Antigravity and Copilot."
         />
         <meta name="twitter:card" content="summary_large_image" />
         <meta name="twitter:title" content="Happier — One client for every AI coding agent." />
         <meta
             name="twitter:description"
-            content="Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable."
+            content="Run Claude Code, Codex, OpenCode and Cursor in one end-to-end encrypted app, on every device, with your own subscriptions."
         />
         <meta name="twitter:image" content="%HAPPIER_SITE_ORIGIN%/images/og.png" />
         <meta
@@ -157,9 +191,13 @@
              */
             try {
                 var t = window.localStorage.getItem('happier:theme');
-                document.documentElement.classList.add(t === 'light' ? 'light' : 'dark');
+                var nextTheme = t === 'light' ? 'light' : 'dark';
+                document.documentElement.classList.remove('dark', 'light');
+                document.documentElement.classList.add(nextTheme);
+                document.documentElement.dataset.theme = nextTheme;
             } catch (e) {
                 document.documentElement.classList.add('dark');
+                document.documentElement.dataset.theme = 'dark';
             }
         </script>
 
@@ -211,7 +249,7 @@
                             "width": 512,
                             "height": 512
                         },
-                        "description": "Happier is an open-source, end-to-end encrypted client for AI coding agents. It runs Claude Code, Codex, OpenCode, Cursor and 9 more agents from one app on phone, web, desktop and terminal, using the subscriptions the developer already pays for.",
+                        "description": "Happier is an open-source, end-to-end encrypted client for AI coding agents. Use Claude Code, Codex, OpenCode, Cursor and other agents from one app on phone, web, desktop and terminal, with your own subscriptions.",
                         "foundingDate": "2026",
                         "sameAs": [
                             "https://github.com/happier-dev",
@@ -244,7 +282,7 @@
                         "isAccessibleForFree": true,
                         "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
                         "featureList": [
-                            "Run Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok from one client",
+                            "Run Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot, Qwen, Kimi, Auggie, Kilo, Kiro, Pi and Grok from one client",
                             "End-to-end encrypted sessions",
                             "Bring your own agent subscriptions and API keys",
                             "Self-hostable runtime",

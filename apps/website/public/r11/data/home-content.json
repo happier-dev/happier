@@ -1,0 +1,708 @@
+[
+ {
+  "section": "hero",
+  "items": [
+   {
+    "t": "H1",
+    "x": "Claude Code, Codex, OpenCode, Pi and more, everywhere you go."
+   },
+   {
+    "t": "P",
+    "x": "Run them on your own computer, with your own subscriptions or API keys. Open-source. End-to-end encrypted. Self-hostable."
+   },
+   {
+    "t": "CODE",
+    "x": "curl -fsSL https://happier.dev/install | bash"
+   }
+  ]
+ },
+ {
+  "section": "",
+  "items": [
+   {
+    "t": "P",
+    "x": "Scroll to explore"
+   }
+  ]
+ },
+ {
+  "section": "get-started",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Up and running in under a minute."
+   },
+   {
+    "t": "H3",
+    "x": "Install on the computer with your code"
+   },
+   {
+    "t": "P",
+    "x": "One command. macOS, Linux, and Windows. Signed and checksum-verified. On an eligible interactive first install, guided setup opens automatically."
+   },
+   {
+    "t": "CODE",
+    "x": "curl -fsSL https://happier.dev/install | bash"
+   },
+   {
+    "t": "H3",
+    "x": "Choose your relay, then sign in"
+   },
+   {
+    "t": "P",
+    "x": "Guided setup selects the relay before authentication, registers this computer, and configures the background service. Run it directly if the installer did not open it."
+   },
+   {
+    "t": "CODE",
+    "x": "happier setup"
+   },
+   {
+    "t": "H3",
+    "x": "Approve a new sign-in"
+   },
+   {
+    "t": "P",
+    "x": "When a new sign-in is needed, setup prints a QR code or browser link. A phone cannot open a loopback relay address; use the same computer's browser, or give the relay a LAN, Tailscale, or HTTPS address your phone can reach."
+   },
+   {
+    "t": "H3",
+    "x": "Start a session"
+   },
+   {
+    "t": "P",
+    "x": "Launch an agent through Happier and it is live on every signed-in device at once."
+   },
+   {
+    "t": "CODE",
+    "x": "happier claude"
+   }
+  ]
+ },
+ {
+  "section": "features",
+  "items": [
+   {
+    "t": "H2",
+    "x": "One control room for every coding agent."
+   },
+   {
+    "t": "P",
+    "x": "Happier is the mobile-native control layer for the AI coding agents you already use. It mirrors your terminal, syncs every session, and gives you back the things a CLI can't: presence, approvals, voice, and one inbox for all of it."
+   },
+   {
+    "t": "H3",
+    "x": "Start coding anywhere. Continue everywhere."
+   },
+   {
+    "t": "P",
+    "x": "Launch a session on your laptop. Follow it live, send messages, and approve permissions from your phone, tablet, browser, or desktop \u2014 without losing context."
+   },
+   {
+    "t": "H3",
+    "x": "Your existing sessions? Already there."
+   },
+   {
+    "t": "P",
+    "x": "Open any Claude Code, Codex, or OpenCode session running on your machine \u2014 live, from any device. Nothing to migrate, nothing to learn."
+   },
+   {
+    "t": "H3",
+    "x": "You love the terminal? We do too."
+   },
+   {
+    "t": "P",
+    "x": "Keep running Claude Code, Codex, or OpenCode in their native TUI. Happier mirrors them to every device, so you can follow along, send messages, and approve permissions from anywhere \u2014 and switch between the terminal and Happier whenever you like."
+   },
+   {
+    "t": "H3",
+    "x": "Editor. Git. Terminal. One tap away."
+   },
+   {
+    "t": "P",
+    "x": "Chat, files, Git, and a live terminal, each its own tab. Open a file to read or edit it, review the diff, manage branches, and open a pull request \u2014 from your pocket."
+   },
+   {
+    "t": "H3",
+    "x": "Your sessions work as a team."
+   },
+   {
+    "t": "P",
+    "x": "A session can start another session, send it messages, and read its transcript \u2014 so a Claude session and a Codex session can split the work between them. Each one still runs its own subagents, on whichever backend you choose: Claude, Codex, or any ACP-compatible CLI."
+   },
+   {
+    "t": "H3",
+    "x": "Queue it. Steer it. Fork it."
+   },
+   {
+    "t": "P",
+    "x": "Queue messages while the agent works \u2014 reorder, edit, or send them now. Steer a running turn without interrupting it, or roll back to any earlier message and take a different path."
+   },
+   {
+    "t": "H3",
+    "x": "Always know what needs you."
+   },
+   {
+    "t": "P",
+    "x": "Sessions waiting on a decision rise to a \u201cNeeds attention\u201d group at the top of your list; everything actively running gathers under \u201cWorking.\u201d Run a dozen agents at once and never lose the thread."
+   },
+   {
+    "t": "H3",
+    "x": "Review the diff. Send notes to your agents."
+   },
+   {
+    "t": "P",
+    "x": "Browse your agent\u2019s changes. Mark the exact lines you want to address. Choose which notes to send, and hand them straight back \u2014 same session, or a new one."
+   },
+   {
+    "t": "H3",
+    "x": "Start in Codex. Finish in Claude."
+   },
+   {
+    "t": "P",
+    "x": "Change the engine mid-conversation and the same session keeps going. Your recent conversation carries over, and the new agent gets tools to read the rest \u2014 plus the previous agent\u2019s own transcript, where it keeps one. Switch back later and it resumes its own thread, receiving only what it missed."
+   },
+   {
+    "t": "H3",
+    "x": "Swipe to teleport. Or Ctrl+Tab."
+   },
+   {
+    "t": "P",
+    "x": "Swipe across the bottom bar to slide between sessions \u2014 keep going in one gesture to skip several, each one named as you pass it. At a keyboard, Alt+\u2191/\u2193 walks the list and Ctrl+Tab walks your most recent sessions. Every shortcut is remappable."
+   },
+   {
+    "t": "H3",
+    "x": "A colleague you can talk to."
+   },
+   {
+    "t": "P",
+    "x": "The voice assistant watches every running session. Brainstorm the next change, approve a permission, or send a message \u2014 all without picking up the phone."
+   },
+   {
+    "t": "H3",
+    "x": "Run sessions on every computer you own."
+   },
+   {
+    "t": "P",
+    "x": "Connect your laptop, your desktop, a VPS, or a dev box, then pick which one runs each session. The picker marks which are online, and starts sessions on those. Add another over SSH, from the app or the CLI."
+   },
+   {
+    "t": "H3",
+    "x": "Spawn and manage sessions from the app, voice, the CLI and MCP."
+   },
+   {
+    "t": "P",
+    "x": "Every action Happier can take \u2014 create a session, send it a message, set the model, start a review \u2014 is defined once, in one registry. The app, slash commands, voice, in-session agents, the CLI, and an external MCP host all call the same definition, and for each action you choose which of those surfaces can run it and which have to ask you first."
+   },
+   {
+    "t": "CODE",
+    "x": "happier mcp serve happier session list --json happier session send <id> \"rerun the failing test\" happier session actions list happier session actions execute <id> session.spawn_new"
+   },
+   {
+    "t": "H3",
+    "x": "Git worktrees, when you want them."
+   },
+   {
+    "t": "P",
+    "x": "Start each session in its own Git worktree \u2014 a real checkout, its own branch, the same repository. Pick any local or remote branch and Happier creates the worktree, suggests a name, and offers to reuse an existing one rather than duplicating it. Or start in the folder you\u2019re already in: it\u2019s a choice per session, not a mode you switch on \u2014 all your sessions, none of them, or just this one."
+   },
+   {
+    "t": "H3",
+    "x": "Move a running session to another machine."
+   },
+   {
+    "t": "P",
+    "x": "Hand a Claude Code or OpenCode session to your desktop, a VPS, or a dev box and pick up where it stopped. Bring the working tree along if you want it \u2014 a full snapshot, or only the changes \u2014 and Happier writes a sibling copy instead of overwriting, leaves your git-ignored files behind unless you name them, and keeps the whole transfer off until you turn it on."
+   },
+   {
+    "t": "H3",
+    "x": "Your MCP servers. Every provider, every machine."
+   },
+   {
+    "t": "P",
+    "x": "Define your MCP servers once. Happier makes them available across every backend \u2014 even ones with no native MCP support \u2014 and on every machine you connect. No reinstalling per provider, per device."
+   },
+   {
+    "t": "H3",
+    "x": "Use the subscriptions you already pay for."
+   },
+   {
+    "t": "P",
+    "x": "Happier reuses the subscriptions and logins your existing CLIs already use \u2014 Claude, Codex, Cursor, Antigravity, OpenCode. No new bill. No double billing."
+   },
+   {
+    "t": "H3",
+    "x": "Pool your accounts. Keep the session going."
+   },
+   {
+    "t": "P",
+    "x": "Link multiple accounts per provider into a pool and watch usage and quota resets for every one of them in the app. Nothing switches until you build a pool \u2014 once you have, Claude Code and Codex sessions can change account without stopping, moving to whichever member has the most quota left, at most once a turn and never past a reset time the provider has published."
+   },
+   {
+    "t": "H3",
+    "x": "Configure (almost) everything."
+   },
+   {
+    "t": "P",
+    "x": "Modes, models, and permissions per session. Tool-timeline detail levels. Notification routing. Custom themes you can build, import, and share. Tune Happier to exactly how you work."
+   },
+   {
+    "t": "H3",
+    "x": "Open-source. End-to-end encrypted."
+   },
+   {
+    "t": "P",
+    "x": "Your code, prompts, and session content are encrypted on your device before they ever reach a server. Private by design. Open by default. Self-host in one command."
+   }
+  ]
+ },
+ {
+  "section": "feature-grid",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Everything else you didn\u2019t know you needed."
+   },
+   {
+    "t": "H3",
+    "x": "Code together."
+   },
+   {
+    "t": "P",
+    "x": "Share a session with teammates, manage who can see and act, and collaborate in real time."
+   },
+   {
+    "t": "H3",
+    "x": "Track what matters."
+   },
+   {
+    "t": "P",
+    "x": "First-class support for Codex goals and Claude\u2019s task lists \u2014 see objectives, progress, and budget at a glance."
+   },
+   {
+    "t": "H3",
+    "x": "Build it. Ship it."
+   },
+   {
+    "t": "P",
+    "x": "Create pull requests, manage branches, push to remotes, stage, and review changed files \u2014 full source control from your phone."
+   },
+   {
+    "t": "H3",
+    "x": "Organize your way."
+   },
+   {
+    "t": "P",
+    "x": "Group sessions into folders and subfolders with drag-and-drop, and focus on one folder at a time."
+   },
+   {
+    "t": "H3",
+    "x": "Prompts, skills & templates."
+   },
+   {
+    "t": "P",
+    "x": "Reusable prompts, skills, templates, and registries \u2014 define them once and use them everywhere."
+   },
+   {
+    "t": "H3",
+    "x": "Search everything."
+   },
+   {
+    "t": "P",
+    "x": "Semantic memory search across your sessions \u2014 your agents search context, and you search your whole history."
+   },
+   {
+    "t": "H3",
+    "x": "Sessions that talk."
+   },
+   {
+    "t": "P",
+    "x": "Select messages and send them between sessions; agents and sessions coordinate across your workspace."
+   },
+   {
+    "t": "H3",
+    "x": "Agents do what you do."
+   },
+   {
+    "t": "P",
+    "x": "Through the Happier actions spec, agents create and manage sessions and navigate your workspace \u2014 with approvals when it matters."
+   },
+   {
+    "t": "H3",
+    "x": "Select. Act. Done."
+   },
+   {
+    "t": "P",
+    "x": "Multi-select sessions and act in bulk \u2014 archive, move to folders, or mark read in one tap."
+   },
+   {
+    "t": "H3",
+    "x": "Markdown that flows."
+   },
+   {
+    "t": "P",
+    "x": "Rich, incrementally-streamed markdown in the transcript \u2014 tables, code fences, formatting that never jumps \u2014 with an optional Notion-style editor for markdown files."
+   },
+   {
+    "t": "H3",
+    "x": "Make it yours."
+   },
+   {
+    "t": "P",
+    "x": "Build, import, and share custom color themes. Clone a preset and preview live as you edit."
+   },
+   {
+    "t": "H3",
+    "x": "Images, inline."
+   },
+   {
+    "t": "P",
+    "x": "Agents that generate images render them right in the conversation, wherever you\u2019re reading."
+   },
+   {
+    "t": "H3",
+    "x": "On a schedule."
+   },
+   {
+    "t": "P",
+    "x": "Run sessions on a cadence to watch pull requests, track issues, or repeat any task automatically."
+   },
+   {
+    "t": "H3",
+    "x": "The right ping."
+   },
+   {
+    "t": "P",
+    "x": "Smart notifications route taps to the exact session and server \u2014 approve or answer right from the alert."
+   },
+   {
+    "t": "H3",
+    "x": "macOS, Linux, Windows."
+   },
+   {
+    "t": "P",
+    "x": "Native apps for iOS and Android, a desktop app for every OS, and a web app \u2014 all in sync."
+   }
+  ]
+ },
+ {
+  "section": "",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Every tool. One interface."
+   }
+  ]
+ },
+ {
+  "section": "",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Own the stack. Stay independent."
+   },
+   {
+    "t": "P",
+    "x": "Run the Happier relay server on your own infrastructure. Your data never leaves your network."
+   },
+   {
+    "t": "H3",
+    "x": "One-command install"
+   },
+   {
+    "t": "P",
+    "x": "Install the relay server with a single command. Docker or bare metal."
+   },
+   {
+    "t": "H3",
+    "x": "Daily operation"
+   },
+   {
+    "t": "P",
+    "x": "A managed service you start, stop and check with happier relay host status. Nothing on the host updates itself \u2014 you update by rerunning the install command, when you decide to."
+   },
+   {
+    "t": "H3",
+    "x": "Remote access"
+   },
+   {
+    "t": "P",
+    "x": "Access your sessions from anywhere. SSH tunnels, Tailscale, or direct HTTPS."
+   }
+  ]
+ },
+ {
+  "section": "vs-remote-control",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Claude Code has a remote. Codex has mobile. Happier runs both, and eleven more."
+   },
+   {
+    "t": "P",
+    "x": "One app for Claude Code, Codex, OpenCode, Pi and nine more \u2014 on your own computers, with your own accounts."
+   },
+   {
+    "t": "H3",
+    "x": "Every agent in one inbox."
+   },
+   {
+    "t": "P",
+    "x": "Claude Code\u2019s remote opens in claude.ai/code or the Claude app. Codex reaches your phone through the ChatGPT app. Each vendor\u2019s remote lands inside that vendor\u2019s product, which is fine until you use two of them. Happier is one inbox instead: every session, on every agent, on every computer you have connected, in one list \u2014 with one place to answer the permission prompts they are all waiting on."
+   },
+   {
+    "t": "H3",
+    "x": "Mix and match agents inside one workspace."
+   },
+   {
+    "t": "P",
+    "x": "A Codex session can hand the UI work to a delegate run on Claude while a Pi session digs through a stack trace, and you can steer any of them mid-run. Happier\u2019s review, plan and delegate runs take a list of provider targets \u2014 not whichever provider you happen to be sitting in. A remote built by one vendor drives that vendor\u2019s agent; Remote Control is a Claude Code feature, by its own documentation."
+   },
+   {
+    "t": "H3",
+    "x": "Choose an account, or pool several and let Happier fall back."
+   },
+   {
+    "t": "P",
+    "x": "Connect more than one profile per service \u2014 a personal Codex subscription and a work one, a Claude setup-token, an Anthropic API key \u2014 and choose which one a session runs on at the moment you start it. Quota snapshots for Codex, Claude and Gemini profiles show as badges in the auth picker, so you can see what is left before you commit a long run to it. Nothing switches until you build a pool on purpose; once you have, it starts with automatic fallback on for the accounts a running session can actually move between, and there is a toggle on the pool if you would rather switch by hand."
+   },
+   {
+    "t": "H3",
+    "x": "Switch between the terminal and the app, mid-session."
+   },
+   {
+    "t": "P",
+    "x": "Start a session in the app from your phone, then run `happier attach` on that computer and you are in that same session in a shell, with the history already there \u2014 for Claude Code and Codex inside tmux, for OpenCode through its own attach, and in all three you are in the agent\u2019s real TUI. Or start it in the terminal and pick it up in the app. It reconnects to the session that exists rather than creating a second one, so nobody has to choose a side at the start of a task."
+   },
+   {
+    "t": "H3",
+    "x": "Start a session on any computer you own."
+   },
+   {
+    "t": "P",
+    "x": "Sessions are created against a machine, so a Codex session can start on the VPS while you are on the laptop, and a Claude session on the laptop can message it and wait for it to finish. A live session can also move between machines \u2014 same session id, different computer \u2014 carrying its provider state and project directory with it, which works for Claude Code and OpenCode, and is experimental on Codex."
+   },
+   {
+    "t": "H3",
+    "x": "Mark the lines. Send them to any agent."
+   },
+   {
+    "t": "P",
+    "x": "Open a file or a diff \u2014 the changed-files review, or the diff the agent just wrote into the transcript \u2014 and leave a comment on the exact line. Happier saves the path, the line, a snippet and a hash of that line\u2019s contents, so the note still finds its code after the file moves underneath it. Pick which comments to send and they go in as structured review context: back into the same session, or into a new one on a different agent, because the comments are held against the workspace and any session you open there finds them waiting."
+   },
+   {
+    "t": "P",
+    "x": "Already using Claude Code Remote Control? Compare it with Happier."
+   }
+  ]
+ },
+ {
+  "section": "faq",
+  "items": [
+   {
+    "t": "H2",
+    "x": "The questions you were going to ask."
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Is Happier free?"
+   },
+   {
+    "t": "H3",
+    "x": "Is Happier free?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Is it open source?"
+   },
+   {
+    "t": "H3",
+    "x": "Is it open source?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Does Happier use extra tokens?"
+   },
+   {
+    "t": "H3",
+    "x": "Does Happier use extra tokens?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Could using Happier get my provider account banned?"
+   },
+   {
+    "t": "H3",
+    "x": "Could using Happier get my provider account banned?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Is my code sent anywhere?"
+   },
+   {
+    "t": "H3",
+    "x": "Is my code sent anywhere?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can anyone else see my sessions?"
+   },
+   {
+    "t": "H3",
+    "x": "Can anyone else see my sessions?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "What if the project stops?"
+   },
+   {
+    "t": "H3",
+    "x": "What if the project stops?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Do I need a server?"
+   },
+   {
+    "t": "H3",
+    "x": "Do I need a server?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Which agents does Happier support?"
+   },
+   {
+    "t": "H3",
+    "x": "Which agents does Happier support?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Does it work with my Claude or Codex subscription?"
+   },
+   {
+    "t": "H3",
+    "x": "Does it work with my Claude or Codex subscription?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I actually run Claude Code from my phone?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I actually run Claude Code from my phone?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I have the same session open on more than one device?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I have the same session open on more than one device?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I run several agents at once?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I run several agents at once?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I change the model without starting over?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I change the model without starting over?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Do I have to approve every permission prompt?"
+   },
+   {
+    "t": "H3",
+    "x": "Do I have to approve every permission prompt?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I see how much of my quota I have used?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I see how much of my quota I have used?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "What happens if my laptop sleeps or the Wi-Fi drops?"
+   },
+   {
+    "t": "H3",
+    "x": "What happens if my laptop sleeps or the Wi-Fi drops?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "What happens when I close the app?"
+   },
+   {
+    "t": "H3",
+    "x": "What happens when I close the app?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Why not just SSH in and use tmux?"
+   },
+   {
+    "t": "H3",
+    "x": "Why not just SSH in and use tmux?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Does it work on Windows and Linux?"
+   },
+   {
+    "t": "H3",
+    "x": "Does it work on Windows and Linux?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Do I need the mobile app?"
+   },
+   {
+    "t": "H3",
+    "x": "Do I need the mobile app?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Does it work on an iPad?"
+   },
+   {
+    "t": "H3",
+    "x": "Does it work on an iPad?"
+   },
+   {
+    "t": "SUMMARY",
+    "x": "Can I use it on a work computer?"
+   },
+   {
+    "t": "H3",
+    "x": "Can I use it on a work computer?"
+   }
+  ]
+ },
+ {
+  "section": "",
+  "items": [
+   {
+    "t": "H2",
+    "x": "Open source. Yours forever."
+   },
+   {
+    "t": "P",
+    "x": "Run it on the computer that runs your code. Keep your own subscriptions and keys. Self-host the relay or use ours. MIT licensed, end-to-end encrypted."
+   },
+   {
+    "t": "CODE",
+    "x": "curl -fsSL https://happier.dev/install | bash"
+   }
+  ]
+ }
+]

@@ -1,40 +1,15 @@
 import type { ReactNode } from 'react';
 
-import { Island } from '../islands';
-import { TerminalBackground } from './TerminalBackground';
-import { Footer } from '../sections/Footer';
-import { Nav } from '../sections/Nav';
+import { R11Layout } from '../r11/components/R11Layout';
 
 /**
- * Chrome for every route that is not the homepage.
- *
- * The homepage puts <Nav /> inside <Hero /> because the nav floats over the
- * planet image. Every other route has no hero, so the nav needs its own band at
- * the top of the document — same component, `variant="static"`, so there is one
- * nav in the codebase and not two that drift.
- *
- * `isHome={false}` is what rewrites the in-page anchors (#get-started,
- * #features) to `/#get-started`. Without it every nav link on /agents scrolls to
- * a fragment that does not exist on that page, which is the single most common
- * way a one-page site breaks when it grows a second page.
+ * Chrome for content/reference routes (Enterprise, Security, Download, Agents, /vs/*).
+ * Re-skinned onto the canonical R11 shell so every page on happier.dev shares
+ * the exact same floating glass pill nav, 6-group mega-menu, ambient sky/dot field,
+ * warm palette, and footer.
  */
 export function PageShell({ children }: { children: ReactNode }) {
-    /*
-     * The three interactive parts of the chrome are islands; `children` — the
-     * page itself — is prose and is never handed to React in the browser. That
-     * split is the whole point: the prerendered <main> stays exactly as it is
-     * served, and only the nav, the canvas and the footer cost JavaScript.
-     */
-    return (
-        <div className="relative min-h-screen">
-            <Island name="terminal-background" component={TerminalBackground} />
-            <div className="relative z-[2]">
-                <Island name="nav" component={Nav} props={{ variant: 'static', isHome: false }} />
-                <main>{children}</main>
-                <Island name="footer" component={Footer} props={{ isHome: false }} />
-            </div>
-        </div>
-    );
+    return <R11Layout mood="daybreak">{children}</R11Layout>;
 }
 
 /**
@@ -54,7 +29,7 @@ export function PageHeader({
     standfirst: ReactNode;
 }) {
     return (
-        <header className="mx-auto max-w-[1400px] px-6 pb-6 pt-16 md:px-10 md:pb-8 md:pt-24">
+        <header className="mx-auto max-w-[1400px] px-6 pb-6 pt-28 md:px-10 md:pb-8 md:pt-36">
             <div className="max-w-[880px]">
                 <div
                     className="mb-5 text-[11.5px] font-semibold uppercase tracking-[0.18em]"

@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — Claude Code, Codex i 11 agents més, codi obert",
-    "description": "Claude Code, Codex i 11 agents més al telèfon, al navegador i a l’escriptori, amb els teus comptes. Codi obert, xifrat d’extrem a extrem, autoallotjable.",
+    "title": "Happier — Claude Code, Codex i {agentCount-2} agents més, codi obert",
+    "description": "Claude Code, Codex i {agentCount-2} agents més al telèfon, al navegador i a l’escriptori, amb els teus comptes. Codi obert, xifrat d’extrem a extrem, autoallotjable.",
     "ogTitle": "Happier — Un sol client per a tots els agents de programació amb IA.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor i 9 més, en una sola aplicació xifrada d’extrem a extrem, a tots els teus dispositius i amb les teves pròpies subscripcions. Codi obert i autoallotjable.",
-    "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot i 7 més."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor i {agentCount-4} més, en una sola aplicació xifrada d’extrem a extrem, a tots els teus dispositius i amb les teves pròpies subscripcions. Codi obert i autoallotjable.",
+    "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Els 13 agents de programació amb IA que Happier executa",
-    "description": "Una aplicació de codi obert per a 13 agents de programació de línia d’ordres: Claude Code, Codex, OpenCode, Pi i nou més, als teus ordinadors i comptes.",
+    "title": "Els {agentCount} agents de programació amb IA que Happier executa",
+    "description": "Una aplicació de codi obert per a {agentCount} agents de programació de línia d’ordres: Claude Code, Codex, OpenCode, Pi i {agentCount-4} més, als teus ordinadors i comptes.",
     "ogTitle": "Tots els agents de programació amb IA que Happier executa",
-    "ogDescription": "Tretze agents de programació de línia d’ordres, una sola aplicació al telèfon, al navegador i a l’escriptori. Cadascun s’executa al teu propi ordinador, amb la teva pròpia subscripció o clau d’API.",
+    "ogDescription": "{agentCount} agents de programació de línia d’ordres, una sola aplicació al telèfon, al navegador i a l’escriptori. Cadascun s’executa al teu propi ordinador, amb la teva pròpia subscripció o clau d’API.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor distribueix un agent sense interfície que no necessita la finestra de l’editor. Happier l’executa al teu ordinador i posa la conversa al teu telèfon.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI a tots els dispositius — Happier",
-    "description": "L’agent de terminal de codi obert de Google s’executa al teu entorn, inclòs el teu projecte de Cloud. Happier porta la sessió xifrada al teu telèfon.",
-    "ogTitle": "Gemini CLI a tots els dispositius que fas servir",
-    "ogDescription": "L’agent de terminal de codi obert de Google, executant-se contra el teu propi projecte de Google Cloud si així és com funciona la teva organització, llegible des d’un telèfon.",
-    "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI des del telèfon — Happier",
     "description": "Executa l’agent de Copilot de línia d’ordres al teu ordinador o màquina de compilació i dirigeix-lo des d’on siguis. Client de codi obert, no de GitHub.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI al telèfon, al portàtil i al navegador",
-    "description": "Una aplicació de codi obert per a Kilo CLI i dotze agents de línia d’ordres més, als teus ordinadors i amb els teus comptes. Sense places ni restriccions.",
+    "description": "Una aplicació de codi obert per a Kilo CLI i {agentCount-1} agents de línia d’ordres més, als teus ordinadors i amb els teus comptes. Sense places ni restriccions.",
     "ogTitle": "Kilo CLI al telèfon, al portàtil i al navegador",
-    "ogDescription": "Una sola aplicació de codi obert per a Kilo i els altres dotze agents de programació de línia d’ordres que puguis tenir instal·lats.",
+    "ogDescription": "Una sola aplicació de codi obert per a Kilo i els altres {agentCount-1} agents de programació de línia d’ordres que puguis tenir instal·lats.",
     "ogImageAlt": "El logotip de Happier sobre les paraules: Un sol client per a tots els agents de programació amb IA."
   },
   "/agents/kiro": {

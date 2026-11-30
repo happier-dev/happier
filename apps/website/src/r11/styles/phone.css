@@ -1,0 +1,112 @@
+/* One phone for every page (phone.js builds it). Proportions of an iPhone 15 or 16 Pro: a thin titanium band, a black border
+   around the glass, concentric corners (screen 14.8, border 16.7, band 17.5, as % of the device's width) and the Dynamic Island
+   at 126 x 37 pt, 11 pt from the top. Sizes are in cqw of the device, so the phone is the same shape at every width.
+   One point of the 393 pt screen is 0.2407cqw. The frame owns the device chrome (island, status bar, home indicator); the
+   captures are the app only and keep their 59 pt top and 34 pt bottom insets free for it. */
+:root {
+  --iph-screen: rgb(27, 25, 26); /* the app's dark background, sampled from the captures; shows only before a screen loads */
+  --iph-ink: #fff;               /* status bar and home indicator over a dark screen */
+  --iph-ti: linear-gradient(150deg, #8d8985 0%, #4b4845 28%, #2e2c2b 52%, #6f6b67 78%, #3b3937 100%);
+  --iph-rim: rgba(255, 255, 255, 0.10);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) { --iph-screen: #fff; --iph-ink: #000; --iph-ti: linear-gradient(150deg, #ece9e4 0%, #bfbbb4 28%, #96928c 52%, #d9d5ce 78%, #a7a39c 100%); --iph-rim: rgba(255, 255, 255, 0.55); }
+}
+:root[data-theme="light"] { --iph-screen: #fff; --iph-ink: #000; --iph-ti: linear-gradient(150deg, #ece9e4 0%, #bfbbb4 28%, #96928c 52%, #d9d5ce 78%, #a7a39c 100%); --iph-rim: rgba(255, 255, 255, 0.55); }
+
+.iph { container-type: inline-size; position: relative; width: 100%; aspect-ratio: var(--dev-ar, 0.476); }
+.iph__body {
+  box-sizing: border-box; height: 100%; padding: 1.9cqw; border: 0.8cqw solid transparent; border-radius: 17.5cqw;
+  background: linear-gradient(#050506, #050506) padding-box, var(--iph-ti) border-box;
+  box-shadow: var(--shadow-window), inset 0 0 0 0.25cqw var(--iph-rim);
+}
+.iph__screen { position: relative; isolation: isolate; height: 100%; display: flex; flex-direction: column; overflow: hidden; border-radius: 14.8cqw; background: var(--iph-screen); }
+.iph__screen > .shot, .iph__screen > .scr { flex: none; position: relative; overflow: hidden; width: 100%; aspect-ratio: var(--ar); border-radius: 0; box-shadow: none; background: none; }
+.iph__screen > .shot img, .iph__screen > .scr img { position: absolute; max-width: none; height: auto; width: calc(100% / var(--cw, 1)); left: calc(-100% * var(--cx, 0) / var(--cw, 1)); top: calc(-100% * var(--cy, 0) / var(--ch, 1)); }
+.iph .iph__island { position: absolute; z-index: 2; left: 50%; top: 2.67cqw; width: 30.6cqw; height: 9cqw; transform: translateX(-50%); border-radius: 999px; background: #000;
+  background-image: radial-gradient(circle at 78% 50%, #1d2230 0 1.1cqw, transparent 1.4cqw); }
+
+/* The status bar sits in the two ears beside the island, level with it: 9:41 centred in the left ear, signal, Wi-Fi and battery
+   in the right one, mirrored. Rules are scoped under .iph so a page's own `li span` or `figure i` rules cannot restyle the chrome. */
+.iph .iph__status { position: absolute; z-index: 2; left: 0; right: 0; top: 2.67cqw; height: 9cqw; display: flex; justify-content: space-between; align-items: center; color: var(--iph-ink); pointer-events: none; }
+.iph .iph__time, .iph .iph__icons { box-sizing: border-box; margin: 0; color: inherit; width: 32.1cqw; }
+.iph .iph__time { padding-left: 4.8cqw; text-align: center; font: 600 4.09cqw/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans, system-ui), sans-serif; letter-spacing: -0.01em; font-variant-numeric: tabular-nums; }
+.iph .iph__icons { display: flex; align-items: center; justify-content: center; gap: 1.3cqw; padding-right: 4.8cqw; }
+.iph .iph__icons svg { display: block; flex: none; fill: currentColor; }
+.iph .iph__sig { width: 4.1cqw; height: 2.73cqw; }
+.iph .iph__wifi { width: 3.7cqw; height: 2.78cqw; fill: none !important; }
+.iph .iph__bat { width: 6.6cqw; height: 3.13cqw; }
+/* The home indicator: 134 x 5 pt, 8 pt above the bottom edge, inside the capture's 34 pt bottom inset. */
+.iph .iph__home { position: absolute; z-index: 2; left: 50%; bottom: 1.93cqw; width: 32.25cqw; height: 1.2cqw; transform: translateX(-50%); border-radius: 999px; background: var(--iph-ink); pointer-events: none; }
+
+/* Why and the changelog: the capture element itself becomes the device (why-caps.js armPhone). */
+.cap.cap--phone { overflow: visible; border-radius: 0; background: none; box-shadow: none; -webkit-backdrop-filter: none; backdrop-filter: none; }
+
+/* The desktop app and the phone in one picture, at phone width. The window keeps its desktop proportions at 1.5x the frame's
+   width and runs off the frame's right edge; the phone stands in front of that edge at 60% of the frame (250 px at most), its
+   top 30% of the way down the window. So the window still reads as a desktop app and neither picture shrinks to a thumbnail.
+   The home hero places its pair from these numbers (home.js layoutHero); feature heroes and the home's side plates mark the
+   frame `.dpair`, the window `.dpair__win` and the phone (or a phone capture) `.dpair__dev`. The frame sets `--har`, the
+   window's width over height, and owns its own padding and height; the phone runs off the frame's foot by `--pair-foot` of
+   its width. */
+:root { --pair-win: 1.5; --pair-dev: 0.6; --pair-dev-max: 250px; --pair-left: 0.045; --pair-edge: 0.95; --pair-drop: 0.3; --pair-top: 24px; --pair-foot: 0.4; }
+@media (max-width: 720px) {
+  .dpair { container-type: inline-size; position: relative; }
+  .dpair > .dpair__win { position: absolute; z-index: 1; top: var(--pair-top); left: calc(100cqw * var(--pair-left)); width: calc(100cqw * var(--pair-win)); max-width: none; margin: 0; transform: none; }
+  .dpair > .dpair__dev {
+    --dev-w: min(100cqw * var(--pair-dev), var(--pair-dev-max));
+    position: relative; z-index: 2; inset: auto; width: var(--dev-w); transform: none;
+    margin: calc(var(--pair-top) + 100cqw * var(--pair-win) / var(--har, 1.6) * var(--pair-drop)) 0 calc(-1 * var(--dev-w) * var(--pair-foot)) calc(100cqw * var(--pair-edge) - var(--dev-w));
+  }
+}
+
+/* A Lock Screen: the big clock replaces the status-bar time, and the chrome is white over the wallpaper. */
+.iph.iph--lock { --iph-ink: #fff; }
+.iph.iph--lock .iph__time { visibility: hidden; }
+
+/* Android (phone.js `os: 'android'`): a Pixel-class phone. A flat aluminium band, a black border, rounder screen corners, a
+   centred punch-hole camera, the Material status bar (time left; Wi-Fi, signal and a vertical battery right) and the gesture bar. */
+.iph--android .iph__body { padding: 1.6cqw; border-width: 0.9cqw; border-radius: 14cqw;
+  background: linear-gradient(#030303, #030303) padding-box, linear-gradient(150deg, #5b5d61 0%, #2a2b2e 40%, #45474b 75%, #222326 100%) border-box; }
+.iph--android .iph__screen { border-radius: 11.6cqw; }
+.iph--android .iph__punch { position: absolute; z-index: 2; left: 50%; top: 3cqw; width: 3.7cqw; height: 3.7cqw; transform: translateX(-50%); border-radius: 50%;
+  background: radial-gradient(circle at 50% 50%, #1b2233 0 0.7cqw, #050505 0.9cqw); }
+.iph--android .iph__status { top: 2.2cqw; height: 4.2cqw; padding: 0 6.6cqw 0 7.4cqw; }
+.iph--android .iph__time, .iph--android .iph__icons { width: auto; padding: 0; }
+.iph--android .iph__time { text-align: left; font: 500 3.7cqw/1 "Google Sans", Roboto, var(--sans, system-ui), sans-serif; letter-spacing: 0; }
+.iph--android .iph__icons { gap: 1.1cqw; }
+.iph--android .iph__icons svg { width: 3.5cqw; height: 3.5cqw; }
+.iph--android .iph__bat { width: 2.1cqw; height: 3.6cqw; }
+.iph--android .iph__wifi { fill: currentColor !important; }
+.iph.iph--android.iph--lock .iph__time { visibility: visible; }
+.iph--android .iph__home { width: 26cqw; height: 1cqw; bottom: 1.7cqw; }
+
+/* The tablet (phone.js tabletHTML): an iPad Air 11-inch in landscape. The 1180 x 820 pt screen sits in an even bezel of 4.3% of
+   the device's width; corners are concentric (screen 1.4, device 5.7). One point of the screen is 0.0775cqw. */
+:root { --ipd-ink: #fff; --ipd-screen: rgb(27, 25, 26); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --ipd-ink: #000; --ipd-screen: #fff; } }
+:root[data-theme="light"] { --ipd-ink: #000; --ipd-screen: #fff; }
+.ipd { container-type: inline-size; position: relative; width: 100%; aspect-ratio: 1.3866; }
+.ipd__body { position: relative; box-sizing: border-box; height: 100%; padding: 3.7cqw; border: 0.6cqw solid transparent; border-radius: 5.7cqw;
+  background: linear-gradient(#060607, #060607) padding-box, var(--iph-ti) border-box; box-shadow: var(--shadow-window), inset 0 0 0 0.15cqw var(--iph-rim); }
+.ipd .ipd__cam { position: absolute; left: 50%; top: 1.5cqw; width: 0.75cqw; height: 0.75cqw; transform: translateX(-50%); border-radius: 50%; background: radial-gradient(circle, #23293a 0 30%, #0c0d10 60%); }
+.ipd__screen { position: relative; isolation: isolate; height: 100%; overflow: hidden; border-radius: 1.4cqw; background: var(--ipd-screen); }
+.ipd__screen > img { display: block; width: 100%; height: 100%; object-fit: cover; }
+.ipd .ipd__status { position: absolute; z-index: 2; left: 0; right: 0; top: 0; height: 1.86cqw; display: flex; align-items: center; justify-content: space-between; padding: 0 1.9cqw;
+  color: var(--ipd-ink); pointer-events: none; font: 600 1.02cqw/1 -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans, system-ui), sans-serif; font-variant-numeric: tabular-nums; }
+.ipd .ipd__status b { font-weight: 600; }
+.ipd .ipd__status span { display: flex; align-items: center; gap: 0.45cqw; }
+.ipd .ipd__status small { font-size: 0.95cqw; font-weight: 600; }
+.ipd .ipd__status svg { display: block; fill: currentColor; }
+.ipd .ipd__wifi { width: 1.25cqw; height: 0.95cqw; fill: none !important; }
+.ipd .ipd__bat { width: 2cqw; height: 0.95cqw; }
+.ipd .ipd__home { position: absolute; z-index: 2; left: 50%; bottom: 0.55cqw; width: 24cqw; height: 0.4cqw; transform: translateX(-50%); border-radius: 999px; background: var(--ipd-ink); pointer-events: none; }
+
+/* Theme pairs inside a device screen: the dark capture on a dark page, the light one on a light page. */
+.iph__screen .t-light, .ipd__screen .t-light { display: none; }
+:root[data-theme="light"] .iph__screen .t-light, :root[data-theme="light"] .ipd__screen .t-light { display: block; }
+:root[data-theme="light"] .iph__screen .t-dark, :root[data-theme="light"] .ipd__screen .t-dark { display: none; }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .iph__screen .t-light, :root:not([data-theme="dark"]) .ipd__screen .t-light { display: block; }
+  :root:not([data-theme="dark"]) .iph__screen .t-dark, :root:not([data-theme="dark"]) .ipd__screen .t-dark { display: none; }
+}

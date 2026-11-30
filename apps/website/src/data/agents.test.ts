@@ -635,6 +635,17 @@ describe('every agent page leads with something only that agent can say', () => 
         }
     });
 
+    /**
+     * The words of an agent page's own content: what R11Layout renders inside <main>. The sitewide header, its
+     * dropdown menus and the footer sit outside <main>, are byte-identical on every page of the site and carry no
+     * agent-specific words, so they are boilerplate a doorway measurement leaves out.
+     */
+    function pageContentText(html: string): string {
+        const main = html.match(/<main[^>]*>([\s\S]*)<\/main>/);
+        expect(main, 'agent pages render their content inside <main>').not.toBeNull();
+        return main![1].replace(/<[^>]+>/g, ' ').replace(/&[a-z]+;/g, ' ');
+    }
+
     function pairwiseJaccard(
         texts: ReadonlyArray<{ slug: string; text: string }>,
     ): { mean: number; worst: { pair: string; jaccard: number } } {
@@ -714,6 +725,22 @@ describe('every agent page leads with something only that agent can say', () => 
      * page. The ceilings below were tightened onto the new numbers, because a
      * ceiling left at the old level is a ceiling that permits the regression.
      *
+     * THIRD MEASUREMENT: WHAT COUNTS AS THE PAGE (2026-11-29)
+     * ------------------------------------------------------
+     * The pages moved onto the R11 layout, whose header prerenders every
+     * dropdown's links (Features, Use cases, all bundled Agents, the Store
+     * kinds) so crawlers and no-JS readers reach them. That chrome is the same
+     * bytes on every page of the site and says nothing about any one agent, yet
+     * measured whole it decided the number:
+     *
+     *                          mean      max
+     *   whole page            38.94%   43.82%  (qwen/auggie)
+     *   <main> content only   17.75%   22.81%  (gemini/pi)
+     *
+     * A doorway check is about the page's own content, so the gate reads only
+     * what R11Layout renders inside <main> (pageContentText) and leaves the
+     * sitewide header, menus and footer out. The ceilings did not move.
+     *
      * IF THIS TEST FAILS, READ THE FIRST PARAGRAPH AGAIN. Rewording is the one
      * move that cannot fix it. Either the page has a fact the others do not, or
      * it is a card on /agents.
@@ -722,7 +749,7 @@ describe('every agent page leads with something only that agent can say', () => 
         const { mean, worst } = pairwiseJaccard(
             AGENTS.map((agent) => ({
                 slug: agent.slug,
-                text: renderToStaticMarkup(
+                text: pageContentText(renderToStaticMarkup(
                     createElement(
                         LocaleProvider,
                         {
@@ -731,9 +758,7 @@ describe('every agent page leads with something only that agent can say', () => 
                             children: createElement(AgentDetail, { slug: agent.slug }),
                         },
                     ),
-                )
-                    .replace(/<[^>]+>/g, ' ')
-                    .replace(/&[a-z]+;/g, ' '),
+                )),
             })),
         );
         expect(mean, `mean rendered similarity is ${(mean * 100).toFixed(1)}%`).toBeLessThan(0.24);

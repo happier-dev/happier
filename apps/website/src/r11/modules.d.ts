@@ -1,0 +1,75 @@
+// Ambient module declarations for ported vanilla JS/MJS R10/R11 engines, data, and page scripts.
+declare module '*.js' {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const mod: any;
+    export default mod;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const DOT_ICONS: Record<string, string>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const FEATURES: Record<string, any>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const GROUPS: any[];
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const MARKS: Record<string, any>;
+    export const TOTAL: number;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export const castReady: Promise<any>;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function groupOf(slug: string): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function paintDotIcon(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function paintMarks(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function paintPlate(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function armR11IconMorphs(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function createSky(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function createField(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function createStage(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function screenOf(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function deviceHTML(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function deviceAr(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function cropStyle(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function paintFig(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function createDiagram(...args: any[]): any;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function mountPlanetStage(...args: any[]): any;
+    // engines/compute-topology.js: the compute map's markup and its client mount.
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function computeTopologyHTML(opts?: Record<string, any>): string;
+    export function mountComputeTopology(scope: Element): void;
+    // engines/worker-pool.js: the sync and compute pool's markup and its client mount.
+    export function workerPoolHTML(opts?: { id?: string }): string;
+    export function mountWorkerPool(scope: Element): void;
+    // engines/machine-providers.js: the one list of machine providers; its count for copy.
+    export const PROVIDER_COUNT: number;
+    // data/agents.js: the one-thread agent-switch demo's markup and its client mount (reused by AgentSwitchIsland).
+    export function switchHTML(): string;
+    export function mountSwitch(scope: Element): void;
+    // engines/step-rail.js: the site's one step rail (markup, ids and client arming).
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function stepRailHTML(opts: { id: string; stops: Array<Record<string, any>>; label: string; selected?: number; panel?: string }): string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    export function stepTabIds(id: string, stop: Record<string, any> | undefined, i: number): { tab: string; panel: string };
+    export function armStepRail(
+        rail: Element,
+        opts?: { onPick?: (i: number, how: 'click' | 'key') => void },
+    ): { select(i: number, o?: { focus?: boolean }): void; walk(i: number, o?: { jump?: boolean }): void; gate(i: number, on: boolean, note?: string): void; destroy(): void; readonly count: number };
+    export const WAITS_FOR_YOU: string;
+    export function armWalk(el: Element): () => void;
+    // engines/reserve.js: invisible copies of every state, so a changing caption or slot keeps its largest height.
+    export function reserveHTML(htmls: string[], tag?: string): string;
+    // pages/why-loop.js: the stops of /why's line of work (#loop), read by its markup and its walk.
+    export const LOOP_STOPS: Array<{ id: string; t: string; icon: string; gate?: boolean; say: string; cap?: string; crop?: string; alt?: string; slot?: string; marks?: boolean }>;
+    export const LOOP_START: number;
+}

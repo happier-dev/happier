@@ -32,6 +32,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { formatAgentCounts } from '../src/r11/agentRoster.ts';
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(HERE, '..');
 const OVERLAYS = join(ROOT, 'src/i18n/messages/overlays');
@@ -206,11 +208,12 @@ for (const locale of locales.sort()) {
         if (source === undefined) { problems.unknownId.push(id); continue; }
         if (typeof value !== 'string' || value.trim() === '') { problems.untranslated.push(id); continue; }
 
-        const unexplained = unexplainedDigits(source, value);
-        const dropped = numerals(source).filter((n) => !numerals(value).includes(n));
+        const rendered = formatAgentCounts(value);
+        const unexplained = unexplainedDigits(source, rendered);
+        const dropped = numerals(source).filter((n) => !numerals(rendered).includes(n));
         if (unexplained.length || dropped.length) problems.numerals.push(id);
         else if (SPELLED.test(source)) problems.unverifiable.push(id);
-        if (placeholders(source).join() !== placeholders(value).join()) problems.placeholders.push(id);
+        if (placeholders(source).join() !== placeholders(rendered).join()) problems.placeholders.push(id);
         if (slotTags(source).length !== slotTags(value).length || !slotsBalanced(value)) problems.slots.push(id);
         for (const token of dnt[id]?.dnt ?? []) {
             if (!value.includes(token)) { problems.dnt.push(`${id} :: ${token}`); break; }

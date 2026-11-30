@@ -1,0 +1,34 @@
+/* The step rail's styles (engines/step-rail.js). Its own file so a page without editorial.css (the home) can link it;
+   editorial.css imports it. */
+/* ── Step rail: the site's one step component (engines/step-rail.js; owner choice 2026-11-29, Workflows #one-run). A dotted
+   line with a small node per stop, the current stop's larger amber dot walking between them, a dotted icon in text colour
+   over each label, dim labels until current, an amber node and note on a stop that waits for a person. Used by the `loop`
+   section, ship-journey (Servers, Deployments), Workflows #approvals and other numbered processes. ─────────────────── */
+.ed-loop__rail { position: relative; }
+.ed-loop__stops { list-style: none; margin: 0; padding: 0; position: relative; display: grid; grid-template-columns: repeat(var(--n, 6), minmax(0, 1fr)); }
+.ed-loop__stops::before { content: ""; position: absolute; left: calc(50% / var(--n, 6)); right: calc(50% / var(--n, 6)); top: 3px; height: 2px;
+  background: radial-gradient(circle at 1px 1px, var(--fg-4) 1px, transparent 1.2px) 0 0 / 8px 2px repeat-x; }
+.ed-stop { position: relative; display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100%; padding: 24px 4px 8px; text-align: center; color: var(--fg-3); border-radius: var(--r-2, 10px); transition: color .2s; }
+.ed-stop:hover { color: var(--fg-2); }
+.ed-stop[aria-selected="true"], .ed-stop[aria-current="step"] { color: var(--fg); }
+span.ed-stop:hover { color: var(--fg-3); }
+span.ed-stop[aria-current="step"]:hover { color: var(--fg); }
+.ed-stop:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed-stop::before { content: ""; position: absolute; left: 50%; top: 0; width: 8px; height: 8px; margin-left: -4px; border-radius: 50%; background: var(--fg-4); }
+.ed-stop[data-gate]::before { background: var(--attention); }
+.ed-stop canvas { display: block; width: 36px; height: 36px; }
+.ed-stop b { font-size: 15px; font-weight: 400; line-height: 1.25; text-wrap: balance; }
+.ed-stop em { min-height: 16px; font-size: 12.5px; font-style: normal; line-height: 1.2; color: var(--attention); }
+.ed-loop__agent { position: absolute; left: 0; top: 0; z-index: 2; width: 14px; height: 14px; margin: -7px 0 0 -7px; border-radius: 50%; background: var(--sun);
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--sun) 24%, transparent); transform: translate(var(--x, 0), var(--y, 0)); transition: transform 1.3s cubic-bezier(.45, 0, .25, 1), opacity .3s; pointer-events: none; }
+.ed-loop__agent[data-jump] { transition: none; }
+@media (max-width: 720px) {
+  /* Phones: the stops keep their row and scroll sideways; the rail keeps the current stop in view. */
+  .ed-loop__rail { overflow-x: auto; overscroll-behavior-x: contain; scrollbar-width: none; margin-inline: -20px; padding: 8px 20px 0; scroll-padding-inline: 20px; }
+  .ed-loop__rail::-webkit-scrollbar { display: none; }
+  .ed-loop__stops { grid-template-columns: repeat(var(--n, 6), minmax(92px, 1fr)); min-width: calc(var(--n, 6) * 92px); }
+  .ed-stop { gap: 8px; padding: 22px 2px 6px; }
+  .ed-stop canvas { width: 30px !important; height: 30px !important; }
+  .ed-stop b { font-size: 14px; }
+  .ed-stop em { font-size: 12px; }
+}

@@ -1,0 +1,35 @@
+/* The example day, condensed (day-strip.js): six stops joined by a dotted line in the planet's ramp, one line and one real
+   picture each. Self-contained, so any page that mounts the strip gets it whole: plate, crop and line. Colours and type
+   come from the shared tokens in lab.css. */
+.dy { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(40px, 4vw, 56px) 16px; }
+.dy__stop { position: relative; display: grid; grid-template-rows: auto auto 1fr auto; min-width: 0; }
+.dy__rail { position: relative; display: block; height: 14px; }
+.dy__rail::after { content: ""; position: absolute; left: 22px; right: -12px; top: 4px; height: 6px; background: linear-gradient(90deg, var(--c, var(--fg-3)), var(--c2, var(--fg-3))); -webkit-mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; }
+.dy__stop:nth-child(3n) .dy__rail::after { right: 0; -webkit-mask-image: radial-gradient(circle, #000 1.25px, transparent 1.75px), linear-gradient(90deg, #000 40%, transparent); -webkit-mask-composite: source-in; mask-image: radial-gradient(circle, #000 1.25px, transparent 1.75px), linear-gradient(90deg, #000 40%, transparent); mask-composite: intersect; mask-size: 7px 6px, 100% 100%; -webkit-mask-size: 7px 6px, 100% 100%; mask-repeat: repeat-x, no-repeat; -webkit-mask-repeat: repeat-x, no-repeat; }
+.dy__stop:last-child .dy__rail::after { display: none; }
+.dy__node { position: absolute; left: 0; top: 0; width: 14px; height: 14px; border-radius: 50%; background: var(--c, var(--fg-3)); box-shadow: 0 0 0 4px color-mix(in srgb, var(--c, var(--fg-3)) 20%, transparent); }
+.dy__stamp { display: flex; align-items: baseline; gap: 10px; margin: 14px 0 0; font-size: 14.5px; font-weight: 500; color: var(--fg); font-variant-numeric: tabular-nums; }
+.dy__stamp span { font-weight: 400; color: var(--fg-3); }
+.dy__stop--needs .dy__stamp time { color: var(--attention); }
+.dy__t { margin: 6px 0 18px; max-width: 36ch; font-size: 16.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.dy__pl { position: relative; margin: 0; display: flex; align-items: flex-end; padding: clamp(18px, 1.8vw, 24px) clamp(18px, 1.8vw, 24px) 0; overflow: hidden; isolation: isolate; contain: paint; border-radius: var(--r-3, 16px); background: var(--bg-1); border: 1px solid var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom); }
+.dy__pl > .art { position: absolute; inset: 0; z-index: -1; width: 100%; height: 100%; }
+.dy__shot { position: relative; width: 100%; overflow: hidden; aspect-ratio: var(--ar); border-radius: 12px 12px 0 0; box-shadow: var(--shadow-window); background: var(--bg-1); }
+.dy__shot img { position: absolute; max-width: none; height: auto; width: calc(100% / var(--cw, 1)); left: calc(-100% * var(--cx, 0) / var(--cw, 1)); top: calc(-100% * var(--cy, 0) / var(--ch, 1)); }
+.dy__shot::after { content: ""; position: absolute; inset: 0; z-index: 2; border-radius: inherit; pointer-events: none; box-shadow: 0 0 0 1px rgba(255, 255, 255, .09) inset; }
+:root[data-theme="light"] .dy__shot::after { box-shadow: 0 0 0 1px rgba(0, 0, 0, .07) inset; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .dy__shot::after { box-shadow: 0 0 0 1px rgba(0, 0, 0, .07) inset; } }
+@media (max-width: 1100px) {
+  .dy { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dy__stop:nth-child(3n) .dy__rail::after { right: -12px; -webkit-mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; }
+  .dy__stop:nth-child(2n) .dy__rail::after { right: 0; }
+}
+/* Phones: a row you swipe; the next stop peeks in at the edge. */
+@media (max-width: 720px) {
+  .dy { display: flex; gap: 14px; overflow-x: auto; scroll-snap-type: x mandatory; margin-inline: calc(var(--gut, 16px) * -1); padding: 0 var(--gut, 16px) 6px; scroll-padding-inline: var(--gut, 16px); scrollbar-width: none; overscroll-behavior-x: contain; }
+  .dy::-webkit-scrollbar { display: none; }
+  .dy__stop { flex: 0 0 min(80vw, 320px); scroll-snap-align: start; }
+  .dy__stop:nth-child(n) .dy__rail::after { right: -14px; -webkit-mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; mask: radial-gradient(circle, #000 1.25px, transparent 1.75px) 0 50% / 7px 6px repeat-x; }
+  .dy__stop:last-child .dy__rail::after { display: none; }
+  .dy__t { font-size: 16px; }
+}

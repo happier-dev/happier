@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — app open source per Claude Code, Codex e altri 11",
-    "description": "Esegui Claude Code, Codex e altri 11 agenti da telefono, browser o desktop. Open source, crittografato end-to-end, self-hostabile. Con i tuoi abbonamenti.",
+    "title": "Happier — app open source per Claude Code, Codex e altri {agentCount-2}",
+    "description": "Esegui Claude Code, Codex e altri {agentCount-2} agenti da telefono, browser o desktop. Open source, crittografato end-to-end, self-hostabile. Con i tuoi abbonamenti.",
     "ogTitle": "Happier — un solo client per ogni agente di coding AI.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor e altri 9 — in un’unica app crittografata end-to-end, su ogni dispositivo, con i tuoi abbonamenti. Open source e self-hostabile.",
-    "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot e altri 7."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor e altri {agentCount-4} — in un’unica app crittografata end-to-end, su ogni dispositivo, con i tuoi abbonamenti. Open source e self-hostabile.",
+    "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Happier esegue 13 agenti di coding AI da riga di comando",
-    "description": "Un’unica app open source per 13 agenti di coding da riga di comando: Claude Code, Codex, OpenCode, Pi e altri nove. Sui tuoi computer, con i tuoi account.",
+    "title": "Happier esegue {agentCount} agenti di coding AI da riga di comando",
+    "description": "Un’unica app open source per {agentCount} agenti di coding da riga di comando: Claude Code, Codex, OpenCode, Pi e altri {agentCount-4}. Sui tuoi computer, con i tuoi account.",
     "ogTitle": "Ogni agente di coding AI che Happier esegue",
-    "ogDescription": "Tredici agenti di coding da riga di comando, un’unica app su telefono, browser e desktop. Ognuno gira sul tuo computer, con il tuo abbonamento o la tua chiave API.",
+    "ogDescription": "{agentCount} agenti di coding da riga di comando, un’unica app su telefono, browser e desktop. Ognuno gira sul tuo computer, con il tuo abbonamento o la tua chiave API.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor rilascia un agente headless che non ha bisogno della finestra dell’editor. Happier lo esegue sul tuo computer e mette la conversazione sul tuo telefono.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI su ogni dispositivo — Happier",
-    "description": "L’agente da terminale open source di Google gira nel tuo ambiente, anche sul tuo progetto Cloud. Happier porta la sessione sul telefono, crittografata.",
-    "ogTitle": "Gemini CLI su ogni dispositivo che usi",
-    "ogDescription": "L’agente da terminale open source di Google, in esecuzione sul tuo progetto Google Cloud se è così che lavora la tua organizzazione, leggibile da un telefono.",
-    "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI dal tuo telefono — Happier",
     "description": "Esegui la CLI di Copilot sul tuo computer o sulla macchina di build e pilotala da ovunque. Client open source indipendente, non un prodotto GitHub.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI su telefono, laptop e browser",
-    "description": "Un’app open source per Kilo CLI e altri dodici agenti di coding da riga di comando, sui tuoi computer e con i tuoi account. Senza postazioni né paywall.",
+    "description": "Un’app open source per Kilo CLI e altri {agentCount-1} agenti di coding da riga di comando, sui tuoi computer e con i tuoi account. Senza postazioni né paywall.",
     "ogTitle": "Kilo CLI su telefono, laptop e browser",
-    "ogDescription": "Un’unica app open source per Kilo e gli altri dodici agenti di coding da riga di comando che potresti avere installati.",
+    "ogDescription": "Un’unica app open source per Kilo e gli altri {agentCount-1} agenti di coding da riga di comando che potresti avere installati.",
     "ogImageAlt": "Il wordmark Happier sopra le parole: Un solo client per ogni agente di coding AI."
   },
   "/agents/kiro": {

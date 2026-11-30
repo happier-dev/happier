@@ -1,0 +1,1043 @@
+// Round 11 · Voice. Copy: locked Neon Copy Sheet r11/copy/voice.md VERBATIM.
+// Composition: centered hero with desktop + phone Voice Island → 12-mark 48px dotted ecosystem wall (#ecosystem)
+// → 20-row full feature index (#capabilities) → bespoke interactive Hear → Think → Speak pipeline (#pipeline, 4 presets)
+// → 4 alternating 50/50 unclipped spotlights (#steering, #brief-me, #transcripts, #setup-recovery)
+// → interactive 6-stop spoken-turn loop (#hands-free-loop) → 6-tab daily Voice controls & privacy showcase (#voice-tools)
+// → 12-tile Everything else grid (#everything-else) → 4-row Under the hood ledger (#under-the-hood)
+// → 12-question FAQ (#faq) → close (#waitlist).
+import { paintDotIcon, DOT_ICONS } from '../engines/doticon.js';
+import { theme, reduced } from '../engines/runtime.ts';
+import { head as auiHead, icon as auiIcon, mark as auiMark, you as auiYou, say as auiSay, spin as auiSpin } from '../engines/aui.js';
+import { paintMarks } from '../engines/marks-r11.js';
+
+// Existing clean 2x lab & real assets (zero leeroy, zero purple new badges)
+const ISLAND = { lab: 'voice/island', size: [2880, 1880] };
+const BRIEF_ME = { lab: 'voice/brief-me', size: [2882, 1880] };
+const TRANSCRIPT = { lab: 'voice/transcript', size: [2880, 1880] };
+const NEEDS_YOU = { lab: 'voice/needs-you', size: [2882, 1880] };
+const REAL_HERO = { real: 'voice.hero', crop: 'win' };
+
+// Promoted 2x WebP dark & light visuals in r11/media/voice/
+const ISLAND_PHONE = { r11: 'voice/island-phone', size: [780, 1688] };
+const SETUP_TRYIT = { r11: 'voice/setup-tryit', size: [1440, 940] };
+const SETTINGS_DICTATION = { r11: 'voice/settings-dictation', size: [2880, 2360] };
+const CONTINUE_PHONE = { r11: 'voice/continue-phone', size: [1440, 940] };
+const SETTINGS_PIPELINE = { r11: 'voice/settings-pipeline', size: [2880, 4440] };
+const SETTINGS_PRIVACY = { r11: 'voice/settings-privacy', size: [2880, 4360] };
+
+// Clean crops keeping zero left-rail PII ("leero...") and zero purple "new" pills in frame
+const CROP_HERO_ISLAND = [680, 96, 2172, 1744];
+const CROP_SPOT_ISLAND = [2160, 210, 600, 620];
+const CROP_BRIEF_ME = [990, 110, 1560, 1340];
+const CROP_TRANSCRIPT = [990, 180, 1460, 1110];
+const CROP_NEEDS_YOU = [2110, 155, 690, 660];
+const CROP_SETUP_TRYIT = [680, 214, 520, 600];
+const CROP_DICTATION = [900, 130, 1740, 1720];
+const CROP_CONTINUE_PHONE = [350, 0, 1060, 920];
+const CROP_PIPELINE = [900, 130, 1740, 1460];
+const CROP_PRIVACY = [900, 130, 1740, 1860];
+
+const esc = (s) => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/"/g, '&quot;');
+const dotIcon = (name, size) => `<canvas data-dot-icon="${name}" data-size="${size}" aria-hidden="true"></canvas>`;
+const dotMark = (id, size) => `<canvas data-mark="${id}" data-size="${size}" aria-hidden="true"></canvas>`;
+const paintAll = (root) => {
+  paintMarks(root, theme());
+  root.querySelectorAll('canvas[data-dot-icon]').forEach((c) => {
+    const size = +c.dataset.size;
+    paintDotIcon(c, DOT_ICONS[c.dataset.dotIcon], { size, theme: theme(), pitch: size < 40 ? 1.8 : 2.4, depth: 0.9, accent: 0.5 });
+  });
+};
+
+/* ── Bespoke Interactive Block: Hear → Think → Speak Pipeline (#pipeline) ─────────────────────────────────────────────── */
+const PIPELINE_PRESETS = [
+  {
+    id: 'local-neural',
+    tab: 'Fully local',
+    title: 'Local voice, all on your own hardware',
+    icon: 'cube',
+    badge: 'Available',
+    badgeTone: 'ga',
+    route: 'Your device or your computer',
+    privacy: 'No audio leaves your hardware.',
+    nodes: [
+      {
+        stage: 'Hear',
+        icon: 'voice',
+        text: 'Live transcription while you talk, and dictation in 25 languages',
+        chips: [{ icon: 'cube', label: 'Live English · 73 MB' }, { icon: 'file', label: '25 languages' }],
+      },
+      {
+        stage: 'Think',
+        icon: 'machines',
+        text: 'The Voice agent runs on your machine and stays there between turns',
+        chips: [{ icon: 'machines', label: 'Your machine' }, { icon: 'lock', label: 'Stays local' }],
+      },
+      {
+        stage: 'Speak',
+        icon: 'pulse',
+        text: 'Kokoro neural voices, previewed before you pick one',
+        chips: [{ icon: 'pulse', label: 'Kokoro TTS' }],
+      },
+    ],
+  },
+  {
+    id: 'elevenlabs',
+    tab: 'ElevenLabs',
+    title: 'ElevenLabs Voice, paid by Happier or your own account',
+    icon: 'cloud',
+    badge: 'Available',
+    badgeTone: 'ga',
+    route: 'ElevenLabs Conversational AI',
+    privacy: 'Audition voices inline before you call. Your key is kept as an encrypted Saved Secret.',
+    nodes: [
+      {
+        stage: 'Hear & Speak',
+        icon: 'voice',
+        text: 'ElevenLabs realtime voice. Pay with Happier, or with your own ElevenLabs account and agent, which Happier can set up for you',
+        chips: [{ icon: 'voice', label: 'ElevenLabs' }, { icon: 'key', label: 'Encrypted saved secret' }],
+      },
+      {
+        stage: 'Think',
+        icon: 'agent',
+        text: 'A Voice agent that hands work to your coding agents through Actions',
+        chips: [{ icon: 'terminal', label: 'Voice Actions' }, { mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
+      },
+    ],
+  },
+  {
+    id: 'realtime-webrtc',
+    tab: 'OpenAI Realtime or Grok',
+    title: 'OpenAI Realtime or Grok Voice',
+    icon: 'rocket',
+    badge: '0.3 preview',
+    badgeTone: 'preview',
+    route: 'Straight to the provider',
+    privacy: 'Audio goes from your device to the provider, never through Happier’s relay.',
+    nodes: [
+      {
+        stage: 'Hear & Speak',
+        icon: 'rocket',
+        text: 'Audio goes straight from your device to the provider over WebRTC; Happier’s relay carries none of it',
+        chips: [{ mark: 'codex', label: 'OpenAI Realtime' }, { mark: 'grok', label: 'xAI Grok Voice' }],
+      },
+      {
+        stage: 'Think',
+        icon: 'key',
+        text: 'Signs in with your saved key or a connected account, and never switches to another one behind your back',
+        chips: [{ icon: 'key', label: 'Your key or account' }],
+      },
+    ],
+  },
+  {
+    id: 'codex-live',
+    tab: 'Codex Live',
+    title: 'Codex Live, a call with a Codex session',
+    icon: 'agent',
+    badge: 'Experimental',
+    badgeTone: 'preview',
+    route: 'Attached to a Codex session',
+    privacy: 'The Codex session is the conversation, so every turn lives in its transcript. Approve its requests with a tap.',
+    nodes: [
+      {
+        stage: 'Hear & Speak',
+        icon: 'voice',
+        text: 'A realtime voice call that talks straight to Codex',
+        chips: [{ mark: 'codex', label: 'Codex Realtime' }],
+      },
+      {
+        stage: 'Think',
+        icon: 'agent',
+        text: 'Start it from a Codex session to talk about that work, or globally for a fresh one',
+        chips: [{ mark: 'codex', label: 'Codex' }, { icon: 'sessions', label: 'Same session' }],
+      },
+    ],
+  },
+  {
+    id: 'self-hosted',
+    tab: 'Your own speech server',
+    title: 'Your own speech server, like Whisper or Piper',
+    icon: 'server',
+    badge: 'Available',
+    badgeTone: 'ga',
+    route: 'Any OpenAI-compatible server',
+    privacy: 'Set a character limit per endpoint. Google Gemini speech-to-text and Cloud TTS work too.',
+    nodes: [
+      {
+        stage: 'Hear',
+        icon: 'server',
+        text: 'Any OpenAI-compatible transcription endpoint, such as Whisper.cpp or Faster-Whisper',
+        chips: [{ icon: 'server', label: 'Whisper.cpp' }, { icon: 'cloud', label: 'Google Gemini STT' }],
+      },
+      {
+        stage: 'Think',
+        icon: 'agent',
+        text: 'Any coding agent: Claude Code, Codex, Antigravity and more',
+        chips: [{ mark: 'claude', label: 'Claude Code' }, { mark: 'codex', label: 'Codex' }, { mark: 'antigravity', label: 'Antigravity' }],
+      },
+      {
+        stage: 'Speak',
+        icon: 'pulse',
+        text: 'Any OpenAI-compatible speech endpoint, such as Piper or Speaches',
+        chips: [{ icon: 'pulse', label: 'Piper / Speaches' }, { icon: 'cloud', label: 'Cloud TTS' }],
+      },
+    ],
+  },
+];
+
+const pipelineHTML = () => `<div class="vpipe" data-vpipe>
+  <ol class="vpipe__rail" role="tablist" aria-label="Voice pipeline presets">${PIPELINE_PRESETS.map((p, i) => `
+    <li role="presentation"><button type="button" class="vpipe__btn" role="tab" id="vpipe-t-${p.id}" aria-controls="vpipe-panel" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-vp="${i}">${dotIcon(p.icon, 16)}<span>${esc(p.tab)}</span></button></li>`).join('')}
+  </ol>
+  <div class="ed-plate vpipe__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
+    <div class="vpipe__card" id="vpipe-panel" role="tabpanel" aria-labelledby="vpipe-t-${PIPELINE_PRESETS[0].id}" data-vp-panel></div>
+  </div>
+</div>`;
+
+function mountPipeline(sec) {
+  const root = sec.querySelector('[data-vpipe]');
+  const tabs = [...root.querySelectorAll('[role="tab"]')];
+  const panel = root.querySelector('[data-vp-panel]');
+  let cur = 0;
+
+  const render = (i) => {
+    const p = PIPELINE_PRESETS[i];
+    const flowClass = p.nodes.length === 2 ? 'vpipe__flow vpipe__flow--two' : 'vpipe__flow';
+    panel.setAttribute('aria-labelledby', `vpipe-t-${p.id}`);
+    panel.innerHTML = `
+      <div class="vpipe__bar">
+        <span class="vpipe__bar-l">${dotIcon(p.icon, 20)}<b>${esc(p.title)}</b></span>
+        <span class="vpipe__badge vpipe__badge--${p.badgeTone}">${esc(p.badge)}</span>
+      </div>
+      <div class="${flowClass}">
+        ${p.nodes.map((n, idx) => `
+          <div class="vpipe__node">
+            <div class="vpipe__node-h">
+              <span class="vpipe__step">${dotIcon(n.icon, 18)}${esc(n.stage)}</span>
+              ${idx < p.nodes.length - 1 ? '<span class="vpipe__arrow" aria-hidden="true">→</span>' : ''}
+            </div>
+            <p class="vpipe__node-t">${esc(n.text)}</p>
+            <div class="vpipe__marks">${n.chips.map((c) => `<span class="vpipe__chip">${c.mark ? dotMark(c.mark, 14) : dotIcon(c.icon, 14)}${esc(c.label)}</span>`).join('')}</div>
+          </div>`).join('')}
+      </div>
+      <div class="vpipe__privacy">
+        <span class="vpipe__privacy-l">${dotIcon('lock', 18)}<p class="vpipe__privacy-t">${esc(p.privacy)}</p></span>
+        <span class="vpipe__route">${esc(p.route)}</span>
+      </div>`;
+    paintAll(root);
+  };
+
+  const select = (i, focus = false) => {
+    cur = (i + tabs.length) % tabs.length;
+    tabs.forEach((t, k) => {
+      t.setAttribute('aria-selected', String(k === cur));
+      t.tabIndex = k === cur ? 0 : -1;
+    });
+    render(cur);
+    if (focus) tabs[cur].focus({ preventScroll: true });
+  };
+
+  tabs.forEach((t, i) => {
+    t.addEventListener('click', () => select(i));
+    t.addEventListener('keydown', (e) => {
+      const d = { ArrowRight: 1, ArrowLeft: -1, Home: -cur, End: tabs.length - 1 - cur }[e.key];
+      if (d === undefined) return;
+      e.preventDefault();
+      select(cur + d, true);
+    });
+  });
+
+  // Repaint dot icons & marks if the user toggles light/dark theme.
+  new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  select(0);
+}
+
+
+/* ── Two ways to talk (#two-ways): Dictation in the composer vs a two-way Voice conversation ─────────────────────────────
+   Drawn from the real composer (apps/ui composer: the Dictation mic sits in the input, the Voice mark beside Send) and the
+   live Voice presence (Island: Voice mark, state word and time, a line of what is being said, Mute and End). Dictation puts
+   editable text in the draft and never sends; a conversation answers out loud and writes its turns into the session. */
+const MIC =
+  '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/></svg>';
+const END =
+  '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 13.5c4.7-4 12.3-4 17 0l-1.8 2.6-3.6-1.3v-2.4a10 10 0 0 0-6.2 0v2.4l-3.6 1.3z"/></svg>';
+const vmark = (size) => `<span class="vtw__mark" style="--vm:${size}px" aria-hidden="true">${dotIcon('voice', size)}</span>`;
+
+const DICTATE_WORDS =
+  'The settings modal still flickers on the narrow layout. Check the resize test at 390 pixels before you commit.'.split(' ');
+const TALK = [
+  { k: 'you', state: 'Listening', line: 'Where are we on the relay retry?' },
+  { k: 'work', state: 'Working', line: 'Checking Relay retry with backoff' },
+  { k: 'say', state: 'Speaking', line: 'Codex finished the backoff. Two of five relay tests pass, and it is running the rest now. Want me to tell you when they are done?' },
+  { k: 'you2', state: 'Listening', line: 'Yes, and tell it to open a pull request after.' },
+  { k: 'sent', state: 'Speaking', line: 'Done. I asked Relay retry to open a pull request once the tests pass.' },
+];
+
+const twoWaysHTML = () => `<div class="vtw" data-vtw>
+  <div class="tm__top" data-quiet>
+    <div class="seg" role="radiogroup" aria-label="Choose how to talk">
+      <button type="button" role="radio" aria-checked="true" tabindex="0" data-vtw-mode="dictate">${MIC}<span>Dictation</span></button>
+      <button type="button" role="radio" aria-checked="false" tabindex="-1" data-vtw-mode="talk">${vmark(16)}<span>Voice conversation</span></button>
+    </div>
+    <button type="button" class="ed-bars__replay" data-vtw-replay><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 12a8 8 0 1 0 2.4-5.7M4 4v4.6h4.6"/></svg><span>Replay</span></button>
+  </div>
+  <div class="ed-plate vtw__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
+    <figure class="aui vtw__win" aria-label="A Happier session with its composer and live Voice controls">
+      ${auiHead({ mark: 'm:claude', title: 'Fix settings modal remount', sub: 'happier · MacBook Pro', pill: { tone: 'work', text: 'Working' } })}
+      <div class="aui-feed vtw__feed"><div class="aui-feed__in" data-vtw-feed></div></div>
+      <div class="vtw__island" data-vtw-island hidden>
+        ${vmark(26)}
+        <span class="vtw__is-t"><b><span data-vtw-state>Listening</span><small data-vtw-time>0:04</small></b><span data-vtw-line></span></span>
+        <button type="button" class="vtw__ib" data-vtw-mute aria-pressed="false" aria-label="Mute">${MIC}</button>
+        <button type="button" class="vtw__ib vtw__ib--end" data-vtw-end aria-label="End">${END}</button>
+      </div>
+      <div class="aui-comp vtw__comp" data-vtw-comp>
+        <span class="aui-comp__in" data-vtw-draft>Message this session…</span>
+        <button type="button" class="vtw__mic" data-vtw-mic aria-label="Dictate">${MIC}</button>
+        <span class="aui-comp__row"><span class="aui-comp__chip">${auiIcon('laptop', 14)}<span>MacBook Pro</span></span><span class="aui-comp__chip">${auiMark('claude', 14)}<span>Opus 5.5</span></span><span class="vtw__vm" data-vtw-vm>${vmark(20)}</span><span class="aui-comp__send aui-comp__send--send">${auiIcon('arrowUp', 15)}</span></span>
+      </div>
+    </figure>
+    <aside class="vtw__note ed-glass" aria-live="polite">
+      <p class="vtw__note-k" data-vtw-k>Dictation</p>
+      <p class="vtw__note-t" data-vtw-note></p>
+      <ul class="vtw__facts" data-vtw-facts></ul>
+    </aside>
+  </div>
+</div>`;
+
+const VTW_COPY = {
+  dictate: {
+    k: 'Dictation',
+    facts: ['Works with Voice conversations off', 'Never presses Send for you', 'Its own speech engine and language', 'Retry if a recording fails'],
+  },
+  talk: {
+    k: 'Voice conversation',
+    facts: ['Answers out loud', 'Acts on real sessions', 'Mute and End are separate', 'Every turn is saved in the session'],
+  },
+};
+
+function mountTwoWays(sec) {
+  const root = sec.querySelector('[data-vtw]');
+  if (!root) return;
+  const q = (s) => root.querySelector(s);
+  const still = reduced();
+  let mode = 'dictate';
+  let timers = [];
+  let muted = false;
+  const clear = () => { timers.forEach(clearTimeout); timers = []; };
+  const later = (ms, fn) => timers.push(setTimeout(fn, still ? 0 : ms));
+  const feed = q('[data-vtw-feed]');
+  const draft = q('[data-vtw-draft]');
+  const island = q('[data-vtw-island]');
+  const note = q('[data-vtw-note]');
+  const base = `${auiYou('The settings modal flickers when the window resizes. Find out why and fix it.')}${auiSay('It remounts because the modal key includes the window width. I keyed it by route and added a resize test.')}`;
+
+  const setNote = (t) => { note.textContent = t; };
+  const setMode = (m) => {
+    mode = m;
+    root.dataset.mode = m;
+    root.querySelectorAll('[data-vtw-mode]').forEach((b) => {
+      const on = b.dataset.vtwMode === m;
+      b.setAttribute('aria-checked', String(on));
+      b.tabIndex = on ? 0 : -1;
+    });
+    q('[data-vtw-k]').textContent = VTW_COPY[m].k;
+    q('[data-vtw-facts]').innerHTML = VTW_COPY[m].facts.map((f) => `<li>${auiIcon('check', 13)}<span>${f}</span></li>`).join('');
+    play();
+  };
+
+  const dictate = () => {
+    island.hidden = true;
+    feed.innerHTML = base;
+    draft.classList.remove('is-final');
+    draft.textContent = 'Message this session…';
+    root.dataset.listen = '1';
+    setNote('Tap the microphone in the composer and speak. Your words appear in the draft as you talk.');
+    if (still) {
+      draft.textContent = DICTATE_WORDS.join(' ');
+      draft.classList.add('is-final');
+      root.dataset.listen = '';
+      setNote('The text is in your draft. Fix a word, add a file, then press Send when you are ready.');
+      return;
+    }
+    let i = 0;
+    const step = () => {
+      i += 1;
+      draft.innerHTML = `<span class="vtw__live">${DICTATE_WORDS.slice(0, i).join(' ')}</span>`;
+      if (i < DICTATE_WORDS.length) later(150, step);
+      else later(600, () => {
+        draft.textContent = DICTATE_WORDS.join(' ');
+        draft.classList.add('is-final');
+        root.dataset.listen = '';
+        setNote('The text is in your draft. Fix a word, add a file, then press Send when you are ready. Nothing was sent.');
+      });
+    };
+    later(700, step);
+  };
+
+  const talk = () => {
+    draft.textContent = 'Message this session…';
+    draft.classList.remove('is-final');
+    root.dataset.listen = '';
+    island.hidden = false;
+    muted = false;
+    q('[data-vtw-mute]').setAttribute('aria-pressed', 'false');
+    feed.innerHTML = base;
+    setNote('Tap the Voice mark beside Send and just talk. Voice answers out loud and can act on your sessions.');
+    const turns = [];
+    const show = (n) => {
+      const t = TALK[n];
+      island.dataset.state = t.state.toLowerCase();
+      q('[data-vtw-state]').textContent = t.state;
+      q('[data-vtw-time]').textContent = `0:${String(4 + n * 6).padStart(2, '0')}`;
+      q('[data-vtw-line]').textContent = t.k === 'work' ? t.line : `“${t.line}”`;
+      if (t.k === 'you' || t.k === 'you2') turns.push(`<div class="aui-you"><small>${MIC.replace('width="16" height="16"', 'width="11" height="11"')} Spoken</small><p>${t.line}</p></div>`);
+      if (t.k === 'work') turns.push(`<p class="vtw__tool">${auiIcon('chat', 14)}<span>Asked <b>Relay retry with backoff</b> for its status</span></p>`);
+      if (t.k === 'say' || t.k === 'sent') turns.push(`<p class="aui-say vtw__spoken">${t.line}<small>Spoken aloud</small></p>`);
+      if (t.k === 'sent') turns.splice(turns.length - 1, 0, `<p class="vtw__tool">${auiIcon('send', 14)}<span>Sent to <b>Relay retry with backoff</b></span></p>`);
+      feed.innerHTML = turns.join('');
+      if (n === 0) setNote('Voice is listening. The dot moves only when your microphone hears you.');
+      if (n === 1) setNote('Voice asks the session for its status instead of guessing.');
+      if (n === 2) setNote('The answer is spoken aloud. Start talking any time to interrupt it.');
+      if (n === 4) setNote('Every spoken turn is written into the session, so you can reread it later. Mute pauses your microphone; End finishes the call.');
+    };
+    if (still) { [0, 1, 2, 3, 4].forEach(show); return; }
+    TALK.forEach((_, n) => later(500 + n * 2300, () => show(n)));
+  };
+
+  const play = () => { clear(); if (mode === 'dictate') dictate(); else talk(); };
+
+  root.querySelectorAll('[data-vtw-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.vtwMode)));
+  q('.seg').addEventListener('keydown', (e) => {
+    if (!['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) return;
+    e.preventDefault();
+    const next = mode === 'dictate' ? 'talk' : 'dictate';
+    setMode(next);
+    q(`[data-vtw-mode="${next}"]`).focus();
+  });
+  q('[data-vtw-replay]').addEventListener('click', play);
+  q('[data-vtw-mic]').addEventListener('click', () => { if (mode !== 'dictate') setMode('dictate'); else play(); });
+  q('[data-vtw-vm]').addEventListener('click', () => { if (mode !== 'talk') setMode('talk'); });
+  q('[data-vtw-mute]').addEventListener('click', (e) => {
+    muted = !muted;
+    e.currentTarget.setAttribute('aria-pressed', String(muted));
+    island.toggleAttribute('data-muted', muted);
+    setNote(muted ? 'Muted. Voice keeps the call open but stops listening until you unmute.' : 'Listening again.');
+  });
+  q('[data-vtw-end]').addEventListener('click', () => {
+    clear();
+    island.hidden = true;
+    setNote('Call ended. Work Voice already started keeps running, and the transcript stays in the session.');
+  });
+
+  new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  root.dataset.mode = mode;
+  q('[data-vtw-k]').textContent = VTW_COPY[mode].k;
+  q('[data-vtw-facts]').innerHTML = VTW_COPY[mode].facts.map((f) => `<li>${auiIcon('check', 13)}<span>${f}</span></li>`).join('');
+  feed.innerHTML = base;
+  setNote('Tap the microphone in the composer and speak. Your words appear in the draft as you talk.');
+  paintAll(root);
+  let started = false;
+  const start = () => { if (!started) { started = true; play(); } };
+  if (typeof IntersectionObserver === 'undefined') start();
+  else {
+    const io = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { io.disconnect(); start(); } }, { threshold: 0.35 });
+    io.observe(root);
+  }
+}
+
+/* ── Across sessions (#across-sessions): what a Voice conversation can do with your other sessions ─────────────────────
+   Facts: apps/docs voice "What voice can do" and "Session messages": send a message to a session, ask and wait for the
+   reply, answer a question, approve or deny a request when "Voice agent can approve requests" is on, change the target
+   session, and Brief me from the Inbox. Each runs as an Action with the same approval rules as the app. */
+const ACROSS = [
+  {
+    id: 'brief', ask: 'What needs me?', g: 'bell', tool: 'Read your Inbox', detail: '1 needs you · 1 failed · 2 ready',
+    say: 'Review #2481 wants to run the end-to-end tests on Studio. Nightly release failed at Publish. Relay retry and Fix settings modal are ready for you.',
+    s: 'Brief me reads what needs you first, then failed work, then what is ready, from every session you follow.',
+  },
+  {
+    id: 'send', ask: 'Tell Release 0.3 to run the migration check.', g: 'send', tool: 'Send to Release 0.3', detail: 'Claude Code · MacBook Pro',
+    say: 'Sent. Release 0.3 is running the migration check now.',
+    s: 'Voice sends your words to the session you name, and checks the name matches exactly one session first.',
+  },
+  {
+    id: 'ask', ask: 'Ask Relay retry if the tests pass, and wait for it.', g: 'clock', tool: 'Ask Relay retry and wait', detail: 'Codex · devbox',
+    say: 'Codex says all 18 relay tests pass now.',
+    s: 'Ask a session a question and Voice waits for its reply, then tells you the answer.',
+  },
+  {
+    id: 'approve', ask: 'Yes, allow it.', g: 'check', tool: 'Allow yarn test:e2e', detail: 'Review #2481 · decided by Voice for you',
+    say: 'Allowed. Review #2481 is running the end-to-end tests.',
+    s: 'Voice reads the request aloud without the raw command, and decides only what you said. Turn this off to approve with a tap.',
+  },
+  {
+    id: 'answer', ask: 'Use the second option.', g: 'chat', tool: 'Answer Claude’s question', detail: 'Fix settings modal · Key by route',
+    say: 'Answered. Claude is keying the modal by route.',
+    s: 'When an agent asks a question, answer it by voice from anywhere.',
+  },
+  {
+    id: 'target', ask: 'Switch to the docs session.', g: 'steer', tool: 'Talk about Docs search index', detail: 'Session target changed',
+    say: 'Now talking about Docs search index. What do you want to change?',
+    s: 'Point the conversation at another session. Moving around the app yourself never changes it by accident.',
+  },
+];
+
+const acrossHTML = () => `<div class="vas" data-vas>
+  <div class="ed-plate vas__stage" data-palette="lagoon" data-disc="0.5,0.2,1.05"><canvas class="art" aria-hidden="true"></canvas>
+    <div class="vas__pick ed-glass">
+      <p class="vas__lbl">Say something like</p>
+      <ul class="ed-rail vas__rail" role="tablist" aria-label="Things you can say to Voice">${ACROSS.map((a, i) => `
+        <li role="presentation"><button type="button" role="tab" aria-selected="${i === 0}" tabindex="${i === 0 ? 0 : -1}" data-vas-i="${i}"${i === 0 ? ' data-on' : ''}>${auiIcon(a.g, 16)}<span>“${a.ask}”</span></button></li>`).join('')}
+      </ul>
+    </div>
+    <figure class="aui vas__win" aria-live="polite" aria-label="A Voice conversation acting on your sessions">
+      ${auiHead({ mark: null, title: 'Voice', sub: 'All your sessions · Local voice', pill: { tone: 'ok', text: 'Listening' } })}
+      <div class="aui-feed vas__feed"><div class="aui-feed__in" data-vas-feed></div></div>
+      <p class="vas__why" data-vas-why></p>
+    </figure>
+  </div>
+</div>`;
+
+function mountAcross(sec) {
+  const root = sec.querySelector('[data-vas]');
+  if (!root) return;
+  const tabs = [...root.querySelectorAll('[data-vas-i]')];
+  const feed = root.querySelector('[data-vas-feed]');
+  const why = root.querySelector('[data-vas-why]');
+  const head = root.querySelector('.aui-head__mark');
+  if (head) head.innerHTML = vmark(18);
+  let cur = 0;
+  let t = 0;
+  const render = (i) => {
+    const a = ACROSS[i];
+    clearTimeout(t);
+    feed.innerHTML = `<div class="aui-you"><small>Spoken</small><p>${a.ask}</p></div>
+      <div class="aui-tools vas__tools" data-state="run"><p class="aui-tools__h">${auiIcon('layers', 15)}<b>Actions</b><span>· 1</span></p><ol><li class="aui-tool"><span class="aui-tool__row">${auiIcon(a.g, 15)}<b>${a.tool}</b><span class="aui-tool__d">${a.detail}</span><span class="vas__st" data-vas-st>${auiSpin}</span></span></li></ol></div>
+      <p class="aui-say vas__say" data-vas-say hidden>${a.say}<small>Spoken aloud</small></p>`;
+    why.textContent = a.s;
+    t = setTimeout(() => {
+      const st = feed.querySelector('[data-vas-st]');
+      if (st) st.innerHTML = auiIcon('circleCheck', 15);
+      const sy = feed.querySelector('[data-vas-say]');
+      if (sy) sy.hidden = false;
+    }, reduced() ? 0 : 900);
+    paintAll(root);
+  };
+  const select = (i, focus) => {
+    cur = (i + tabs.length) % tabs.length;
+    tabs.forEach((b, k) => {
+      const on = k === cur;
+      b.setAttribute('aria-selected', String(on));
+      b.toggleAttribute('data-on', on);
+      b.tabIndex = on ? 0 : -1;
+    });
+    if (focus) tabs[cur].focus({ preventScroll: true });
+    render(cur);
+  };
+  tabs.forEach((b, i) => {
+    b.addEventListener('click', () => select(i));
+    b.addEventListener('keydown', (e) => {
+      const d = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+      if (d === undefined) return;
+      e.preventDefault();
+      select(cur + d, true);
+    });
+  });
+  new MutationObserver(() => paintAll(root)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+  select(0);
+}
+
+/* ── Under the Hood code proof panels ─────────────────────────────────────────────────────────────────────────────────── */
+const ACTIONS_CODE = {
+  title: 'Start voice from the command line',
+  copy: 'happier session voice-agent start',
+  html: `<span class="c-dim"># Start the Voice agent on this machine</span>
+<span class="c-sun">$</span> happier session voice-agent start
+
+<span class="c-dim"># Local speech runs on your machine</span>
+<span class="c-dim"># Every Voice control is an Action:</span>
+start · end · mute toggle · Brief me · say this now · open history`,
+};
+
+const MATRIX_CODE = {
+  title: 'Voice providers & verified neural packs',
+  html: `<span class="c-sun">Available today</span>
+  Happier Voice (ElevenLabs) · My ElevenLabs account (your own key)
+  Local voice (mix-and-match) · Composer Dictation
+
+<span class="c-sun">0.3 Preview / Experimental</span>
+  OpenAI Realtime (WebRTC) · Grok Voice (your own key)
+  Codex Live (Experimental) · Device speech (Experimental)
+
+<span class="c-sun">Verified Local Neural Packs</span>
+  Streaming STT · Sherpa Zipformer English (73 MB)
+  Batch STT     · Parakeet v3 (25 languages)
+  Neural TTS    · Kokoro TTS`,
+};
+
+const POLICY_CODE = {
+  title: 'Team policy for voice',
+  copy: '{\n  "features": {\n    "deny": ["voice"]\n  }\n}',
+  html: `<span class="c-dim"># Disable Voice fleet-wide on managed desktops &amp; CLIs</span>
+{
+  <span class="c-sun">"features"</span>: {
+    <span class="c-sun">"deny"</span>: [<span class="c-sun">"voice"</span>]
+  }
+}
+
+<span class="c-dim"># Default privacy boundaries (always enforced)</span>
+File paths     : <span class="c-sun">never shared</span>
+Tool arguments : <span class="c-sun">never shared</span>
+Realtime audio : <span class="c-sun">direct</span> <span class="c-dim">(no Happier relay)</span>`,
+};
+
+const SDK_CODE = {
+  title: 'Voice for plugins',
+  html: `<span class="c-dim"># Add a custom speech provider</span>
+register a speech-to-text, text-to-speech, or realtime engine
+
+<span class="c-dim"># Reuse Happier's native Voice controls in plugin screens</span>
+live voice status · animated voice mark · dictation button
+
+<span class="c-dim"># Speak notifications aloud without opening the mic</span>
+Say this now · stop playback`,
+};
+
+export default {
+
+  hero: {
+    layout: 'center',
+    title: 'Talk to your agents and keep both hands free',
+    lede: 'Dictate prompts into any composer, listen to long replies with Read aloud, or start a live Voice conversation that briefs you on what needs you and messages, approves or answers for any of your sessions. Use ElevenLabs, OpenAI Realtime, Grok Voice, or speech that runs on your own machine.',
+    desk: { ...ISLAND, crop: CROP_HERO_ISLAND, alt: 'Happier desktop session with the floating Voice Island active in the top right, showing live spoken status and the Daybreak dot mark.' },
+    narrow: { ...ISLAND_PHONE, crop: [0, 0, 780, 1688], alt: 'Happier mobile session with the floating Voice Island above the bottom navigation bar and the composer Dictation microphone.' },
+    cap: 'A live Voice call in the Companion and the floating Island, while the agent keeps working in the session.',
+    disc: '0.5,0.12,1.15',
+  },
+
+  sections: [
+    {
+      type: 'ecosystem',
+      style: 'wall',
+      id: 'ecosystem',
+      label: 'Mix cloud realtime voice, local neural speech packs, or your own speech server',
+      items: [
+        { icon: 'voice', label: 'ElevenLabs' },
+        { mark: 'openai', label: 'OpenAI' },
+        { mark: 'grok', label: 'xAI Grok' },
+        { icon: 'pulse', label: 'Kokoro TTS' },
+        { icon: 'cube', label: 'Sherpa ONNX' },
+        { icon: 'cloud', label: 'Google Speech' },
+        { mark: 'claude', label: 'Claude Code' },
+        { mark: 'codex', label: 'Codex' },
+        { mark: 'antigravity', label: 'Antigravity' },
+        { mark: 'opencode', label: 'OpenCode' },
+        { icon: 'server', label: 'Local Server' },
+        { icon: 'phone', label: 'Device Speech' },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'two-ways',
+      eyebrow: 'Two ways to talk',
+      title: 'Dictate a prompt, or have a real conversation',
+      lede: 'The microphone in the composer turns what you say into text you can edit before sending. The Voice mark beside Send starts a conversation that answers out loud and works with your sessions. Each has its own settings, and Dictation works even when conversations are off.',
+      html: twoWaysHTML(),
+      mount: mountTwoWays,
+    },
+
+    {
+      type: 'gets',
+      id: 'capabilities',
+      eyebrow: 'Everything in Voice',
+      title: 'Dictate, listen, and steer your agents by voice',
+      lede: 'Click any capability to jump straight to how it works.',
+      items: [
+        { icon: 'voice', title: 'Dictation in every composer', text: 'Dictate editable text into any prompt, even with Voice conversations off. It never sends on its own.', href: '#two-ways' },
+        { icon: 'pulse', title: 'Live preview &amp; failed-recording Retry', text: 'See words stream in as you speak, or retry a failed recording without repeating yourself.', href: '#voice-tools' },
+        { icon: 'bell', title: 'Read aloud &amp; Say this now', text: 'Listen to any reply with zero microphone permission, or speak notifications aloud via Say this now.', href: '#voice-tools' },
+        { icon: 'cloud', title: 'ElevenLabs managed, or your own key', text: 'One-click Happier Voice or your own ElevenLabs account with in-app auto-provisioning and voice previews.', href: '#pipeline' },
+        { icon: 'rocket', title: 'OpenAI Realtime, Grok Voice &amp; Codex Live', text: 'Direct WebRTC audio with zero relay exposure (0.3 preview; Codex Live experimental).', href: '#pipeline' },
+        { icon: 'cube', title: 'Local neural speech packs', text: 'On-device &amp; daemon Kokoro TTS, streaming Zipformer STT, and 25-language batch Parakeet v3.', href: '#pipeline' },
+        { icon: 'server', title: 'Self-hosted &amp; Google speech', text: 'Connect Whisper.cpp, Faster-Whisper, or Piper via OpenAI-compatible endpoints, plus Google Gemini STT and Cloud TTS.', href: '#pipeline' },
+        { icon: 'apps', title: 'Top bar, Island, Orb &amp; Companion', text: 'Switch presence views or drag the floating Island without dropping your live audio call.', href: '#steering' },
+        { icon: 'target', title: 'Mute, Interrupt, End &amp; Hold to talk', text: 'Separate controls with ⌥⌘V toggle, interrupt mid-sentence, and Hold to talk in Manual WebRTC mode.', href: '#steering' },
+        { icon: 'chat', title: 'Decoupled languages &amp; Greetings', text: 'Pick I speak, Reply in, and Voice separately, plus Off, Right away, or After I speak greetings.', href: '#steering' },
+        { icon: 'plan', title: 'Home Brief me', text: 'Ask "Brief me" for a prioritized spoken summary: Needs you first, then Failed, then Ready.', href: '#brief-me' },
+        { icon: 'check', title: 'Spoken approvals + tap fallback', text: 'Say "Yes, allow it" or "No, deny it", tap the request instead, or turn spoken approvals off mid-call.', href: '#across-sessions' },
+        { icon: 'sessions', title: 'Talk to all sessions or one', text: 'Start Voice for all your sessions, or from one session to talk about it. Switch the target by asking.', href: '#across-sessions' },
+        { icon: 'clock', title: 'Continue vs New conversation &amp; History', text: 'Continue your last Voice thread all week or start fresh; open any past Voice call as a normal Session.', href: '#transcripts' },
+        { icon: 'machines', title: 'Voice agent on your machine &amp; Teleport', text: 'Run the Voice agent on a machine you choose, Teleport it into a project, and pick whether transcripts are kept.', href: '#voice-tools' },
+        { icon: 'devices', title: 'Desktop-to-phone handoff', text: 'Pick up an active Voice conversation on your phone with best-effort sync retiring your desktop mic.', href: '#voice-tools' },
+        { icon: 'gauge', title: 'Guided setup &amp; Try it', text: 'Check Hear, Think, and Speak step by step and run an in-place Try it call before relying on it.', href: '#setup-recovery' },
+        { icon: 'capture', title: 'Include in Voice', text: 'Turn it on for any session you follow so Voice keeps it in context while you talk.', href: '#brief-me' },
+        { icon: 'lock', title: 'Paths and tool arguments stay private', text: 'File paths and tool arguments are never sent to a voice provider, and each provider shows where your voice goes.', href: '#voice-tools' },
+        { icon: 'terminal', title: 'Command Palette &amp; Voice Plugin SDK', text: 'Every Voice control is an Action you can trigger from the Command Palette, CLI, or plugins.', href: '#under-the-hood' },
+      ],
+    },
+
+    {
+      type: 'custom',
+      id: 'pipeline',
+      eyebrow: 'Mix and match',
+      title: 'Build the voice setup you want: cloud, local, or both',
+      lede: 'Pick a service to see how it hears you, who does the thinking, how it speaks back, and what leaves your machine.',
+      html: pipelineHTML(),
+      mount: mountPipeline,
+    },
+
+    {
+      type: 'custom',
+      id: 'across-sessions',
+      eyebrow: 'Across your sessions',
+      title: 'Ask Voice to check, message, approve or answer for any session',
+      lede: 'A Voice conversation can work with every session you follow, not only the one on screen. It runs the same Actions as the app, with the same approval rules, and names the session it acted on.',
+      html: acrossHTML(),
+      mount: mountAcross,
+    },
+
+    {
+      type: 'spotlights',
+      id: 'spotlights',
+      label: 'Voice highlights',
+      items: [
+        {
+          id: 'steering',
+          eyebrow: 'Calm presence & live controls',
+          title: 'Keep talking while you work, from the top bar, an Island or the Companion',
+          text: 'Show live Voice in the Top bar, a floating Island or the Orb, and open its section in the Companion, without dropping the call. The Voice mark moves only when your microphone hears you and stays still in silence. Mute, Interrupt and End are separate buttons, and ⌥⌘V starts or ends Voice.',
+          points: [
+            '<strong>Decoupled language controls.</strong> Set I speak, Reply in, and output Voice independently, and choose Off, Right away, or After I speak greetings.',
+            '<strong>Clean turn boundaries.</strong> Tap Send while muted to submit deliberately, or End to discard unsubmitted speech. Turn on Hold to talk to speak one turn while you hold the Voice mark (with OpenAI Realtime in Manual mode).',
+            '<strong>Interrupt mid-sentence.</strong> Start talking mid-reply to interrupt playback immediately and redirect the agent.',
+          ],
+          pic: { ...ISLAND, crop: CROP_SPOT_ISLAND, alt: 'The Voice section of the Companion: Speaking, what you asked, the spoken answer, the Relay retry work it is watching, and Mute, Interrupt and End.' },
+          cap: 'Voice in the Companion: what you asked, the spoken answer, the work it is watching, and Mute, Interrupt and End.',
+        },
+        {
+          id: 'brief-me',
+          flip: true,
+          eyebrow: 'Home Brief me',
+          title: 'Ask "Brief me" and hear what actually needs you first',
+          text: 'Walking back to your desk or stepping out for coffee? Tap Brief me on Home and Voice reads what needs you first, then failed work, then what is ready, using the session names you see in the app. Identical items are grouped, and it follows your Voice sharing settings.',
+          points: [
+            '<strong>Priority-ordered by design.</strong> Waiting approvals and broken runs always come before routine finished status.',
+            '<strong>Include in Voice.</strong> Turn it on for a session you follow, and Voice keeps that session in context while you talk.',
+            '<strong>Non-blocking awareness.</strong> Keep talking to Voice even while a coding Session is parked waiting on a permission prompt.',
+          ],
+          pic: { ...BRIEF_ME, crop: CROP_BRIEF_ME, alt: 'Home Brief me reading a prioritized spoken summary across running sessions: Needs you first, then Failed, then Ready.' },
+          cap: 'Prioritized Home Brief me summary across active coding Sessions.',
+        },
+        {
+          id: 'transcripts',
+          eyebrow: 'Durable conversations & Actions',
+          title: 'Every spoken turn is saved as a normal transcript',
+          text: 'Choose Continue my last conversation to keep one running Voice assistant all week, or Start a new conversation each time. Reopen any past Voice conversation from Voice History as an ordinary Session, and if an input ever stalls, recovery keeps it from blocking your next call.',
+          points: [
+            '<strong>Real Actions, not guesswork.</strong> Voice sends, asks, answers and approves through the same Actions as the app and CLI, so the transcript shows exactly what it did.',
+            '<strong>Search, export &amp; clear History.</strong> Search past Voice conversations, export transcripts as JSON, or clear owned Voice History cleanly.',
+            '<strong>Stalled-turn recovery.</strong> A stalled turn surfaces clearly in History without blocking future calls.',
+          ],
+          pic: { ...TRANSCRIPT, crop: CROP_TRANSCRIPT, alt: 'Voice transcript preserved as an ordinary Session with spoken turns and delegated Actions.' },
+          cap: 'Durable Voice transcript reopened in Voice History with the Actions it ran.',
+        },
+        {
+          id: 'setup-recovery',
+          flip: true,
+          eyebrow: 'Guided setup & Try it',
+          title: 'Set up voice step by step, then test a real call',
+          text: 'Set up voice walks you through Hear, Think, and Speak with inline Kokoro and ElevenLabs voice previews, a built-in voice test, and an in-place Try it call. If a microphone permission drops, a machine locks, or a network blips, Voice tells you the exact fix.',
+          points: [
+            '<strong>Resumable neural model packs.</strong> Downloads show progress, verify file integrity, check free disk space, exclude iOS backups, and automatically unload idle models to save memory.',
+            '<strong>Clear recovery.</strong> A blocked microphone shows Allow, a missing one offers Retry, and after a short disconnect Voice asks you to repeat what it missed.',
+            '<strong>ElevenLabs auto-provisioning.</strong> Create or update a Happier-compatible ElevenLabs agent right from Settings, reconciling tools and config versions automatically.',
+          ],
+          pic: { ...SETUP_TRYIT, crop: CROP_SETUP_TRYIT, alt: 'Guided Voice setup and in-place Try it call verifying provider connection, microphone permission, and live spoken reply.' },
+          cap: 'Set up voice: the service is connected, the microphone is allowed, and a real Try it call answered.',
+        },
+      ],
+    },
+
+    {
+      type: 'loop',
+      id: 'hands-free-loop',
+      eyebrow: 'Hands-free steering',
+      title: 'From a spoken sentence to a verified approval and reply',
+      lede: 'Every spoken decision follows the exact same permission boundaries as tapping the app.',
+      gateLabel: 'Spoken approval (opt-out anytime)',
+      stops: [
+        {
+          id: 'speak',
+          label: 'Speak',
+          pic: { ...ISLAND, crop: CROP_SPOT_ISLAND, alt: 'The Voice companion speaking: you asked where the relay retry is, and it answers that Codex finished the backoff and two of five relay tests pass, with Mute, Interrupt and End.' },
+          icon: 'voice',
+          title: 'Speak',
+          text: 'Press ⌥⌘V or tap the Voice mark, then just talk. Voice notices when you stop and filters background noise.',
+        },
+        {
+          id: 'hear',
+          label: 'Hear',
+          pic: { ...SETTINGS_PIPELINE, crop: [900, 130, 1740, 820], alt: 'Voice conversations settings, Local voice: Hear with a Whisper endpoint on devbox, Think with Claude Code as the Voice agent, Speak with Kokoro, which asks to install its voice model first.' },
+          icon: 'pulse',
+          title: 'Hear',
+          text: 'Local speech models, a realtime cloud service, or your own speech server turns speech into text.',
+        },
+        {
+          id: 'think',
+          label: 'Think',
+          pic: { ...BRIEF_ME, crop: CROP_BRIEF_ME, alt: 'Welcome back: since 09:12, one session needs you (Review #2481 wants to run yarn test:e2e, read aloud, say yes or no or tap), one Run failed and two are ready.' },
+          icon: 'agent',
+          marks: [
+            { mark: 'claude', label: 'Claude Code' },
+            { mark: 'codex', label: 'Codex' },
+            { mark: 'antigravity', label: 'Antigravity' },
+          ],
+          title: 'Think',
+          text: 'Your Voice agent checks your sessions, and the ones you included in Voice, on the machine it runs on.',
+        },
+        {
+          id: 'decide',
+          label: 'Decide',
+          icon: 'lock',
+          gateDefault: true,
+          title: 'Decide (Spoken approval or tap)',
+          text: 'Say "Yes, allow it" or "No, deny it", or tap the approval card directly. (Codex Live reads requests aloud and stays tap-only.)',
+          pic: { ...NEEDS_YOU, crop: CROP_NEEDS_YOU, alt: 'Needs you spoken approval prompt with tap fallback.' },
+        },
+        {
+          id: 'act',
+          label: 'Act',
+          pic: { ...TRANSCRIPT, crop: CROP_TRANSCRIPT, alt: 'A Voice transcript: Voice asked Codex in Relay retry with backoff to run the relay tests again, then told you Claude needs a tap to run yarn test:e2e for Review #2481.' },
+          icon: 'terminal',
+          title: 'Act',
+          text: 'Runs the session, review, workflow, or discussion Action under your permission profile.',
+        },
+        {
+          id: 'reply',
+          label: 'Speak back & hand off',
+          icon: 'devices',
+          title: 'Speak back & hand off',
+          text: 'Streams Kokoro or cloud TTS with instant interruption, and lets you continue the conversation on your phone.',
+          pic: { ...CONTINUE_PHONE, crop: CROP_CONTINUE_PHONE, alt: 'Voice conversation continued on iPhone with live spoken replies.' },
+        },
+      ],
+    },
+
+    {
+      type: 'tabs',
+      id: 'voice-tools',
+      eyebrow: 'Built for real workflows',
+      title: 'Dictation, read aloud, phone handoff, and privacy controls',
+      lede: 'Every setting you need to make Voice fast, private, and predictable across desktop and phone.',
+      railLabel: 'Daily Voice controls and privacy',
+      items: [
+        {
+          id: 'dictation',
+          label: 'Dictation & Read aloud',
+          icon: 'voice',
+          title: 'Dictation & Read aloud',
+          text: 'The composer mic works even with Voice conversations off: your words land in the draft and never send on their own, and a failed recording offers Retry. Read aloud plays any reply sentence by sentence, with no microphone permission.',
+          pic: { ...SETTINGS_DICTATION, crop: CROP_DICTATION, alt: 'Voice Dictation settings showing Hear to Write composer draft flow, speech engine choices, and independent dictation language.' },
+          cap: 'Dictation has its own settings and works even with voice conversations off.',
+        },
+        {
+          id: 'approvals',
+          label: 'Spoken approvals',
+          icon: 'check',
+          title: 'Spoken approvals & Needs you',
+          text: 'Hear waiting approvals and questions aloud, answer by voice or tap the card, and turn spoken approvals off mid-call. Codex Live approvals stay tap-only.',
+          pic: { ...NEEDS_YOU, crop: CROP_NEEDS_YOU, alt: 'Needs you approval card read aloud by Voice with spoken Yes/No or direct tap fallback.' },
+          cap: 'Waiting approvals and questions read aloud with tap fallback and mid-call opt-out.',
+        },
+        {
+          id: 'memory',
+          label: 'Memory & Teleport',
+          icon: 'machines',
+          title: 'Local Voice agent memory & Teleport',
+          text: 'Let Happier keep the Voice agent on one machine, or pin it to the machine you choose. Teleport it into a session’s project when you want it to work there, choose whether its transcripts are kept, and clear Voice History when you are done.',
+          pic: { ...REAL_HERO, alt: 'Real Happier Voice app session anchored to your machine with durable conversation history.' },
+          cap: 'The Voice agent runs on your machine and can move into a project when you ask.',
+        },
+        {
+          id: 'handoff',
+          label: 'Phone handoff',
+          icon: 'devices',
+          title: 'Desktop-to-phone continuation',
+          text: 'Pick up a live Voice conversation on your phone and the desktop mic steps aside. A device that is offline at that moment catches up when it reconnects.',
+          pic: { ...CONTINUE_PHONE, crop: CROP_CONTINUE_PHONE, alt: 'Desktop session showing Continued on iPhone banner and spoken turns continuing across MacBook Pro and iPhone.' },
+          cap: 'Best-effort desktop-to-phone continuation retiring the previous microphone.',
+        },
+        {
+          id: 'ui-context',
+          label: 'UI context',
+          icon: 'capture',
+          title: 'Current UI context (developer preview)',
+          text: 'Set Current UI context to Off, On demand, or Automatic so Voice reads a lightweight summary of the active Happier window only, never screen-scraping or reading other apps.',
+          pic: { ...SETTINGS_PIPELINE, crop: CROP_PIPELINE, alt: 'Voice conversations settings showing Hear, Think, and Speak pipeline and provider selection.' },
+          cap: 'Choose whether voice can see the Happier window: off, on demand, or automatic.',
+        },
+        {
+          id: 'privacy',
+          label: 'Privacy',
+          icon: 'lock',
+          title: 'Privacy & hard exclusions',
+          text: 'File paths and tool arguments are never sent to a voice provider. Choose what else Voice may share, such as session summaries or recent messages, see where your voice goes for each provider, keep diagnostic audio off or delete it in one click, and keep your own keys as encrypted Saved Secrets.',
+          pic: { ...SETTINGS_PRIVACY, crop: CROP_PRIVACY, alt: 'Voice Privacy & data settings showing Where your voice goes now, hard-excluded file paths and tool arguments, and context controls.' },
+          cap: 'Where your voice goes for each provider, and what Voice may share.',
+        },
+      ],
+    },
+
+    {
+      type: 'extras',
+      id: 'everything-else',
+      eyebrow: 'More built into Voice',
+      title: 'Engineered details for daily hands-free work',
+      items: [
+        { icon: 'bell', title: 'Audible waiting cue &amp; a11y', text: 'Optional gentle waiting cue plus screen-reader phase announcements and reduced-motion poses.' },
+        { icon: 'voice', title: 'Send while muted', text: 'Stay muted in noisy spaces and tap Send explicitly; End discards unsubmitted speech.' },
+        { icon: 'check', title: 'Verified model downloads', text: 'Resumable speech-pack downloads verify file integrity and exclude iOS cloud backups.' },
+        { icon: 'machines', title: 'Dynamic machine model catalogs', text: 'Model pickers probe your selected Machine live and respect Team credential guardrails.', href: '/features/teams' },
+        { icon: 'gauge', title: 'Prewarm on connect', text: 'Keep local daemon speech models warm while you work and automatically unload them when idle.' },
+        { icon: 'bot', title: 'A voice per session or Bot', text: 'Pick a voice for one session or Bot without changing your account choice. Its own instructions are still being integrated.', href: '/features/bots' },
+        { icon: 'phone', title: 'Android ongoing mic notification', text: 'Android shows a persistent microphone foreground notification that returns to Happier on tap.' },
+        { icon: 'terminal', title: 'Command Palette controls', text: 'Start, End, Mute, Brief me, Dictate, Say this now, and open History straight from the palette.' },
+        { icon: 'pulse', title: 'Diagnostic audio controls', text: 'Opt-in diagnostic capture with explicit consent, export, and one-click deletion.' },
+        { icon: 'search', title: 'Fast, focused tool discovery', text: 'Realtime sessions load only the relevant Actions so voice replies stay snappy.' },
+        { icon: 'chat', title: 'Voice in Discussions &amp; Reviews', text: 'Ask Voice to read waiting Discussion drafts or kick off a multi-model code review.', href: '/features/discussions' },
+        { icon: 'lock', title: 'Org Policy &amp; server gates', text: 'Disable Voice fleet-wide through organization policy, while your own keys work on every plan.', href: '/features/teams' },
+      ],
+    },
+
+    {
+      type: 'ledger',
+      id: 'under-the-hood',
+      eyebrow: 'Under the hood',
+      title: 'How voice runs, what it can do, and what stays private',
+      rows: [
+        {
+          title: 'Every voice control is an Action',
+          claim: 'The same controls everywhere',
+          body: 'Every voice control is an Action, so the app, the command palette, your agents and plugins all use the same ones.',
+          specs: [
+            ['Command palette', 'Start, mute, end, Brief me and more, from the keyboard'],
+            ['CLI', '<code>happier session voice-agent start</code>'],
+            ['Local speech', 'Runs on your Machine; turn it on in Voice settings'],
+            ['Speed', 'Speech models stay warm on your machine and unload when idle'],
+          ],
+          code: ACTIONS_CODE,
+          cap: 'Start a voice agent from the command line.',
+        },
+        {
+          title: 'Which voice providers you can use',
+          claim: 'Available now, in preview, and fully local',
+          body: 'What ships today, what is in the 0.3 preview, and the speech models that run entirely on your machine.',
+          specs: [
+            ['Available today', 'Happier Voice (ElevenLabs), My ElevenLabs account, Local voice, Dictation'],
+            ['In 0.3 preview', 'OpenAI Realtime, Grok Voice with your own key; Codex Live (experimental)'],
+            ['Live transcription, local', 'English, a 73 MB download'],
+            ['More local speech', 'Transcription in 25 languages, natural local voices, or your own speech server'],
+          ],
+          code: MATRIX_CODE,
+          cap: 'Pick a provider, or keep everything on your machine.',
+        },
+        {
+          title: 'Privacy and team controls',
+          claim: 'Private by default, and admins can turn it off',
+          body: 'File paths and tool arguments are never sent to a voice provider, realtime audio goes straight from your device to the provider, and admins can turn voice off for everyone.',
+          specs: [
+            ['Never shared by default', 'File paths and tool arguments'],
+            ['Realtime audio', 'Straight from your device to the provider, not through Happier'],
+            ['Teams', 'Admins can turn voice off on managed computers'],
+            ['Your own key', 'Bring your own provider key on any plan'],
+          ],
+          code: POLICY_CODE,
+          cap: 'What a team admin can turn off.',
+        },
+        {
+          title: 'Build on voice with plugins',
+          claim: 'Add a speech provider, or voice controls to a plugin',
+          body: 'Plugins can add their own speech providers, or show Happier’s voice status and dictation button in their own screens.',
+          specs: [
+            ['Plugin SDK', 'Register custom speech providers'],
+            ['Plugin UI', 'Voice status, the voice mark and a dictation button'],
+            ['The voice mark', 'The same animated mark as the app, on every platform'],
+            ['Say this now', 'Start and stop spoken notifications, no mic needed'],
+          ],
+          code: SDK_CODE,
+          cap: 'Voice building blocks for plugins.',
+        },
+      ],
+    },
+
+    {
+      type: 'faq',
+      id: 'faq',
+      eyebrow: 'FAQ',
+      title: 'Common questions about Voice',
+      items: [
+        [
+          'What is the difference between Dictation and Voice conversations?',
+          'Dictation is the microphone inside the composer. It turns what you say into editable text in your draft and never sends it, and it works even when Voice conversations are off. A Voice conversation answers out loud, can brief you, and can message, ask, approve or answer for your sessions.',
+        ],
+        [
+          'Which voice providers ship today versus in 0.3 preview?',
+          'Happier Voice (managed ElevenLabs), My ElevenLabs account (your own key), Local voice (mix-and-match STT/TTS), and composer Dictation are shipped today. OpenAI Realtime (WebRTC) and Grok Voice (your own key) are in 0.3 development, Codex Live and Device speech are experimental, and native iOS/Android physical-device realtime audio certification is a release check.',
+        ],
+        [
+          'Can I approve tool permissions by voice?',
+          'Yes, in supported Voice modes you can say "Yes, allow it" or "No, deny it", tap the approval card instead, or turn spoken approvals off mid-call. Codex Live is excluded from spoken approval delegation (it reads requests aloud and directs you to tap or switch to Local Voice).',
+        ],
+        [
+          'Does Happier support Whisper or my own self-hosted speech server?',
+          'Yes. Point Local voice\'s OpenAI-compatible speech-to-text and text-to-speech endpoints at Whisper.cpp, Faster-Whisper, Piper, Speaches, or any compatible server. Built-in neural packs are Kokoro TTS, streaming Sherpa Zipformer STT, and 25-language batch Parakeet v3.',
+        ],
+        [
+          'Can Voice see what is on my screen?',
+          'Only if you turn on Current UI context (developer preview, On demand or Automatic). Even then, it reads a short summary of the Happier window you are using, never the rest of your screen or other apps.',
+        ],
+        [
+          'How does Voice decide which machine runs my Voice agent?',
+          'Happier picks a reachable machine and keeps the Voice agent there instead of moving it around. You can also pin a machine, keep it in its own Voice home folder, or Teleport it into a session\'s project.',
+        ],
+        [
+          'Can Voice work on just one session?',
+          'Yes. Start Voice from a session and the conversation is about that session: its spoken turns go into that session’s transcript, and moving to another screen does not change the target. Ask Voice to switch sessions when you want to. Start it from Home to talk about all your sessions. You can also pick a different voice for a single session.',
+        ],
+        [
+          'Can I continue a previous Voice conversation or open it like a normal Session?',
+          'Yes. Choose "Continue my last conversation" (default) or "Start a new conversation each time", and reopen any past Voice conversation from Voice History as an ordinary Session.',
+        ],
+        [
+          'How does desktop-to-phone handoff work?',
+          'Start a Voice conversation on your laptop and continue it on your phone. Continuation uses best-effort sync to retire the previous microphone (a disconnected device catches up as soon as it reconnects).',
+        ],
+        [
+          'Does Happier support an iOS Lock Screen Voice Live Activity?',
+          'Not yet, a dedicated iOS Voice Live Activity and lock-screen Voice controls are deferred. On Android, Happier shows an ongoing microphone foreground notification that opens Happier when tapped.',
+        ],
+        [
+          'What does Voice send to cloud speech providers?',
+          'File paths and tool arguments are never included in Voice context. You choose whether Voice may share session summaries, recent messages, tool names or permission requests. Realtime audio goes directly from your device to the provider without crossing Happier\'s relay, and each provider shows where your voice goes in Settings. For no cloud audio at all, use fully local speech.',
+        ],
+        [
+          'Can teams or admins turn Voice off, or use their own keys on any plan?',
+          'Yes. Admins can disable Voice on managed desktops and CLIs through organization policy, and self-hosters have a server feature switch. Your own voice keys and local voice work on every plan.',
+        ],
+        [
+          'How do I try the new 0.3 Voice features?',
+          'Join the 0.3 alpha waitlist for early access to OpenAI Realtime, Grok Voice, Codex Live, and Current UI context.',
+        ],
+      ],
+    },
+  ],
+
+  close: {
+    guide: 'https://docs.happier.dev/voice',
+    title: 'Say the next change out loud',
+    text: 'Join the 0.3 alpha for early access to live cross-session Voice, local neural speech packs, and Brief me.',
+    gaTitle: 'Say the next change out loud',
+    gaText: 'Install Happier to steer your coding agents hands-free from desktop or phone.',
+  },
+};

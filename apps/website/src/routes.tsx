@@ -2,6 +2,11 @@ import type { ReactElement } from 'react';
 import { SITE_ORIGIN as SITE } from './siteOrigin';
 
 import { DEFAULT_LOCALE, LOCALES, LOCALE_META, localeFromPathname, localeUrl, type Locale } from './i18n/locales';
+import { useI18n } from './i18n';
+import { FEATURE_COUNT } from './r11/navigation';
+import { formatAgentCounts, NAMED_AGENTS } from './r11/agentRoster';
+import { TOTAL as ACTIONS_TOTAL } from './r11/generated/actions-catalog.js';
+import { BUNDLED_PLUGIN_COUNT } from './r11/generated/bundled-plugins';
 import { AGENTS, AGENT_META } from './data/agents';
 import { ROUTE_META_I18N } from './data/routeMetaI18n';
 import { CODEX_COMPARISON_ROWS } from './data/codexRemote';
@@ -12,15 +17,73 @@ import { CONTROL_ROWS } from './data/terminalFeature';
 import { SERVICE_SUPPORT } from './data/usageLimits';
 import { AgentDetail } from './pages/AgentDetail';
 import { AgentsIndex } from './pages/AgentsIndex';
+import { BadgesPage } from './pages/BadgesPage';
+import { ChangelogPage } from './pages/ChangelogPage';
 import { CodexRemotePage } from './pages/CodexRemotePage';
 import { DownloadPage } from './pages/DownloadPage';
 import { EnterprisePage } from './pages/EnterprisePage';
+import { FeaturesHubPage } from './pages/FeaturesHubPage';
 import { Home } from './pages/Home';
+import { OpenPage } from './pages/OpenPage';
+import { PlansPage } from './pages/PlansPage';
+import { R11HomePage } from './pages/R11HomePage';
+import { R11EnterprisePage } from './pages/R11EnterprisePage';
+import { R11AgentsIndexPage } from './pages/R11AgentsIndexPage';
+import { R11AgentDetailPage } from './pages/R11AgentDetailPage';
+import { R11SecurityPage } from './pages/R11SecurityPage';
+import { R11DownloadPage } from './pages/R11DownloadPage';
+import { R11VsRemoteControlPage } from './pages/R11VsRemoteControlPage';
+import { R11CodexRemotePage } from './pages/R11CodexRemotePage';
+import { R11UseCasePage } from './pages/R11UseCasePage';
+import { USE_CASES } from './r11/useCases';
 import { SecurityPage } from './pages/SecurityPage';
+import { StorePage } from './pages/StorePage';
+import { SupportersPage } from './pages/SupportersPage';
+import { ThanksPage } from './pages/ThanksPage';
+import { ContributorsPage } from './pages/ContributorsPage';
 import { TerminalPage } from './pages/TerminalPage';
 import { UsageLimitsPage } from './pages/UsageLimitsPage';
 import { VsRemoteControlPage } from './pages/VsRemoteControlPage';
+import { WhyPage } from './pages/WhyPage';
 import { preloadTagsFor } from './components/Picture';
+import { EditorialFeaturePage } from './r11/components/EditorialFeaturePage';
+import { R11_FEATURE_ROUTES, terminalData, usageData } from './r11/featureRoutes';
+
+function HomeRoute() {
+    return useI18n().locale === 'en' ? <R11HomePage /> : <Home />;
+}
+
+function TerminalRoute() {
+    return useI18n().locale === 'en' ? <EditorialFeaturePage slug="terminal" data={terminalData} /> : <TerminalPage />;
+}
+
+function UsageLimitsRoute() {
+    return useI18n().locale === 'en' ? <EditorialFeaturePage slug="usage" data={usageData} /> : <UsageLimitsPage />;
+}
+
+function EnterpriseRoute() {
+    return useI18n().locale === 'en' ? <R11EnterprisePage /> : <EnterprisePage />;
+}
+
+function AgentsIndexRoute() {
+    return useI18n().locale === 'en' ? <R11AgentsIndexPage /> : <AgentsIndex />;
+}
+
+function AgentDetailRoute({ agent }: { agent: (typeof AGENTS)[number] }) {
+    return useI18n().locale === 'en' ? <R11AgentDetailPage agent={agent} /> : <AgentDetail slug={agent.slug} />;
+}
+
+function SecurityRoute() {
+    return useI18n().locale === 'en' ? <R11SecurityPage /> : <SecurityPage />;
+}
+
+function VsRemoteControlRoute() {
+    return useI18n().locale === 'en' ? <R11VsRemoteControlPage /> : <VsRemoteControlPage />;
+}
+
+function CodexRemoteRoute() {
+    return useI18n().locale === 'en' ? <R11CodexRemotePage /> : <CodexRemotePage />;
+}
 
 /**
  * ONE route table for the whole site.
@@ -47,6 +110,8 @@ import { preloadTagsFor } from './components/Picture';
 export type Route = {
     /** Origin-relative path. Always starts with `/`; only `/` ends with one. */
     path: string;
+    /** A page for one visitor's task (/thanks): `robots: noindex`, and left out of the sitemap. */
+    noindex?: true;
     /**
      * The languages THIS PAGE exists in. Omitted means all of them — see the
      * default applied where ROUTES is assembled, and the note there for why it
@@ -106,40 +171,42 @@ function webPage(path: string, id: string, name: string, extra: Record<string, u
     };
 }
 
+const HOME_TITLE = `Happier — open-source app for Claude Code, Codex & ${NAMED_AGENTS.length - 2} more`;
+
 const HOME: Route = {
     path: '/',
     // "Remote" is deliberately absent even though `claude code remote` is the
     // highest-CPC term in the set: it belongs to /vs/claude-code-remote-control,
-    // and fighting for one term on two URLs loses both. "11 more" spends the
+    // and fighting for one term on two URLs loses both. The roster count spends the
     // same characters on the count — the thing a vendor remote is not built to
     // do — instead of on "OpenCode", a navigational query owned by sst that
     // yields structurally zero here. (It does NOT claim no vendor will ship a
     // client for a rival's CLI: Zed already does, over ACP.)
-    title: 'Happier — open-source app for Claude Code, Codex & 11 more',
+    title: HOME_TITLE,
     description:
-        'Run Claude Code, Codex and 11 more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.',
+        `Run Claude Code, Codex and ${NAMED_AGENTS.length - 2} more agents from your phone, browser or desktop. Open-source, end-to-end encrypted, self-hostable. Your own subscriptions.`,
     ogTitle: 'Happier — One client for every AI coding agent.',
     ogDescription:
-        'Claude Code, Codex, OpenCode, Cursor and 9 more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.',
+        `Claude Code, Codex, OpenCode, Cursor and ${NAMED_AGENTS.length - 4} more — in one end-to-end encrypted app, on every device, on your own subscriptions. Open-source and self-hostable.`,
     ogImage: '/images/og.png',
     ogImageAlt:
-        'The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot and 7 more.',
+        'The Happier wordmark over the words: One client for every AI coding agent. Claude Code, Codex, OpenCode, Cursor, Antigravity and Copilot.',
     jsonLd: [
-        webPage('/', 'webpage', 'Happier — open-source app for Claude Code, Codex & 11 more', {
+        webPage('/', 'webpage', HOME_TITLE, {
             primaryImageOfPage: `${SITE}/images/og.png`,
         }),
     ],
-    render: () => <Home />,
+    render: () => <HomeRoute />,
 };
 
 const AGENTS_INDEX: Route = {
     path: '/agents',
-    title: 'Every AI coding agent Happier runs — 13 and counting',
+    title: `Every AI coding agent Happier runs — ${NAMED_AGENTS.length} and counting`,
     description:
-        'One open-source app for 13 command-line coding agents — Claude Code, Codex, OpenCode, Pi and nine more — on your own computers, with your own accounts.',
+        `One open-source app for ${NAMED_AGENTS.length} command-line coding agents, including Claude Code, Codex, OpenCode and Pi. Run them on your own computers and accounts.`,
     ogTitle: 'Every AI coding agent Happier runs',
     ogDescription:
-        'Thirteen command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.',
+        `${NAMED_AGENTS.length} command-line coding agents, one app on your phone, browser and desktop. Each runs on your own computer, under your own subscription or API key.`,
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -159,7 +226,7 @@ const AGENTS_INDEX: Route = {
             })),
         },
     ],
-    render: () => <AgentsIndex />,
+    render: () => <AgentsIndexRoute />,
 };
 
 const AGENT_ROUTES: Route[] = AGENTS.map((agent) => {
@@ -185,7 +252,7 @@ const AGENT_ROUTES: Route[] = AGENTS.map((agent) => {
         jsonLd: [webPage(path, 'webpage', agent.h1)],
         // The slug, not the record: `agent` here is the English one, and the
         // page has to read the reader's. See the docblock on AgentDetail.
-        render: () => <AgentDetail slug={agent.slug} />,
+        render: () => <AgentDetailRoute agent={agent} />,
     };
 });
 
@@ -224,7 +291,7 @@ const VS_REMOTE_CONTROL: Route = {
     // in place of the thing itself. The on-page <h2> states it unattributed for
     // the same reason, so the two now agree.
     ogDescription:
-        'What Anthropic’s own remote does well, the five situations it turns itself off in, and what one client for thirteen agents does instead.',
+        'What Anthropic’s own remote does well, the five situations it turns itself off in, and what one client for every coding agent does instead.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -243,7 +310,7 @@ const VS_REMOTE_CONTROL: Route = {
             })),
         },
     ],
-    render: () => <VsRemoteControlPage />,
+    render: () => <VsRemoteControlRoute />,
 };
 
 /**
@@ -301,7 +368,7 @@ const VS_CODEX_REMOTE: Route = {
             })),
         },
     ],
-    render: () => <CodexRemotePage />,
+    render: () => <CodexRemoteRoute />,
 };
 
 /**
@@ -344,12 +411,17 @@ const USAGE_LIMITS: Route = {
     // resuming is what Happier does; doing it without being asked is one
     // setting ("Always wait and resume"), and the page body is where that is
     // sold. See the evidence block at the top of UsageLimitsPage.tsx.
+    //
+    // Owner, 2026-11-29: lead with the pool hand-off (the session moves to a
+    // fresh account BEFORE the limit, mid-turn for Claude and Codex), not with
+    // "hit a limit, then recover". Pool fallback is a pool setting
+    // (`autoSwitch`), so the copy says "pool", never "every session".
     title: 'Claude Code and Codex usage limits without losing work',
     description:
-        'Hit a Claude Code or Codex usage limit and the session waits out the reset, then carries on — automatically, if you like. Or pool accounts and fall back.',
+        'Pool your Claude Code and Codex accounts: Happier moves a running session to a fresh account before the limit hits, so the turn keeps going.',
     ogTitle: 'A usage limit should not end your session.',
     ogDescription:
-        'The session holds its place through a usage limit, waits out the reset and picks the work back up — on one account, or across the accounts you pool.',
+        'Happier moves a running Claude Code or Codex session to a fresh account in your pool before the limit hits, in the middle of the turn. On one account, it holds its place through the reset.',
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [
@@ -368,7 +440,7 @@ const USAGE_LIMITS: Route = {
             })),
         },
     ],
-    render: () => <UsageLimitsPage />,
+    render: () => <UsageLimitsRoute />,
 };
 
 const TERMINAL: Route = {
@@ -401,7 +473,7 @@ const TERMINAL: Route = {
             })),
         },
     ],
-    render: () => <TerminalPage />,
+    render: () => <TerminalRoute />,
 };
 
 /**
@@ -438,7 +510,7 @@ const ENTERPRISE: Route = {
             })),
         },
     ],
-    render: () => <EnterprisePage />,
+    render: () => <EnterpriseRoute />,
 };
 
 /**
@@ -507,7 +579,7 @@ const SECURITY: Route = {
             })),
         },
     ],
-    render: () => <SecurityPage />,
+    render: () => <SecurityRoute />,
 };
 
 /**
@@ -535,7 +607,7 @@ const DOWNLOAD: Route = {
     ogImage: '/images/og.png',
     ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
     jsonLd: [webPage('/download', 'webpage', 'Download Happier')],
-    render: () => <DownloadPage />,
+    render: () => <R11DownloadPage />,
 };
 
 /**
@@ -554,8 +626,185 @@ const DOWNLOAD: Route = {
  * scripts/i18n-apply-route-meta.mjs by name rather than shipping English titles
  * over translated copy.
  */
+const WHY: Route = {
+    path: '/why',
+    locales: ['en'],
+    title: 'Why Happier — 14 reasons developers switch and stay',
+    description:
+        `Run ${NAMED_AGENTS.length} coding agents with ${ACTIONS_TOTAL.toLocaleString('en-US')} actions, ${BUNDLED_PLUGIN_COUNT} built-in plugins, end-to-end encryption, and zero vendor lock-in.`,
+    ogTitle: 'Why Happier — Same agents, a far better workspace',
+    ogDescription:
+        'Fourteen concrete reasons developers run Claude Code, Codex, OpenCode, Cursor, and Antigravity inside Happier.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/why', 'webpage', 'Why Happier')],
+    render: () => <WhyPage />,
+};
+
+const FEATURES_HUB: Route = {
+    path: '/features',
+    locales: ['en'],
+    title: `All ${FEATURE_COUNT} features: the open-source coding agent workspace`,
+    description:
+        `Browse every capability in Happier 0.3: ${NAMED_AGENTS.length} coding agents, Bots, Boards & widgets, Software Factory, sandboxes, remote workspaces, and MIT self-hosting.`,
+    ogTitle: 'Every capability in Happier 0.3, on machines you control',
+    ogDescription:
+        `Explore all ${FEATURE_COUNT} feature pages covering agents, bots, boards & widgets, workflows, collaboration, compute, models, secrets, deployments, and self-hosting.`,
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/features', 'webpage', `All ${FEATURE_COUNT} Happier features`)],
+    render: () => <FeaturesHubPage />,
+};
+
+// /plans, /open, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
+const PLANS: Route = {
+    path: '/plans',
+    locales: ['en'],
+    title: 'Plans & Supporter',
+    description:
+        'Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.',
+    ogTitle: 'Plans & Supporter',
+    ogDescription:
+        'Compare free self-hosting and Happier Cloud history limits, Lite and Plus monthly plans, and the Supporter Pack.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/plans', 'webpage', 'Plans & Supporter')],
+    render: () => <PlansPage />,
+};
+
+const STORE: Route = {
+    path: '/store',
+    locales: ['en'],
+    title: `Happier Store — ${BUNDLED_PLUGIN_COUNT} built-in plugins, MCP & Bot templates`,
+    description:
+        'Discover plugins, MCP servers, Bot templates, and workspace skills for Claude Code, Codex, Slack, GitHub, 1Password, Postgres, and Cloudflare.',
+    ogTitle: 'Happier Store — Plugins, MCP servers, Bots and skills',
+    ogDescription:
+        'Extend every coding agent in one click with audited, workspace-scoped plugins and MCP integrations.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/store', 'webpage', 'Happier plugin and Bot store')],
+    render: () => <StorePage />,
+};
+
+const CHANGELOG: Route = {
+    path: '/changelog',
+    locales: ['en'],
+    title: 'Changelog — Happier 0.3 preview & release history',
+    description:
+        'Follow every Happier release: 0.3 preview Bots, Software Factory, bundled plugins, remote worker pools, and 0.2 multi-agent E2EE milestones.',
+    ogTitle: 'Happier Changelog — What shipped and what is in 0.3 preview',
+    ogDescription:
+        'Release notes and milestones for Happier desktop, mobile, CLI, and MIT self-hosted server.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/changelog', 'webpage', 'Happier changelog')],
+    render: () => <ChangelogPage />,
+};
+
+const OPEN: Route = {
+    path: '/open',
+    locales: ['en'],
+    title: 'How Happier stays free',
+    description:
+        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+    ogTitle: 'How Happier stays free',
+    ogDescription:
+        'Read what Happier promises, what it charges for and how it funds development, with monthly costs and income.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/open', 'webpage', 'How Happier stays free')],
+    render: () => <OpenPage />,
+};
+
+const SUPPORTERS: Route = {
+    path: '/supporters',
+    locales: ['en'],
+    title: 'Happier supporters',
+    description:
+        'Meet the people who help fund Happier. Supporters appear here when they choose to share their names publicly.',
+    ogTitle: 'Happier supporters',
+    ogDescription:
+        'Meet the people who help fund Happier. Supporters appear here when they choose to share their names publicly.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/supporters', 'webpage', 'Happier supporters')],
+    render: () => <SupportersPage />,
+};
+
+/** Polar's success URL after a website checkout: noindex, English only, no analytics (src/entries/thanks.tsx). */
+const THANKS: Route = {
+    path: '/thanks',
+    locales: ['en'],
+    noindex: true,
+    title: 'Thank you for supporting Happier',
+    description:
+        'Return to Happier after checkout to find your Supporter Pack and choose how to display your supporter badge.',
+    ogTitle: 'Thank you for supporting Happier',
+    ogDescription:
+        'Return to Happier after checkout to find your Supporter Pack and choose how to display your supporter badge.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/thanks', 'webpage', 'Thank you for supporting Happier')],
+    render: () => <ThanksPage />,
+};
+
+const CONTRIBUTORS: Route = {
+    path: '/contributors',
+    locales: ['en'],
+    title: 'Happier contributors',
+    description:
+        'Meet the people whose code is in Happier. Anyone with a merged pull request can claim a permanent Contributor pass in the app.',
+    ogTitle: 'Happier contributors — everyone whose code is in Happier',
+    ogDescription: 'The people who wrote Happy and everyone who has contributed to Happier since.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/contributors', 'webpage', 'Happier contributors')],
+    render: () => <ContributorsPage />,
+};
+
+const BADGES: Route = {
+    path: '/badges',
+    locales: ['en'],
+    title: 'Supporter badges & passes — customize yours | Happier',
+    description:
+        'Preview how Happier Supporter rings, numbered passes, and README badges appear—with granular visibility controls and zero forced branding.',
+    ogTitle: 'Happier Supporter badges, rings and passes',
+    ogDescription:
+        'Explore the dot-art Supporter pass, optional teammate ring, and README badges.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage('/badges', 'webpage', 'Happier supporter badges')],
+    render: () => <BadgesPage />,
+};
+
+const USE_CASE_ROUTES: ReadonlyArray<Route> = USE_CASES.map((uc) => ({
+    path: `/use-cases/${uc.slug}`,
+    locales: ['en'] as const,
+    title: uc.metaTitle,
+    description: uc.metaDescription,
+    ogTitle: uc.ogTitle,
+    ogDescription: uc.ogDescription,
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [webPage(`/use-cases/${uc.slug}`, 'webpage', uc.title)],
+    render: () => <R11UseCasePage useCase={uc} />,
+}));
+
 export const ROUTES: ReadonlyArray<Route> = [
     HOME,
+    WHY,
+    FEATURES_HUB,
+    PLANS,
+    STORE,
+    CHANGELOG,
+    OPEN,
+    SUPPORTERS,
+    THANKS,
+    CONTRIBUTORS,
+    BADGES,
+    ...R11_FEATURE_ROUTES,
+    ...USE_CASE_ROUTES,
     AGENTS_INDEX,
     ...AGENT_ROUTES,
     VS_REMOTE_CONTROL,
@@ -659,10 +908,10 @@ export function metaFor(route: Route, locale: Locale) {
     // 143-155 against 155, so every language writes its own to fit.
     const override = route.i18n?.[locale] ?? ROUTE_META_I18N[route.path]?.[locale] ?? {};
     return {
-        title: override.title ?? route.title,
-        description: override.description ?? route.description,
+        title: formatAgentCounts(override.title ?? route.title),
+        description: formatAgentCounts(override.description ?? route.description),
         ogTitle: override.ogTitle ?? route.ogTitle,
-        ogDescription: override.ogDescription ?? route.ogDescription,
+        ogDescription: formatAgentCounts(override.ogDescription ?? route.ogDescription),
         ogImageAlt: override.ogImageAlt ?? route.ogImageAlt,
     };
 }
@@ -694,7 +943,9 @@ export function headTagsFor(route: Route, locale: Locale = DEFAULT_LOCALE): stri
         ...locales
             .filter((l) => l !== locale)
             .map((l) => `<meta property="og:locale:alternate" content="${escapeAttr(LOCALE_META[l].ogLocale)}" />`),
-        `<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />`,
+        route.noindex
+            ? '<meta name="robots" content="noindex" />'
+            : `<meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />`,
         `<meta property="og:url" content="${escapeAttr(url)}" />`,
         `<meta property="og:title" content="${escapeAttr(meta.ogTitle)}" />`,
         `<meta property="og:description" content="${escapeAttr(meta.ogDescription)}" />`,
@@ -741,6 +992,7 @@ export type RouteManifestEntry = {
     title: string;
     description: string;
     head: string;
+    noindex?: true;
     /** dist-relative file the route must be written to. */
     file: string;
 };
@@ -776,6 +1028,7 @@ export function routeManifest(): RouteManifestEntry[] {
                 title: meta.title,
                 description: meta.description,
                 head: headTagsFor(route, locale),
+                noindex: route.noindex,
                 file: fileForRoute(path),
             };
         }),

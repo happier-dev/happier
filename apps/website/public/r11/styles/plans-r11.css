@@ -1,0 +1,124 @@
+/* Round 11 · /plans. Loads after r10/plans.css and alpha.css.
+   One Happier Cloud sheet with three airy columns (Free, Lite, Plus), two companions under it on the same page
+   column (Self-hosted, Supporter), a three-row history ribbon, Teams, questions, dusk. Values come from lab.css. */
+
+/* ── The Happier Cloud sheet ─────────────────────────────────────────────────────────────────────────────── */
+.plans { padding-bottom: clamp(64px, 7vw, 104px); }
+.roof { padding: clamp(26px, 2.8vw, 40px); }
+.roof__list { gap: 16px 28px; }
+
+/* The one line that names the three columns, so no column repeats "Happier Cloud". */
+.cloudband { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 24px;
+  padding: 18px clamp(26px, 2.8vw, 40px); border-bottom: 1px solid var(--line); font-size: 14.5px; color: var(--fg-3); }
+.cloudband b { font-weight: 500; font-size: 15px; letter-spacing: -.01em; color: var(--fg); }
+
+/* Three columns on one subgrid, so name, price, sentence, facts and button sit on the same lines across all three. */
+.cloud { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(5, auto); }
+.cc { grid-row: span 5; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: clamp(28px, 3vw, 44px) clamp(26px, 2.8vw, 40px) clamp(28px, 2.8vw, 40px); min-width: 0; position: relative; }
+.cc + .cc { border-left: 1px solid var(--line); }
+.cc__head { display: flex; flex-direction: column; align-items: flex-start; }
+.cc__mark { display: block; margin: 0 0 18px -6px; }
+.cc h3 { margin: 0; font-size: 24px; font-weight: 500; letter-spacing: -.026em; }
+.cc__price { display: flex; align-items: baseline; gap: 0 8px; margin: 14px 0 0; font-size: clamp(42px, 3.7vw, 54px); line-height: 1.05; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.cc__price small { font-size: 15px; letter-spacing: -.01em; color: var(--fg-3); }
+.cc__blurb { margin: 12px 0 0; max-width: 40ch; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.cc__facts { margin: 26px 0 32px; padding: 0; border-top: 1px solid var(--line); }
+.cc__row { display: flex; align-items: baseline; justify-content: space-between; gap: 16px; padding: 13px 0; border-bottom: 1px solid var(--line); }
+.cc__row dt { display: inline-flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 14.5px; color: var(--fg-3); }
+.cc__row dd { margin: 0; flex: none; font-size: 15px; color: var(--fg); font-variant-numeric: tabular-nums; text-align: right; }
+.cc__cta { align-self: end; }
+.cc__cta .btn { width: 100%; }
+
+/* Plus keeps the most: a warm morning on its column, and nothing louder. */
+.cc--plus { background: radial-gradient(120% 46% at 50% 0%, color-mix(in oklab, var(--sun) 8%, transparent), transparent 72%); }
+.cc--plus::before { content: ""; position: absolute; top: -1px; left: clamp(26px, 2.8vw, 40px); right: clamp(26px, 2.8vw, 40px); height: 1px;
+  background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--sun) 55%, transparent), transparent); }
+.cc--plus .btn--ghost { box-shadow: 0 0 0 1px color-mix(in oklab, var(--sun) 38%, var(--line-2)) inset; }
+.cc--plus .btn--ghost:hover { background: color-mix(in oklab, var(--sun) 7%, transparent); }
+
+/* The version a fact arrives in: a small quiet pill, never a colour. */
+.ver { display: inline-flex; align-items: center; height: 18px; padding: 0 6px; border-radius: 999px; font-size: 11.5px; line-height: 1; color: var(--fg-3); box-shadow: 0 0 0 1px var(--line-2) inset; font-variant-numeric: tabular-nums; transform: translateY(-1px); }
+
+/* ── Companions: Self-hosted and Supporter, the same page column, two equal cards on one subgrid ─────────── */
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(4, auto); gap: 0 clamp(16px, 1.6vw, 24px); margin-top: clamp(20px, 2vw, 28px); }
+.mate { grid-row: span 4; display: grid; grid-template-rows: subgrid; row-gap: 0; padding: clamp(26px, 2.8vw, 40px); min-width: 0; }
+.mate__head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 18px; }
+.mate__mark { display: block; margin: -6px 0 -6px -6px; }
+.mate__k { display: block; font-size: 13.5px; color: var(--fg-3); }
+.mate h3 { margin: 2px 0 0; font-size: 22px; font-weight: 500; letter-spacing: -.024em; }
+.mate__price { margin: 0; text-align: right; }
+.mate__price b { display: block; font-weight: 400; font-size: clamp(28px, 2.4vw, 34px); line-height: 1.08; letter-spacing: -.04em; }
+.mate__price small { display: block; margin-top: 4px; font-size: 13.5px; color: var(--fg-3); }
+.mate ul { list-style: none; margin: 24px 0 0; padding: 20px 0 0; border-top: 1px solid var(--line); display: grid; gap: 10px; font-size: 15px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.mate ul { align-content: start; }
+.mate li { position: relative; padding-left: 18px; }
+.mate li::before { content: ""; position: absolute; left: 1px; top: .58em; width: 5px; height: 5px; border-radius: 50%; background: var(--fg-4); }
+.mate__note { margin: 18px 0 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; }
+.mate__note b { font-weight: 500; color: var(--fg-2); }
+.mate__cta { align-self: end; margin-top: 28px; }
+
+.below { margin-top: 18px; padding-inline: 6px; }
+.plainhero__note { margin-top: 14px; font-size: 15px; color: var(--fg-3); }
+
+/* Sections share the plans' page column: their sheets and headings start on the same edge as the Cloud sheet. */
+.s > .page { width: min(100%, var(--page)); padding-inline: max(20px, env(safe-area-inset-left, 0px)); }
+
+/* ── History ribbon: three rows, the plan and its length in a left column, the year on the right ───────── */
+.ribbons { padding: clamp(24px, 2.8vw, 40px); }
+.rib { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0 clamp(20px, 2.4vw, 36px); align-items: end; }
+.rib + .rib { margin-top: 26px; }
+.rib__l { margin: 0; padding-bottom: 2px; display: grid; gap: 2px; font-size: 14px; color: var(--fg-3); }
+.rib__l b { margin: 0; font-size: 16px; font-weight: 500; color: var(--fg); letter-spacing: -.01em; }
+.rib__l span { font-variant-numeric: tabular-nums; }
+.rib canvas { height: 64px; }
+.rib__foot { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 0 clamp(20px, 2.4vw, 36px); margin-top: 12px; }
+.rib__axis, .rib__legend { grid-column: 2; }
+.rib__legend { margin-top: 16px; }
+
+/* ── Teams ───────────────────────────────────────────────────────────────────────────────────────────── */
+.teams { column-gap: 64px; }
+.teams .kicker { margin-bottom: 18px; }
+.seats__self { margin: 14px 4px 0; font-size: 14px; color: var(--fg-3); }
+
+/* ── Tablet: keep three columns while the facts still fit; then one column, each plan read across ──────── */
+@media (max-width: 1100px) {
+  .cc__row { flex-direction: column; align-items: flex-start; gap: 2px; }
+  .cc__row dd { text-align: left; }
+}
+@media (max-width: 900px) {
+  .cloud { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; }
+  .cc { grid-row: auto; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); grid-template-rows: auto auto 1fr auto; column-gap: 32px; }
+  .cc + .cc { border-left: 0; border-top: 1px solid var(--line); }
+  .cc__head, .cc__price, .cc__blurb { grid-column: 1; }
+  .cc__facts { grid-column: 2; grid-row: 1 / span 4; margin: 0; }
+  .cc__cta { grid-column: 1; grid-row: 4; margin-top: 24px; }
+  .cc__row { flex-direction: row; align-items: baseline; gap: 16px; }
+  .cc__row dd { text-align: right; }
+  .cc--plus::before { display: none; }
+  .pair { grid-template-columns: minmax(0, 1fr); grid-template-rows: none; gap: 16px; }
+  .mate { grid-row: auto; grid-template-rows: none; }
+  .rib, .rib__foot { grid-template-columns: minmax(0, 1fr); }
+  .rib__l { display: flex; align-items: baseline; gap: 10px; margin-bottom: 10px; }
+  .rib__axis, .rib__legend { grid-column: 1; }
+}
+
+/* ── Phone: one column inside each plan too; the mark moves beside the name ─────────────────────────────── */
+@media (max-width: 620px) {
+  .roof { padding: 22px 20px; }
+  .cloudband { padding: 16px 20px; }
+  .cc { display: block; padding: 26px 20px 24px; }
+  .cc__head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+  .cc__mark { grid-column: 2; grid-row: 1 / span 2; margin: -8px -8px -8px 0; }
+  .cc h3 { grid-column: 1; grid-row: 1; }
+  .cc__price { font-size: 40px; margin-top: 8px; }
+  .cc__facts { margin: 22px 0 24px; }
+  .cc__row { padding: 12px 0; }
+  .cc__row dt { font-size: 14px; }
+  .cc__cta { margin-top: 0; }
+  .mate { padding: 24px 20px; }
+  .mate__head { grid-template-columns: auto minmax(0, 1fr); }
+  .mate__price { grid-column: 1 / -1; text-align: left; margin-top: 14px; }
+  .mate__cta .btn { width: 100%; }
+  .ribbons { padding: 20px; }
+  .rib canvas { height: 56px; }
+}

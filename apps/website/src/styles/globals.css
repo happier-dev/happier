@@ -9,6 +9,7 @@
  * sat unimported and public/fonts/ shipped three unused woff2 files.
  */
 @import './fonts.css';
+@import '../r11/styles/r11.css';
 
 @tailwind base;
 @tailwind components;
@@ -638,13 +639,6 @@ html {
     width: 100%;
     height: 100%;
     display: block;
-}
-
-/* Glass card */
-.glass {
-    background: var(--card);
-    border: 1px solid var(--card-border);
-    backdrop-filter: blur(20px);
 }
 
 /* Top-to-bottom curtain reveal — matches the in-app theme transition:

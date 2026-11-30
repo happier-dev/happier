@@ -1,0 +1,906 @@
+/* Self-Hosting & Home only. Every rule is scoped under .ed--self-hosting and built from theme tokens, so dark and light
+   both follow the site palette without per-theme overrides. */
+.ed--self-hosting .ed-hero__words--center h1 {
+  max-width: min(20ch, 860px, 100%);
+}
+.ed--self-hosting .ed-hero__words--center .ed-hero__lede {
+  max-width: min(60ch, 680px, 100%);
+}
+.ed--self-hosting .ed-hero__words--center > .ed-eyebrow {
+  margin-bottom: 12px;
+}
+
+/* Ecosystem 6-mark wall + one-line foot */
+.ed--self-hosting .ed-eco--wall {
+  display: grid;
+  justify-items: center;
+  gap: 22px;
+}
+.ed--self-hosting .ed-eco--wall .ed-eco__label {
+  text-align: center;
+  max-width: 64ch;
+}
+.ed--self-hosting .ed-eco__wall {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: clamp(20px, 2.4vw, 30px) clamp(12px, 1.8vw, 22px);
+  width: 100%;
+  max-width: 960px;
+}
+.ed--self-hosting .ed-eco__fig {
+  min-width: 0;
+}
+.ed--self-hosting .ed-eco__fig span {
+  white-space: normal;
+  text-wrap: balance;
+  text-align: center;
+}
+@media (max-width: 860px) {
+  .ed--self-hosting .ed-eco__wall {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 20px 12px;
+  }
+}
+@media (max-width: 520px) {
+  .ed--self-hosting .ed-eco__wall {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 18px 10px;
+  }
+  .ed--self-hosting .ed-eco__fig span {
+    font-size: 12.5px;
+  }
+}
+
+/* Portrait phone screenshot in #ops-tabs People tab stays crisp and balanced */
+.ed--self-hosting #ops-tabs-p-people .ed-fit {
+  width: min(100%, 280px);
+  margin-inline: auto;
+}
+@media (max-width: 760px) {
+  .ed--self-hosting #ops-tabs-p-people .ed-fit {
+    width: min(100%, 220px);
+  }
+}
+
+/* Inline code across body copy, bullets, tiles, ledger, and FAQ */
+.ed--self-hosting .ed-gets__row code,
+.ed--self-hosting .ed-spot__text code,
+.ed--self-hosting .ed-tabs__info code,
+.ed--self-hosting .ed-ex__item code,
+.ed--self-hosting .ed-specs code,
+.ed--self-hosting .ed-lg__p code,
+.ed--self-hosting .ed-qa code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+
+/* ── #enterprise-identity: live identity flow (IdP → Home governance → encryption boundary → devices) ─────────────── */
+.ed--self-hosting .idf {
+  display: grid;
+  gap: 18px;
+}
+
+.ed--self-hosting .idf__ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 14px 28px;
+}
+.ed--self-hosting .idf__ctl-g {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.ed--self-hosting .idf__ctl-l {
+  font: 500 11.5px/1.2 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.ed--self-hosting .idf__seg {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--bg-1) 76%, transparent);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--self-hosting .idf__seg button {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 500 13.5px/1 var(--sans);
+  color: var(--fg-2);
+  white-space: nowrap;
+  transition:
+    background-color 0.2s,
+    color 0.2s,
+    box-shadow 0.2s,
+    transform 0.16s var(--ease-out);
+}
+.ed--self-hosting .idf__seg button:hover {
+  color: var(--fg);
+}
+.ed--self-hosting .idf__seg button:active {
+  transform: scale(0.97);
+}
+.ed--self-hosting .idf__seg button:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 1px;
+}
+.ed--self-hosting .idf__seg--idp button[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 65%, transparent) inset;
+}
+.ed--self-hosting .idf__seg--ev button[aria-checked='true'] {
+  color: var(--on-btn);
+  background: var(--btn);
+}
+
+.ed--self-hosting .idf__plate {
+  padding: clamp(18px, 3vw, 40px);
+}
+.ed--self-hosting .idf__flow {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(64px, 7vw, 104px) minmax(
+      0,
+      1.3fr
+    ) clamp(64px, 6.4vw, 96px) minmax(0, 1fr);
+  align-items: stretch;
+}
+
+/* Nodes */
+.ed--self-hosting .idf__node {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: clamp(16px, 1.8vw, 22px);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-1) 93%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--self-hosting .idf__node--dev {
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px color-mix(in srgb, var(--azure) 38%, var(--line-2)) inset;
+}
+.ed--self-hosting .idf__kicker {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font: 500 11px/1.2 var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.ed--self-hosting .idf__kicker canvas {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+.ed--self-hosting .idf__name {
+  font-size: clamp(19px, 1.7vw, 23px);
+  line-height: 1.15;
+  letter-spacing: -0.022em;
+  max-width: none;
+}
+.ed--self-hosting .idf__sub {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  text-wrap: balance;
+}
+
+.ed--self-hosting .idf__card {
+  display: grid;
+  gap: 3px;
+  margin-top: auto;
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--self-hosting .idf__card b {
+  font: 500 13px/1.3 var(--mono);
+  color: var(--fg);
+  overflow-wrap: anywhere;
+}
+.ed--self-hosting .idf__card span {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-2);
+}
+.ed--self-hosting .idf__card[data-pop] {
+  animation: idf-pop 0.5s var(--ease-out);
+}
+
+/* Wire with a travelling packet */
+.ed--self-hosting .idf__wire {
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  padding-inline: 8px;
+  min-width: 0;
+}
+.ed--self-hosting .idf__wire-l {
+  font: 500 10.5px/1.3 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--sun-ink);
+  transition: color 0.2s;
+}
+.ed--self-hosting .idf__track {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 2px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--sun) 55%, var(--line-2));
+}
+.ed--self-hosting .idf__track::after {
+  content: '';
+  position: absolute;
+  right: -1px;
+  top: 50%;
+  width: 8px;
+  height: 8px;
+  border-top: 2px solid color-mix(in srgb, var(--sun) 70%, var(--line-2));
+  border-right: 2px solid color-mix(in srgb, var(--sun) 70%, var(--line-2));
+  transform: translateY(-50%) rotate(45deg);
+}
+.ed--self-hosting .idf__packet {
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 10px;
+  height: 10px;
+  margin-top: -5px;
+  border-radius: 50%;
+  background: var(--sun);
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, var(--sun) 22%, transparent),
+    0 0 14px color-mix(in srgb, var(--sun) 55%, transparent);
+  opacity: 0;
+}
+.ed--self-hosting .idf__wire[data-run] .idf__packet {
+  animation: idf-travel 0.9s cubic-bezier(0.55, 0, 0.3, 1) both;
+}
+.ed--self-hosting .idf__wire[data-off] .idf__wire-l {
+  color: var(--fg-4);
+}
+.ed--self-hosting .idf__wire[data-off] .idf__track {
+  background: repeating-linear-gradient(
+    90deg,
+    var(--line-2) 0 5px,
+    transparent 5px 10px
+  );
+}
+.ed--self-hosting .idf__wire[data-off] .idf__track::after {
+  border-color: var(--line-2);
+}
+.ed--self-hosting .idf__wire[data-off] .idf__packet {
+  display: none;
+}
+
+/* Home governance rows */
+.ed--self-hosting .idf__rows {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.ed--self-hosting .idf__row {
+  display: grid;
+  grid-template-columns: 16px minmax(0, auto) minmax(0, 1fr);
+  align-items: center;
+  gap: 9px;
+  padding: 8px 11px;
+  border-radius: 10px;
+  background: var(--fill);
+  transition:
+    background-color 0.35s,
+    box-shadow 0.35s;
+}
+.ed--self-hosting .idf__row canvas {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.ed--self-hosting .idf__row-k {
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--self-hosting .idf__row-v {
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--fg);
+  text-align: right;
+  text-wrap: balance;
+  transition: color 0.35s;
+}
+/* The value keeps the room of its longest scene (engines/reserve.js) and sits centred in it, level with its label. */
+.ed--self-hosting .idf__row-v > * {
+  align-self: center;
+}
+.ed--self-hosting .idf__row[data-hit] {
+  background: color-mix(in srgb, var(--sun) 11%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 32%, transparent) inset;
+  animation: idf-hit 0.9s var(--ease-out);
+}
+.ed--self-hosting .idf__row[data-hit] .idf__row-v {
+  color: var(--sun-ink);
+}
+
+/* Encryption boundary */
+.ed--self-hosting .idf__wall {
+  position: relative;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.ed--self-hosting .idf__wall-line {
+  position: absolute;
+  top: 4px;
+  bottom: 4px;
+  left: 50%;
+  border-left: 2px dashed color-mix(in srgb, var(--azure) 55%, transparent);
+}
+.ed--self-hosting .idf__lock {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: var(--bg-1);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--azure) 60%, transparent) inset,
+    0 0 0 6px color-mix(in srgb, var(--azure) 10%, transparent);
+}
+.ed--self-hosting .idf__lock canvas {
+  display: block;
+  width: 18px;
+  height: 18px;
+}
+.ed--self-hosting .idf__lock[data-held] {
+  animation: idf-held 1.1s var(--ease-out);
+}
+.ed--self-hosting .idf__wall-l {
+  position: relative;
+  padding: 5px 4px;
+  border-radius: 8px;
+  background: var(--bg-1);
+  font: 500 10px/1.35 var(--mono);
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  text-align: center;
+  color: var(--fg-3);
+}
+.ed--self-hosting .idf__wall-l b {
+  font-weight: 600;
+  color: var(--azure);
+}
+
+/* Devices */
+.ed--self-hosting .idf__safe {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 8px;
+  margin-top: 2px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  font: 500 13px/1.2 var(--sans);
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 12%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--live) 26%, transparent) inset;
+}
+.ed--self-hosting .idf__safe-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ed--self-hosting .idf__keys {
+  margin: auto 0 0;
+  padding-top: 6px;
+  font-size: 13.5px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+
+/* Story caption */
+.ed--self-hosting .idf__story {
+  position: relative;
+  z-index: 1;
+  max-width: 66ch;
+  margin: clamp(16px, 2vw, 24px) auto 0;
+  padding: 11px 18px;
+  border-radius: 14px;
+  font-size: 15px;
+  line-height: 1.5;
+  text-align: center;
+  text-wrap: balance;
+  color: var(--fg);
+  background: color-mix(in srgb, var(--bg-1) 88%, transparent);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+
+@keyframes idf-travel {
+  0% {
+    left: 0;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    left: calc(100% - 10px);
+    opacity: 0;
+  }
+}
+@keyframes idf-travel-v {
+  0% {
+    top: 0;
+    opacity: 0;
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 1;
+  }
+  100% {
+    top: calc(100% - 10px);
+    opacity: 0;
+  }
+}
+@keyframes idf-pop {
+  from {
+    transform: scale(0.96);
+    opacity: 0.4;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+@keyframes idf-hit {
+  0% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--sun) 32%, transparent) inset,
+      0 0 0 0 color-mix(in srgb, var(--sun) 40%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1px color-mix(in srgb, var(--sun) 32%, transparent) inset,
+      0 0 0 8px transparent;
+  }
+}
+@keyframes idf-held {
+  0% {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--azure) 60%, transparent) inset,
+      0 0 0 6px color-mix(in srgb, var(--azure) 10%, transparent);
+  }
+  35% {
+    box-shadow:
+      0 0 0 1.5px var(--azure) inset,
+      0 0 0 12px color-mix(in srgb, var(--azure) 18%, transparent);
+  }
+  100% {
+    box-shadow:
+      0 0 0 1.5px color-mix(in srgb, var(--azure) 60%, transparent) inset,
+      0 0 0 6px color-mix(in srgb, var(--azure) 10%, transparent);
+  }
+}
+
+/* Stacked flow on narrower screens: wires and the boundary turn horizontal-to-vertical */
+@media (max-width: 959px) {
+  .ed--self-hosting .idf__ctl {
+    align-items: stretch;
+  }
+  .ed--self-hosting .idf__flow {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--self-hosting .idf__wire {
+    grid-auto-flow: column;
+    justify-content: center;
+    align-items: center;
+    gap: 14px;
+    min-height: 68px;
+    padding: 6px 0;
+  }
+  .ed--self-hosting .idf__wire-l {
+    order: 2;
+    text-align: left;
+  }
+  .ed--self-hosting .idf__track {
+    order: 1;
+    width: 2px;
+    height: 48px;
+  }
+  .ed--self-hosting .idf__track::after {
+    right: auto;
+    top: auto;
+    left: 50%;
+    bottom: -1px;
+    transform: translateX(-50%) rotate(135deg);
+  }
+  .ed--self-hosting .idf__packet {
+    top: 0;
+    left: 50%;
+    margin: 0 0 0 -5px;
+  }
+  .ed--self-hosting .idf__wire[data-run] .idf__packet {
+    animation-name: idf-travel-v;
+  }
+  .ed--self-hosting .idf__wire[data-off] .idf__track {
+    background: repeating-linear-gradient(
+      180deg,
+      var(--line-2) 0 5px,
+      transparent 5px 10px
+    );
+  }
+  .ed--self-hosting .idf__wall {
+    grid-auto-flow: column;
+    justify-content: center;
+    align-items: center;
+    gap: 12px;
+    min-height: 76px;
+  }
+  .ed--self-hosting .idf__wall-line {
+    top: 50%;
+    bottom: auto;
+    left: 4px;
+    right: 4px;
+    border-left: 0;
+    border-top: 2px dashed color-mix(in srgb, var(--azure) 55%, transparent);
+  }
+  .ed--self-hosting .idf__wall-l {
+    padding: 5px 8px;
+    text-align: left;
+  }
+  .ed--self-hosting .idf__wall-l br {
+    display: none;
+  }
+  .ed--self-hosting .idf__wall-l b::before {
+    content: ' · ';
+    color: var(--fg-3);
+    font-weight: 500;
+  }
+}
+@media (max-width: 600px) {
+  .ed--self-hosting .idf__plate {
+    padding: 14px 10px;
+  }
+  .ed--self-hosting .idf__seg {
+    border-radius: 16px;
+  }
+  .ed--self-hosting .idf__seg button {
+    height: 30px;
+    padding: 0 11px;
+    font-size: 13px;
+  }
+  .ed--self-hosting .idf__row {
+    grid-template-columns: 16px minmax(0, 1fr);
+    row-gap: 2px;
+  }
+  .ed--self-hosting .idf__row-v {
+    grid-column: 2;
+    text-align: left;
+  }
+  .ed--self-hosting .idf__story {
+    font-size: 14.5px;
+    padding: 10px 14px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--self-hosting .idf__card[data-pop],
+  .ed--self-hosting .idf__row[data-hit],
+  .ed--self-hosting .idf__lock[data-held],
+  .ed--self-hosting .idf__wire[data-run] .idf__packet {
+    animation: none;
+  }
+  .ed--self-hosting .idf__seg button,
+  .ed--self-hosting .idf__row,
+  .ed--self-hosting .idf__row-v {
+    transition: none;
+  }
+}
+
+/* ── #topology-sim: 3-tab setup selector ────────────────────────────────────────────────────────────────────────────── */
+.ed--self-hosting .tsim {
+  display: grid;
+  gap: 18px;
+}
+.ed--self-hosting .tsim__rail {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.ed--self-hosting .tsim__tab {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 12px 15px;
+  border-radius: 14px;
+  font: 500 14px/1.3 var(--sans);
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg-1) 76%, transparent);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  text-align: left;
+  transition:
+    color 0.2s,
+    background-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.16s var(--ease-out);
+}
+.ed--self-hosting .tsim__tab:hover {
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--self-hosting .tsim__tab:active {
+  transform: scale(0.99);
+}
+.ed--self-hosting .tsim__tab[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow:
+    0 0 0 1.5px color-mix(in srgb, var(--sun) 65%, transparent) inset,
+    var(--shadow-window);
+}
+.ed--self-hosting .tsim__tab:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--self-hosting .tsim__tab canvas {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.ed--self-hosting .tsim__tab-txt {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ed--self-hosting .tsim__tab-txt b {
+  font-weight: 500;
+  text-wrap: balance;
+}
+.ed--self-hosting .tsim__tab-txt small {
+  font: 400 12px/1.3 var(--mono);
+  color: var(--fg-3);
+}
+
+.ed--self-hosting .tsim__plate {
+  padding: clamp(20px, 3vw, 44px);
+}
+.ed--self-hosting .tsim__stage {
+  position: relative;
+  z-index: 1;
+  max-width: 960px;
+  margin-inline: auto;
+}
+.ed--self-hosting .tsim__panel {
+  display: grid;
+  gap: 20px;
+  padding: clamp(20px, 2.8vw, 34px);
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--bg-1) 93%, transparent);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--self-hosting .tsim__panel[hidden] {
+  display: none;
+}
+.ed--self-hosting .tsim__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+  padding-bottom: 16px;
+  border-bottom: 1px solid var(--line);
+}
+.ed--self-hosting .tsim__title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+.ed--self-hosting .tsim__title canvas {
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.ed--self-hosting .tsim__title h3 {
+  font-size: clamp(20px, 1.9vw, 25px);
+  line-height: 1.2;
+  letter-spacing: -0.024em;
+  max-width: none;
+}
+.ed--self-hosting .tsim__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 5px 11px;
+  border-radius: 999px;
+  font: 500 12px/1.2 var(--mono);
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 13%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 28%, transparent) inset;
+}
+.ed--self-hosting .tsim__summary {
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  max-width: 64ch;
+  text-wrap: pretty;
+}
+.ed--self-hosting .tsim__cmd {
+  width: 100%;
+  min-width: 0;
+}
+.ed--self-hosting .tsim__cmd pre {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.ed--self-hosting .tsim__facts {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px 24px;
+  padding-top: 16px;
+  border-top: 1px solid var(--line);
+}
+.ed--self-hosting .tsim__fact {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+}
+.ed--self-hosting .tsim__fact dt {
+  font: 500 11.5px/1.3 var(--mono);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--fg-3);
+}
+.ed--self-hosting .tsim__fact dd {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: var(--fg);
+  text-wrap: pretty;
+}
+@media (max-width: 860px) {
+  .ed--self-hosting .tsim__rail {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--self-hosting .tsim__facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .ed--self-hosting .tsim__plate {
+    padding: 14px 10px;
+  }
+  .ed--self-hosting .tsim__panel {
+    padding: 18px 14px;
+    gap: 16px;
+  }
+}
+
+/* ── #privacy-seat: 3 storage policy cards ──────────────────────────────────────────────────────────────────────────── */
+.ed--self-hosting .pseat__grid {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(14px, 1.8vw, 22px);
+}
+.ed--self-hosting .pseat__card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+  padding: clamp(20px, 2.4vw, 28px);
+  border-radius: var(--r-4);
+  background: var(--sheet);
+  border: 1px solid var(--sheet-edge);
+}
+.ed--self-hosting .pseat__card--default {
+  border-color: color-mix(in srgb, var(--sun) 42%, var(--sheet-edge));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 18%, transparent) inset;
+}
+.ed--self-hosting .pseat__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 4px;
+}
+.ed--self-hosting .pseat__top canvas {
+  display: block;
+  flex: none;
+  width: 28px;
+  height: 28px;
+}
+.ed--self-hosting .pseat__meta {
+  font: 500 11.5px/1.2 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--fg-3);
+  padding: 4px 9px;
+  border-radius: 999px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--self-hosting .pseat__card--default .pseat__meta {
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 13%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 28%, transparent) inset;
+}
+.ed--self-hosting .pseat__card h3 {
+  font-size: clamp(21px, 1.8vw, 25px);
+  line-height: 1.18;
+  letter-spacing: -0.026em;
+  max-width: none;
+}
+.ed--self-hosting .pseat__body {
+  margin: 2px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+@media (max-width: 860px) {
+  .ed--self-hosting .pseat__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* Close eyebrow & dual CTAs */
+.ed--self-hosting .ed-close__in .ed-eyebrow {
+  margin-bottom: 10px;
+}
+.ed--self-hosting .ed-close__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px 24px;
+  margin-top: 26px;
+}

@@ -1,0 +1,293 @@
+
+/* Discussions only. */
+.ed--discussions .ed-eco--wall .ed-eco__label { order: 0; }
+.ed--discussions .ed-eco__wall {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: clamp(24px, 2.6vw, 34px) clamp(10px, 1.4vw, 20px);
+  width: 100%;
+  max-width: 1060px;
+}
+.ed--discussions .ed-eco__fig { min-width: 0; }
+.ed--discussions .ed-eco__fig span { white-space: normal; text-wrap: balance; }
+@media (max-width: 960px) {
+  .ed--discussions .ed-eco__wall { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .ed--discussions .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px 8px; }
+  .ed--discussions .ed-eco__fig span { font-size: 12.5px; }
+}
+
+.ed--discussions .ed-lede code,
+.ed--discussions .ed-spot__pts code,
+.ed--discussions .ed-loop__say code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 .86em/1 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+  white-space: nowrap;
+}
+.ed--discussions .disc-link {
+  display: inline-block;
+  margin-left: 6px;
+  font-weight: 500;
+  color: var(--fg);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ed--discussions .disc-link:hover { color: var(--sun-ink); }
+.ed--discussions .disc-link:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; border-radius: 3px; }
+
+/* ── Top-lit glass, the 0.3 card material. Dark: a translucent, blurred surface with a luminous top edge. Light: crisp
+   white with a soft shadow and no heavy outline. ──────────────────────────────────────────────────────────────────── */
+.ed--discussions {
+  --dsc-fill: color-mix(in srgb, var(--bg-1) 86%, transparent);
+  --dsc-fill-2: color-mix(in srgb, var(--bg-1) 70%, transparent);
+  --dsc-top: rgba(255, 255, 255, 0.1);
+  --dsc-ring: var(--line-2);
+  --dsc-shadow: var(--shadow-window);
+  --dsc-row: rgba(255, 255, 255, 0.035);
+}
+:root[data-theme="light"] .ed--discussions, html.light .ed--discussions {
+  --dsc-fill: #fff; --dsc-fill-2: rgba(255, 255, 255, 0.86); --dsc-top: rgba(255, 255, 255, 1); --dsc-ring: rgba(25, 23, 20, 0.07);
+  --dsc-shadow: 0 30px 70px -28px rgba(60, 40, 20, 0.22), 0 8px 22px -10px rgba(60, 40, 20, 0.12); --dsc-row: rgba(25, 23, 20, 0.028);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .ed--discussions {
+    --dsc-fill: #fff; --dsc-fill-2: rgba(255, 255, 255, 0.86); --dsc-top: rgba(255, 255, 255, 1); --dsc-ring: rgba(25, 23, 20, 0.07);
+    --dsc-shadow: 0 30px 70px -28px rgba(60, 40, 20, 0.22), 0 8px 22px -10px rgba(60, 40, 20, 0.12); --dsc-row: rgba(25, 23, 20, 0.028);
+  }
+}
+.ed--discussions .dsc-glass {
+  position: relative;
+  border-radius: 16px;
+  background: var(--dsc-fill);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow: inset 0 1px 0 var(--dsc-top), 0 0 0 1px var(--dsc-ring) inset, var(--dsc-shadow);
+}
+.ed--discussions .dsc-glass::before {
+  content: "";
+  position: absolute;
+  inset: 0 12% auto;
+  height: 1px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, var(--dsc-top), transparent);
+  pointer-events: none;
+}
+.ed--discussions button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+
+/* ── Shared room atoms (avatars, message rows, tags) ─────────────────────────────────────────────────────────────── */
+.dsr__av {
+  position: relative; display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: 50%;
+  font: 600 11px/1 var(--sans); letter-spacing: .02em; color: #fff; background: var(--av, var(--fill-2));
+}
+.dsr__av i { position: absolute; right: -1px; bottom: -1px; width: 9px; height: 9px; border-radius: 50%; background: var(--live); box-shadow: 0 0 0 2px var(--bg-1); }
+.dsr__av--agent { color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line) inset; }
+.dsr__av canvas { display: block; width: 18px; height: 18px; }
+.ed .dsr__mh { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; }
+.dsr__mh b { font-size: 14px; font-weight: 600; color: var(--fg); }
+.dsr__mh time { font-size: 12px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.dsr__tag { padding: 2px 7px; border-radius: 6px; font-size: 11.5px; font-weight: 500; color: var(--fg-2); background: var(--fill-2); }
+.dsr__tag--draft { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 15%, transparent); }
+.ed .dsr__mb { margin: 3px 0 0; font-size: 14.5px; line-height: 1.5; color: var(--fg); text-wrap: pretty; }
+.dsr__mb code { padding: 1px 5px; border-radius: 5px; font: 500 .88em/1.3 var(--mono); background: var(--fill-2); }
+.ed .dsr__mf { display: flex; align-items: center; gap: 6px; margin: 5px 0 0; font-size: 12.5px; color: var(--fg-3); }
+.dsr__mf svg { color: var(--live); flex: none; }
+.dsr__at { padding: 1px 5px; border-radius: 6px; font-weight: 500; color: var(--azure); background: color-mix(in srgb, var(--azure) 13%, transparent); }
+.dsr__raw { color: var(--sun-ink); text-decoration: underline wavy color-mix(in srgb, var(--sun) 70%, transparent); text-underline-offset: 3px; }
+.dsr__line { display: flex; align-items: center; gap: 10px; min-width: 0; padding-left: 4px; font-size: 13px; color: var(--fg-3); }
+.dsr__line .dsr__av { width: 22px; height: 22px; }
+.dsr__line .dsr__av canvas { width: 14px; height: 14px; }
+.dsr__line b { font-weight: 500; color: var(--fg-2); }
+.dsr__line--quiet { padding: 8px 12px; border-radius: 10px; background: var(--dsc-row); }
+.dsr__btn { height: 30px; padding: 0 13px; border-radius: 999px; font: 500 13px/1 var(--sans); color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line) inset; transition: transform .15s var(--ease-out), background-color .2s; }
+.dsr__btn:hover { background: color-mix(in srgb, var(--fg) 10%, transparent); }
+.dsr__btn:active { transform: scale(.97); }
+.dsr__btn--pri { color: var(--bg); background: var(--fg); box-shadow: none; }
+.dsr__btn--pri:hover { background: color-mix(in srgb, var(--fg) 88%, var(--bg)); }
+.ed .dsr__dacts { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; margin: 10px 0 0; }
+
+/* ── Agents answer only when you ask (#ask-by-name) ──────────────────────────────────────────────────────────────── */
+.dsr__tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
+.dsr__tab {
+  display: inline-flex; align-items: center; gap: 8px; height: 36px; padding: 0 15px; border-radius: 999px;
+  font: 500 13.5px/1 var(--sans); color: var(--fg-2); background: var(--dsc-fill-2); box-shadow: 0 0 0 1px var(--line) inset;
+  transition: color .2s, background-color .2s, box-shadow .2s, transform .15s var(--ease-out);
+}
+.dsr__tab:hover { color: var(--fg); }
+.dsr__tab:active { transform: scale(.98); }
+.dsr__tab i { width: 7px; height: 7px; border-radius: 50%; background: var(--fg-4); }
+.dsr__tab[aria-selected="true"] { color: var(--fg); background: var(--dsc-fill); box-shadow: inset 0 1px 0 var(--dsc-top), 0 0 0 1px var(--dsc-ring) inset, 0 8px 24px -12px rgba(0, 0, 0, .4); }
+.dsr__tab[aria-selected="true"] i { background: var(--sun); }
+.dsr__stage { display: grid; padding: clamp(20px, 3.2vw, 48px); }
+.dsr__win { z-index: 1; width: 100%; max-width: 1120px; margin: 0 auto; overflow: visible; }
+.dsr__hdr { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; padding: 16px 20px; border-bottom: 1px solid var(--line); }
+.dsr__ttl { display: grid; gap: 5px; min-width: 0; }
+.dsr__ttl > b { font-size: 17px; font-weight: 600; letter-spacing: -.01em; color: var(--fg); }
+.ed .dsr__meta { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; margin: 0; font-size: 13px; color: var(--fg-3); }
+.dsr__stack { display: inline-flex; padding-left: 6px; }
+.dsr__stack > span { display: grid; place-items: center; width: 22px; height: 22px; margin-left: -6px; border-radius: 50%; font: 600 8.5px/1 var(--sans); color: #fff; background: var(--av, var(--fill-2)); box-shadow: 0 0 0 2px var(--bg-1); }
+.dsr__stack .dsr__stack-a { background: var(--bg-2); }
+.dsr__stack canvas { display: block; width: 12px; height: 12px; }
+.dsr__lock { display: inline-flex; align-items: center; gap: 5px; }
+.ed .dsr__hacts { display: flex; align-items: center; gap: 6px; margin: 0; }
+.dsr__hbtn { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 9px; font-size: 13px; font-weight: 500; color: var(--fg); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.dsr__hico { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 9px; font-size: 9px; letter-spacing: 1px; color: var(--fg-2); }
+.dsr__hico--on { color: var(--fg); background: var(--fill-2); }
+.dsr__body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(330px, 390px); }
+.dsr__main { display: grid; grid-template-rows: auto 1fr auto; min-width: 0; min-height: 520px; padding: 6px 22px 18px; }
+.ed .dsr__day { display: flex; align-items: center; gap: 10px; margin: 8px 0 4px; font-size: 12px; color: var(--fg-3); }
+.dsr__day::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.dsr__thread { display: grid; align-content: start; gap: 16px; margin: 0; padding: 12px 0 18px; list-style: none; }
+.dsr__m, .dsr__draft { display: flex; align-items: flex-start; gap: 12px; min-width: 0; animation: dsc-in .4s var(--ease-out) both; }
+.dsr__m > div, .dsr__draft > div { min-width: 0; flex: 1; }
+.dsr__draft { padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--sun) 7%, var(--dsc-row)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 30%, transparent) inset; }
+@keyframes dsc-in { from { opacity: 0; transform: translateY(6px); } }
+.dsr__dock { display: grid; gap: 10px; }
+.dsr__comp { padding: 12px 14px 10px; border-radius: 14px; background: var(--dsc-row); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.ed .dsr__in { min-height: 2.6em; margin: 0; font-size: 14.5px; line-height: 1.5; color: var(--fg); }
+.dsr__in--ph { color: var(--fg-3); }
+.ed .dsr__tools { display: flex; align-items: center; gap: 8px; margin: 6px 0 0; }
+.dsr__tool { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 8px; border-radius: 8px; font: 500 13px/1 var(--sans); color: var(--fg-2); }
+.dsr__tool--run { box-shadow: 0 0 0 1px var(--line-2) inset; }
+.dsr__hint { margin-left: auto; font-size: 12.5px; color: var(--fg-3); }
+.dsr__send { display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; color: var(--fg-3); background: var(--fill-2); }
+.dsr__warn { padding: 12px 14px; border-radius: 14px; background: color-mix(in srgb, var(--sun) 9%, var(--dsc-row)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 34%, transparent) inset; animation: dsc-in .4s var(--ease-out) both; }
+.dsr__warn > p:first-child { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-2); }
+.dsr__warn b { color: var(--fg); font-weight: 600; }
+.dsr__panel { margin: 14px 14px 14px 0; padding: 16px; align-self: start; border-radius: 16px; }
+.ed .dsr__ph { display: flex; align-items: center; gap: 12px; margin: 0 0 14px; color: var(--fg-2); }
+.dsr__ph > span { display: grid; gap: 2px; min-width: 0; }
+.dsr__ph b { font-size: 15.5px; font-weight: 600; color: var(--fg); }
+.dsr__ph small { font-size: 12.5px; color: var(--fg-3); }
+.ed .dsr__pl { display: flex; justify-content: space-between; gap: 12px; margin: 12px 2px 6px; font-size: 12px; color: var(--fg-3); }
+.ed .dsr__pl span:first-child { font-weight: 500; color: var(--fg-2); }
+.dsr__group { display: grid; margin: 0; padding: 0; list-style: none; border-radius: 12px; background: var(--dsc-row); box-shadow: 0 0 0 1px var(--line) inset; }
+.dsr__group > li { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 9px 10px; }
+.dsr__group > li + li { border-top: 1px solid var(--line); }
+.dsr__group .dsr__av { width: 28px; height: 28px; }
+.dsr__group > li > span:not(.dsr__av) { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.dsr__group b { overflow: hidden; font-size: 13.5px; font-weight: 500; color: var(--fg); white-space: nowrap; text-overflow: ellipsis; }
+.dsr__group small { overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.dsr__pol {
+  display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 52%; height: 28px; padding: 0 9px; border-radius: 8px;
+  font: 500 12px/1 var(--sans); color: var(--fg); background: var(--dsc-fill); box-shadow: 0 0 0 1px var(--line-2) inset; transition: box-shadow .2s;
+}
+.dsr__pol span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.dsr__pol svg { flex: none; color: var(--fg-3); }
+.dsr__pol[aria-expanded="true"] { box-shadow: 0 0 0 1.5px var(--azure) inset; }
+.ed .dsr__pfoot { display: flex; align-items: flex-start; gap: 8px; margin: 14px 2px 0; font-size: 12px; line-height: 1.45; color: var(--fg-3); }
+.dsr__pfoot svg { flex: none; margin-top: 2px; }
+/* The answer-policy menu, drawn large: it is the subject of the section, not a detail inside a screenshot. */
+.dsr__menu {
+  position: absolute; z-index: 5; right: -18px; width: min(380px, calc(100vw - 40px)); display: grid; gap: 2px; padding: 8px;
+  border-radius: 16px; background: var(--glass-fill-menu, var(--dsc-fill)); -webkit-backdrop-filter: blur(24px) saturate(1.4); backdrop-filter: blur(24px) saturate(1.4);
+  box-shadow: inset 0 1px 0 var(--dsc-top), 0 0 0 1px var(--dsc-ring) inset, 0 34px 80px -20px rgba(0, 0, 0, .55), 0 10px 26px -10px rgba(0, 0, 0, .35);
+  animation: dsc-pop .22s var(--ease-out) both; transform-origin: 80% 0;
+}
+:root[data-theme="dark"] .dsr__menu { background: color-mix(in srgb, var(--bg-1) 94%, transparent); }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .dsr__menu { background: color-mix(in srgb, var(--bg-1) 94%, transparent); } }
+.dsr__menu[hidden] { display: none; }
+@keyframes dsc-pop { from { opacity: 0; transform: translateY(-4px) scale(.97); } }
+.dsr__menu button { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 11px 13px; border-radius: 11px; text-align: left; transition: background-color .15s; }
+.dsr__menu button:hover, .dsr__menu button:focus-visible { background: var(--fill-2); }
+.dsr__menu button[aria-checked="true"] { background: color-mix(in srgb, var(--azure) 12%, transparent); }
+.dsr__menu button > span { display: grid; gap: 3px; }
+.dsr__menu b { font-size: 15px; font-weight: 500; color: var(--fg); }
+.dsr__menu small { font-size: 13px; line-height: 1.4; color: var(--fg-3); }
+.dsr__menu svg { flex: none; margin-top: 4px; color: var(--azure); }
+.ed .dsr__status { min-height: 2.9em; max-width: 70ch; margin: 16px 0 0; font-size: 15.5px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+
+/* ── Discussion Workflows (#workflows) ───────────────────────────────────────────────────────────────────────────── */
+.dwf__top { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; margin-bottom: 16px; }
+.dwf__kinds button[aria-checked="true"] { background: var(--fill-2); color: var(--fg); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.ed .dwf__desc { margin: 0; font-size: 14px; color: var(--fg-3); }
+.dwf__stage { display: grid; padding: clamp(20px, 3.2vw, 48px); }
+.dwf__win { z-index: 1; width: 100%; max-width: 940px; margin: 0 auto; overflow: hidden; }
+.dwf__hdr { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; padding: 15px 20px; border-bottom: 1px solid var(--line); }
+.dwf__hdr b { font-size: 15.5px; font-weight: 600; color: var(--fg); }
+.dwf__hdr span { font-size: 12.5px; color: var(--fg-3); }
+.dwf__body { display: grid; gap: 14px; min-height: 470px; align-content: start; padding: 18px 22px 8px; }
+.dwf__body.is-in .dwf__now, .dwf__body.is-in .dwf__synth { animation: dsc-in .45s var(--ease-out) both; }
+.ed .dwf__ask { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin: 0; font-size: 14.5px; color: var(--fg); }
+.dwf__ask .dsr__av { width: 26px; height: 26px; font-size: 9.5px; }
+.dwf__ask b { font-weight: 600; }
+.dwf__ask small { display: inline-flex; align-items: center; gap: 5px; width: 100%; padding-left: 36px; font-size: 12.5px; color: var(--fg-3); }
+.dwf__ask small b { font-weight: 500; color: var(--fg-2); }
+.dwf__strip { display: flex; align-items: center; gap: 10px 14px; padding: 10px 14px; border-radius: 12px; background: var(--dsc-row); box-shadow: 0 0 0 1px var(--line) inset; }
+.ed .dwf__strip p { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; flex: 1; min-width: 0; margin: 0; font-size: 13.5px; color: var(--fg-3); }
+.dwf__strip p b { font-weight: 600; color: var(--fg); }
+.dwf__spin { display: grid; place-items: center; flex: none; width: 16px; height: 16px; border-radius: 50%; border: 2px solid var(--line-2); border-top-color: var(--fg-2); animation: dsc-spin 1s linear infinite; }
+.dwf__strip.is-done .dwf__spin { border: 0; color: var(--live); background: color-mix(in srgb, var(--live) 16%, transparent); animation: none; }
+@keyframes dsc-spin { to { transform: rotate(360deg); } }
+.dwf__marks { display: inline-flex; gap: 4px; }
+.dwf__marks canvas { display: block; width: 13px; height: 13px; }
+.dwf__ctl { display: inline-flex; align-items: center; height: 28px; padding: 0 11px; border-radius: 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-2); box-shadow: 0 0 0 1px var(--line) inset; white-space: nowrap; }
+.dwf__log { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ed .dwf__div { display: flex; align-items: center; gap: 12px; margin: 4px 0 8px; font-size: 12.5px; font-weight: 500; color: var(--fg-3); }
+.dwf__div::before, .dwf__div::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.ed .dwf__digest { display: flex; gap: 10px; margin: 0; padding: 9px 13px; border-radius: 11px; font-size: 13px; line-height: 1.45; color: var(--fg-2); background: var(--dsc-row); }
+.dwf__digest b { flex: none; font-weight: 600; color: var(--fg); }
+.ed .dwf__note { display: flex; gap: 8px; margin: 0 0 10px; font-size: 13px; color: var(--fg-3); }
+.dwf__rows { display: grid; gap: 14px; margin: 0; padding: 0; list-style: none; }
+.dwf__row { display: flex; align-items: flex-start; gap: 12px; min-width: 0; }
+.dwf__row > div { min-width: 0; flex: 1; }
+.dwf__body.is-in .dwf__rows > li { animation: dsc-in .45s var(--ease-out) both; animation-delay: calc(var(--i) * 120ms + 80ms); }
+.dwf__chip { padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; color: var(--fg-2); background: var(--fill-2); }
+.dwf__chip[data-tone="azure"] { color: var(--azure); background: color-mix(in srgb, var(--azure) 14%, transparent); }
+.dwf__chip[data-tone="sun"] { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 15%, transparent); }
+.dwf__chip[data-tone="live"] { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.dwf__card { display: flex; align-items: flex-start; gap: 12px; padding: 14px 16px; border-radius: 14px; background: color-mix(in srgb, var(--live) 6%, var(--dsc-row)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--live) 26%, transparent) inset; }
+.dwf__card > div { min-width: 0; flex: 1; }
+.ed .dwf__sd { display: flex; flex-wrap: wrap; gap: 6px 16px; margin: 8px 0 0; font-size: 12.5px; color: var(--fg-3); }
+.dwf__sd span { display: inline-flex; align-items: center; gap: 5px; }
+.dwf__sd svg { color: var(--live); }
+.ed .dwf__after { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 12px 0 0; font-size: 12.5px; color: var(--fg-3); }
+.dwf__after > span:first-child { display: inline-flex; align-items: center; gap: 5px; margin-right: auto; }
+.dwf__after svg { color: var(--live); }
+.dwf__steps { display: flex; flex-wrap: wrap; gap: 6px; padding: 12px 18px 16px; border-top: 1px solid var(--line); }
+.dwf__steps button { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px 0 5px; border-radius: 999px; font: 500 12.5px/1 var(--sans); color: var(--fg-3); transition: color .2s, background-color .2s; }
+.dwf__steps button:hover { color: var(--fg); }
+.dwf__steps i { display: grid; place-items: center; width: 22px; height: 22px; border-radius: 50%; font: 600 11px/1 var(--sans); font-style: normal; box-shadow: 0 0 0 1px var(--line-2) inset; }
+.dwf__steps button[data-done] i { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); box-shadow: none; }
+.dwf__steps button[aria-current="step"] { color: var(--fg); background: var(--fill-2); }
+.dwf__steps button[aria-current="step"] i { color: var(--bg); background: var(--fg); box-shadow: none; }
+
+@media (max-width: 1040px) {
+  .dsr__body { grid-template-columns: minmax(0, 1fr); }
+  .dsr__main { min-height: 0; }
+  .dsr__panel { margin: 0 14px 14px; }
+  .dsr__menu { right: 8px; }
+}
+@media (max-width: 720px) {
+  .dsr__stage, .dwf__stage { padding: 14px 10px 18px; }
+  .dsr__hdr { padding: 13px 14px; }
+  .dsr__main { padding: 4px 14px 14px; }
+  .dsr__panel { margin: 0 8px 8px; padding: 12px; }
+  /* Phones: the answer-policy control moves under the agent's name instead of squeezing it. */
+  .dsr__group > li[data-dsr-agent] { flex-wrap: wrap; row-gap: 8px; }
+  .dsr__group > li[data-dsr-agent] .dsr__pol { flex: 1 0 calc(100% - 38px); max-width: none; margin-left: 38px; justify-content: space-between; }
+  .dsr__hint { display: none; }
+  .dsr__tool--run { margin-right: auto; }
+  .dsr__menu { left: 6px; right: 6px; width: auto; }
+  .dsr__menu b { font-size: 14.5px; }
+  .dsr__tab { height: auto; min-height: 34px; padding: 7px 13px; font-size: 13px; }
+  .dwf__kinds { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; border-radius: 16px; }
+  .dwf__kinds button { height: auto; min-height: 34px; padding: 6px; font-size: 12px; line-height: 1.2; white-space: normal; text-align: center; }
+  .dwf__body { min-height: 0; padding: 14px 14px 6px; }
+  .dwf__strip { flex-wrap: wrap; }
+  .dwf__ctl { height: 26px; padding: 0 9px; }
+  .dwf__steps { padding: 10px 12px 12px; }
+  .dwf__steps button span { display: none; }
+  .dwf__steps button { padding: 0 5px; }
+  .dwf__steps button[aria-current="step"] span { display: inline; }
+  .dwf__steps button[aria-current="step"] { padding-right: 12px; }
+  .ed .dsr__mb { font-size: 14px; }
+  .ed .dsr__status { font-size: 14.5px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsr__m, .dsr__draft, .dsr__warn, .dsr__menu, .dwf__body.is-in .dwf__now, .dwf__body.is-in .dwf__synth, .dwf__body.is-in .dwf__rows > li { animation: none; }
+  .dwf__spin { animation: none; }
+}

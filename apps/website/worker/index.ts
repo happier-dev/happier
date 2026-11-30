@@ -3,8 +3,13 @@
  *
  * The site itself is fully prerendered: every route is a real file under dist/,
  * served by the Workers static-asset layer without ever invoking this script.
- * Those requests are free and unlimited. The Worker receives /ingest/*
- * and /api/github/stars through run_worker_first in wrangler.toml.
+ * Those requests are free and unlimited. `run_worker_first` in wrangler.toml
+ * directs `/ingest/*`, `/api/alpha/*`, and `/api/github/stars` to this script.
+ * The navigation fetches the public star count on its own origin. The Worker
+ * looks it up on GitHub and caches it at the edge.
+ * Alpha signup sends the submitted email to Kit from the Worker. Joining
+ * through Discord opens a consent page on Discord, then the Worker assigns
+ * the Alpha role using Discord's API.
  *
  * ---------------------------------------------------------------------------
  * First-party analytics ingest
@@ -16,7 +21,7 @@
  *     blocks `*.i.posthog.com`, so a direct integration measures the slice of
  *     our market least representative of our market. That is not a rounding
  *     error on a developer tool.
- *   - The page can then truthfully say it contacts no host but happier.dev.
+ *   - The page sends analytics requests only to its own origin.
  *
  * The circumvention question, answered rather than dodged: an ad blocker blocks
  * trackers because trackers track people. This one does not — no cookie, no
@@ -37,12 +42,13 @@
  * proxy lives here behind an explicit path check instead.
  */
 
+import { handleAlpha, type AlphaEnv } from './alpha';
 import { handleGitHubStars } from './githubStars';
 
 const API_ORIGIN = 'https://eu.i.posthog.com';
 const ASSETS_ORIGIN = 'https://eu-assets.i.posthog.com';
 
-interface Env {
+interface Env extends AlphaEnv {
     ASSETS: { fetch: (request: Request) => Promise<Response> };
 }
 
@@ -81,11 +87,16 @@ export default {
             return proxyToPostHog(request, url);
         }
 
+        if (url.pathname.startsWith('/api/alpha/')) {
+            const response = handleAlpha(request, url, env);
+            if (response) return response;
+        }
+
         if (request.method === 'GET' && url.pathname === '/api/github/stars') {
             return handleGitHubStars(url);
         }
 
-        // Other requests fall back to the asset layer, which applies
+        // Anything else that reaches the script falls back to the asset layer, which applies
         // _headers, _redirects and not_found_handling exactly as configured.
         return env.ASSETS.fetch(request);
     },

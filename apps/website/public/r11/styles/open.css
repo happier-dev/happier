@@ -1,0 +1,101 @@
+/* /open: the philosophy, the promises, the books. */
+.eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--fg-2); }
+.eyebrow i { width: 6px; height: 6px; border-radius: 9px; background: var(--sun); }
+
+/* The hero: the home page's framed sunrise, without a window in front of it. */
+.ohero { position: relative; padding: var(--frame-top) var(--frame-inset) 0; }
+.oframe { position: relative; min-height: calc(100svh - var(--frame-top) - var(--frame-inset)); border-radius: var(--r-4); overflow: hidden; isolation: isolate; background: var(--frame-fill);
+  border: 1px solid var(--edge); border-top-color: var(--edge-top); border-bottom-color: var(--edge-bottom); box-shadow: var(--shadow-float); display: flex; flex-direction: column; align-items: center; }
+.oframe .stage { z-index: 0; pointer-events: none; }
+.oframe__copy { position: relative; z-index: 2; display: flex; flex-direction: column; align-items: center; text-align: center; padding: clamp(40px, 8svh, 96px) var(--gut) 0; }
+.oframe__copy h1 { margin-top: 20px; max-width: 18ch; }
+.oframe__copy .lede { margin-inline: auto; max-width: 62ch; }
+.oframe__copy .actions { justify-content: center; }
+@media (max-width: 620px) { .oframe { border-radius: 20px; min-height: 92svh; } .ohero { padding-inline: 8px; } }
+
+/* The stance: one line at display size, light crossing its words as you read; the words around it at reading size.
+   At rest, reduced motion or no script, it is plain text. */
+.manifesto { max-width: 980px; }
+.manifesto__lead { margin: 0; max-width: 52ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.manifesto__line { margin: 20px 0 0; font-size: var(--fs-display); font-weight: 400; line-height: 1.02; letter-spacing: var(--track-display); text-wrap: balance; }
+.manifesto .w { opacity: calc(.42 + .58 * var(--w, 1)); color: color-mix(in oklab, var(--fg), var(--sun-ink) calc(var(--g, 0) * 100%)); }
+.manifesto__more { margin: clamp(48px, 5vw, 72px) 0 0; max-width: 58ch; font-size: var(--fs-lede); line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+
+/* All of Happier under one licence: the five parts under one brace, what that means beneath them. */
+.mit { margin: clamp(56px, 6vw, 88px) 0 0; max-width: 880px; text-align: center; }
+.mit__brace { display: flex; align-items: center; gap: 14px; font-size: 14.5px; font-weight: 500; letter-spacing: -.01em; white-space: nowrap; }
+.mit__brace::before, .mit__brace::after { content: ''; flex: 1; height: 14px; margin-top: 14px; border-top: 1px solid var(--line-2); }
+.mit__brace::before { border-left: 1px solid var(--line-2); border-top-left-radius: 10px; }
+.mit__brace::after { border-right: 1px solid var(--line-2); border-top-right-radius: 10px; }
+.mit__parts { list-style: none; margin: 20px 0 0; padding: 0; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 24px 12px; font-size: 15px; letter-spacing: -.01em; color: var(--fg-2); }
+.mit__parts li { display: flex; flex-direction: column; align-items: center; gap: 12px; }
+.mit__facts { list-style: none; margin: 32px 0 0; padding: 22px 0 0; border-top: 1px solid var(--line); display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 32px; font-size: 15px; letter-spacing: -.01em; }
+.mit__facts li { display: inline-flex; align-items: center; gap: 8px; }
+.mit__facts svg { flex: none; color: var(--fg-2); }
+.mit__repo { margin-top: 18px; font-family: var(--mono); font-size: 13px; letter-spacing: 0; }
+@media (max-width: 620px) { .mit__parts { display: flex; flex-wrap: wrap; justify-content: center; gap: 24px 0; } .mit__parts li { flex: 0 0 33.333%; } .mit__facts { flex-direction: column; align-items: center; } }
+
+/* Promises: big numerals on the planet's ramp, one rail. */
+.promises { list-style: none; margin: 0; padding: 0; counter-reset: p; }
+.promises li { position: relative; display: grid; grid-template-columns: 48px minmax(0, 1fr); gap: 0 12px; padding: 26px 0; border-top: 1px solid var(--line); }
+.promises li:first-child { border-top: 0; padding-top: 4px; }
+.promises canvas { display: block; grid-row: 1 / span 2; }
+.promises h3 { font-size: clamp(19px, 1.6vw, 23px); font-weight: 500; letter-spacing: -.022em; }
+.promises p { margin: 8px 0 0; color: var(--fg-2); font-size: 16px; line-height: 1.58; text-wrap: pretty; max-width: 58ch; }
+
+/* The money sheet: one sheet, hairline cells, a title and a quiet scope phrase per widget. */
+.mo-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 16px 32px; margin-bottom: 32px; }
+.mo-head .lede { max-width: 62ch; }
+.msheet { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); }
+.mcell { grid-column: span 6; padding: clamp(18px, 2vw, 28px); min-width: 0; box-shadow: -1px 0 0 var(--line), 0 -1px 0 var(--line); }
+.mcell--full { grid-column: 1 / -1; }
+.mcell--gauge { grid-column: span 7; } .mcell--paid { grid-column: span 5; }
+.wh { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; margin-bottom: 18px; font-size: 14.5px; }
+.wh b { font-weight: 500; letter-spacing: -.01em; }
+.wh span { color: var(--fg-3); font-size: 13.5px; }
+@media (max-width: 860px) { .msheet { grid-template-columns: minmax(0, 1fr); } .mcell, .mcell--gauge, .mcell--paid { grid-column: 1 / -1; } }
+
+.chart { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(3px, .6vw, 8px); height: 160px; grid-template-rows: minmax(0, 1fr); align-items: stretch; border-bottom: 1px solid var(--line-2); position: relative; }
+.chart canvas { width: 100%; height: 100%; min-height: 0; display: block; }
+.chart__none { position: absolute; left: 50%; top: 34%; transform: translate(-50%, -50%); padding: 5px 11px; border-radius: 999px; background: var(--bg-1); box-shadow: 0 0 0 1px var(--line) inset; font-size: 13px; color: var(--fg-2); white-space: nowrap; }
+.xl { display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: clamp(3px, .6vw, 8px); margin-top: 8px; font-size: 12.5px; color: var(--fg-3); font-variant-numeric: tabular-nums; }
+.xl span { text-align: center; }
+.xl .m { display: inline; } @media (max-width: 760px) { .xl .m { display: none; } }
+.lg { display: flex; flex-wrap: wrap; gap: 6px 18px; margin-top: 14px; font-size: 13.5px; color: var(--fg-2); }
+.lg span { display: inline-flex; align-items: center; gap: 7px; }
+.lg i { width: 8px; height: 8px; border-radius: 2px; background: var(--c); }
+.fx { margin: 12px 0 0; font-size: 13.5px; color: var(--fg-3); text-wrap: pretty; }
+
+.gauge { display: grid; grid-template-columns: 148px minmax(0, 1fr); gap: 20px; align-items: center; }
+.gauge canvas { display: block; width: 148px !important; height: 148px !important; }
+.lim { display: grid; gap: 10px; min-width: 0; font-size: 14.5px; }
+.lim > div { display: grid; grid-template-columns: 84px minmax(0, 1fr) 42px; gap: 10px; align-items: center; }
+.lim .track { position: relative; height: 8px; border-radius: 4px; overflow: hidden; background-image: radial-gradient(circle at center, var(--fg-4) 0 1px, transparent 1.4px); background-size: 4px 4px; background-position: 0 0; }
+.lim .track b { position: absolute; inset: 0 auto 0 0; background: var(--gold); border-radius: 4px; width: var(--v); min-width: 2px; transition: width .4s var(--ease-out); }
+.lim .pc { text-align: right; font-variant-numeric: tabular-nums; }
+.lim-note { margin: 14px 0 0; font-size: 13.5px; color: var(--fg-3); }
+@media (max-width: 460px) { .gauge { grid-template-columns: minmax(0, 1fr); justify-items: center; } .lim { width: 100%; } }
+.big { font-size: clamp(52px, 5vw, 72px); line-height: 1; letter-spacing: -.05em; font-variant-numeric: tabular-nums; }
+.big small { font-size: 16px; letter-spacing: -.01em; color: var(--fg-3); margin-left: 8px; }
+.paid-split { margin: 16px 0 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 14.5px; color: var(--fg-2); }
+.paid-split li { display: flex; justify-content: space-between; padding-top: 6px; border-top: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+/* Phone: the sheet and the rows recompose; only a value stays beside a label. */
+@media (max-width: 620px) { .chart { height: 120px; } }
+
+/* Supporters: the wall's own line, then the latest numbers as the in-app supporter chip. */
+.owall { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 10px; max-width: 880px; margin-inline: auto; }
+.owall:empty { display: none; }
+.owall__more { font-size: 13.5px; color: var(--fg-3); }
+.owall__actions { justify-content: center; }
+
+/* How Happier pays for itself: the two pillars, stacked beside the heading like the promises. */
+.funding { list-style: none; margin: 0; padding: 0; display: grid; gap: 16px; }
+.funding li { display: flex; flex-direction: column; gap: 12px; padding: clamp(22px, 2.4vw, 32px); min-width: 0; }
+.funding h3 { font-size: clamp(20px, 1.7vw, 24px); font-weight: 400; letter-spacing: -.022em; }
+.funding p { margin: 0; color: var(--fg-2); font-size: 16px; line-height: 1.58; text-wrap: pretty; max-width: 58ch; }
+.funding .actions { margin-top: 6px; }
+
+.sig { display: flex; align-items: center; gap: 14px; margin-top: 28px; text-align: left; color: var(--fg-2); font-size: 15px; line-height: 1.5; }
+.sig b { color: var(--fg); font-weight: 500; }
+.dusk__thanks { margin: 0; max-width: 20ch; font-family: var(--display); font-size: var(--fs-h2); line-height: 1.08; letter-spacing: var(--track-h2); text-wrap: balance; }
+.dusk__note { margin: 24px auto 0; max-width: 60ch; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.55; text-wrap: pretty; }

@@ -1,0 +1,581 @@
+/* Mobile & Tablet Companion feature page (.ed--mobile) */
+.ed--mobile .mb-sim {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr); /* R12: the tab rail wraps instead of widening the page on phones */
+  gap: 18px;
+}
+.ed--mobile .mb-sim__top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.ed--mobile .mb-tabs {
+  margin: 0;
+}
+.ed--mobile .mb-tab {
+  gap: 8px;
+}
+.ed--mobile .mb-badge {
+  font: 500 11px/1 var(--sans);
+  padding: 3px 7px;
+  border-radius: 999px;
+  color: var(--fg-3);
+  background: var(--fill-2);
+}
+.ed--mobile .mb-tab[aria-selected="true"] .mb-badge {
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 16%, transparent);
+}
+.ed--mobile .mb-reset {
+  padding: 7px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: var(--fg-2);
+  font: 500 12.5px/1 var(--sans);
+  transition: background-color .15s, color .15s;
+}
+.ed--mobile .mb-reset:hover {
+  background: var(--fill-2);
+  color: var(--fg);
+}
+
+/* Main interactive stage */
+.ed--mobile .mb-stage {
+  border-radius: var(--r-4);
+  /* R13: the shared stage material (.ed-sheet), no warm wash: it tinted the white page beige in light mode. */
+  background: var(--sheet);
+  border: 1px solid var(--edge);
+  border-top-color: var(--edge-top);
+  border-bottom-color: var(--edge-bottom);
+  box-shadow: var(--shadow-card);
+  padding: 24px;
+}
+.ed--mobile .mb-panel[hidden] {
+  display: none !important; /* R13: the per-panel display:grid rules below tied on specificity and won, so the lock-screen panel never hid */
+}
+/* Mode 1: lock-screen approvals, the phone beside its explanation */
+.ed--mobile .mb-panel[data-mb-panel="iphone-push"] {
+  display: grid;
+  grid-template-columns: minmax(0, 340px) minmax(0, 1fr);
+  gap: 40px;
+  align-items: center;
+}
+.ed--mobile .mb-aside {
+  display: grid;
+  gap: 12px;
+  align-content: start;
+}
+.ed--mobile .mb-aside__k {
+  margin: 0;
+  font: 600 12.5px/1 var(--sans);
+  color: var(--sun-ink);
+}
+.ed--mobile .mb-aside h3 {
+  margin: 0;
+  font: 500 22px/1.25 var(--display);
+  color: var(--fg);
+}
+.ed--mobile .mb-aside p {
+  margin: 0;
+  font-size: 14.5px;
+  line-height: 1.6;
+  color: var(--fg-2);
+}
+.ed--mobile .mb-checks {
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 8px;
+  font-size: 13.5px;
+  color: var(--fg-2);
+}
+.ed--mobile .mb-checks li {
+  padding-left: 18px;
+  position: relative;
+}
+.ed--mobile .mb-checks li::before {
+  content: '✓';
+  position: absolute;
+  left: 0;
+  color: var(--sun-ink);
+  font-weight: 600;
+}
+
+/* Shared interactive buttons */
+.ed--mobile .mb-act {
+  padding: 6px 12px;
+  border-radius: 8px;
+  font: 500 12px/1 var(--sans);
+  background: var(--fill-2);
+  color: var(--fg);
+  transition: background-color .15s, opacity .15s;
+}
+.ed--mobile .mb-act:hover {
+  background: color-mix(in srgb, var(--fg) 12%, transparent);
+}
+.ed--mobile .mb-act--ok {
+  background: var(--fg);
+  color: var(--bg);
+}
+.ed--mobile .mb-act--ok:hover {
+  background: var(--fg);
+  opacity: .88;
+}
+/* Mode 2: iPad Multi-Pane + Docked Terminal */
+.ed--mobile .mb-chip {
+  font: 500 11px/1 var(--mono);
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--fg-2);
+}
+.ed--mobile .mb-pane__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font: 600 11.5px/1 var(--mono);
+  color: var(--fg-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+/* Mode 3: QR E2EE Pairing */
+.ed--mobile .mb-pair-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
+  gap: 20px;
+  align-items: stretch;
+}
+.ed--mobile .mb-pair-desk {
+  border-radius: 18px;
+  background: var(--fill);
+  color: var(--fg);
+  border: 1px solid var(--line);
+  padding: 16px;
+  display: grid;
+  gap: 14px;
+}
+.ed--mobile .mb-qr-box {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+}
+.ed--mobile .mb-qr__grid {
+  flex: none;
+  width: 132px;
+  height: 132px;
+  padding: 10px;
+  border-radius: 14px;
+  background: #f5f2ec;
+  display: grid;
+  grid-template-columns: repeat(11, 1fr);
+  gap: 2px;
+}
+.ed--mobile .mb-qr__grid i {
+  border-radius: 1.5px;
+  background: transparent;
+}
+.ed--mobile .mb-qr__grid i.is-on {
+  background: #121110;
+}
+.ed--mobile .mb-qr-meta {
+  display: grid;
+  gap: 8px;
+}
+.ed--mobile .mb-qr-meta b {
+  font: 600 15px/1.2 var(--display);
+}
+.ed--mobile .mb-qr-meta p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.ed--mobile .mb-qr-acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  min-height: 24px;
+}
+.ed--mobile .mb-qr-wait {
+  font: 500 12px/1 var(--sans);
+  color: var(--fg-2);
+}
+.ed--mobile .mb-pair-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 10px;
+}
+.ed--mobile .mb-pair-step {
+  display: grid;
+  grid-template-columns: 28px 1fr;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--fill);
+  border: 1px solid var(--line);
+  opacity: 0.62;
+  transition: opacity .2s, border-color .2s;
+}
+.ed--mobile .mb-pair-step.is-on {
+  opacity: 1;
+  border-color: color-mix(in srgb, var(--sun) 45%, var(--line));
+}
+.ed--mobile .mb-pair-step.is-deny {
+  border-color: rgba(248, 113, 113, 0.5);
+}
+.ed--mobile .mb-pair-step span {
+  font: 600 12px/1.4 var(--mono);
+  color: var(--sun-ink);
+}
+.ed--mobile .mb-pair-step b {
+  display: block;
+  font: 600 14px/1.3 var(--sans);
+  color: var(--fg);
+  margin-bottom: 3px;
+}
+.ed--mobile .mb-pair-step p {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--fg-2);
+}
+
+/* Stage footer metadata */
+.ed--mobile .mb-meta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 13.5px;
+  color: var(--fg-2);
+}
+.ed--mobile .mb-meta p {
+  margin: 0;
+}
+.ed--mobile .mb-meta__plat {
+  font: 500 12px/1.4 var(--mono);
+  color: var(--fg-3);
+}
+
+/* Voice spotlight: a portrait phone capture, sized like the other phone frames */
+.ed--mobile #mobile-voice .ed-spot__pic > .ed-fit {
+  width: min(100%, 300px);
+  margin-inline: auto;
+}
+.ed--mobile .mb-voice { position: absolute; inset: 0; }
+.ed--mobile .mb-voice img { display: block; width: 100%; height: auto; }
+.ed--mobile .mb-voice__band { position: absolute; left: 0; right: 0; top: 0; height: 5.4%; background: rgb(19, 17, 17); }
+:root[data-theme="light"] .ed--mobile .mb-voice__band { background: rgb(246, 246, 246); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .ed--mobile .mb-voice__band { background: rgb(246, 246, 246); } }
+
+@media (max-width: 860px) {
+  .ed--mobile #mobile-voice .ed-spot__pic > .ed-fit {
+    width: min(100%, 248px);
+  }
+  .ed--mobile .mb-panel[data-mb-panel="iphone-push"],
+  .ed--mobile .mb-pair-grid {
+    grid-template-columns: 1fr;
+  }
+  .ed--mobile .mb-qr-box {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+
+/* ── R15: OS surfaces inside the shared device frame (engines/phone.js) ──────────────────────────────────────────
+   Sized in cqw of the device: one point of the 393 pt iPhone screen is 0.2407cqw. iOS values follow Apple's anatomy:
+   a 20 pt date above a ~100 pt clock, notification platters (22 pt corners, 38 pt app icon, 15 pt title and body, 13 pt
+   time) in a frosted material, the long-press action menu (14 pt corners, 44 pt rows, 17 pt labels, red for destructive),
+   the 37 pt Dynamic Island (compact 250 pt, expanded 371 pt with 44 pt corners), a medium widget (338 pt wide, 23 pt
+   corners) on the 4-column home grid with 62 pt icons and the dock. The phone follows the site's appearance. */
+.ed--mobile { --os-mat: rgba(36, 36, 42, .55); --os-ink: #fff; --os-ink-2: rgba(235, 235, 245, .62); --os-sep: rgba(255, 255, 255, .14);
+  --os-menu: rgba(44, 44, 48, .8); --os-panel: rgba(255, 255, 255, .07); --os-chip: rgba(255, 255, 255, .16);
+  --an-surf: rgba(30, 31, 36, .94); --an-ink: #e6e1e5; --an-ink-2: #c4c7c5; --an-accent: #a8c7fa; --an-on-accent: #062e6f; --an-chip: rgba(255, 255, 255, .08);
+  --wall: radial-gradient(120% 70% at 12% 6%, #5873df 0%, transparent 55%), radial-gradient(90% 60% at 96% 52%, #b9507a 0%, transparent 62%),
+    radial-gradient(110% 70% at 28% 104%, #d9843c 0%, transparent 56%), linear-gradient(172deg, #1b2759 0%, #382250 52%, #4b2332 100%);
+  --wg-bg: #000; --wg-panel: #1c1c1e; --wg-panel2: #2c2c2e; --wg-ink: #fff; --wg-2: rgba(235, 235, 245, .6); --wg-sep: rgba(84, 84, 88, .55); }
+:root[data-theme="light"] .ed--mobile { --os-mat: rgba(250, 250, 252, .62); --os-ink: #000; --os-ink-2: rgba(60, 60, 67, .62); --os-sep: rgba(60, 60, 67, .14);
+  --os-menu: rgba(250, 250, 252, .84); --os-panel: rgba(255, 255, 255, .6); --os-chip: rgba(60, 60, 67, .1);
+  --an-surf: rgba(247, 248, 252, .95); --an-ink: #1f1f1f; --an-ink-2: #444746; --an-accent: #0b57d0; --an-on-accent: #fff; --an-chip: rgba(11, 87, 208, .08);
+  --wall: radial-gradient(120% 70% at 12% 6%, #7f9cf0 0%, transparent 55%), radial-gradient(90% 60% at 96% 52%, #e0799f 0%, transparent 62%),
+    radial-gradient(110% 70% at 28% 104%, #f0a65e 0%, transparent 56%), linear-gradient(172deg, #4a62b8 0%, #8a5aa8 52%, #c46f80 100%);
+  --wg-bg: #fff; --wg-panel: #f2f2f7; --wg-panel2: #fff; --wg-ink: #000; --wg-2: rgba(60, 60, 67, .6); --wg-sep: rgba(60, 60, 67, .18); }
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .ed--mobile { --os-mat: rgba(250, 250, 252, .62); --os-ink: #000; --os-ink-2: rgba(60, 60, 67, .62); --os-sep: rgba(60, 60, 67, .14);
+    --os-menu: rgba(250, 250, 252, .84); --os-panel: rgba(255, 255, 255, .6); --os-chip: rgba(60, 60, 67, .1);
+    --an-surf: rgba(247, 248, 252, .95); --an-ink: #1f1f1f; --an-ink-2: #444746; --an-accent: #0b57d0; --an-on-accent: #fff; --an-chip: rgba(11, 87, 208, .08);
+    --wall: radial-gradient(120% 70% at 12% 6%, #7f9cf0 0%, transparent 55%), radial-gradient(90% 60% at 96% 52%, #e0799f 0%, transparent 62%),
+      radial-gradient(110% 70% at 28% 104%, #f0a65e 0%, transparent 56%), linear-gradient(172deg, #4a62b8 0%, #8a5aa8 52%, #c46f80 100%);
+    --wg-bg: #fff; --wg-panel: #f2f2f7; --wg-panel2: #fff; --wg-ink: #000; --wg-2: rgba(60, 60, 67, .6); --wg-sep: rgba(60, 60, 67, .18); }
+}
+.ed--mobile .os-slot { position: absolute; inset: 0; }
+.ed--mobile .os-wall { position: absolute; inset: 0; background: var(--wall); }
+.ed--mobile .os-app { flex: none; display: block; width: 9.15cqw; height: 9.15cqw; border-radius: 2.05cqw; background: #1c1b20 url("/icons/icon-192.png") center / cover no-repeat; }
+
+/* Lock Screen */
+.ed--mobile .lk { position: absolute; inset: 0; display: flex; flex-direction: column; overflow: hidden; color: #fff; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans), sans-serif; }
+.ed--mobile .lk > :not(.os-wall) { position: relative; z-index: 1; }
+.ed--mobile .lk__clock { display: grid; justify-items: center; margin-top: 13.2cqw; text-align: center; text-shadow: 0 .4cqw 3cqw rgba(0, 0, 0, .12); }
+.ed--mobile .lk__clock span { font-size: 4.8cqw; font-weight: 600; letter-spacing: -.005em; opacity: .94; }
+.ed--mobile .lk__clock b { margin-top: -.6cqw; font: 600 24.5cqw/1 -apple-system, BlinkMacSystemFont, "SF Pro Display", var(--sans), sans-serif; letter-spacing: -.035em; font-variant-numeric: tabular-nums; }
+.ed--mobile .lk__feed { display: grid; gap: 1.9cqw; margin-top: auto; padding: 0 2.2cqw; }
+.ed--mobile .lk__quick { display: flex; justify-content: space-between; padding: 5cqw 10.5cqw 9.6cqw; }
+.ed--mobile .lk__quick i { display: grid; place-items: center; width: 12cqw; height: 12cqw; border-radius: 50%; background: rgba(0, 0, 0, .26); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); color: #fff; }
+.ed--mobile .lk__quick svg { width: 5.6cqw; height: 5.6cqw; }
+
+/* iOS notification platter */
+.ed--mobile .os-note { display: flex; align-items: flex-start; gap: 2.4cqw; padding: 3cqw 3.6cqw; border-radius: 5.4cqw; background: var(--os-mat);
+  -webkit-backdrop-filter: blur(24px) saturate(1.7); backdrop-filter: blur(24px) saturate(1.7); color: var(--os-ink); font-size: 3.6cqw; line-height: 1.32; text-align: left; letter-spacing: -.01em; }
+.ed--mobile .os-note .os-app { margin-top: .3cqw; }
+.ed--mobile .os-note__body { display: grid; flex: 1; min-width: 0; }
+.ed--mobile .os-note__top { display: flex; align-items: baseline; justify-content: space-between; gap: 2cqw; }
+.ed--mobile .os-note__top b, .ed--mobile .os-note__sub { overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.ed--mobile .os-note__top small { flex: none; font-size: 3.1cqw; color: var(--os-ink-2); }
+.ed--mobile .os-note__text { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.ed--mobile .os-note--full .os-note__text { display: block; }
+.ed--mobile [data-mb-push] { cursor: pointer; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; transition: transform .18s ease-out; }
+.ed--mobile [data-mb-push]:active { transform: scale(.985); }
+.ed--mobile [data-mb-push]:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+.ed--mobile .os-stack { position: relative; display: grid; padding-bottom: 3.4cqw; border-radius: 5.4cqw; }
+.ed--mobile .os-stack > .os-note { position: relative; z-index: 2; }
+.ed--mobile .os-stack__peek { position: absolute; z-index: 1; left: 3.4cqw; right: 3.4cqw; bottom: 1.7cqw; height: 9cqw; border-radius: 5cqw; background: var(--os-mat);
+  -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); opacity: .8; }
+.ed--mobile .os-stack__peek--2 { z-index: 0; left: 6.8cqw; right: 6.8cqw; bottom: 0; opacity: .55; }
+.ed--mobile .os-stack__head { display: flex; align-items: center; justify-content: space-between; padding: 0 1.2cqw; color: #fff; font-size: 4.8cqw; font-weight: 700; }
+.ed--mobile .os-stack__head button { padding: 1.2cqw 3cqw; border-radius: 999px; background: var(--os-mat); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px); color: var(--os-ink); font: 600 3.3cqw/1.1 inherit; }
+
+/* Long-press: the notification grows and its actions open beneath it; the Lock Screen blurs behind. */
+.ed--mobile .lk > .os-menu { position: absolute; inset: 0; z-index: 1; display: flex; flex-direction: column; justify-content: center; padding: 0 2.2cqw 10cqw; }
+.ed--mobile .os-menu__scrim { position: absolute; inset: 0; border: 0; padding: 0; background: rgba(0, 0, 0, .2); -webkit-backdrop-filter: blur(22px) saturate(1.2); backdrop-filter: blur(22px) saturate(1.2); cursor: default; animation: osFade .2s ease-out; }
+.ed--mobile .os-menu__body { position: relative; display: grid; gap: 2.4cqw; transition: opacity .2s; animation: osPop .26s cubic-bezier(.2, .9, .3, 1); }
+.ed--mobile .os-menu.is-auth .os-menu__body { opacity: .3; }
+.ed--mobile .os-acts { display: grid; width: 64%; overflow: hidden; border-radius: 3.4cqw; background: var(--os-menu); -webkit-backdrop-filter: blur(30px) saturate(1.6); backdrop-filter: blur(30px) saturate(1.6); }
+.ed--mobile .os-acts button { display: flex; align-items: center; min-height: 10.6cqw; padding: 0 4cqw; border-top: 1px solid var(--os-sep); color: var(--os-ink); font: 400 4.1cqw/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans), sans-serif; text-align: left; }
+.ed--mobile .os-acts button:first-child { border-top: 0; }
+.ed--mobile .os-acts button:hover, .ed--mobile .os-acts button:focus-visible { background: rgba(127, 127, 127, .14); outline: none; }
+.ed--mobile .os-acts button.is-destructive { color: #ff453a; }
+:root[data-theme="light"] .ed--mobile .os-acts button.is-destructive { color: #ff3b30; }
+.ed--mobile .os-reply { display: flex; align-items: center; gap: 2cqw; padding: 1.6cqw 1.6cqw 1.6cqw 4cqw; border-radius: 999px; background: var(--os-menu); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); }
+.ed--mobile .os-reply input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--os-ink); font: 400 4.1cqw/1.2 -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans), sans-serif; outline: none; }
+.ed--mobile .os-reply input::placeholder { color: var(--os-ink-2); }
+.ed--mobile .os-reply button { flex: none; height: 8cqw; padding: 0 3.6cqw; border-radius: 999px; background: #0a84ff; color: #fff; font: 600 3.6cqw/1 -apple-system, BlinkMacSystemFont, var(--sans), sans-serif; }
+.ed--mobile .os-auth { position: absolute; z-index: 2; left: 50%; top: 44%; display: grid; place-items: center; align-content: center; gap: 2.2cqw; width: 38cqw; aspect-ratio: 1; border-radius: 9cqw;
+  transform: translate(-50%, -50%); background: rgba(28, 28, 30, .78); -webkit-backdrop-filter: blur(30px); backdrop-filter: blur(30px); color: #fff; font: 600 3.6cqw/1 -apple-system, BlinkMacSystemFont, var(--sans), sans-serif; animation: osFade .16s ease-out; }
+.ed--mobile .os-auth svg { width: 15cqw; height: 15cqw; }
+.ed--mobile .os-auth svg:has(circle) { color: #30d158; }
+@keyframes osFade { from { opacity: 0; } }
+@keyframes osPop { from { opacity: 0; transform: scale(.94); } }
+@media (prefers-reduced-motion: reduce) { .ed--mobile .os-menu__scrim, .ed--mobile .os-menu__body, .ed--mobile .os-auth { animation: none; } }
+
+/* Android (Material) Lock Screen and notifications */
+.ed--mobile .lk--android { font-family: "Google Sans", Roboto, var(--sans), sans-serif; }
+.ed--mobile .lk__aclock { display: grid; gap: 1cqw; padding: 14cqw 7cqw 0; }
+.ed--mobile .lk__aclock b { font-size: 16cqw; font-weight: 400; line-height: 1; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+.ed--mobile .lk__aclock span { font-size: 4cqw; opacity: .92; }
+.ed--mobile .lk--android .lk__feed { gap: .6cqw; padding: 0 2.8cqw; }
+.ed--mobile .an-note { display: grid; gap: .8cqw; padding: 3.4cqw 4cqw 3.6cqw; border-radius: 1.4cqw; background: var(--an-surf); color: var(--an-ink); font-size: 3.5cqw; line-height: 1.38; text-align: left; }
+.ed--mobile .an-note:first-child { border-top-left-radius: 6.4cqw; border-top-right-radius: 6.4cqw; }
+.ed--mobile .an-note:last-child { border-bottom-left-radius: 6.4cqw; border-bottom-right-radius: 6.4cqw; }
+.ed--mobile .an-note__head { display: flex; align-items: center; gap: 1.6cqw; font-size: 3.1cqw; color: var(--an-ink-2); }
+.ed--mobile .an-note__head span { color: var(--an-ink); }
+.ed--mobile .an-note__ico { display: grid; place-items: center; width: 6cqw; height: 6cqw; border-radius: 50%; background: var(--an-accent); color: var(--an-on-accent); --and-mark-ink: var(--an-accent); }
+.ed--mobile .an-note__ico svg { width: 3.6cqw; height: 3.6cqw; }
+.ed--mobile .an-note__chev { display: grid; place-items: center; width: 6.6cqw; height: 6.6cqw; margin-left: auto; border-radius: 50%; background: var(--an-chip); color: var(--an-ink); }
+.ed--mobile .an-note__chev svg { width: 4.4cqw; height: 4.4cqw; transition: transform .2s ease-out; }
+.ed--mobile .an-note.is-open .an-note__chev svg { transform: rotate(180deg); }
+.ed--mobile .an-note__t { font-size: 3.7cqw; font-weight: 500; }
+.ed--mobile .an-note__text { display: -webkit-box; overflow: hidden; margin: 0; -webkit-box-orient: vertical; -webkit-line-clamp: 1; color: var(--an-ink-2); }
+.ed--mobile .an-note.is-open .an-note__text { display: block; }
+.ed--mobile .an-note__acts { display: flex; flex-wrap: wrap; gap: 1.6cqw; margin-top: 1.4cqw; }
+.ed--mobile .an-note__acts button { padding: 1.9cqw 4cqw; border-radius: 999px; background: var(--an-chip); color: var(--an-accent); font: 500 3.4cqw/1 inherit; }
+.ed--mobile .an-note__reply { display: flex; align-items: center; gap: 1.6cqw; margin-top: 1.4cqw; padding: .9cqw .9cqw .9cqw 3.8cqw; border-radius: 999px; background: var(--an-chip); }
+.ed--mobile .an-note__reply input { flex: 1; min-width: 0; border: 0; background: transparent; color: var(--an-ink); font: 400 3.5cqw/1.2 inherit; outline: none; }
+.ed--mobile .an-note__reply input::placeholder { color: var(--an-ink-2); }
+.ed--mobile .an-note__reply button { display: grid; place-items: center; width: 7.6cqw; height: 7.6cqw; border-radius: 50%; background: var(--an-accent); color: var(--an-on-accent); }
+.ed--mobile .an-note__reply svg { width: 4.4cqw; height: 4.4cqw; }
+
+/* "Lock-screen approvals": the phone beside its explanation and the answers it sent. */
+.ed--mobile .mb-lockdev { width: min(100%, 340px); margin: 0 auto; }
+.ed--mobile .mb-os { justify-self: start; }
+.ed--mobile .mb-log { display: grid; gap: 8px; margin: 4px 0 0; padding: 0; list-style: none; }
+.ed--mobile .mb-log:empty { display: none; }
+.ed--mobile .mb-log li { display: grid; gap: 2px; padding: 10px 12px; border-radius: 10px; background: var(--fill); font-size: 13.5px; line-height: 1.45; color: var(--fg); animation: osFade .2s ease-out; }
+.ed--mobile .mb-log small { font-size: 12px; color: var(--fg-3); }
+/* "iPad wide layout": real captures in the shared tablet frame. */
+.ed--mobile .mb-ipad { display: grid; justify-items: center; gap: 18px; }
+.ed--mobile .mb-ipad__dev { width: min(100%, 980px); }
+.ed--mobile .mb-ipad__cap { margin: 0; font-size: 13.5px; line-height: 1.5; color: var(--fg-3); text-align: center; }
+
+/* ── #mobile-glance: Lock Screen, Dynamic Island and Home Screen widget ───────────────────────────────────────── */
+.ed--mobile .gl { display: grid; gap: 20px; }
+.ed--mobile .gl__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ed--mobile .gl__lbl { font: 500 13px/1.3 var(--sans); color: var(--fg-3); }
+.ed--mobile .gl__grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 28px; align-items: start; }
+.ed--mobile .gl__fig { display: flex; flex-direction: column; gap: 16px; margin: 0; min-width: 0; }
+.ed--mobile .gl__fig figcaption { font-size: 13.5px; line-height: 1.5; color: var(--fg-3); text-wrap: pretty; text-align: center; }
+.ed--mobile .gl__fig figcaption b { display: block; margin-bottom: 2px; font-weight: 600; color: var(--fg); }
+.ed--mobile .gl__phone { width: min(100%, 330px); margin: 0 auto; }
+.ed--mobile .iph .os-slot, .ed--mobile .iph .gl-di { text-rendering: geometricPrecision; -webkit-font-smoothing: antialiased; }
+.ed--mobile .gl__note { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-2); }
+/* The native surfaces' Quiet forms (apps/ui/widgets/native/HappierActivityDesign.swift ActivityInk, ActivityPalette): the
+   Lock Screen banner and the island keep the ink plane in both appearances; amber is only the dot and the wait. */
+.ed--mobile .gl-la, .ed--mobile .gl-di, .ed--mobile .gl-wg { --gl-ink: #fff; --gl-ink-2: rgba(255, 255, 255, .62); --gl-ink-3: rgba(255, 255, 255, .4);
+  --gl-amber: #e0b65a; --gl-plane: #0c0b0b; --gl-fill: rgba(255, 255, 255, .1); --gl-stroke: rgba(255, 255, 255, .18);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans), sans-serif; color: var(--gl-ink); }
+.ed--mobile .gl-mk { position: relative; flex: none; display: grid; place-items: center; width: 7.2cqw; height: 7.2cqw; color: var(--gl-ink); }
+.ed--mobile .gl-mk > svg { width: 72%; height: 72%; }
+.ed--mobile .gl-planet { width: 68%; height: 68%; border-radius: 50%; background: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, .35), transparent 45%, rgba(0, 0, 0, .45)), linear-gradient(135deg, #ffb14a, #f58ba8 40%, #a98cf5 70%, #6d94ff); }
+.ed--mobile .gl-dot { position: absolute; right: -.2cqw; bottom: -.2cqw; width: 2.05cqw; height: 2.05cqw; border: .52cqw solid var(--gl-plane); border-radius: 50%; background: var(--gl-amber); }
+.ed--mobile .gl-tt { display: grid; gap: .5cqw; min-width: 0; flex: 1; }
+/* The ask is the title (up to two lines); the work's name is the whisper line above it. */
+.ed--mobile .gl-tt b { overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; font-size: 4.1cqw; font-weight: 600; line-height: 1.22; text-wrap: pretty; }
+.ed--mobile .gl-wh, .ed--mobile .gl-st { overflow: hidden; font-size: 3.2cqw; font-weight: 500; line-height: 1.25; white-space: nowrap; text-overflow: ellipsis; color: var(--gl-ink-2); }
+.ed--mobile .gl-open { font-size: 3.3cqw; font-weight: 600; color: var(--gl-ink-2); }
+.ed--mobile .gl-ring { flex: none; width: 5.4cqw; height: 5.4cqw; color: var(--gl-ink); }
+.ed--mobile .gl-tm { flex: none; margin-left: auto; font-family: ui-rounded, "SF Pro Rounded", -apple-system, var(--sans), sans-serif; font-size: 3.85cqw; font-weight: 600; font-variant-numeric: tabular-nums; color: var(--gl-amber); }
+.ed--mobile .gl-tm--ink { color: var(--gl-ink-2); }
+.ed--mobile .gl-hd { display: flex; align-items: flex-start; gap: 3.1cqw; min-width: 0; }
+.ed--mobile .gl-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 2cqw; }
+.ed--mobile .gl-btns span { display: flex; align-items: center; justify-content: center; gap: 1cqw; height: 10.2cqw; border: 1px solid var(--gl-stroke); border-radius: 999px; background: var(--gl-fill);
+  font-size: 3.6cqw; font-weight: 600; }
+.ed--mobile .gl-btns svg { width: 3.4cqw; height: 3.4cqw; }
+.ed--mobile .gl-btns .is-primary { border-color: transparent; background: var(--gl-ink); color: var(--gl-plane); }
+/* Live Activity on the Lock Screen: the ink plane, one 16 pt content edge */
+.ed--mobile .gl-la { display: grid; gap: 2.6cqw; padding: 4.1cqw; border-radius: 6.2cqw; background: rgba(12, 11, 11, .88); -webkit-backdrop-filter: blur(24px); backdrop-filter: blur(24px); }
+/* Dynamic Island over the app */
+.ed--mobile .gl-app { position: absolute; inset: 0; }
+.ed--mobile .gl-app img { display: block; width: 100%; height: auto; }
+.ed--mobile .gl-di { --gl-plane: #000; position: absolute; inset: 0; pointer-events: none; }
+.ed--mobile .gl-di__isl { position: absolute; z-index: 3; left: 50%; top: 2.67cqw; width: 60cqw; height: 9cqw; padding: 0; overflow: hidden; border: 0; border-radius: 999px; transform: translateX(-50%);
+  background: #000; color: #fff; text-align: left; cursor: pointer; pointer-events: auto; box-shadow: 0 2cqw 6cqw -2cqw rgba(0, 0, 0, .45);
+  transition: width .38s cubic-bezier(.3, 1.15, .4, 1), height .38s cubic-bezier(.3, 1.15, .4, 1), border-radius .38s ease-out; }
+.ed--mobile .gl-di__isl:focus-visible { outline: 2px solid var(--fg); outline-offset: 3px; }
+.ed--mobile .gl-di__compact { display: flex; align-items: center; height: 9cqw; padding: 0 3.4cqw 0 2cqw; }
+.ed--mobile .gl-di__compact .gl-mk { width: 6.2cqw; height: 6.2cqw; }
+.ed--mobile .gl-di__cam { flex: 1; }
+.ed--mobile .gl-di__exp { display: none; gap: 1.6cqw; padding: 3cqw 5.2cqw 4.4cqw; }
+.ed--mobile .gl-di__sensor { display: flex; align-items: center; justify-content: space-between; margin: 0 -1.4cqw .6cqw; }
+.ed--mobile .gl-di__exp .gl-open { margin-top: .6cqw; }
+.ed--mobile .gl-di .gl-btns { margin-top: 1.2cqw; }
+.ed--mobile .gl-di .gl-btns span { height: 7.7cqw; }
+.ed--mobile [data-gl-di="expanded"] .gl-di__isl { width: 92cqw; height: auto; border-radius: 11cqw; }
+.ed--mobile [data-gl-di="expanded"] .gl-di__compact { display: none; }
+.ed--mobile [data-gl-di="expanded"] .gl-di__exp { display: grid; animation: osFade .25s ease-out .08s both; }
+@media (prefers-reduced-motion: reduce) { .ed--mobile .gl-di__isl { transition: none; } .ed--mobile [data-gl-di="expanded"] .gl-di__exp { animation: none; } }
+/* Home Screen */
+.ed--mobile .hs { position: absolute; inset: 0; overflow: hidden; color: #fff; font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", var(--sans), sans-serif; }
+.ed--mobile .hs__grid { position: absolute; left: 6.6cqw; right: 6.6cqw; top: 17cqw; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); row-gap: 4.6cqw; justify-items: center; }
+.ed--mobile .hs__lbl { grid-column: 1 / -1; margin-top: -3.4cqw; font-size: 2.9cqw; font-weight: 500; text-shadow: 0 .3cqw 1cqw rgba(0, 0, 0, .25); }
+.ed--mobile .hs__app { display: grid; justify-items: center; gap: 1.3cqw; min-width: 0; }
+.ed--mobile .hs__app small { font-size: 2.9cqw; font-weight: 500; text-shadow: 0 .3cqw 1cqw rgba(0, 0, 0, .3); }
+.ed--mobile .hs__ico { position: relative; display: grid; place-items: center; width: 15cqw; height: 15cqw; border-radius: 3.4cqw; color: #fff; box-shadow: 0 .6cqw 1.8cqw -.6cqw rgba(0, 0, 0, .35); }
+.ed--mobile .hs__ico svg { width: 8.6cqw; height: 8.6cqw; }
+.ed--mobile .hs__ico--0 { background: linear-gradient(#fdd65a, #f6b730); color: #fff; }
+.ed--mobile .hs__ico--1 { background: linear-gradient(#e4e5e8, #a9abb1); color: #2a2b2e; }
+.ed--mobile .hs__ico--2 { background: #111; }
+.ed--mobile .hs__ico--3 { background: linear-gradient(#fb6a7f, #f2334f); }
+.ed--mobile .hs__ico--4 { background: linear-gradient(#5ab8fb, #1f7ff0); }
+.ed--mobile .hs__ico--5 { background: linear-gradient(#58a6f7, #2563d8); }
+.ed--mobile .hs__ico--6 { background: #fff; color: #e5372c; }
+.ed--mobile .hs__ico--7 { background: linear-gradient(#a7a9af, #6e7076); }
+.ed--mobile .hs__ico--8 { background: linear-gradient(#6ee27f, #2cc346); }
+.ed--mobile .hs__ico--9 { background: linear-gradient(#6ee27f, #27b948); }
+.ed--mobile .hs__ico--10 { background: linear-gradient(#5fb6ff, #1d74f5); }
+.ed--mobile .hs__ico--11 { background: linear-gradient(#4ea8fb, #1f6fe8); }
+.ed--mobile .hs__search { position: absolute; left: 50%; bottom: 30.5cqw; display: flex; align-items: center; gap: 1.2cqw; padding: 1.6cqw 3.8cqw; border-radius: 999px; transform: translateX(-50%);
+  background: rgba(255, 255, 255, .2); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); font-size: 2.9cqw; font-weight: 600; }
+.ed--mobile .hs__dock { position: absolute; left: 2.8cqw; right: 2.8cqw; bottom: 3.2cqw; display: flex; align-items: center; justify-content: space-around; height: 22.6cqw; padding: 0 2.4cqw; border-radius: 9.4cqw;
+  background: rgba(255, 255, 255, .2); -webkit-backdrop-filter: blur(22px) saturate(1.4); backdrop-filter: blur(22px) saturate(1.4); }
+/* The medium Sessions widget: the Session that needs you, then the next rows, each ending in its work's form. Home Screen
+   widgets follow the phone's appearance (system widget fill, light amber #8F4E00 in light mode). */
+.ed--mobile .gl-wg { --gl-plane: #1c1c1e; grid-column: 1 / -1; box-sizing: border-box; display: flex; flex-direction: column; justify-content: space-between; gap: 2.6cqw; width: 100%; min-height: 40cqw; padding: 4.1cqw 4.6cqw; overflow: hidden; border-radius: 5.5cqw;
+  background: var(--gl-plane); box-shadow: 0 1cqw 4cqw -1cqw rgba(0, 0, 0, .35); }
+:root[data-theme="light"] .ed--mobile .gl-wg { --gl-ink: #000; --gl-ink-2: rgba(60, 60, 67, .6); --gl-amber: #8f4e00; --gl-plane: #fff; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .ed--mobile .gl-wg { --gl-ink: #000; --gl-ink-2: rgba(60, 60, 67, .6); --gl-amber: #8f4e00; --gl-plane: #fff; } }
+.ed--mobile .gl-wg .gl-tt b { -webkit-line-clamp: 1; font-size: 3.6cqw; }
+.ed--mobile .gl-wg .gl-mk { width: 6.2cqw; height: 6.2cqw; }
+.ed--mobile .gl-row { display: flex; align-items: center; gap: 3.1cqw; min-width: 0; }
+
+@media (max-width: 960px) {
+  .ed--mobile .gl__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .ed--mobile .gl__grid { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .ed--mobile .gl__phone { width: min(100%, 270px); }
+  .ed--mobile .mb-lockdev { width: min(100%, 300px); }
+  .ed--mobile .gl__bar .ed-seg { width: 100%; }
+  .ed--mobile .gl__bar .ed-seg > button { flex: 1; justify-content: center; padding: 0 8px; }
+}
+
+/* ── Widgets (#mobile-widgets): the real widget renders on a drawn Home Screen and Lock Screen ─────────────────── */
+.ed--mobile .wg { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 40px; align-items: start; }
+.ed--mobile .wg__phones { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; align-items: start; }
+/* A medium widget spans the grid (338 pt, about 86% of the screen); a small one is a square of two icon columns. */
+.ed--mobile .wg-hs { row-gap: 1.2cqw; column-gap: 5.6cqw; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.ed--mobile .wg-hs .hs__lbl { margin: 0 0 2.6cqw; text-align: center; }
+.ed--mobile .wg-hs .wg-hs__half { grid-column: auto; }
+.ed--mobile .wg-tile { display: block; width: 100%; border-radius: 5.5cqw; box-shadow: 0 1cqw 4cqw -1cqw rgba(0, 0, 0, .35); }
+.ed--mobile .wg-tile--m { grid-column: 1 / -1; aspect-ratio: 760 / 355; }
+.ed--mobile .wg-tile--s { aspect-ratio: 1; }
+.ed--mobile .wg-tile img { vertical-align: top; width: 100%; height: 100%; }
+.ed--mobile .wg-inline { display: inline-flex; align-items: center; gap: 1.6cqw; }
+.ed--mobile .wg-inline img { display: block; width: auto; height: 4.1cqw; }
+.ed--mobile .wg-acc { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5cqw; align-items: center; margin: 4cqw 7cqw 0; }
+.ed--mobile .wg-acc img { display: block; width: 100%; height: auto; filter: drop-shadow(0 .3cqw 1cqw rgba(0, 0, 0, .12)); }
+.ed--mobile .wg__side { display: grid; gap: 20px; }
+.ed--mobile .wg__kinds { padding: 20px 22px; }
+.ed--mobile .wg__h { margin: 0 0 6px; font-size: 13px; font-weight: 500; color: var(--fg-3); }
+.ed--mobile .wg__list { display: grid; margin: 0; padding: 0; list-style: none; }
+.ed--mobile .wg__list li { display: grid; grid-template-columns: 88px minmax(0, 1fr); gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); font-size: 14.5px; line-height: 1.45; }
+.ed--mobile .wg__list li:first-child { border-top: 0; }
+.ed--mobile .wg__list b { font-weight: 600; color: var(--fg); }
+.ed--mobile .wg__list span { color: var(--fg-2); }
+.ed--mobile .wg__facts { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; font-size: 14.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--mobile .wg__facts b { font-weight: 600; color: var(--fg); }
+@media (max-width: 1100px) {
+  .ed--mobile .wg { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .ed--mobile .wg__phones { grid-template-columns: minmax(0, 1fr); gap: 32px; }
+  .ed--mobile .wg__kinds { padding: 16px; }
+  .ed--mobile .wg__list li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+
+/* ── R13: Quiet hours and sounds (#mobile-quiet) ────────────────────────────────────────────────────────── */
+.ed--mobile .qh { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr); gap: 20px; align-items: start; }
+.ed--mobile .qh__set { width: 100%; }
+.ed--mobile .qh__body { display: grid; gap: 20px; padding: 20px; }
+.ed--mobile .qh__out { padding: 22px; }
+.ed--mobile .qh__outhead { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ed--mobile .qh__clock { font: 500 30px/1 var(--display); letter-spacing: -.02em; font-variant-numeric: tabular-nums; color: var(--fg); }
+.ed--mobile .qh__lede { margin: 14px 0 8px; font-size: 14.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--mobile .qh__rail { padding: 0; }
+.ed--mobile .qh__rail > li { justify-content: space-between; }
+.ed--mobile .qh__rail > li > span:first-child { min-width: 0; }
+.ed--mobile .qh__chip { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); }
+.ed--mobile .qh__rail[data-qh-mode-state="night"] [data-qh-tone="quiet"] .qh__chip { color: var(--azure); background: color-mix(in srgb, var(--azure) 13%, transparent); }
+.ed--mobile .qh__rail[data-qh-mode-state="night"] [data-qh-tone="off"] .qh__chip { color: var(--fg-3); background: var(--fill-2); }
+@media (max-width: 860px) {
+  .ed--mobile .qh { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 480px) {
+  .ed--mobile .qh__out { padding: 18px 14px; }
+  .ed--mobile .qh__rail > li { flex-wrap: wrap; gap: 6px; }
+}
+.ed--mobile .hs__search svg { width: 3.2cqw; height: 3.2cqw; }
+.ed--mobile .hs__dock .hs__ico svg { width: 8cqw; height: 8cqw; }
+@media (max-width: 640px) {
+  .ed--mobile .mb-stage { padding: 16px 14px; }
+  .ed--mobile .mb-lockdev { width: min(100%, 320px); }
+}

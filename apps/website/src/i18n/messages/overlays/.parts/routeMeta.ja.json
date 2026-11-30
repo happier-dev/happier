@@ -1,16 +1,16 @@
 {
   "/": {
     "title": "Happier — Claude Code、Codex ほか",
-    "description": "Claude Code、Codex ほか 11 のエージェントを、自分のアカウントのままスマートフォン、ブラウザー、デスクトップから。オープンソース。",
+    "description": "Claude Code、Codex ほか {agentCount-2} のエージェントを、自分のアカウントのままスマートフォン、ブラウザー、デスクトップから。オープンソース。",
     "ogTitle": "Happier — あらゆる AI コーディングエージェントに、1 つのクライアント。",
-    "ogDescription": "Claude Code、Codex、OpenCode、Cursor ほか 9 つ。エンドツーエンド暗号化された 1 つのアプリで、あらゆるデバイスから、自分のサブスクリプションのまま。オープンソースでセルフホストもできます。",
-    "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。Claude Code、Codex、OpenCode、Cursor、Gemini、Copilot ほか 7 つ。"
+    "ogDescription": "Claude Code、Codex、OpenCode、Cursor ほか {agentCount-4} つ。エンドツーエンド暗号化された 1 つのアプリで、あらゆるデバイスから、自分のサブスクリプションのまま。オープンソースでセルフホストもできます。",
+    "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。Claude Code、Codex、OpenCode、Cursor、Antigravity、Copilot。"
   },
   "/agents": {
-    "title": "Happier が動かす 13 のエージェント",
-    "description": "Claude Code、Codex、OpenCode、Pi ほか 9 つのコマンドライン型エージェントを、自分のコンピューターと自分のアカウントで。",
+    "title": "Happier が動かす {agentCount} のエージェント",
+    "description": "Claude Code、Codex、OpenCode、Pi ほか {agentCount-4} つのコマンドライン型エージェントを、自分のコンピューターと自分のアカウントで。",
     "ogTitle": "Happier が動かすすべての AI コーディングエージェント",
-    "ogDescription": "13 のコマンドライン型コーディングエージェントを、スマートフォン、ブラウザー、デスクトップの 1 つのアプリで。どれも自分のコンピューターで、自分のサブスクリプションまたは API キーのもとで動きます。",
+    "ogDescription": "{agentCount} のコマンドライン型コーディングエージェントを、スマートフォン、ブラウザー、デスクトップの 1 つのアプリで。どれも自分のコンピューターで、自分のサブスクリプションまたは API キーのもとで動きます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor は、エディターウィンドウを必要としないヘッドレスなエージェントを提供しています。Happier はそれをあなたのコンピューターで実行し、会話をスマートフォンに届けます。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI をあらゆるデバイスで",
-    "description": "Google のオープンソースのターミナルエージェントは、自社の Cloud プロジェクトを含む自分の環境で動きます。セッションは暗号化。",
-    "ogTitle": "使っているすべてのデバイスで Gemini CLI を",
-    "ogDescription": "Google のオープンソースのターミナルエージェント。組織の運用がそうであれば自社の Google Cloud プロジェクトに対して動き、スマートフォンから読めます。",
-    "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI をスマートフォンから",
     "description": "Copilot のコマンドラインエージェントを自分のコンピューターやビルドマシンで実行。GitHub の製品ではない独立したクライアント。",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI をスマートフォンとノートパソコンで",
-    "description": "Kilo CLI と他の 12 のコマンドライン型エージェントのための一つのオープンソースアプリ。シート制限も機能制限もありません。",
+    "description": "Kilo CLI と他の {agentCount-1} のコマンドライン型エージェントのための一つのオープンソースアプリ。シート制限も機能制限もありません。",
     "ogTitle": "スマートフォン、ノートパソコン、ブラウザーで Kilo CLI を",
-    "ogDescription": "Kilo と、インストールしているかもしれない他の 12 のコマンドライン型コーディングエージェントのための、一つのオープンソースアプリ。",
+    "ogDescription": "Kilo と、インストールしているかもしれない他の {agentCount-1} のコマンドライン型コーディングエージェントのための、一つのオープンソースアプリ。",
     "ogImageAlt": "Happier のワードマークと、その下の言葉：あらゆる AI コーディングエージェントに、1 つのクライアント。"
   },
   "/agents/kiro": {

@@ -99,6 +99,23 @@ export function Nav({ variant = 'overlay', isHome = true }: NavProps) {
                         className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 md:inline-flex"
                         style={{ color: 'var(--fg)', opacity: 0.85 }}
                     >{rich(PAGE_PROSE.nav.p3)}</a>
+                    {/* Philosophy (/open: how Happier stays free) and
+                        Plans (/plans: the plans and the Supporter pack), the same two
+                        slots the English header carries. Both pages are English-only
+                        (Route.locales), so they are linked unprefixed: a locale prefix
+                        would point at a page the build never emits. */}
+                    <a
+                        href="/open"
+                        hrefLang="en"
+                        className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 md:inline-flex"
+                        style={{ color: 'var(--fg)', opacity: 0.85 }}
+                    >{rich(PAGE_PROSE.nav.p6)}</a>
+                    <a
+                        href="/plans"
+                        hrefLang="en"
+                        className="hidden text-[14px] font-medium transition-opacity hover:opacity-100 md:inline-flex"
+                        style={{ color: 'var(--fg)', opacity: 0.85 }}
+                    >{rich(PAGE_PROSE.nav.p7)}</a>
                     <a
                         href="https://docs.happier.dev"
                         target="_blank"

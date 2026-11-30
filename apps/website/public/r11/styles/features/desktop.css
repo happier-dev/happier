@@ -1,0 +1,2393 @@
+/* Desktop feature page (.ed--desktop): the notch, capture, recording, windows and the menu bar.
+   The notch is the hardware black in every theme with the app's dark ink, as in the desktop app;
+   everything drawn as a window on the screen follows the page theme. */
+
+.ed--desktop {
+  /* The island (desktop app: overlay.notch, dark text roles, state.attention, surface.selected) */
+  --nt-plane: #000;
+  --nt-ink: #f2efe9;
+  --nt-ink-2: rgba(242, 239, 233, 0.64);
+  --nt-ink-3: #8f8580;
+  --nt-attn: #e0b65a;
+  --nt-ok: #66dc7e;
+  --nt-sel: rgba(255, 255, 255, 0.085);
+  --nt-hover: rgba(255, 255, 255, 0.06);
+  --nt-pill-line: rgba(255, 255, 255, 0.2);
+  --nt-primary-bg: #f2efe9;
+  --nt-primary-fg: #141210;
+  --plane: var(--nt-plane);
+  --nt-ease: cubic-bezier(0.32, 0.72, 0, 1);
+
+  /* Windows and chrome drawn on the simulated screen */
+  --win-bg: #1d1c1a;
+  --win-bar: #262422;
+  --win-fg: #ece9e3;
+  --win-fg-2: rgba(236, 233, 227, 0.58);
+  --win-line: rgba(255, 255, 255, 0.07);
+  --win-line-2: rgba(255, 255, 255, 0.13);
+  --win-sel: rgba(255, 255, 255, 0.08);
+  --menu-bg: rgba(38, 36, 34, 0.96);
+  --mb-bg: rgba(18, 17, 16, 0.5);
+  --mb-fg: rgba(255, 255, 255, 0.88);
+  --danger: #ee6e6c;
+  --scr-wall:
+    radial-gradient(120% 90% at 18% 8%, #4a2f6b 0%, transparent 55%),
+    radial-gradient(90% 80% at 85% 20%, #8a4a2a 0%, transparent 52%),
+    radial-gradient(120% 100% at 50% 100%, #10213f 0%, transparent 60%), #0f0e12;
+}
+:root[data-theme='light'] .ed--desktop {
+  --win-bg: #ffffff;
+  --win-bar: #f4f2ef;
+  --win-fg: #1d1b18;
+  --win-fg-2: rgba(29, 27, 24, 0.56);
+  --win-line: rgba(0, 0, 0, 0.07);
+  --win-line-2: rgba(0, 0, 0, 0.13);
+  --win-sel: rgba(0, 0, 0, 0.055);
+  --menu-bg: rgba(250, 249, 247, 0.97);
+  --mb-bg: rgba(255, 255, 255, 0.55);
+  --mb-fg: rgba(0, 0, 0, 0.84);
+  --danger: #c4372f;
+  --scr-wall:
+    radial-gradient(120% 90% at 18% 8%, #f6c9a7 0%, transparent 55%),
+    radial-gradient(90% 80% at 85% 20%, #c9c3f3 0%, transparent 52%),
+    radial-gradient(120% 100% at 50% 100%, #a8cbe9 0%, transparent 60%), #ece7e1;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .ed--desktop {
+    --win-bg: #ffffff;
+    --win-bar: #f4f2ef;
+    --win-fg: #1d1b18;
+    --win-fg-2: rgba(29, 27, 24, 0.56);
+    --win-line: rgba(0, 0, 0, 0.07);
+    --win-line-2: rgba(0, 0, 0, 0.13);
+    --win-sel: rgba(0, 0, 0, 0.055);
+    --menu-bg: rgba(250, 249, 247, 0.97);
+    --mb-bg: rgba(255, 255, 255, 0.55);
+    --mb-fg: rgba(0, 0, 0, 0.84);
+    --danger: #c4372f;
+    --scr-wall:
+      radial-gradient(120% 90% at 18% 8%, #f6c9a7 0%, transparent 55%),
+      radial-gradient(90% 80% at 85% 20%, #c9c3f3 0%, transparent 52%),
+      radial-gradient(120% 100% at 50% 100%, #a8cbe9 0%, transparent 60%),
+      #ece7e1;
+  }
+}
+
+/* Zero-specificity reset, so every component's own colour wins over it */
+.ed--desktop :where(.dk-nt, .dk-cx) button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.ed--desktop .dk-nt :focus-visible,
+.ed--desktop .dk-cx :focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: -2px;
+}
+
+/* ─── Shared bits ─── */
+.ed--desktop .dk-tls {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+}
+.ed--desktop .dk-tls > i,
+.ed--desktop .dk-tls > button {
+  width: 10px;
+  height: 10px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: #ff5f57;
+}
+.ed--desktop .dk-tls > :nth-child(2) {
+  background: #febc2e;
+}
+.ed--desktop .dk-tls > :nth-child(3) {
+  background: #28c840;
+}
+
+/* ═══ The notch showcase: the hero stage ═══ */
+.ed--desktop .ed-hero__stage {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+.ed--desktop .dk-nt {
+  display: grid;
+  gap: 20px;
+}
+.ed--desktop .dk-nt__ctl {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+}
+.ed--desktop .dk-seg {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--fill);
+}
+.ed--desktop .dk-seg__btn {
+  height: 34px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 999px;
+  background: none;
+  font-size: 14.5px;
+  color: var(--fg-3);
+  transition:
+    color 0.2s,
+    background-color 0.2s;
+}
+.ed--desktop .dk-seg__btn:hover {
+  color: var(--fg);
+}
+.ed--desktop .dk-seg__btn[aria-checked='true'] {
+  color: var(--fg);
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.ed--desktop .dk-nt__reset {
+  border: 0;
+  background: none;
+  font-size: 14px;
+  color: var(--fg-3);
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+.ed--desktop .dk-nt__reset:hover {
+  color: var(--fg);
+}
+.ed--desktop .dk-nt__note {
+  display: grid;
+  margin: 0 auto;
+  max-width: 62ch;
+  text-align: center;
+  font-size: 15.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+/* Every dock's note shares one cell, so switching docks never moves what sits below the demo. */
+.ed--desktop .dk-nt__note > span {
+  grid-area: 1 / 1;
+  align-self: center;
+}
+.ed--desktop .dk-nt__note > span[hidden] {
+  display: block;
+  visibility: hidden;
+}
+
+/* The laptop */
+.ed--desktop .dk-mac {
+  width: 100%;
+  max-width: 1060px;
+  margin: 0 auto;
+}
+.ed--desktop .dk-mac__lid {
+  padding: 9px 9px 12px;
+  border-radius: 22px 22px 12px 12px;
+  background: linear-gradient(180deg, #2a2b2f 0%, #121316 3%, #0b0c0e 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(255, 255, 255, 0.07),
+    0 40px 80px -30px rgba(0, 0, 0, 0.55),
+    0 12px 28px -14px rgba(0, 0, 0, 0.4);
+}
+.ed--desktop .dk-mac__base {
+  position: relative;
+  height: 14px;
+  width: 108%;
+  margin: 0 -4%;
+  border-radius: 2px 2px 14px 14px;
+  background: linear-gradient(180deg, #c9cbd0 0%, #9fa2a8 45%, #6d7075 100%);
+  box-shadow: 0 18px 30px -16px rgba(0, 0, 0, 0.5);
+}
+.ed--desktop .dk-mac__base::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 14%;
+  height: 5px;
+  transform: translateX(-50%);
+  border-radius: 0 0 8px 8px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+/* The screen */
+.ed--desktop .dk-scr {
+  /* Container units, so the hardware block and the island's camera gap resolve to one width */
+  --cam: clamp(84px, 16.5cqw, 172px);
+  container-type: inline-size;
+  position: relative;
+  aspect-ratio: 16 / 10;
+  min-height: 540px;
+  overflow: hidden;
+  border-radius: 12px 12px 3px 3px;
+  font-family: var(--sans);
+  isolation: isolate;
+}
+.ed--desktop .dk-scr__wall {
+  position: absolute;
+  inset: 0;
+  background: var(--scr-wall);
+}
+
+/* Menu bar: as tall as the camera notch, as on a MacBook */
+.ed--desktop .dk-mb {
+  position: absolute;
+  inset: 0 0 auto;
+  height: 32px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 14px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--mb-fg);
+  background: var(--mb-bg);
+  backdrop-filter: blur(24px) saturate(1.4);
+  -webkit-backdrop-filter: blur(24px) saturate(1.4);
+}
+.ed--desktop .dk-mb__l,
+.ed--desktop .dk-mb__r {
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  min-width: 0;
+  white-space: nowrap;
+}
+.ed--desktop .dk-mb__l b {
+  font-weight: 700;
+}
+.ed--desktop .dk-scr[data-dock='top'] .dk-mb__l,
+.ed--desktop .dk-scr[data-dock='left'] .dk-mb__l {
+  max-width: calc(50% - var(--cam) / 2 - 140px);
+  overflow: hidden;
+}
+.ed--desktop .dk-mb__tray {
+  display: inline-grid;
+  place-items: center;
+  height: 22px;
+  padding: 0 4px;
+}
+
+/* The editor the person is working in */
+.ed--desktop .dk-ed {
+  position: absolute;
+  z-index: 1;
+  top: 50px;
+  left: 4.5%;
+  right: 4.5%;
+  bottom: 22px;
+  display: grid;
+  grid-template-rows: 30px 1fr;
+  overflow: hidden;
+  border-radius: 11px;
+  background: var(--win-bg);
+  color: var(--win-fg);
+  box-shadow: var(--shadow-window);
+}
+.ed--desktop .dk-ed__bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 0 12px;
+  font-size: 12px;
+  color: var(--win-fg-2);
+  background: var(--win-bar);
+  border-bottom: 1px solid var(--win-line);
+}
+.ed--desktop .dk-ed__bar span:last-child {
+  flex: 1;
+  text-align: center;
+  margin-right: 46px;
+}
+.ed--desktop .dk-ed__body {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  min-height: 0;
+}
+.ed--desktop .dk-ed__tree {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 12px 10px;
+  font-size: 12.5px;
+  color: var(--win-fg-2);
+  border-right: 1px solid var(--win-line);
+}
+.ed--desktop .dk-ed__tree b {
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  margin-bottom: 6px;
+}
+.ed--desktop .dk-ed__tree span {
+  padding: 3px 8px;
+  border-radius: 5px;
+}
+.ed--desktop .dk-ed__tree .is-in {
+  padding-left: 20px;
+}
+.ed--desktop .dk-ed__tree .is-on {
+  color: var(--win-fg);
+  background: var(--win-sel);
+}
+.ed--desktop .dk-ed__code {
+  margin: 0;
+  padding: 16px 18px;
+  overflow: hidden;
+  font: 12.5px/1.75 var(--mono);
+  color: var(--win-fg);
+  white-space: pre;
+}
+.ed--desktop .dk-ed__code .c-n {
+  color: var(--win-fg-2);
+  opacity: 0.6;
+}
+.ed--desktop .dk-ed__code .c-k {
+  color: #c678dd;
+}
+.ed--desktop .dk-ed__code .c-f {
+  color: #61afef;
+}
+.ed--desktop .dk-ed__code .c-del {
+  color: var(--danger);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.ed--desktop .dk-ed__code .c-add {
+  color: #2fa968;
+  background: rgba(47, 169, 104, 0.1);
+}
+
+/* The camera block itself, on a MacBook */
+.ed--desktop .dk-hw {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 50%;
+  width: var(--cam);
+  height: 32px;
+  transform: translateX(-50%);
+  border-radius: 0 0 9px 9px;
+  background: #000;
+}
+.ed--desktop .dk-hw i,
+.ed--desktop .dk-cam::after {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 7px;
+  height: 7px;
+  margin: -3.5px 0 0 -3.5px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #2b3a55 0%, #0b0f18 70%);
+}
+.ed--desktop .dk-scr[data-dock='floating'] .dk-hw {
+  display: none;
+}
+
+/* ─── The island ─── */
+.ed--desktop .dk-is {
+  --r: 14px;
+  position: absolute;
+  z-index: 5;
+  top: 0;
+  left: 50%;
+  width: 0;
+  height: 32px;
+  color: var(--nt-ink);
+  background: var(--nt-plane);
+  border-radius: 0 0 var(--r) var(--r);
+  font-family: var(--sans);
+  -webkit-font-smoothing: antialiased;
+  transition:
+    left 0.44s var(--nt-ease),
+    top 0.44s var(--nt-ease),
+    width 0.44s var(--nt-ease),
+    height 0.44s var(--nt-ease),
+    border-radius 0.44s var(--nt-ease),
+    box-shadow 0.3s;
+}
+.ed--desktop .dk-is[data-open='true'] {
+  --r: 18px;
+}
+.ed--desktop .dk-is__clip {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+}
+/* Concave shoulders flowing into the screen edge (a quarter square with a quarter circle bitten out) */
+.ed--desktop .dk-is::before,
+.ed--desktop .dk-is::after {
+  content: '';
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  pointer-events: none;
+}
+.ed--desktop .dk-is[data-dock='top']::before {
+  left: -8px;
+  top: 0;
+  background: radial-gradient(
+    circle at 0 100%,
+    transparent 7.6px,
+    var(--nt-plane) 8px
+  );
+}
+.ed--desktop .dk-is[data-dock='top']::after {
+  right: -8px;
+  top: 0;
+  background: radial-gradient(
+    circle at 100% 100%,
+    transparent 7.6px,
+    var(--nt-plane) 8px
+  );
+}
+.ed--desktop .dk-is[data-dock='left'] {
+  border-radius: 0 var(--r) var(--r) 0;
+}
+.ed--desktop .dk-is[data-dock='left']::before {
+  left: 0;
+  top: -8px;
+  background: radial-gradient(
+    circle at 100% 0,
+    transparent 7.6px,
+    var(--nt-plane) 8px
+  );
+}
+.ed--desktop .dk-is[data-dock='left']::after {
+  left: 0;
+  bottom: -8px;
+  background: radial-gradient(
+    circle at 100% 100%,
+    transparent 7.6px,
+    var(--nt-plane) 8px
+  );
+}
+.ed--desktop .dk-is[data-dock='floating'] {
+  border-radius: var(--r);
+  box-shadow:
+    0 18px 40px -12px rgba(0, 0, 0, 0.55),
+    0 4px 12px -4px rgba(0, 0, 0, 0.35),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.12);
+}
+.ed--desktop .dk-is[data-dock='floating']::before,
+.ed--desktop .dk-is[data-dock='floating']::after {
+  display: none;
+}
+
+/* Before the script lays it out, the stylesheet draws the same resting notch: the row in flow sizes the body,
+   and the camera gap sits on the screen's centre. The faces wing is 156px: 8px padding either side, four faces
+   and the "+1" at 20px each, and four 10px gaps. */
+.ed--desktop .dk-is[data-dock='top']:not([data-laid]) {
+  left: calc(50% - 156px - var(--cam) / 2);
+  width: max-content;
+}
+.ed--desktop .dk-is:not([data-laid]) .dk-is__clip,
+.ed--desktop .dk-is:not([data-laid]) .dk-srow {
+  position: relative;
+}
+/* A phone-width screen keeps two faces and the count of the rest, so the resting notch fits left of the camera
+   (wing: 8px padding either side, two faces and the count at 20px, two 10px gaps = 96px). */
+.ed--desktop .dk-more__n {
+  display: none;
+}
+@container (max-width: 419px) {
+  .ed--desktop .dk-wing--faces > .dk-fbtn:nth-child(n + 3),
+  .ed--desktop .dk-more__w {
+    display: none;
+  }
+  .ed--desktop .dk-more__n {
+    display: inline;
+  }
+  .ed--desktop .dk-is[data-dock='top']:not([data-laid]) {
+    left: calc(50% - 96px - var(--cam) / 2);
+  }
+}
+
+/* Status row: the faces wing, the camera, the one word */
+.ed--desktop .dk-srow {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 32px;
+  width: max-content;
+  display: flex;
+  align-items: center;
+  transition: transform 0.44s var(--nt-ease);
+}
+.ed--desktop .dk-wing {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 32px;
+  padding: 0 8px;
+}
+.ed--desktop .dk-is[data-dock='floating'] .dk-srow {
+  padding: 0 4px;
+}
+.ed--desktop .dk-wing--word {
+  border: 0;
+  background: none;
+  padding-right: 10px;
+}
+.ed--desktop .dk-word {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--nt-ink-2);
+  white-space: nowrap;
+}
+.ed--desktop .dk-word.is-needs {
+  color: var(--nt-attn);
+}
+.ed--desktop .dk-cam {
+  position: relative;
+  flex: none;
+  width: var(--cam);
+  height: 32px;
+}
+.ed--desktop .dk-cam::after {
+  content: '';
+}
+.ed--desktop .dk-fbtn {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  transition: transform 0.18s var(--nt-ease);
+}
+.ed--desktop .dk-fbtn::before {
+  content: '';
+  position: absolute;
+  inset: -6px -5px;
+}
+.ed--desktop .dk-fbtn:hover {
+  transform: translateY(-1px) scale(1.08);
+}
+.ed--desktop .dk-more {
+  width: 20px;
+  border: 0;
+  padding: 0;
+  text-align: center;
+  border-radius: 6px;
+  background: none;
+  font-size: 12px;
+  color: var(--nt-ink-2);
+}
+
+/* A Bot face, with the needs-you dot cut from the plane it stands on */
+.ed--desktop .dk-face {
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: var(--fs);
+  height: var(--fs);
+}
+.ed--desktop .dk-face__px {
+  display: block;
+}
+.ed--desktop .dk-dot {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nt-attn);
+  box-shadow: 0 0 0 2px var(--plane);
+}
+
+/* Side dock at rest: a slim column of marks, three then "+N" */
+.ed--desktop .dk-scol {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 32px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 0;
+  transition: opacity 0.2s;
+}
+.ed--desktop .dk-scol .dk-fbtn {
+  transform: translateX(-1px);
+  z-index: 1;
+}
+.ed--desktop .dk-rest-more {
+  margin-top: -4px;
+  font-size: 11px;
+  color: var(--nt-ink-2);
+}
+.ed--desktop .dk-col-hit {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  background: none;
+}
+.ed--desktop .dk-is[data-dock='left'][data-open='true'] .dk-scol {
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Keep open: at the end of the status row, or over the panel's top-right corner on a side dock */
+.ed--desktop .dk-ibtn {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 7px;
+  background: none;
+  color: var(--nt-ink-2);
+  transition:
+    background-color 0.15s,
+    color 0.15s;
+}
+.ed--desktop .dk-ibtn:hover {
+  background: var(--nt-hover);
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-pin {
+  position: absolute;
+  z-index: 2;
+  top: 4px;
+  right: 8px;
+}
+.ed--desktop .dk-pin.is-on {
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-is[data-dock='left'] .dk-pin {
+  top: 12px;
+}
+/* When the status row fills its band (narrow screens), the pin stands over the panel's top-right corner */
+.ed--desktop .dk-is[data-pin-corner='true'] .dk-pin {
+  top: 40px;
+}
+
+/* The open panel */
+.ed--desktop .dk-panel {
+  position: absolute;
+  left: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.ed--desktop .dk-panel::-webkit-scrollbar {
+  display: none;
+}
+.ed--desktop .dk-panel.is-enter {
+  animation: dk-fade 0.28s 0.1s both;
+}
+.ed--desktop .dk-panel__in {
+  display: grid;
+  gap: 12px;
+  padding: 8px 8px 12px;
+}
+.ed--desktop .dk-is[data-dock='left'] .dk-panel__in {
+  padding-top: 12px;
+}
+.ed--desktop :is(.dk-is[data-dock='left'], .dk-is[data-pin-corner='true'])[data-view='list'] .dk-panel__in > .dk-grp:first-child > .dk-r:first-child {
+  padding-right: 36px;
+}
+.ed--desktop .dk-grp {
+  display: grid;
+  gap: 4px;
+}
+.ed--desktop .dk-grp--rows {
+  gap: 0;
+}
+
+/* A row: a face (or an Agent mark) leads; the name and its age; then what it is doing */
+.ed--desktop .dk-r {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  text-align: left;
+  transition: background-color 0.15s;
+}
+.ed--desktop .dk-r:hover {
+  background: var(--nt-hover);
+}
+.ed--desktop .dk-r__lead {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+}
+.ed--desktop .dk-r__text {
+  display: grid;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.ed--desktop .dk-r__t1 {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+.ed--desktop .dk-r__t1 b {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-r__t1 em {
+  flex: none;
+  font-style: normal;
+  font-size: 12px;
+  color: var(--nt-ink-3);
+}
+.ed--desktop .dk-r__line,
+.ed--desktop .dk-r__ctx {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  line-height: 1.35;
+  color: var(--nt-ink-2);
+}
+.ed--desktop .dk-r__line.is-needs {
+  color: var(--nt-attn);
+}
+.ed--desktop .dk-r__state {
+  font-style: normal;
+}
+.ed--desktop .dk-agent {
+  display: inline-grid;
+  place-items: center;
+  color: var(--nt-ink-2);
+}
+
+/* A Workflow, Review or Triage item: the row's anatomy, a thin step bar under its words, one action on the title edge */
+.ed--desktop .dk-r__state.is-needs {
+  color: var(--nt-attn);
+}
+.ed--desktop .dk-grp--item {
+  display: grid;
+  gap: 2px;
+}
+.ed--desktop .dk-item__bar {
+  display: block;
+  height: 2px;
+  margin: 0 8px 6px 42px;
+  border-radius: 999px;
+  background: var(--nt-pill-line);
+  overflow: hidden;
+}
+.ed--desktop .dk-item__bar > i {
+  display: block;
+  height: 100%;
+  background: var(--nt-ink-2);
+}
+.ed--desktop .dk-item__act {
+  display: flex;
+  margin: 0 8px 6px 42px;
+}
+
+/* The ask: the compact approval card on a whisper of the island's selection tint */
+.ed--desktop .dk-ask {
+  display: grid;
+  gap: 6px;
+  margin: 0 0 0 0;
+  padding: 8px 10px 10px;
+  border-radius: 10px;
+  background: var(--nt-sel);
+}
+.ed--desktop .dk-ask__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  line-height: 1.35;
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-ask__wait {
+  flex: none;
+  margin-left: auto;
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--nt-attn);
+}
+.ed--desktop .dk-r--whisper .dk-r__text {
+  align-self: center;
+}
+.ed--desktop .dk-ask__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--nt-attn);
+}
+.ed--desktop .dk-ask__sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 12px/1.4 var(--mono);
+  color: var(--nt-ink-2);
+}
+.ed--desktop .dk-ask__body {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--nt-ink-2);
+}
+.ed--desktop .dk-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  margin-top: 2px;
+}
+.ed--desktop .dk-pill {
+  height: 28px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--nt-pill-line);
+  background: none;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--nt-ink);
+  white-space: nowrap;
+  transition:
+    background-color 0.15s,
+    transform 0.1s;
+}
+.ed--desktop .dk-pill:hover {
+  background: var(--nt-hover);
+}
+.ed--desktop .dk-pill:active,
+.ed--desktop .dk-chip:active {
+  transform: scale(0.97);
+}
+.ed--desktop .dk-pill--primary {
+  border-color: transparent;
+  background: var(--nt-primary-bg);
+  color: var(--nt-primary-fg);
+}
+.ed--desktop .dk-pill--primary:hover {
+  background: var(--nt-primary-bg);
+  filter: brightness(1.08);
+}
+.ed--desktop .dk-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.ed--desktop .dk-chip {
+  height: 28px;
+  max-width: 100%;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--nt-sel);
+  font-size: 12.5px;
+  color: var(--nt-ink);
+  transition: background-color 0.15s;
+}
+.ed--desktop .dk-chip:hover {
+  background: color-mix(in srgb, var(--nt-ink) 16%, transparent);
+}
+.ed--desktop .dk-answered {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  font-size: 13px;
+  color: var(--nt-ink-2);
+  animation: dk-fade 0.2s both;
+}
+.ed--desktop .dk-answered svg {
+  color: var(--nt-ok);
+}
+
+/* A conversation, in place */
+.ed--desktop .dk-conv {
+  display: grid;
+  gap: 10px;
+}
+.ed--desktop .dk-conv__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ed--desktop .dk-conv__who {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.ed--desktop .dk-conv__who > span:last-child {
+  display: grid;
+  min-width: 0;
+}
+.ed--desktop .dk-conv__who b {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.ed--desktop .dk-conv__who small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 12px;
+  color: var(--nt-ink-2);
+}
+.ed--desktop .dk-conv__who small i {
+  font-style: normal;
+}
+.ed--desktop .dk-conv__who small i.is-needs {
+  color: var(--nt-attn);
+}
+.ed--desktop .dk-conv__turns {
+  display: grid;
+  gap: 8px;
+  padding: 2px 6px;
+}
+.ed--desktop .dk-turn {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-turn--you {
+  justify-self: end;
+  max-width: 82%;
+  padding: 6px 11px;
+  border-radius: 14px;
+  background: var(--nt-sel);
+}
+.ed--desktop .dk-reply {
+  position: relative;
+}
+.ed--desktop .dk-reply__in {
+  width: 100%;
+  height: 34px;
+  padding: 0 40px 0 12px;
+  border-radius: 9px;
+  border: 0.5px solid rgba(255, 255, 255, 0.14);
+  background: var(--nt-sel);
+  font: 13px var(--sans);
+  color: var(--nt-ink);
+}
+.ed--desktop .dk-reply__in::placeholder {
+  color: var(--nt-ink-3);
+}
+.ed--desktop .dk-reply__in:focus {
+  outline: none;
+  border-color: rgba(255, 255, 255, 0.3);
+}
+.ed--desktop .dk-reply__send {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.13);
+  color: var(--nt-ink);
+}
+
+/* The conversation menu (right-click a Bot or a row) */
+.ed--desktop .dk-menu {
+  position: absolute;
+  z-index: 8;
+  min-width: 200px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--menu-bg);
+  color: var(--win-fg);
+  box-shadow:
+    0 0 0 0.5px var(--win-line-2),
+    0 14px 34px -10px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  animation: dk-pop 0.16s both;
+}
+.ed--desktop .dk-menu button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+}
+.ed--desktop .dk-menu button svg {
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-menu button:hover,
+.ed--desktop .dk-menu button:focus-visible {
+  background: var(--azure);
+  color: #fff;
+  outline: none;
+}
+.ed--desktop .dk-menu button:hover svg,
+.ed--desktop .dk-menu button:focus-visible svg {
+  color: #fff;
+}
+
+/* A Bot torn out into its own window, with the Bot rail across its top */
+.ed--desktop .dk-swin {
+  --nt-ink: var(--win-fg);
+  --nt-ink-2: var(--win-fg-2);
+  --nt-ink-3: var(--win-fg-2);
+  --nt-sel: var(--win-sel);
+  --nt-hover: var(--win-sel);
+  --nt-pill-line: var(--win-line-2);
+  --nt-primary-bg: var(--win-fg);
+  --nt-primary-fg: var(--win-bg);
+  --plane: var(--win-bg);
+  position: absolute;
+  z-index: 4;
+  top: 58px;
+  right: 6%;
+  width: min(360px, 44%);
+  display: grid;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--win-bg);
+  color: var(--win-fg);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 0.5px var(--win-line-2);
+  animation: dk-pop 0.32s var(--nt-ease) both;
+}
+.ed--desktop .dk-swin[hidden] {
+  display: none;
+}
+.ed--desktop .dk-swin__rail {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 42px;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--win-line);
+}
+.ed--desktop .dk-swin__faces {
+  display: flex;
+  gap: 4px;
+}
+.ed--desktop .dk-swin__face {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+}
+.ed--desktop .dk-swin__face:hover {
+  background: var(--win-sel);
+}
+.ed--desktop .dk-swin__face.is-on {
+  background: var(--win-sel);
+  box-shadow: inset 0 0 0 1px var(--win-line-2);
+}
+.ed--desktop .dk-swin__head {
+  display: grid;
+  gap: 1px;
+  padding: 12px 16px 0;
+}
+.ed--desktop .dk-swin__head b {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+.ed--desktop .dk-swin__head small {
+  font-size: 12px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-swin__turns {
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+}
+.ed--desktop .dk-swin__comp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 0 12px 12px;
+  height: 36px;
+  padding: 0 6px 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--win-line-2);
+  font-size: 13px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-swin__comp i {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: var(--win-fg);
+  color: var(--win-bg);
+}
+
+@keyframes dk-fade {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes dk-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.97);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ═══ Capture · Recording · Windows ═══ */
+.ed--desktop .dk-cx__rail {
+  justify-content: center;
+}
+.ed--desktop .dk-cx__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.7fr) minmax(250px, 1fr);
+  gap: clamp(28px, 4vw, 64px);
+  align-items: center;
+}
+.ed--desktop .dk-cx__panel[hidden] {
+  display: none;
+}
+.ed--desktop .dk-cx__panel {
+  animation: dk-fade 0.3s both;
+}
+.ed--desktop .dk-cx__fig {
+  position: relative;
+  display: grid;
+  gap: 14px;
+  margin: 0;
+  min-width: 0;
+}
+.ed--desktop .dk-cx__say h3 {
+  margin: 0 0 12px;
+  font-size: clamp(22px, 2.1vw, 28px);
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+.ed--desktop .dk-cx__say p {
+  margin: 0 0 18px;
+  font-size: 16px;
+  line-height: 1.55;
+  color: var(--fg-2);
+}
+.ed--desktop .dk-facts {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--desktop .dk-facts li {
+  position: relative;
+  padding-left: 18px;
+  font-size: 14.5px;
+  line-height: 1.45;
+  color: var(--fg-3);
+}
+.ed--desktop .dk-facts li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.55em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sun);
+}
+.ed--desktop .dk-facts b {
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.ed--desktop .dk-facts li:last-child {
+  color: var(--fg-2);
+}
+
+/* Capture and recording: the app's real captures on a warm plate */
+.ed--desktop .dk-cx__views {
+  justify-self: center;
+}
+.ed--desktop .dk-cx__plate {
+  display: grid;
+  place-items: center;
+  padding: clamp(14px, 2.4vw, 32px);
+}
+.ed--desktop .dk-cx__shots {
+  display: grid;
+  width: 100%;
+  min-width: 0;
+}
+.ed--desktop .dk-cx__shot {
+  grid-area: 1 / 1;
+  width: 100%;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.3s var(--nt-ease),
+    visibility 0s 0.3s;
+}
+.ed--desktop .dk-cx__shot[data-on] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.3s var(--nt-ease);
+}
+.ed--desktop .dk-cx__fig > .ed-cap {
+  margin-top: 0;
+}
+.ed--desktop .dk-cx__more {
+  margin-top: 20px;
+}
+
+.ed--desktop .dk-tray kbd {
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--win-line-2);
+  font: 11.5px/1.2 var(--sans);
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-cbtn {
+  height: 32px;
+  padding: 0 15px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--fg);
+  color: var(--bg);
+  font-size: 13.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition:
+    opacity 0.2s,
+    transform 0.1s;
+}
+.ed--desktop .dk-cbtn:active {
+  transform: scale(0.97);
+}
+.ed--desktop .dk-cbtn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+/* Windows & the menu bar */
+.ed--desktop .dk-desk {
+  position: relative;
+  aspect-ratio: 16 / 10.5;
+  min-height: 360px;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    var(--shadow-window);
+  font-family: var(--sans);
+}
+.ed--desktop .dk-desk__wall {
+  position: absolute;
+  inset: 0;
+  background: var(--scr-wall);
+}
+.ed--desktop .dk-desk__bar {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--mb-fg);
+  background: var(--mb-bg);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+.ed--desktop .dk-desk__app {
+  display: flex;
+  gap: 14px;
+}
+.ed--desktop .dk-desk__app b {
+  font-weight: 700;
+}
+.ed--desktop .dk-desk__r {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.ed--desktop .dk-desk__tray {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  color: var(--mb-fg);
+}
+.ed--desktop .dk-desk__tray:hover,
+.ed--desktop .dk-desk__tray.is-on {
+  background: color-mix(in srgb, var(--mb-fg) 18%, transparent);
+}
+.ed--desktop .dk-dw {
+  position: absolute;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--win-bg);
+  color: var(--win-fg);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 0.5px var(--win-line-2);
+  transition:
+    opacity 0.38s var(--nt-ease),
+    transform 0.38s var(--nt-ease);
+}
+.ed--desktop .dk-desk[data-closed='true'] .dk-dw {
+  opacity: 0;
+  transform: translateY(10px) scale(0.96);
+  pointer-events: none;
+}
+.ed--desktop .dk-dw--main {
+  left: 4%;
+  top: 44px;
+  width: 60%;
+  height: 66%;
+}
+.ed--desktop .dk-dw--bot {
+  right: 4%;
+  top: 70px;
+  width: 38%;
+  height: 70%;
+  z-index: 2;
+}
+.ed--desktop .dk-dw__bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11.5px;
+  color: var(--win-fg-2);
+  background: var(--win-bar);
+  border-bottom: 1px solid var(--win-line);
+}
+.ed--desktop .dk-dw__body {
+  display: grid;
+  grid-template-columns: 40% minmax(0, 1fr);
+  height: calc(100% - 28px);
+}
+.ed--desktop .dk-dw__side {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--win-line);
+  font-size: 12px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-dw__side b {
+  padding: 2px 8px 6px;
+  font-size: 11px;
+}
+.ed--desktop .dk-dw__side span {
+  padding: 5px 8px;
+  border-radius: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--desktop .dk-dw__side .is-on {
+  background: var(--win-sel);
+  color: var(--win-fg);
+}
+.ed--desktop .dk-dw__main,
+.ed--desktop .dk-dw__convo {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 12px 14px;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.ed--desktop .dk-dw__main p,
+.ed--desktop .dk-dw__convo p {
+  margin: 0;
+}
+.ed--desktop .dk-dw__main .is-you,
+.ed--desktop .dk-dw__convo .is-you {
+  justify-self: end;
+  max-width: 85%;
+  padding: 5px 10px;
+  border-radius: 12px;
+  background: var(--win-sel);
+}
+.ed--desktop .dk-dw__rail {
+  --plane: var(--win-bg);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 38px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--win-line);
+}
+.ed--desktop .dk-dw__faces {
+  display: flex;
+  gap: 4px;
+}
+.ed--desktop .dk-dw__face {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+}
+.ed--desktop .dk-dw__face.is-on {
+  background: var(--win-sel);
+  box-shadow: inset 0 0 0 1px var(--win-line-2);
+}
+.ed--desktop .dk-dw__convo b {
+  font-size: 13.5px;
+}
+.ed--desktop .dk-dw__convo small {
+  margin-top: -6px;
+  font-size: 11.5px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-dw__comp {
+  margin-top: 4px;
+  padding: 7px 10px;
+  border-radius: 9px;
+  box-shadow: inset 0 0 0 1px var(--win-line-2);
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-tray {
+  position: absolute;
+  z-index: 4;
+  top: 28px;
+  right: 46px;
+  display: grid;
+  width: 250px;
+  padding: 5px;
+  border-radius: 10px;
+  background: var(--menu-bg);
+  color: var(--win-fg);
+  font-size: 13px;
+  box-shadow:
+    0 0 0 0.5px var(--win-line-2),
+    0 18px 40px -14px rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  animation: dk-pop 0.18s both;
+}
+.ed--desktop .dk-tray[hidden] {
+  display: none;
+}
+.ed--desktop .dk-tray__title {
+  margin: 0;
+  padding: 5px 10px 0;
+  font-weight: 600;
+}
+.ed--desktop .dk-tray__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 2px 10px 6px;
+  font-size: 12.5px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-tray__status i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+}
+.ed--desktop .dk-tray__svc {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 3px 10px;
+  font-size: 12.5px;
+}
+.ed--desktop .dk-tray__svc button {
+  padding: 2px 6px;
+  border: 0;
+  border-radius: 5px;
+  background: none;
+  font-size: 12px;
+  color: var(--win-fg-2);
+}
+.ed--desktop .dk-tray__svc button:hover {
+  background: var(--win-sel);
+  color: var(--win-fg);
+}
+.ed--desktop .dk-tray hr {
+  height: 1px;
+  margin: 4px 8px;
+  border: 0;
+  background: var(--win-line-2);
+}
+.ed--desktop .dk-tray > button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: none;
+  font-size: 13px;
+  text-align: left;
+}
+.ed--desktop .dk-tray > button:hover {
+  background: var(--azure);
+  color: #fff;
+}
+.ed--desktop .dk-tray > button:hover kbd {
+  color: #fff;
+  border-color: rgba(255, 255, 255, 0.5);
+}
+.ed--desktop .dk-tray > button.is-check::after {
+  content: '✓';
+  font-size: 12px;
+}
+.ed--desktop .dk-desk__ctl {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.ed--desktop .dk-desk__ctl span {
+  font-size: 14px;
+  color: var(--fg-3);
+}
+
+/* ─── Narrow screens ─── */
+@media (max-width: 900px) {
+  .ed--desktop .dk-cx__grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--desktop .dk-ed__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--desktop .dk-ed__tree {
+    display: none;
+  }
+}
+@media (max-width: 720px) {
+  .ed--desktop .dk-scr {
+    --cam: 76px;
+    aspect-ratio: auto;
+    height: 640px;
+    min-height: 0;
+  }
+  .ed--desktop .dk-mb {
+    padding: 0 10px;
+    font-size: 12px;
+  }
+  .ed--desktop .dk-mb__x {
+    display: none;
+  }
+  .ed--desktop .dk-scr[data-dock='top'] .dk-mb__l,
+  .ed--desktop .dk-scr[data-dock='left'] .dk-mb__l {
+    max-width: calc(50% - var(--cam) / 2 - 92px);
+  }
+  .ed--desktop .dk-ed {
+    left: 3%;
+    right: 3%;
+  }
+  .ed--desktop .dk-ed__code {
+    font-size: 11px;
+    padding: 12px;
+  }
+  .ed--desktop .dk-swin {
+    left: 4%;
+    right: 4%;
+    width: auto;
+    top: auto;
+    bottom: 14px;
+  }
+  .ed--desktop .dk-seg__btn {
+    height: 32px;
+    padding: 0 12px;
+    font-size: 13.5px;
+  }
+  .ed--desktop .dk-mac__lid {
+    padding: 6px 6px 8px;
+    border-radius: 16px 16px 10px 10px;
+  }
+  .ed--desktop .dk-desk {
+    aspect-ratio: auto;
+    height: 440px;
+  }
+  .ed--desktop .dk-dw--main {
+    width: 88%;
+    height: 52%;
+  }
+  .ed--desktop .dk-dw--bot {
+    width: 72%;
+    top: auto;
+    bottom: 16px;
+    height: 56%;
+  }
+  .ed--desktop .dk-tray {
+    right: 8px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--desktop .dk-is,
+  .ed--desktop .dk-srow,
+  .ed--desktop .dk-dw,
+  .ed--desktop .dk-fbtn,
+  .ed--desktop .dk-cx__shot {
+    transition: none;
+  }
+  .ed--desktop .dk-panel.is-enter,
+  .ed--desktop .dk-ask,
+  .ed--desktop .dk-answered,
+  .ed--desktop .dk-swin,
+  .ed--desktop .dk-menu,
+  .ed--desktop .dk-tray,
+  .ed--desktop .dk-cx__panel {
+    animation: none;
+  }
+}
+
+/* ═══ Themes · Glass · editor theme import ═══
+   The preview window paints from --t-* (the app's own palette tokens, set per theme by the page script),
+   so it keeps the chosen app theme in either site theme; only the controls around it follow the site. */
+.ed--desktop .dk-th {
+  display: grid;
+  gap: 20px;
+}
+.ed--desktop :where(.dk-th) button {
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+.ed--desktop .dk-th :focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--desktop .dk-th__ctl {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 12px 20px;
+}
+.ed--desktop .dk-th__lib {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+}
+.ed--desktop .dk-th__tile {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 14px 5px 5px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--fill);
+  box-shadow: inset 0 0 0 1px var(--line);
+  text-align: left;
+  transition:
+    box-shadow 0.2s,
+    background-color 0.2s,
+    transform 0.1s;
+}
+.ed--desktop .dk-th__tile:hover {
+  background: var(--fill-2);
+}
+.ed--desktop .dk-th__tile:active {
+  transform: scale(0.97);
+}
+.ed--desktop .dk-th__tile[aria-checked='true'] {
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1.5px var(--fg);
+}
+.ed--desktop .dk-th__tile-t {
+  display: grid;
+  line-height: 1.2;
+}
+.ed--desktop .dk-th__tile-t b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--desktop .dk-th__tile-t small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.ed--desktop .dk-th__mini {
+  position: relative;
+  flex: none;
+  width: 40px;
+  height: 30px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: var(--t-canvas);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.ed--desktop .dk-th__mini > i {
+  position: absolute;
+}
+.ed--desktop .dk-th__mini-side {
+  inset: 0 auto 0 0;
+  width: 12px;
+  background: var(--t-base);
+  box-shadow: 1px 0 0 var(--t-line);
+}
+.ed--desktop .dk-th__mini-l {
+  left: 16px;
+  top: 8px;
+  width: 17px;
+  height: 3px;
+  border-radius: 2px;
+  background: var(--t-fg);
+}
+.ed--desktop .dk-th__mini-l--2 {
+  top: 14px;
+  width: 11px;
+  background: var(--t-fg3);
+}
+.ed--desktop .dk-th__mini-dot {
+  right: 5px;
+  bottom: 5px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--t-acc);
+}
+.ed--desktop .dk-th__mini--add {
+  display: grid;
+  place-items: center;
+  background: none;
+  color: var(--fg-3);
+  box-shadow: none;
+  outline: 1.5px dashed var(--line-2);
+  outline-offset: -1.5px;
+}
+.ed--desktop .dk-th__tile.is-busy .dk-th__mini--add {
+  animation: dk-th-busy 0.9s ease-in-out infinite alternate;
+}
+@keyframes dk-th-busy {
+  to {
+    opacity: 0.4;
+  }
+}
+.ed--desktop .dk-th__glass {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}
+.ed--desktop .dk-th__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  height: 36px;
+  padding: 0 4px;
+  border: 0;
+  background: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--desktop .dk-th__track {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+  transition: background-color 0.2s;
+}
+.ed--desktop .dk-th__track i {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--fg-3);
+  transition:
+    transform 0.25s var(--nt-ease),
+    background-color 0.2s;
+}
+.ed--desktop .dk-th__switch[aria-checked='true'] .dk-th__track {
+  background: var(--fg);
+}
+.ed--desktop .dk-th__switch[aria-checked='true'] .dk-th__track i {
+  transform: translateX(14px);
+  background: var(--bg);
+}
+.ed--desktop .dk-th__tints {
+  transition: opacity 0.2s;
+}
+.ed--desktop .dk-th__tints[data-off] {
+  opacity: 0.45;
+}
+.ed--desktop .dk-th__tints .dk-seg__btn {
+  height: 30px;
+  padding: 0 12px;
+  font-size: 13.5px;
+}
+.ed--desktop .dk-th__tints .dk-seg__btn:disabled {
+  cursor: default;
+}
+
+/* The stage: a wallpaper with the app window over it */
+.ed--desktop .dk-th__stage {
+  position: relative;
+  aspect-ratio: 16 / 10;
+  min-height: 380px;
+  overflow: hidden;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px var(--line-2),
+    var(--shadow-window);
+  isolation: isolate;
+}
+.ed--desktop .dk-th__wall {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.ed--desktop .dk-th__win {
+  --tw: 44%;
+  --te: 50%;
+  --lift: 0%;
+  --bb: 0.78;
+  position: absolute;
+  inset: 7% 6% 8%;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--t-canvas);
+  color: var(--t-fg);
+  font: 12.5px/1.45 var(--sans);
+  box-shadow:
+    0 0 0 1px var(--t-line),
+    0 24px 60px -18px rgba(10, 4, 24, 0.6);
+  transition:
+    background-color 0.4s var(--nt-ease),
+    color 0.4s var(--nt-ease),
+    box-shadow 0.4s;
+}
+/* Light glass stays close to white */
+.ed--desktop .dk-th__win[data-mode='light'] {
+  --lift: 12%;
+  --bb: 1.2;
+}
+.ed--desktop .dk-th__win[data-tint='medium'] {
+  --tw: 62%;
+  --te: 68%;
+}
+.ed--desktop .dk-th__win[data-tint='strong'] {
+  --tw: 80%;
+  --te: 84%;
+}
+.ed--desktop .dk-th__win[data-glass='true'] {
+  background: color-mix(in srgb, var(--t-canvas) calc(var(--tw) + var(--lift)), transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.25) brightness(var(--bb));
+  backdrop-filter: blur(24px) saturate(1.25) brightness(var(--bb));
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--t-fg) 16%, transparent),
+    inset 0 1px 0 color-mix(in srgb, #fff 14%, transparent),
+    0 24px 60px -18px rgba(10, 4, 24, 0.55);
+}
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .ed--desktop .dk-th__win[data-glass='true'] {
+    --tw: 90%;
+  }
+}
+.ed--desktop .dk-th__app {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.ed--desktop .dk-th__top,
+.ed--desktop .dk-th__side,
+.ed--desktop .dk-th__main,
+.ed--desktop .dk-th__msg--you,
+.ed--desktop .dk-th__card,
+.ed--desktop .dk-th__comp,
+.ed--desktop .dk-th__row {
+  transition:
+    background-color 0.4s var(--nt-ease),
+    color 0.4s var(--nt-ease),
+    border-color 0.4s var(--nt-ease);
+}
+.ed--desktop .dk-th__top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  height: 34px;
+  padding: 0 12px;
+  flex: none;
+  border-bottom: 1px solid var(--t-line);
+  background: var(--t-canvas);
+}
+.ed--desktop .dk-th__crumb {
+  display: flex;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  color: var(--t-fg2);
+}
+.ed--desktop .dk-th__crumb i {
+  font-style: normal;
+  color: var(--t-fg3);
+}
+.ed--desktop .dk-th__crumb b {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 600;
+  color: var(--t-fg);
+}
+.ed--desktop .dk-th__body {
+  display: grid;
+  grid-template-columns: minmax(150px, 30%) minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.ed--desktop .dk-th__side {
+  display: grid;
+  align-content: start;
+  gap: 2px;
+  padding: 10px 8px;
+  border-right: 1px solid var(--t-line);
+  background: var(--t-base);
+  overflow: hidden;
+}
+.ed--desktop .dk-th__label {
+  padding: 2px 8px 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t-fg3);
+}
+.ed--desktop .dk-th__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+.ed--desktop .dk-th__row.is-on {
+  background: var(--t-sel);
+}
+.ed--desktop .dk-th__row > span {
+  display: grid;
+  min-width: 0;
+}
+.ed--desktop .dk-th__row b {
+  overflow: hidden;
+  font-weight: 500;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--desktop .dk-th__row small {
+  font-size: 11px;
+  color: var(--t-fg2);
+}
+.ed--desktop .dk-th__st {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: var(--t-fg3);
+}
+.ed--desktop .dk-th__st--done {
+  background: var(--t-ok);
+}
+.ed--desktop .dk-th__st--run {
+  background: var(--t-acc);
+}
+.ed--desktop .dk-th__st--ask {
+  background: var(--t-warn);
+}
+.ed--desktop .dk-th__main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--t-canvas);
+}
+.ed--desktop .dk-th__feed {
+  display: grid;
+  align-content: start;
+  gap: 10px;
+  flex: 1;
+  min-height: 0;
+  padding: 14px 16px 8px;
+  overflow: hidden;
+}
+.ed--desktop .dk-th__msg {
+  margin: 0;
+  max-width: 56ch;
+}
+.ed--desktop .dk-th__msg--you {
+  justify-self: end;
+  padding: 7px 11px;
+  border-radius: 12px;
+  background: var(--t-user);
+}
+.ed--desktop .dk-th__card {
+  overflow: hidden;
+  border: 1px solid var(--t-line);
+  border-radius: 9px;
+  background: var(--t-elev);
+}
+.ed--desktop .dk-th__card-h {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--t-line);
+  font-size: 11.5px;
+}
+.ed--desktop .dk-th__card-h b {
+  font-weight: 500;
+}
+.ed--desktop .dk-th__card-h em {
+  margin-left: 6px;
+  font-style: normal;
+  font-variant-numeric: tabular-nums;
+}
+.ed--desktop .dk-th__add {
+  color: var(--t-ok);
+}
+.ed--desktop .dk-th__del {
+  color: var(--t-bad);
+}
+.ed--desktop .dk-th__code {
+  display: grid;
+  margin: 0;
+  padding: 6px 0;
+  overflow: hidden;
+  font: 11.5px/1.65 var(--mono);
+  color: var(--t-fg);
+}
+.ed--desktop .dk-th__ln {
+  padding: 0 10px;
+  border-left: 2px solid transparent;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed--desktop .dk-th__ln--add {
+  border-left-color: var(--t-ok);
+  background: color-mix(in srgb, var(--t-ok) 13%, transparent);
+}
+.ed--desktop .dk-th__ln--del {
+  border-left-color: var(--t-bad);
+  background: color-mix(in srgb, var(--t-bad) 13%, transparent);
+}
+.ed--desktop .dk-th__code .k {
+  color: var(--t-kw);
+}
+.ed--desktop .dk-th__code .f {
+  color: var(--t-fn);
+}
+.ed--desktop .dk-th__code .s {
+  color: var(--t-str);
+}
+.ed--desktop .dk-th__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t-ok) 14%, transparent);
+  color: var(--t-ok);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.ed--desktop .dk-th__chip i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.ed--desktop .dk-th__comp {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0 14px 14px;
+  padding: 7px 7px 7px 12px;
+  border: 1px solid var(--t-line);
+  border-radius: 12px;
+  background: var(--t-elev);
+  color: var(--t-fg3);
+}
+.ed--desktop .dk-th__comp i {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--t-fg);
+  color: var(--t-canvas);
+}
+
+/* Glass: every layer lets the frosted window through; elements keep a light coat of their own fill */
+.ed--desktop .dk-th__win[data-glass='true'] :is(.dk-th__top, .dk-th__main) {
+  background: transparent;
+}
+.ed--desktop .dk-th__win[data-glass='true'] .dk-th__side {
+  background: color-mix(in srgb, var(--t-base) 28%, transparent);
+}
+.ed--desktop .dk-th__win[data-glass='true'] :is(.dk-th__card, .dk-th__comp) {
+  background: color-mix(in srgb, var(--t-elev) var(--te), transparent);
+}
+.ed--desktop .dk-th__win[data-glass='true'] .dk-th__msg--you {
+  background: color-mix(in srgb, var(--t-user) var(--te), transparent);
+}
+
+/* The try bar: a floating surface, so it takes the menus-and-dialogs glass */
+.ed--desktop .dk-th__try {
+  position: absolute;
+  left: 50%;
+  bottom: 64px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 5px 5px 14px;
+  border-radius: 999px;
+  background: var(--t-elev);
+  color: var(--t-fg2);
+  font: 12.5px/1.2 var(--sans);
+  white-space: nowrap;
+  box-shadow:
+    0 0 0 1px var(--t-line),
+    0 10px 30px -8px rgba(0, 0, 0, 0.45);
+  transform: translateX(-50%);
+  animation: dk-th-rise 0.32s var(--nt-ease) both;
+}
+.ed--desktop .dk-th__try[hidden] {
+  display: none;
+}
+.ed--desktop .dk-th__win[data-glass='true'] .dk-th__try {
+  background: color-mix(in srgb, var(--t-elev) 72%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(1.3);
+  backdrop-filter: blur(24px) saturate(1.3);
+}
+.ed--desktop .dk-th__try b {
+  margin-right: 6px;
+  font-weight: 600;
+  color: var(--t-fg);
+}
+.ed--desktop .dk-th__try-b {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--t-fg) 9%, transparent);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.ed--desktop .dk-th__try .dk-th__try-b {
+  color: var(--t-fg);
+}
+.ed--desktop .dk-th__try .dk-th__try-b--keep {
+  background: var(--t-fg);
+  color: var(--t-canvas);
+}
+.ed--desktop .dk-th__try :focus-visible {
+  outline-color: var(--t-acc);
+}
+@keyframes dk-th-rise {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+
+.ed--desktop .dk-th__note {
+  min-height: 3em;
+  max-width: 60ch;
+  margin: -4px auto 0;
+  font-size: 14.5px;
+  line-height: 1.5;
+  text-align: center;
+  color: var(--fg-3);
+}
+.ed--desktop .dk-th__facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px clamp(20px, 3vw, 40px);
+  margin: 4px 0 0;
+  padding: 20px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+.ed--desktop .dk-th__facts li {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.ed--desktop .dk-th__facts b {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--desktop .dk-th__facts span {
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--fg-3);
+}
+
+@media (max-width: 900px) {
+  .ed--desktop .dk-th__facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 720px) {
+  .ed--desktop .dk-th__stage {
+    aspect-ratio: auto;
+    height: 520px;
+    min-height: 0;
+  }
+  .ed--desktop .dk-th__win {
+    inset: 5% 4% 6%;
+  }
+  .ed--desktop .dk-th__body {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--desktop .dk-th__side {
+    display: none;
+  }
+  .ed--desktop .dk-th__tile {
+    padding-right: 12px;
+  }
+  .ed--desktop .dk-th__tile-t small {
+    display: none;
+  }
+  .ed--desktop .dk-th__mini {
+    width: 32px;
+    height: 24px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--desktop .dk-th__win,
+  .ed--desktop .dk-th__win *,
+  .ed--desktop .dk-th__tile,
+  .ed--desktop .dk-th__track,
+  .ed--desktop .dk-th__track i {
+    transition: none;
+  }
+  .ed--desktop .dk-th__try,
+  .ed--desktop .dk-th__tile.is-busy .dk-th__mini--add {
+    animation: none;
+  }
+}
+
+/* ── R13: Session windows (#windows). The windows' contents are the shared app-UI kit (.aui) filling each window:
+   no second card inside the window, no border or radius of its own. ───────────────────────────────────────── */
+.ed--desktop .dk-wn .dk-desk { aspect-ratio: 16 / 11; }
+.ed--desktop .dk-wn .dk-dw { display: flex; flex-direction: column; }
+.ed--desktop .dk-wn .dk-dw--main { left: 3%; top: 42px; width: 62%; height: 80%; }
+.ed--desktop .dk-wn .dk-dw--bot { right: 3%; top: 76px; width: 44%; height: 76%; transition: opacity .38s var(--nt-ease), transform .38s var(--nt-ease); }
+.ed--desktop .dk-wn .dk-desk[data-docked='true'] .dk-dw--bot { opacity: 0; transform: translateY(14px) scale(.94); pointer-events: none; }
+.ed--desktop .dk-wn .aui.dk-wn__pane { zoom: .8; flex: 1; min-height: 0; border: 0; border-radius: 0; box-shadow: none; background: transparent; -webkit-backdrop-filter: none; backdrop-filter: none; color: var(--win-fg); }
+.ed--desktop .dk-wn .aui.dk-wn__pane[hidden] { display: none; }
+.ed--desktop .dk-wn .aui .aui-head { padding: 10px 14px 6px; }
+.ed--desktop .dk-wn .dk-wn__body { flex: 1; min-height: 0; align-content: start; gap: 12px; padding: 6px 14px 10px; overflow: hidden; font-size: 13px; }
+.ed--desktop .dk-wn .aui-comp { margin: 0 10px 10px; }
+.ed--desktop .dk-wn__face { background: none !important; }
+.ed--desktop .dk-wn__tabs { gap: 2px; padding-right: 6px; }
+.ed--desktop .dk-wn__tabs .dk-tls { margin-right: 8px; }
+.ed--desktop .dk-wn__tab { display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 34%; height: 21px; padding: 0 10px; border-radius: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--win-fg-2); }
+.ed--desktop .dk-wn__tab.is-on { color: var(--win-fg); background: var(--win-sel); }
+.ed--desktop .dk-wn__tab--bot { display: none; }
+.ed--desktop .dk-wn .dk-desk[data-docked='true'] .dk-wn__tab--bot { display: inline-flex; }
+.ed--desktop .dk-wn .dk-dw__rail { gap: 8px; }
+.ed--desktop .dk-wn .dk-dw__face { padding: 3px; border: 0; border-radius: 7px; background: none; cursor: pointer; }
+.ed--desktop .dk-wn .dk-dw__face:hover { background: var(--win-sel); }
+.ed--desktop .dk-wn .dk-dw__face.is-on { background: var(--win-sel); box-shadow: inset 0 0 0 1px var(--win-line-2); }
+.ed--desktop .dk-wn__name { flex: 1; min-width: 0; overflow: hidden; font-size: 12px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; color: var(--win-fg); }
+.ed--desktop .dk-wn__home { display: grid; place-items: center; width: 24px; height: 22px; padding: 0; border: 0; border-radius: 6px; background: none; color: var(--win-fg-2); cursor: pointer; }
+.ed--desktop .dk-wn__home:hover { color: var(--win-fg); background: var(--win-sel); }
+.ed--desktop .dk-wn__ask { display: grid; gap: 8px; padding: 12px; border-radius: 12px; background: var(--aui-fill); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--attention, #e0b65a) 35%, transparent); }
+.ed--desktop .dk-wn__ask p { display: grid; gap: 2px; }
+.ed--desktop .dk-wn__ask p b { font-size: 13px; font-weight: 600; }
+.ed--desktop .dk-wn__ask p small { font-size: 12px; color: var(--fg-3); }
+.ed--desktop .dk-wn__ask code { font: 12px/1.4 var(--mono); padding: 6px 8px; border-radius: 7px; background: var(--aui-fill); }
+.ed--desktop .dk-wn__acts { display: flex; justify-content: flex-end; gap: 6px; }
+.ed--desktop .dk-wn__run { display: inline-flex; margin-left: auto; }
+.ed--desktop .dk-wn .dk-desk__ctl { flex-wrap: wrap; gap: 12px; }
+@media (max-width: 760px) {
+  .ed--desktop .dk-wn .dk-desk { aspect-ratio: auto; height: 560px; }
+  .ed--desktop .dk-wn .dk-dw--main { left: 3%; top: 38px; width: 82%; height: 50%; }
+  .ed--desktop .dk-wn .dk-dw--bot { right: 3%; top: auto; bottom: 14px; width: 86%; height: 56%; }
+}
+
+/* ── R13: Settings → Desktop app → Notch (#notch-settings), drawn with the shared settings rows (.aui-group/.aui-row). */
+.ed--desktop .dk-ns { width: 100%; }
+.ed--desktop .dk-ns .aui-body { gap: 20px; padding: 20px; }
+.ed--desktop .dk-ns .aui-row { min-height: 48px; }
+.ed--desktop .dk-ns__seg { flex: none; padding: 2px; border-radius: 9px; }
+.ed--desktop .dk-ns__seg > span { min-height: 26px; padding: 0 10px; font-size: 12.5px; }
+@media (max-width: 520px) {
+  .ed--desktop .dk-ns__row--wide { flex-wrap: wrap; }
+  .ed--desktop .dk-ns__row--wide .aui-row__t { flex-basis: 100%; }
+  .ed--desktop .dk-ns__row--wide .aui-row__meta { margin-left: 0; }
+  .ed--desktop .dk-ns__row--wide .aui-row__chev { margin-left: auto; }
+}

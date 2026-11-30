@@ -5,7 +5,8 @@
 # served by the static-asset layer and are free and unlimited on every plan;
 # they never invoke the Worker script.
 #
-# The Worker handles /ingest/* for first-party analytics and /api/github/stars for the nav.
+# The Worker handles /ingest/* for first-party analytics, /api/alpha/*
+# for the Kit waitlist and Discord join, and /api/github/stars for the nav.
 #
 # Deployment is driven by .github/workflows/promote-website.yml, which builds
 # the candidate in a secret-free job and uploads dist/ across the trust
@@ -46,8 +47,21 @@ not_found_handling = "404-page"
 # /agents and /agents/ both resolve to dist/agents/index.html.
 html_handling = "auto-trailing-slash"
 
-# Static pages serve from assets.
-run_worker_first = ["/ingest/*", "/api/github/stars"]
+# Shared by the top-level and next deployments. Static pages serve from assets.
+run_worker_first = ["/ingest/*", "/api/alpha/*", "/api/github/stars"]
+
+[vars]
+KIT_FORM_ID = ""
+DISCORD_CLIENT_ID = ""
+DISCORD_GUILD_ID = ""
+DISCORD_ALPHA_ROLE_ID = ""
+
+# Two Kit calls per valid signup. One IP at one location can consume roughly
+# one tenth of Kit's 120-request-per-minute API key budget.
+[[ratelimits]]
+name = "ALPHA_EMAIL_RATE_LIMITER"
+namespace_id = "16001"
+simple = { limit = 6, period = 60 }
 
 # Before 0.3 launches, keep happier.dev on the main/0.2 deployment.
 # Environment routes replace the top-level routes; next never claims happier.dev.
@@ -55,6 +69,17 @@ run_worker_first = ["/ingest/*", "/api/github/stars"]
 name = "happier-website-next"
 workers_dev = false
 preview_urls = false
+
+[env.next.vars]
+KIT_FORM_ID = ""
+DISCORD_CLIENT_ID = ""
+DISCORD_GUILD_ID = ""
+DISCORD_ALPHA_ROLE_ID = ""
+
+[[env.next.ratelimits]]
+name = "ALPHA_EMAIL_RATE_LIMITER"
+namespace_id = "16002"
+simple = { limit = 6, period = 60 }
 
 [[env.next.routes]]
 pattern = "next.happier.dev"

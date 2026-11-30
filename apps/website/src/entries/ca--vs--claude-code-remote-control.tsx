@@ -3,7 +3,6 @@ import { mount } from './_mount';
 import { registerOverlay } from '../i18n/siteData';
 import ns_agents from '../i18n/generated/slices/ca/agents.json';
 import ns_comparison from '../i18n/generated/slices/ca/comparison.json';
-import ns_navigation from '../i18n/generated/slices/ca/navigation.json';
 import ns_pageProse from '../i18n/generated/slices/ca/pageProse.json';
 
 
@@ -13,7 +12,7 @@ import ns_pageProse from '../i18n/generated/slices/ca/pageProse.json';
 // was measured to read — scripts/i18n-slice-overlays.mjs renders the page to
 // find them and proves the set reproduces its HTML byte for byte. Rollup
 // shares each namespace chunk between the routes that import it.
-registerOverlay('ca', Object.assign({}, ns_agents, ns_comparison, ns_navigation, ns_pageProse));
+registerOverlay('ca', Object.assign({}, ns_agents, ns_comparison, ns_pageProse));
 
 /** `/vs/claude-code-remote-control` — see src/entries/home.tsx for what an entry may and may not import. */
 mount('ca');

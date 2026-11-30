@@ -1,0 +1,235 @@
+
+/* Plugins, MCP & Skills only. */
+.ed--plugins .ed-hero__words--center h1 { max-width: min(22ch, 900px, 100%); }
+.ed--plugins .ed-hero__words--center .ed-hero__lede { max-width: min(64ch, 700px, 100%); }
+.ed--plugins .ed-hero__words--center > .ed-eyebrow { margin-bottom: 12px; }
+
+/* Inline code styling across copy, tiles, tabs, ledger, FAQ, and trust cards */
+.ed--plugins .ed-hero__lede code,
+.ed--plugins .ed-lede code,
+.ed--plugins .ed-gets__row code,
+.ed--plugins .ed-spot__text code,
+.ed--plugins .ed-tabs__info code,
+.ed--plugins .ed-ex__item code,
+.ed--plugins .ed-specs code,
+.ed--plugins .ed-lg__p code,
+.ed--plugins .ed-qa code,
+.ed--plugins .ed-close__in code,
+.ed--plugins .tb__list code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 .86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+
+/* 6. Honest Trust Boundary 2-Card Block (#trust-boundary) */
+.tb__grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(16px, 2.2vw, 26px);
+}
+.tb__card {
+  display: grid;
+  align-content: start;
+  gap: 14px;
+  padding: clamp(22px, 2.8vw, 32px);
+}
+/* R13: the cards take the shared top-lit glass material (.ed-glass) instead of drawn borders. */
+.tb__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.tb__head canvas { display: block; flex: none; width: 28px; height: 28px; }
+.tb__tag {
+  font: 500 11.5px/1.2 var(--mono);
+  letter-spacing: 0.04em;
+  color: var(--fg-3);
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: var(--fill-2);
+}
+.tb__card--runtime .tb__tag {
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 13%, transparent);
+}
+.ed .tb__card h3 {
+  font-size: clamp(21px, 1.85vw, 25px);
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  max-width: none;
+}
+.tb__list {
+  display: grid;
+  gap: 10px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.tb__list li {
+  position: relative;
+  padding-left: 16px;
+  font-size: 14.5px;
+  line-height: 1.52;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.tb__list li::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 9px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--fg-3);
+}
+.tb__card--runtime .tb__list li::before { background: var(--sun); }
+.tb__list strong { font-weight: 500; color: var(--fg); }
+@media (max-width: 820px) {
+  .tb__grid { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* Close eyebrow & dual CTAs */
+.ed--plugins .ed-close__in .ed-eyebrow { margin-bottom: 10px; }
+.ed--plugins .ed-close__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px 24px;
+  margin-top: 26px;
+}
+
+/* 3b. Code Mode & Smart MCP (#code-mode). The loop-vs-script comparison is the shared component
+   (engines/code-mode.js, components/code-mode.css); this page adds the on-demand MCP block under it. */
+.ed--plugins .cm { display: grid; gap: clamp(18px, 2.2vw, 26px); margin-top: clamp(28px, 3.4vw, 44px); }
+.ed--plugins .cm code { font-family: var(--mono); }
+
+/* Smart MCP: Every turn vs On demand */
+.ed--plugins .cm-mcp {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: clamp(18px, 3vw, 40px);
+  align-items: center;
+  margin-top: clamp(10px, 2vw, 22px);
+}
+.ed--plugins .cm-mcp__demo {
+  display: grid;
+  gap: 14px;
+  padding: clamp(16px, 2.2vw, 22px);
+  border-radius: 18px;
+  background: color-mix(in srgb, var(--bg-1) 90%, transparent);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--plugins .cm-srv { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ed--plugins .cm-srv__id { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ed--plugins .cm-srv__id canvas { display: block; flex: none; width: 22px; height: 22px; }
+.ed--plugins .cm-srv__id span { display: grid; gap: 2px; min-width: 0; }
+.ed--plugins .cm-srv__id b { font: 500 14.5px/1.3 var(--sans); color: var(--fg); }
+.ed--plugins .cm-srv__id small { font-size: 12.5px; color: var(--fg-3); }
+.ed--plugins .cm-srv__mode {
+  display: inline-grid;
+  grid-auto-flow: column;
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--plugins .cm-srv__opt {
+  min-height: 34px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: 500 12.5px/1 var(--sans);
+  color: var(--fg-2);
+  white-space: nowrap;
+  transition: color .2s, background-color .2s, box-shadow .2s;
+}
+.ed--plugins .cm-srv__opt:hover { color: var(--fg); }
+.ed--plugins .cm-srv__opt[aria-checked="true"] { color: var(--fg); background: var(--bg-2); box-shadow: 0 0 0 1px var(--line-2) inset, var(--shadow-card); }
+.ed--plugins .cm-srv__opt:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+
+.ed--plugins .cm-ctx { display: grid; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.ed--plugins .cm-ctx__dots { display: grid; grid-template-columns: repeat(14, minmax(0, 1fr)); gap: 5px; }
+.ed--plugins .cm-ctx__dots i {
+  display: block;
+  aspect-ratio: 1;
+  border-radius: 3px;
+  background: color-mix(in srgb, var(--sun) 70%, transparent);
+  transition: background-color .32s var(--ease-out), transform .32s var(--ease-out);
+  transition-delay: calc(var(--i) * 6ms);
+}
+.ed--plugins .cm-ctx[data-load="on_demand"] .cm-ctx__dots i { background: var(--fill-2); transform: scale(.72); }
+.ed--plugins .cm-ctx__say { margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-2); min-height: 3em; }
+.ed--plugins .cm-ctx[data-load="on_demand"] .cm-ctx__every,
+.ed--plugins .cm-ctx[data-load="every_turn"] .cm-ctx__lazy { display: none; }
+.ed--plugins .cm-ctx__steps { display: flex; flex-wrap: wrap; gap: 6px 4px; margin: 0; padding: 0; list-style: none; counter-reset: cm-step; }
+.ed--plugins .cm-ctx__steps li { display: inline-flex; align-items: center; gap: 4px; }
+.ed--plugins .cm-ctx__steps li + li::before { content: '→'; margin-right: 4px; color: var(--fg-3); }
+.ed--plugins .cm-ctx__steps code { font-size: 12.5px; color: var(--sun-ink); }
+.ed--plugins .cm-ctx[data-load="every_turn"] .cm-ctx__steps { visibility: hidden; }
+
+.ed--plugins .cm-mcp__copy h3 { margin: 0 0 14px; font-size: clamp(21px, 1.85vw, 25px); line-height: 1.2; letter-spacing: -0.025em; max-width: 24ch; text-wrap: balance; }
+.ed--plugins .cm-mcp__list { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.ed--plugins .cm-mcp__list li { position: relative; padding-left: 16px; font-size: 14.5px; line-height: 1.52; color: var(--fg-2); text-wrap: pretty; }
+.ed--plugins .cm-mcp__list li::before { content: ''; position: absolute; left: 0; top: 9px; width: 5px; height: 5px; border-radius: 999px; background: var(--sun); }
+.ed--plugins .cm-mcp__list b { font-weight: 500; color: var(--fg); }
+
+/* Where it runs + links */
+.ed--plugins .cm-where {
+  margin: 4px auto 0;
+  max-width: 82ch;
+  text-align: center;
+  font-size: 14px;
+  line-height: 1.6;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--plugins .cm-where b { font-weight: 500; color: var(--fg); margin-right: 6px; }
+.ed--plugins .cm-where code,
+.ed--plugins .cm-mcp__list code { padding: 1px 6px; border-radius: 6px; font: 400 .86em/1.2 var(--mono); color: var(--fg); background: var(--fill-2); }
+.ed--plugins .cm-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 26px; }
+.ed--plugins .cm-links a {
+  font: 500 14.5px/1.4 var(--sans);
+  color: var(--fg);
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--sun) 55%, transparent);
+  text-underline-offset: 4px;
+  transition: text-decoration-color .2s;
+}
+.ed--plugins .cm-links a:hover { text-decoration-color: var(--sun); }
+.ed--plugins .cm-links a:focus-visible { outline: 2px solid var(--azure); outline-offset: 3px; border-radius: 4px; }
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--plugins .cm-ctx__dots i { transition: none; }
+}
+
+@media (max-width: 900px) {
+  .ed--plugins .cm-mcp { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .ed--plugins .cm-ctx__dots { grid-template-columns: repeat(7, minmax(0, 1fr)); }
+  .ed--plugins .cm-srv__mode { width: 100%; grid-auto-columns: 1fr; }
+}
+
+/* Tab recreations (R13): the prompt picker over the composer, and an editor driving Happier over MCP. */
+.ed--plugins .pl-demo { width: 100%; text-align: left; }
+.ed--plugins .pl-demo .aui-feed { -webkit-mask-image: none; mask-image: none; }
+.ed--plugins .pl-picker { display: grid; gap: 2px; margin: 0 12px 8px; padding: 8px; border-radius: 14px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); }
+.ed--plugins .pl-picker__search { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 10px 10px; font-size: 13px; color: var(--fg-3); border-bottom: 1px solid var(--line); margin-bottom: 4px; }
+.ed--plugins .pl-picker kbd { font: 500 11px/1 var(--mono); color: var(--fg-3); padding: 3px 6px; border-radius: 6px; background: var(--fill-2); }
+.ed--plugins .pl-picker__h { padding: 8px 10px 4px; font-size: 11.5px; font-weight: 600; color: var(--fg-3); }
+.ed--plugins .pl-picker__it { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 7px 10px; border-radius: 9px; }
+.ed--plugins .pl-picker__it b { font-size: 13px; font-weight: 500; color: var(--fg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ed--plugins .pl-picker__it small { grid-column: 1; font-size: 11.5px; color: var(--fg-3); }
+.ed--plugins .pl-picker__it kbd { grid-column: 2; grid-row: 1 / span 2; align-self: center; }
+.ed--plugins .pl-picker__it[data-on] { background: var(--fill-2); }
+
+/* Phones (R13): sheet rows wrap their words instead of truncating, as the app's rows do on a phone. */
+@media (max-width: 760px) {
+  .ed--plugins .pl-demo .aui-row__t b, .ed--plugins .pl-demo .aui-row__t small { white-space: normal; text-wrap: pretty; }
+  .ed--plugins .pl-demo .aui-row { flex-wrap: wrap; row-gap: 6px; }
+}

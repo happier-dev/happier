@@ -1,0 +1,155 @@
+/* Round 11 · the 0.3 Alpha chrome (alpha.js): the version pill in the nav, the 0.3 Alpha dialog and the lab's
+   mode switch. No banner: the page keeps the R10 shell exactly, and 0.3 speaks in one quiet place beside the wordmark. */
+
+/* ── The version pill: beside the wordmark, inside the bar, never changing its height ───────────────────────────────── */
+.nav__bar .nav__brand { margin-right: auto; }
+.nav__ver { display: inline-flex; align-items: center; gap: 6px; flex: none; height: 22px; margin: 1px auto 0 10px; padding: 0 9px 0 8px; border-radius: 999px;
+  font: 500 12px/1 var(--sans); letter-spacing: 0; font-variant-numeric: tabular-nums; color: var(--fg-2); white-space: nowrap;
+  box-shadow: 0 0 0 1px var(--line-2) inset; transition: color .2s, box-shadow .2s, background-color .2s; }
+.nav__ver i { width: 5px; height: 5px; border-radius: 50%; background: var(--sun); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sun) 16%, transparent); }
+.nav__ver:hover { color: var(--fg); background: var(--fill); }
+.nav__ver-more { color: var(--fg-3); font-weight: 400; }
+.nav__bar .nav__cta { white-space: nowrap; flex: none; }
+@media (max-width: 520px) {
+  .nav__ver { margin-left: 8px; padding: 0 8px 0 7px; }
+  .nav__ver-more { display: none; }
+  .nav__cta { padding: 0 12px; margin-left: 2px; font-size: 13.5px; }
+  .nav__theme { width: 32px; margin-left: 0; }
+  .labmode__now { display: none; }
+  .labmode__btn { padding-right: 8px; gap: 4px; }
+}
+@media (max-width: 360px) { .nav__theme { display: none; } }
+
+/* The pill used inside the dialog and on the page */
+.alpha-pill { display: inline-flex; align-items: center; gap: 7px; height: 24px; padding: 0 10px 0 9px; border-radius: 999px;
+  font: 500 12.5px/1 var(--sans); color: var(--fg-2); box-shadow: 0 0 0 1px var(--line-2) inset; white-space: nowrap; }
+.alpha-pill i { width: 6px; height: 6px; border-radius: 50%; background: var(--sun); box-shadow: 0 0 0 3px color-mix(in srgb, var(--sun) 18%, transparent); }
+
+/* ── Waitlist dialog: the app's floating glass, one field, one action ───────────────────────────────────────────────── */
+html.wl-lock { overflow: hidden; }
+.wl-backdrop { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 20px;
+  background: rgba(8, 7, 6, .46); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); opacity: 0; transition: opacity .2s var(--ease-out); }
+:root[data-theme="light"] .wl-backdrop { background: rgba(60, 46, 30, .16); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .wl-backdrop { background: rgba(60, 46, 30, .16); } }
+.wl-backdrop[hidden] { display: none; }
+.wl-backdrop.is-open { opacity: 1; }
+.wl-dialog { width: min(460px, 100%); padding: 22px 24px 20px; border-radius: var(--r-4); transform: translateY(8px) scale(.985); transition: transform .32s var(--ease-out); }
+.wl-backdrop.is-open .wl-dialog { transform: none; }
+/* A form people read and type into: the floating menus' denser fill, so the page's sky never floods the copy. */
+.wl-dialog.glass { --glass-fill: var(--glass-fill-menu, var(--glass-fill-strong)); }
+.wl-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 22px; }
+.wl-close { display: grid; place-items: center; width: 32px; height: 32px; margin-right: -8px; border-radius: 999px; color: var(--fg-3); transition: color .2s, background-color .2s; }
+.wl-close:hover { color: var(--fg); background: var(--fill-2); }
+.wl-dialog h2 { margin: 0; font: 400 clamp(26px, 2.2vw, 30px)/1.12 var(--display); letter-spacing: -0.03em; color: var(--fg); }
+.wl-sub { margin: 10px 0 0; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.wl-sub b { font-weight: 500; color: var(--fg); }
+.wl-dialog code { white-space: nowrap; padding: 1px 5px; border-radius: 5px; font-size: .86em; background: var(--fill-2); color: var(--fg); }
+.wl-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; margin-top: 22px; }
+.wl-form input { min-width: 0; height: 44px; padding: 0 14px; border: 0; border-radius: var(--r-2); outline: none;
+  font: 400 15px/1 var(--sans); color: var(--fg); background: var(--fill); box-shadow: 0 0 0 1px var(--line-2) inset; transition: box-shadow .2s, background-color .2s; }
+.wl-form input::placeholder { color: var(--fg-3); }
+.wl-form input:focus { background: var(--fill-2); box-shadow: 0 0 0 1px var(--fg-3) inset; }
+.wl-err { grid-column: 1 / -1; margin: 2px 0 0; font-size: 13.5px; color: var(--ember); }
+.wl-acts { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+.wl-foot { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 13.5px; color: var(--fg-3); }
+.wl-foot a { color: var(--fg-2); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.wl-foot a:hover { color: var(--fg); }
+.wl-reset { font-size: 13.5px; color: var(--fg-2); }
+.wl-reset:hover { color: var(--fg); }
+/* Two equal ways in: the email row, an "or" rule, then Discord at the same height and full width. */
+.wl-dialog h2:focus { outline: none; }
+.wl-form .btn[disabled] { opacity: .6; cursor: default; }
+.wl-swap { display: grid; }
+.wl-swap > span { grid-area: 1 / 1; }
+.wl-swap > [aria-hidden="true"] { visibility: hidden; }
+.wl-form input[aria-invalid="true"] { box-shadow: 0 0 0 1px var(--ember) inset; }
+.wl-or { display: flex; align-items: center; gap: 12px; margin: 16px 0; font-size: 13px; color: var(--fg-3); }
+.wl-or::before, .wl-or::after { content: ""; flex: 1; height: 1px; background: var(--line); }
+.wl-path { display: grid; gap: 8px; width: 100%; }
+.wl-path .wl-err { margin: 0; }
+.wl-discord { width: 100%; }
+.wl-discord__mark { flex: none; }
+.wl-acts .wl-path { flex: 1 1 100%; }
+.wl-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 6px 16px; }
+.wl-foot > span { margin-left: auto; }
+/* Honeypot: off-screen, out of the tab order and the accessibility tree. */
+.wl-hp { position: absolute; left: -10000px; width: 1px; height: 1px; overflow: hidden; }
+@media (max-width: 480px) {
+  .wl-backdrop { align-items: end; padding: 12px; }
+  .wl-form { grid-template-columns: minmax(0, 1fr); }
+  .wl-form .btn { width: 100%; }
+}
+
+/* ── The lab's mode switch: a small pill in the corner; it opens upward ─────────────────────────────────────────────── */
+.labmode { position: fixed; z-index: 45; right: max(16px, env(safe-area-inset-right, 0px)); bottom: max(16px, env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+.labmode__btn { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px 0 5px; border-radius: 999px; font: 500 12.5px/1 var(--sans); color: var(--fg-2); white-space: nowrap; }
+.labmode__btn:hover { color: var(--fg); }
+.labmode__btn svg { color: var(--fg-3); transition: transform .2s var(--ease-out); }
+.labmode__btn[aria-expanded="true"] svg { transform: rotate(180deg); }
+.labmode__k { display: inline-flex; align-items: center; height: 22px; padding: 0 7px; border-radius: 999px; font-weight: 500; font-size: 11.5px; color: var(--fg-3); background: var(--fill-2); }
+.labmode__menu { display: grid; gap: 2px; width: 236px; padding: 6px; border-radius: var(--r-3); animation: labmode-in .18s var(--ease-out); }
+.labmode__menu[hidden] { display: none; }
+@keyframes labmode-in { from { opacity: 0; transform: translateY(4px); } }
+.labmode__menu a { display: grid; gap: 2px; padding: 9px 10px; border-radius: 10px; transition: background-color .15s; }
+.labmode__menu a:hover { background: var(--fill); }
+.labmode__menu a[aria-checked="true"] { background: var(--fill-2); }
+.labmode__menu b { font: 500 13.5px/1.3 var(--sans); color: var(--fg); }
+.labmode__menu small { font-size: 12px; color: var(--fg-3); }
+@media (prefers-reduced-motion: reduce) { .wl-dialog, .labmode__menu { transition: none; animation: none; } }
+
+/* ── R11 Features mega-menu: 6 balanced groups (3x2, zero empty slot), compact MacBook height, 4 tight right doors ── */
+.mega--r11 { max-height: calc(100vh - 82px); overflow-y: auto; }
+.mega__in--r11 { padding: 24px; gap: 24px; align-items: start; grid-template-columns: minmax(0, 1fr) 272px; }
+.mega__groups--r11 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 20px; row-gap: 18px; padding: 0; }
+.mega__groups--r11 .mega__g h2 { margin: 0 0 6px; padding-left: 6px; font-size: 12px; }
+.mega__groups--r11 .mega__g ul { gap: 1px; }
+.mega__groups--r11 .mega__i { padding: 6px 8px; gap: 10px; }
+.mega__groups--r11 .mega__i b { font-size: 13.5px; line-height: 1.25; }
+.mega__groups--r11 .mega__i small { font-size: 12px; line-height: 1.3; margin-top: 1px; }
+.mega__doors--r11 { display: grid; gap: 10px; align-content: start; width: 100%; padding: 0; border-left: 0; background: transparent; }
+.r11-door { display: flex; flex-direction: column; gap: 6px; padding: 13px 14px; border-radius: 14px; border: 1px solid var(--line);
+  background: radial-gradient(120% 90% at 10% 0%, color-mix(in srgb, var(--tint, var(--sun)) 12%, transparent), transparent 65%), var(--fill);
+  color: inherit; text-decoration: none; transition: border-color .2s, background-color .2s, transform .2s var(--ease-out); }
+.r11-door:hover, .r11-door:focus-visible { border-color: color-mix(in srgb, var(--tint, var(--sun)) 48%, var(--line-2)); transform: translateY(-1px); }
+.r11-door--all { background: var(--fill-2); }
+/* Light is a white page with neutral surfaces (owner, round 12): no coloured wash on the doors; the tint stays on hover only. */
+:root[data-theme="light"] .r11-door:not(.r11-door--all) { background: var(--fill); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .r11-door:not(.r11-door--all) { background: var(--fill); } }
+.r11-door__top { display: flex; align-items: center; gap: 9px; }
+.r11-door__top canvas { width: 24px; height: 24px; flex: none; display: block; }
+.r11-door__top b { font: 500 14px/1.25 var(--sans); color: var(--fg); flex: 1; }
+.r11-door__top .arrow { color: var(--fg); /* the title colour: icons use the text colour */ flex: none; transition: transform .2s var(--ease-out), color .2s; }
+.r11-door:hover .arrow { color: var(--fg); transform: translateX(2px); }
+.r11-door > span { font-size: 12.5px; line-height: 1.42; color: var(--fg-2); text-wrap: pretty; }
+
+/* ── Compact Use cases 2x3 & Agents 3-col dropdowns ── */
+.mega--uc { width: min(640px, calc(100vw - 24px)); }
+.mega--ag { width: min(760px, calc(100vw - 24px)); }
+.mega__in--uc { display: block; padding: 12px; grid-template-columns: none; }
+.mega__uc-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 8px; }
+.mega__uc-grid > li:last-child:nth-child(odd) { grid-column: 1 / -1; }
+.mega__ag-grid { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px 8px; }
+.mega__uc-item { padding: 7px 9px; gap: 10px; border-radius: var(--r-2); }
+.mega__uc-item canvas { width: 22px; height: 22px; flex: none; display: block; }
+.mega__uc-item b { font-size: 13.5px; line-height: 1.25; font-weight: 500; }
+.mega__uc-item small { font-size: 12px; line-height: 1.32; margin-top: 1px; }
+.mega__ag-foot { margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line); }
+.mega__ag-all { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; border-radius: var(--r-2); font: 500 13px/1.2 var(--sans); color: var(--fg); transition: background-color .15s; }
+.mega__ag-all:hover { background: var(--fill); }
+/* R15 nav: every Agent in four columns, the Store kinds, short screens. */
+.mega__doors--r11 { grid-auto-rows: auto; }
+.mega--ag { width: min(1040px, calc(100vw - 24px)); }
+.mega__ag-grid .mega__uc-item b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mega__ag-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.mega__ag-foot:has(.mega__ag-acp) { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.mega--store { width: min(700px, calc(100vw - 24px)); }
+.mega__store-grid .mega__uc-item small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.navsheet__more { display: flex; align-items: center; gap: 8px; height: 44px; padding: 0 6px; font-size: 15px; color: var(--fg-2); }
+/* Models and Ship span both lower rows, so Build on Happier (last group) sits right under Compute & workspaces. */
+.mega__groups--r11 > [aria-labelledby="mg-models"], .mega__groups--r11 > [aria-labelledby="mg-ship"] { grid-row: span 2; }
+/* Short screens drop the hints; each row is then one line, so the icon is a touch smaller and centred on its title. */
+@media (max-height: 899px) {
+  .mega__groups--r11 .mega__i small { display: none; }
+  .mega__groups--r11 .mega__i { grid-template-columns: 20px minmax(0, 1fr); align-items: center; }
+  .mega__groups--r11 .mega__i canvas { width: 20px; height: 20px; margin-top: 0; }
+}

@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 /**
  * The per-agent public record: one entry per coding agent happier.dev markets.
  *
@@ -137,7 +138,7 @@
  *                       object for kilo. Six agents, six mechanisms.
  *   the sign-in flow    AGENT_LOCAL_CLI_CONFIG (packages/agents/src/localCli.ts)
  *                       gives each one its own: `codex login`, `opencode auth
- *                       login`, `gemini auth`, `kiro-cli login`, a `/login`,
+ *                       login`, `kiro-cli login`, a `/login`,
  *                       `/auth`, `/setup` or `/connect` typed into the running
  *                       CLI, grok's device-code variant, and for pi nothing at
  *                       all, because pi exposes no interactive login.
@@ -343,6 +344,7 @@ export function setupLinkFor(agent: AgentRecord): string | null {
  * was in neither list — took their place.
  */
 export const UNLISTED_AGENTS: Record<string, string> = {
+    gemini: 'Happier features Google’s coding agent through Antigravity, which has its own card in the agent directory.',
     devin:
         'Devin CLI is in the current Happier build. It has a setup and troubleshooting guide in the Happier docs, but no separate marketing page here yet; use happier devin on the agent machine.',
     customAcp:
@@ -353,6 +355,8 @@ export const UNLISTED_AGENTS: Record<string, string> = {
         'FX CLI is available experimentally through happier fx. Its Happier docs guide covers installation, authentication, ACP sessions, and current limits; this site does not have a dedicated marketing page for it yet.',
     droid:
         'Factory Droid is available experimentally through happier droid. The Happier docs explain its ACP session and authentication setup; this site does not have a dedicated marketing page for it yet.',
+    codebuddy:
+        'CodeBuddy Code is available experimentally through happier codebuddy. The Happier docs explain its ACP session, models and permission modes; this site does not have a dedicated marketing page for it yet.',
 };
 
 /**
@@ -533,7 +537,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
             },
             {
                 q: 'Is this the Codex inside the ChatGPT app?',
-                a: 'No, and it is worth being precise: OpenAI put Codex into the ChatGPT mobile app, which is OpenAI’s own remote for it. Happier is a separate open-source app that runs the `codex` CLI on your computer and shows it to you alongside the other twelve agents in the same session list.',
+                a: `No, and it is worth being precise: OpenAI put Codex into the ChatGPT mobile app, which is OpenAI’s own remote for it. Happier is a separate open-source app that runs the \`codex\` CLI on your computer and shows it to you alongside the other ${NAMED_AGENTS.length - 1} agents in the same session list.`,
             },
             {
                 q: 'Which account does it use?',
@@ -557,7 +561,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         vendor: 'SST',
         binary: 'opencode',
         vendorDocs: 'https://opencode.ai',
-        vendorSetupGuide: 'https://opencode.ai/docs',
+        vendorSetupGuide: 'https://dev.opencode.ai/v2/docs/',
         happierDocsPath: '/agents/opencode',
         installKind: 'happier-managed-package',
         managedSource: '@opencode/cli',
@@ -657,59 +661,6 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
     },
     {
         availability: 'shipped',
-        id: 'gemini',
-        slug: 'gemini',
-        name: 'Gemini CLI',
-        vendor: 'Google',
-        binary: 'gemini',
-        vendorDocs: 'https://goo.gle/gemini-cli-auth-docs',
-        vendorSetupGuide: null,
-        happierDocsPath: '/agents/gemini',
-        installKind: 'happier-managed-package',
-        managedSource: '@google/gemini-cli',
-        runtime: {
-            localControl: { kind: 'none' },
-            toolsDelivery: 'native-mcp',
-            connectedServices: ['gemini'],
-            terminalPromptInjection: false,
-        },
-        h1: 'Gemini CLI on every device you use',
-        standfirst:
-            'Google’s open-source terminal agent, running against your own Google Cloud project if that is how your organisation works, readable from a phone.',
-        lead: [
-            'Gemini is the agent most likely to be running inside somebody else’s billing boundary rather than on a consumer login — a Google Cloud project and a location, read out of the shell environment of the process Happier starts. That is the part this page exists to say does not change.',
-            'It is also the one Google credential Happier stores. Connect a Gemini profile once and it is selectable at session start on any of your computers; the OAuth code is exchanged on the server and comes back as an encrypted bundle, so no Google OAuth secret is shipped inside the app you installed. Two ways in, depending on what you are holding: paste the redirect URL, or let the native apps open an in-app browser. On the web client it is the paste flow. When you would rather not connect anything, Happier reads the local signal instead — Gemini’s own environment variables, its config files, and a supported Google application-default credentials file — and the provider page will start `gemini auth` for you on the computer you picked.',
-            'Underneath that, Gemini takes MCP servers natively, so a server you defined once in Happier arrives as inventory rather than as a shell command it has to be told about. What the release does not offer for this one is a list of the Gemini sessions already on that computer, or a way to move vendor state to a second computer; a session you started through Happier resumes, and one you started in a bare terminal is not something the page will pretend to find. Skills you keep in `.gemini/skills` are picked up and travel with the session.',
-        ],
-        whatItDoes: [
-            'Gemini CLI is Google’s open-source terminal coding agent. `happier gemini` starts it in your repository with the environment your shell already has — which, in a lot of organisations, means a Google Cloud project and a location rather than a consumer login.',
-            'That deployment is the reason this page tends to matter. The agent runs inside your own billing and data boundary, and Happier only adds the transport: an encrypted session you can read on a phone, in a browser or on a second computer.',
-        ],
-        faq: [
-            {
-                q: 'Do I have to install the Gemini CLI first?',
-                a: 'Happier uses the `gemini` on your PATH if there is one, and can otherwise install the `@google/gemini-cli` package into `~/.happier/tools/providers/gemini/`. It never upgrades or replaces a copy you manage yourself.',
-            },
-            {
-                q: 'Does it work with a Vertex AI project?',
-                a: 'The CLI reads its Google Cloud configuration from the environment of the process Happier starts, so a project and location that work in your shell work here. Happier does not add a gateway of its own between the agent and Google.',
-            },
-            {
-                q: 'Where does my source code go?',
-                a: 'Nowhere new. Gemini CLI reads your working directory on your computer and talks to Google the way it always does. Happier carries the conversation, encrypted end to end, and the relay it travels over can be one you host.',
-            },
-            {
-                q: 'Can I use it next to an agent from another vendor?',
-                a: 'Yes — that is the point of one app rather than one app per vendor. A Gemini session and a session from any of the other twelve show up in the same list on the same phone.',
-            },
-            {
-                q: 'What does the Happier side cost?',
-                a: 'Nothing, and there is no seat count. Everything — CLI, apps, relay — is MIT-licensed. Google bills you for Gemini exactly as it would without us.',
-            },
-        ],
-    },
-    {
-        availability: 'shipped',
         id: 'copilot',
         slug: 'github-copilot',
         name: 'GitHub Copilot CLI',
@@ -783,7 +734,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         standfirst:
             'Qwen Code on your own computer, with the session on your phone. Both halves are open source and neither needs an account with us to be useful.',
         lead: [
-            'Qwen Code calls itself “the open-source AI coding agent that lives in your terminal”, and its own repository is candid about where it came from: it started as a fork of Google’s Gemini CLI at v0.8.2 and has developed separately since. Knowing that saves you a guess later: a lot of what the CLI does will look familiar if you have used the other one, and the flags are the place it shows.',
+            'Qwen Code is an open-source coding agent for the terminal. It has its own authentication and model configuration, and Happier starts it with the environment on your machine.',
             'Qwen carries a single approval mode of its own, and Happier translates into it at launch rather than layering a policy of its own on top. The command is `qwen --acp --approval-mode`, and the value is `plan` when you chose Read-only or a plan mode, `auto-edit` for Safe YOLO, `yolo` when you have decided you do not want to be asked, and `default` the rest of the time. Change the setting in the app and that flag is what changes, so what the CLI enforces and what the app shows you cannot drift apart.',
             'Sign-in is the same shape: Qwen keeps its authentication behind a slash command, so the provider page starts `qwen` on the computer you picked and types `/auth` into it for you. What Happier will not do is go rummaging afterwards to work out whether it took — some of these commands print credentials to a terminal, so the status probe is left off and the page says Unknown rather than reading something it should not. Tools reach it through the `happier tools` shell bridge instead of native MCP: the same surface, handed over as commands it can run.',
         ],
@@ -887,7 +838,7 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
         },
         h1: 'Kilo CLI on your phone, laptop and browser',
         standfirst:
-            'One open-source app for Kilo and the twelve other command-line coding agents you might have installed.',
+            `One open-source app for Kilo and ${NAMED_AGENTS.length - 1} other command-line coding agents.`,
         // "Experimental" is the shipped PRODUCT's own word for this provider,
         // not a docs page's: the backend picker renders the row as "Kilo CLI
         // (experimental)" (remote-dev/apps/ui/sources/text/translations/
@@ -1166,8 +1117,8 @@ export const AGENTS: ReadonlyArray<AgentRecord> = [
                 a: 'Whichever one the `grok` CLI is signed in with on that computer, or the API key in that process’s environment. Happier does not hold xAI credentials and does not proxy the model call.',
             },
             {
-                q: 'Should I use this or one of the other twelve?',
-                a: 'Depends entirely on which model you want and what you already pay for. Happier runs all thirteen from the same app, so trying Grok Build does not mean giving up the session list you already have.',
+                q: `Should I use this or one of the other ${NAMED_AGENTS.length - 1} agents?`,
+                a: `Depends entirely on which model you want and what you already pay for. Happier runs all ${NAMED_AGENTS.length} from the same app, so trying Grok Build does not mean giving up the session list you already have.`,
             },
         ],
     },
@@ -1194,7 +1145,7 @@ export const AGENTS_BY_SLUG: ReadonlyMap<string, AgentRecord> = new Map(
  *   "open-source app for X"   claude-code, opencode, qwen, pi
  *   "X on/from my phone"      codex, kimi, auggie, kilo, grok
  *   "run X from …"            cursor, kiro
- *   "X on every device"       gemini, github-copilot
+ *   "X on every device"       github-copilot
  */
 export const AGENT_META: Record<string, { title: string; description: string }> = {
     'claude-code': {
@@ -1217,11 +1168,6 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
         description:
             'The headless cursor-agent binary on your own computer or server, with the conversation, diffs and approvals on your phone. Open-source and MIT-licensed.',
     },
-    gemini: {
-        title: 'Gemini CLI on every device — Happier',
-        description:
-            'Google’s open-source terminal agent runs in your own environment, including your own Cloud project. Happier carries the session to your phone, encrypted.',
-    },
     'github-copilot': {
         title: 'GitHub Copilot CLI from your phone — Happier',
         description:
@@ -1240,7 +1186,7 @@ export const AGENT_META: Record<string, { title: string; description: string }> 
     kilo: {
         title: 'Kilo CLI on your phone, laptop and browser',
         description:
-            'One open-source app for Kilo CLI and twelve other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.',
+            `One open-source app for Kilo CLI and ${NAMED_AGENTS.length - 1} other command-line coding agents, on your own computers with your own accounts. No seats, no feature gate.`,
     },
     kiro: {
         title: 'Run Kiro CLI from anywhere — Happier',

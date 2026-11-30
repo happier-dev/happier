@@ -24,6 +24,8 @@ import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+import { formatAgentCounts } from '../src/r11/agentRoster.ts';
+
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const PARTS = join(ROOT, 'src/i18n/messages/overlays/.parts');
 const OUT = join(ROOT, 'src/data/routeMetaI18n.ts');
@@ -79,20 +81,22 @@ for (const file of files.sort()) {
             }
         }
         if (typeof meta.title === 'string') {
-            if (meta.title.length > TITLE_MAX) {
-                problems.push(`${locale} ${path}: title ${meta.title.length} > ${TITLE_MAX}`);
+            const title = formatAgentCounts(meta.title);
+            if (title.length > TITLE_MAX) {
+                problems.push(`${locale} ${path}: title ${title.length} > ${TITLE_MAX}`);
             }
-            const clash = titles.get(meta.title);
+            const clash = titles.get(title);
             if (clash) problems.push(`${locale} ${path}: title duplicates ${clash}`);
-            else titles.set(meta.title, `${locale} ${path}`);
+            else titles.set(title, `${locale} ${path}`);
         }
         if (typeof meta.description === 'string') {
-            if (meta.description.length > DESC_MAX || meta.description.length < DESC_MIN) {
-                problems.push(`${locale} ${path}: description ${meta.description.length}, want ${DESC_MIN}..${DESC_MAX}`);
+            const description = formatAgentCounts(meta.description);
+            if (description.length > DESC_MAX || description.length < DESC_MIN) {
+                problems.push(`${locale} ${path}: description ${description.length}, want ${DESC_MIN}..${DESC_MAX}`);
             }
-            const clash = descriptions.get(meta.description);
+            const clash = descriptions.get(description);
             if (clash) problems.push(`${locale} ${path}: description duplicates ${clash}`);
-            else descriptions.set(meta.description, `${locale} ${path}`);
+            else descriptions.set(description, `${locale} ${path}`);
         }
     }
     byLocale[locale] = data;
@@ -102,8 +106,8 @@ const locales = Object.keys(byLocale).sort();
 console.log('locale     routes   longest title   longest description');
 for (const locale of locales) {
     const entries = Object.values(byLocale[locale]);
-    const t = Math.max(...entries.map((m) => (m.title ?? '').length));
-    const d = Math.max(...entries.map((m) => (m.description ?? '').length));
+    const t = Math.max(...entries.map((m) => formatAgentCounts(m.title ?? '').length));
+    const d = Math.max(...entries.map((m) => formatAgentCounts(m.description ?? '').length));
     console.log(`  ${locale.padEnd(8)} ${String(entries.length).padStart(4)}   ${String(t).padStart(11)}   ${String(d).padStart(17)}`);
 }
 

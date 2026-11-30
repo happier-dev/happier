@@ -1,0 +1,442 @@
+import { NAMED_AGENTS } from './agentRoster';
+import { SITE_ORIGIN as SITE } from '../siteOrigin';
+import { BUNDLED_PLUGIN_COUNT, NATIVE_HISTORY_AGENT_COUNT } from './generated/bundled-plugins';
+/**
+ * Route definitions for the 24 new Happier 0.3 bespoke feature pages.
+ * (Terminal and Usage Limits already exist at /features/terminal and /features/usage-limits
+ * in src/routes.tsx and upgrade in-place so their localized SEO URLs stay intact.)
+ */
+import type { ReactElement } from 'react';
+import { EditorialFeaturePage } from './components/EditorialFeaturePage';
+
+import actionsData from './data/actions.js';
+import agentsData from './data/agents.js';
+import artifactsData from './data/artifacts.js';
+import boardsData from './data/boards.js';
+import botsData from './data/bots.js';
+import browserData from './data/browser.js';
+import channelsData from './data/channels.js';
+import cliSdkData from './data/cli-sdk.js';
+import computerUseData from './data/computer-use.js';
+import databasesData from './data/databases.js';
+import deploymentsData from './data/deployments.js';
+import desktopData from './data/desktop.js';
+import discussionsData from './data/discussions.js';
+import extensibilityData from './data/extensibility.js';
+import filesData from './data/files.js';
+import issuesData from './data/issues.js';
+import machinesData from './data/machines.js';
+import mobileData from './data/mobile.js';
+import monitoringData from './data/monitoring.js';
+import telemetryData from './data/telemetry.js';
+import pluginsData from './data/plugins.js';
+import profilesData from './data/profiles.js';
+import providersData from './data/providers.js';
+import remoteWorkspacesData from './data/remote-workspaces.js';
+import reviewsData from './data/reviews.js';
+import searchData from './data/search.js';
+import secretsData from './data/secrets.js';
+import selfHostingData from './data/self-hosting.js';
+import serversData from './data/servers.js';
+import sessionsData from './data/sessions.js';
+import softwareFactoryData from './data/software-factory.js';
+import teamsData from './data/teams.js';
+import terminalData from './data/terminal.js';
+import usageData from './data/usage.js';
+import voiceData from './data/voice.js';
+import workflowsData from './data/workflows.js';
+
+export { terminalData, usageData };
+
+type FeatureMeta = {
+    slug: string;
+    title: string;
+    description: string;
+    ogTitle: string;
+    ogDescription: string;
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    data: Record<string, any>;
+};
+
+const NEW_FEATURES: FeatureMeta[] = [
+    {
+        slug: 'agents',
+        title: `Agents & subagents — ${NAMED_AGENTS.length} coding agents in Happier`,
+        description:
+            `Run Claude Code, Codex, OpenCode, Cursor, Antigravity and ${NAMED_AGENTS.length - 5} more agents together with subagents, session handoff, and approval routing.`,
+        ogTitle: 'Every coding agent, working together in one workspace',
+        ogDescription:
+            'Switch models mid-session, spawn parallel subagents, and keep sessions running across laptops, servers and cloud sandboxes.',
+        data: agentsData,
+    },
+    {
+        slug: 'boards',
+        title: 'Boards & widgets — Kanban, dashboards & HTML | Happier',
+        description:
+            'Build Kanban or freeform boards with sessions, machines, and live widgets. Let agents drop custom HTML widgets into sessions, companion, Home & Projects.',
+        ogTitle: 'Boards, widgets, and custom pages shaped by you and your agents',
+        ogDescription:
+            'Kanban and freeform dashboards, customizable Home and Project pages, sandboxed agent-authored HTML widgets, and E2EE team sharing.',
+        data: boardsData,
+    },
+    {
+        slug: 'artifacts',
+        title: 'Artifacts: versioned docs, comments and sharing | Happier',
+        description:
+            'Keep the specs, reports and apps your agents make as versioned Artifacts. Comment, accept suggested edits, restore versions and share them.',
+        ogTitle: 'Keep what your agents make, and share it safely',
+        ogDescription:
+            'Versioned Artifacts with passage comments, agent-suggested edits, version history, Team roles and read-only public links.',
+        data: artifactsData,
+    },
+    {
+        slug: 'desktop',
+        title: 'Desktop notch, tray & native capture | Happier',
+        description:
+            'Native desktop companion for macOS, Windows, and Linux: physical notch HUD, floating pill, menu-bar mode, and annotated capture.',
+        ogTitle: 'Stay in your editor. Answer your agents from the notch.',
+        ogDescription:
+            'MacBook notch HUD, dockable floating pill on Windows and Linux, menu-bar daemon controls, and native annotated screenshots & recordings.',
+        data: desktopData,
+    },
+    {
+        slug: 'mobile',
+        title: 'Mobile & Tablet Companion — iPhone, iPad & Android | Happier',
+        description:
+            'Approve agent commands from your lock screen, review diffs one-handed on iPhone or Android, or run a docked terminal and split diff on iPad.',
+        ogTitle: 'Mobile & Tablet Companion — Happier',
+        ogDescription:
+            'Lock-screen approvals with Face ID, one-handed diff review on phone, multi-pane docked terminal on iPad, and one-scan E2EE QR pairing.',
+        data: mobileData,
+    },
+    {
+        slug: 'bots',
+        title: 'Bots — proactive coding teammates on schedules | Happier',
+        description:
+            'Turn coding agents into autonomous Bots with their own face, schedule, PR CI watch, multi-person chat policies, and shareable templates.',
+        ogTitle: 'Proactive coding Bots on your calendar, repos and chat',
+        ogDescription:
+            'Give a Bot a job, a schedule, and a machine of its own. Pause or review its runs from your phone or desktop.',
+        data: botsData,
+    },
+    {
+        slug: 'workflows',
+        title: 'Workflows — repeatable agent runs & triggers | Happier',
+        description:
+            'Chain multi-step agent jobs on demand, on a cron schedule, or from repo triggers with typed inputs, approval gates, and full run logs.',
+        ogTitle: 'Repeat complex agent jobs on demand or on a trigger',
+        ogDescription:
+            'Turn prompts and review checklists into inspectable, gated workflows that run on your own machines.',
+        data: workflowsData,
+    },
+    {
+        slug: 'reviews',
+        title: 'Code reviews — people & agents on the same diff | Happier',
+        description:
+            'Review pull requests and local diffs side by side with coding agents, inline comments, structured findings, and one-click fixes.',
+        ogTitle: 'People and coding agents reviewing the same diff together',
+        ogDescription:
+            'Read every change, leave inline comments, run multi-agent review passes, and ship clean PRs from desktop or phone.',
+        data: reviewsData,
+    },
+    {
+        slug: 'issues',
+        title: 'PRs & Issues — triage straight into sessions | Happier',
+        description:
+            'Turn GitHub, Linear, Jira, and Sentry issues into live coding sessions with linked branches, worktrees, and pull requests.',
+        ogTitle: 'Issues and alerts become live coding sessions in one click',
+        ogDescription:
+            'Connect your trackers, triage into isolated worktrees, and follow every PR from issue to merge.',
+        data: issuesData,
+    },
+    {
+        slug: 'software-factory',
+        title: 'Software factory — issue to preview with gates | Happier',
+        description:
+            'Move work from issue to plan, parallel implementation, review, and live preview with boards, worktrees, artifacts, and human approval gates.',
+        ogTitle: 'Take an issue from plan to live preview, with you at every gate',
+        ogDescription:
+            'An end-to-end software factory on your own machines: boards, isolated worktrees, automated reviews, and instant previews.',
+        data: softwareFactoryData,
+    },
+    {
+        slug: 'discussions',
+        title: 'Discussions — people, bots & agents in one room | Happier',
+        description:
+            'Collaborate with teammates, autonomous Bots, and active coding sessions in shared threads with clear reply policies and E2EE.',
+        ogTitle: 'People, Bots and coding agents in one shared conversation',
+        ogDescription:
+            'Bring teammates and agents into the same thread without losing context or leaking credentials.',
+        data: discussionsData,
+    },
+    {
+        slug: 'channels',
+        title: 'Channels — Slack, Discord, Telegram & Email | Happier',
+        description:
+            'Talk to your coding agents and Bots from Slack, Discord, Telegram, Email, and GitHub comments with per-channel permissions.',
+        ogTitle: 'Reach your coding agents from Slack, Discord, Telegram and Email',
+        ogDescription:
+            'Bridge your existing team channels directly to sessions and Bots with scoped approval policies.',
+        data: channelsData,
+    },
+    {
+        slug: 'teams',
+        title: 'Teams & sharing — sessions, machines & keys | Happier',
+        description:
+            'Share live coding sessions, machines, and scoped credentials with teammates under end-to-end encryption and instant revocation.',
+        ogTitle: 'Share sessions, machines and credentials without sharing keys',
+        ogDescription:
+            'Collaborate across your team with E2EE sharing, role-scoped access, and clear audit trails.',
+        data: teamsData,
+    },
+    {
+        slug: 'voice',
+        title: 'Voice — talk to coding agents hands-free | Happier',
+        description:
+            'Speak to Claude Code, Codex, and every agent in Happier with live transcription, push-to-talk, and voice replies on phone or desktop.',
+        ogTitle: 'Talk through code and steer agents hands-free',
+        ogDescription:
+            'Fast voice input and spoken updates so you can guide running agents while walking or away from your desk.',
+        data: voiceData,
+    },
+    {
+        slug: 'computer-use',
+        title: 'Computer use — see & drive a real desktop | Happier',
+        description:
+            'Let coding agents inspect and drive macOS, Linux, or sandboxed desktops with live screen streaming, approval gates, and instant takeover.',
+        ogTitle: 'Watch and steer agents driving a real desktop',
+        ogDescription:
+            'Full desktop vision and input with human-in-the-loop controls and instant pause from any device.',
+        data: computerUseData,
+    },
+    {
+        slug: 'browser',
+        title: 'Browser preview — live verification for agents | Happier',
+        description:
+            'Watch agents open, click, inspect console logs, and verify web apps in a built-in browser preview right beside the transcript.',
+        ogTitle: 'Watch your agent test the page it just built',
+        ogDescription:
+            'Live browser preview with DOM inspection, console output, and visual verification on desktop and mobile.',
+        data: browserData,
+    },
+    {
+        slug: 'files',
+        title: 'Files & editor — browse, edit & commit | Happier',
+        description:
+            'Inspect repositories, edit files with syntax highlighting, view git diffs, stage hunks, and commit directly from desktop or phone.',
+        ogTitle: 'Read, edit, diff and commit right inside Happier',
+        ogDescription:
+            'A fast file tree, code editor, and git staging view wired directly to your active session workspace.',
+        data: filesData,
+    },
+    {
+        slug: 'search',
+        title: `Search & find — universal ⌘K across ${NATIVE_HISTORY_AGENT_COUNT} histories | Happier`,
+        description:
+            `Search across files, symbols, commands, and ${NATIVE_HISTORY_AGENT_COUNT} coding agent session histories with instant ⌘K navigation and in-file ⌘F find.`,
+        ogTitle: `Universal ⌘K search across files, sessions and ${NATIVE_HISTORY_AGENT_COUNT} agent histories`,
+        ogDescription:
+            'Jump to any file, symbol, command, or past agent decision in milliseconds.',
+        data: searchData,
+    },
+    {
+        slug: 'machines',
+        title: 'Machines & sandboxes — VMs, Docker & cloud | Happier',
+        description:
+            'Run coding agents on your own laptops, local containers, Lima/Colima VMs, or ephemeral cloud sandboxes from one unified picker.',
+        ogTitle: 'Run agents on your computers, containers, VMs and cloud sandboxes',
+        ogDescription:
+            'Pick the exact compute tier for each session—from your local Mac to isolated containers and cloud sandboxes.',
+        data: machinesData,
+    },
+    {
+        slug: 'remote-workspaces',
+        title: 'Remote workspaces — SSH, Coder & worker pools | Happier',
+        description:
+            'Open folders over zero-install SSH or Coder, sync local workspaces continuously, and offload builds and tests to remote worker pools.',
+        ogTitle: 'Zero-install remote workspaces, live sync and worker pools',
+        ogDescription:
+            'Keep editing locally while heavy builds, tests, and agents run on fast remote machines.',
+        data: remoteWorkspacesData,
+    },
+    {
+        slug: 'servers',
+        title: 'Servers — provision, harden & run your VPS | Happier',
+        description:
+            'Provision, harden, and manage your own Linux VPS servers with SSH key management, firewall rules, and agent-assisted ops.',
+        ogTitle: 'Provision, harden and operate the servers you own',
+        ogDescription:
+            'Manage VPS fleets, inspect services, and run guarded maintenance tasks without leaving Happier.',
+        data: serversData,
+    },
+    {
+        slug: 'providers',
+        title: 'Model providers — APIs, gateways & local models | Happier',
+        description:
+            'Connect Anthropic, OpenAI, OpenRouter, AI gateways, your subscriptions and local Ollama or LM Studio models once, and reuse them across every agent.',
+        ogTitle: 'Connect model providers, gateways and local models once',
+        ogDescription:
+            'Bring your own subscriptions, API keys, and local models with zero vendor lock-in or token markup.',
+        data: providersData,
+    },
+    {
+        slug: 'secrets',
+        title: 'Credentials & secrets — 1Password, vault & E2EE | Happier',
+        description:
+            'Store API keys in an end-to-end encrypted vault or 1Password, inject them at runtime without exposing plaintext, and gate secret access.',
+        ogTitle: 'End-to-end encrypted secrets with masked approvals and 1Password',
+        ogDescription:
+            'Keep secrets out of transcripts and prompts while letting authorized runs use them safely.',
+        data: secretsData,
+    },
+    {
+        slug: 'plugins',
+        title: `Plugins, MCP & skills — ${BUNDLED_PLUGIN_COUNT} built-in plugins | Happier`,
+        description:
+            `Extend Happier with ${BUNDLED_PLUGIN_COUNT} built-in plugins, Model Context Protocol (MCP) servers, and reusable $ skills configured once per workspace.`,
+        ogTitle: `${BUNDLED_PLUGIN_COUNT} built-in plugins, MCP servers and reusable skills`,
+        ogDescription:
+            'Configure MCP tools, plugins, and workspace skills once and share them across every coding agent.',
+        data: pluginsData,
+    },
+    {
+        slug: 'deployments',
+        title: 'Deployments — repo to production & previews | Happier',
+        description:
+            'Ship web apps, APIs, and preview environments to Cloudflare, Vercel, Fly.io, Railway, or your own servers with rollback controls.',
+        ogTitle: 'Go from repository to live previews and production deploys',
+        ogDescription:
+            'Trigger, verify, and roll back deployments alongside the coding session that wrote the change.',
+        data: deploymentsData,
+    },
+    {
+        slug: 'databases',
+        title: 'Databases — a database client for dev & production | Happier',
+        description:
+            'One database client for PostgreSQL, MySQL, MariaDB and SQLite on your laptop, servers, Neon, Supabase and Railway, with access rules and query insights.',
+        ogTitle: 'One database client for dev, production and managed databases',
+        ogDescription:
+            'Decide which teammates, agents and Bots can change each database, find slow queries, and deploy and back up the databases behind your apps.',
+        data: databasesData,
+    },
+    {
+        slug: 'monitoring',
+        title: 'Monitoring — health checks, alerts & triage | Happier',
+        description:
+            'Health checks for sites, certificates, ports and jobs, alerts in one Inbox, machine health, and failures handed straight to a coding session.',
+        ogTitle: 'Know when production breaks and hand triage straight to an agent',
+        ogDescription:
+            'Built-in health checks, local OTLP telemetry, and one-click incident investigation.',
+        data: monitoringData,
+    },
+    {
+        slug: 'telemetry',
+        title: 'Telemetry — OpenTelemetry traces, logs & queries | Happier',
+        description:
+            'Send OpenTelemetry from dev and production apps to a machine you own, see endpoints, traces, logs, queries and model calls, and let agents add the wiring.',
+        ogTitle: 'See what your app does, in development and in production',
+        ogDescription:
+            'OpenTelemetry kept on your own machine, request capture while you build, deploy comparisons, and agents that add the telemetry for you.',
+        data: telemetryData,
+    },
+    {
+        slug: 'self-hosting',
+        title: 'Self-hosting & Home — MIT server to Kubernetes | Happier',
+        description:
+            'Run the MIT-licensed Happier relay with one command on your laptop, a single VPS, Docker Compose, or Kubernetes—100% under your control.',
+        ogTitle: 'Self-host Happier from a one-command Home server to Kubernetes',
+        ogDescription:
+            'MIT-licensed relay and full stack with zero feature paywalls, E2EE by default, and Postgres or SQLite storage.',
+        data: selfHostingData,
+    },
+    {
+        slug: 'cli-sdk',
+        title: 'CLI, API, External MCP & SDK — Automate Happier',
+        description:
+            'Drive Happier from your terminal, scripts, CI, or editor with the CLI, External MCP server, TypeScript SDK, and scoped API keys.',
+        ogTitle: 'CLI, API, External MCP & SDK for Happier',
+        ogDescription:
+            'Run sessions, spawn cross-engine subagents, and trigger workflows from scripts, CI, or any MCP-enabled editor.',
+        data: cliSdkData,
+    },
+    {
+        slug: 'profiles',
+        title: 'Public Profiles & Activity Cards — Happier',
+        description:
+            'Share an opt-in developer profile with your coding activity, agent mix, and README badges while keeping private repos and transcripts off.',
+        ogTitle: 'Public Profiles & Live Activity Cards in Happier',
+        ogDescription:
+            'Opt-in public developer profiles drawn with your Usage charts: activity, agent mix, a README card and badges, with privacy controls.',
+        data: profilesData,
+    },
+    {
+        slug: 'extensibility',
+        title: 'Extensibility — Plugin SDK & UI Surfaces | Happier',
+        description:
+            'Extend every surface of Happier with custom agents, UI pages, board widgets, bot templates, skills, MCP servers, and 50+ contribution families.',
+        ogTitle: 'Build & Extend Happier — Plugin SDK, Agents & UI Surfaces',
+        ogDescription:
+            'Explore every extensible UI surface and contribution family in Happier, from a 10-line Skill to full signed plugins.',
+        data: extensibilityData,
+    },
+    {
+        slug: 'sessions',
+        title: 'Sessions — Queue, Steer, Fork & Navigate | Happier',
+        description:
+            'Queue or steer while agents work, fork any turn to test another path, navigate long transcripts with pins, and organize work with spaces and tags.',
+        ogTitle: 'Happier Sessions — Queue, Steer, Fork & Navigate',
+        ogDescription:
+            'Everyday session superpowers: pending queues, live steering, branching forks, transcript navigation, tool detail levels, and spaces.',
+        data: sessionsData,
+    },
+    {
+        slug: 'actions',
+        title: 'Actions, Approvals & Keyboard Shortcuts | Happier',
+        description:
+            'Explore every Action in Happier with live inputs, shareable Approval Profiles, automations, and keyboard-first Hold-Cmd shortcuts.',
+        ogTitle: 'Happier Actions, Approval Profiles & Keyboard Shortcuts',
+        ogDescription:
+            'Searchable Action catalog, team Approval Profiles, and keyboard-first Hold-Cmd shortcuts across desktop, web, CLI, and MCP.',
+        data: actionsData,
+    },
+];
+
+export type R11RouteDef = {
+    path: string;
+    locales: readonly ['en'];
+    title: string;
+    description: string;
+    ogTitle: string;
+    ogDescription: string;
+    ogImage: string;
+    ogImageAlt: string;
+    jsonLd: ReadonlyArray<Record<string, unknown>>;
+    render: () => ReactElement;
+};
+
+export const R11_FEATURE_ROUTES: R11RouteDef[] = NEW_FEATURES.map((f) => {
+    const path = `/features/${f.slug}`;
+    return {
+        path,
+        locales: ['en'] as const,
+        title: f.title,
+        description: f.description,
+        ogTitle: f.ogTitle,
+        ogDescription: f.ogDescription,
+        ogImage: '/images/og.png',
+        ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+        jsonLd: [
+            {
+                '@context': 'https://schema.org',
+                '@type': 'WebPage',
+                '@id': `${SITE}${path}#webpage`,
+                url: `${SITE}${path}`,
+                name: f.ogTitle,
+                isPartOf: { '@id': `${SITE}/#site` },
+                about: { '@id': `${SITE}/#app` },
+                inLanguage: 'en',
+            },
+        ],
+        render: () => <EditorialFeaturePage slug={f.slug} data={f.data} />,
+    };
+});

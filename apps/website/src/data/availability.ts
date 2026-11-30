@@ -120,6 +120,7 @@ export const SHIPPED_AGENT_IDS = [
     'agy',
     'fx',
     'droid',
+    'codebuddy',
 ] as const;
 
 export type ShippedAgentId = (typeof SHIPPED_AGENT_IDS)[number];

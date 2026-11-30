@@ -33,6 +33,10 @@ const { siteOrigin } = websiteDeployment();
 
 /** The homepage has ~3,100 words. A content route under this is a stub. */
 const MIN_TEXT_CHARS = 2000;
+// These pages serve a single short task. Require prerendered body copy in their main content so shared navigation
+// cannot make a blank page pass (the 0.2 site's rule for /thanks).
+const SHORT_FLOW_PAGES = new Set(['thanks/index.html']);
+
 /** Google truncates a title past ~600px and a description past ~155 chars. */
 const MAX_TITLE = 60;
 const MAX_DESCRIPTION = 155;
@@ -151,7 +155,11 @@ for (const page of pages.sort()) {
     const where = `dist/${page}`;
     const text = stripDigitStacks(extractText(html));
 
-    if (text.length < MIN_TEXT_CHARS) {
+    if (SHORT_FLOW_PAGES.has(page)) {
+        const main = html.match(/<main\b[^>]*>([\s\S]*?)<\/main>/i)?.[1] ?? '';
+        const paragraph = main.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? '';
+        if (!extractText(paragraph)) failures.push(`${where}: no prerendered body copy in main`);
+    } else if (text.length < MIN_TEXT_CHARS) {
         failures.push(
             `${where}: only ${text.length} chars of crawlable text (need >= ${MIN_TEXT_CHARS}). ` +
                 'The prerender step did not run, or the page is a stub.',

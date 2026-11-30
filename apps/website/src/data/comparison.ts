@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 /**
  * "Where Happier fits" — the positioning section, and the /vs page it feeds.
  *
@@ -45,9 +46,9 @@ export const RC_SECTION = {
      * "Codex Mobile". Never capitalise it as one. Anthropic's is "Claude Code
      * Remote Control", a Claude Code feature.
      */
-    title: 'Claude Code has a remote.\nCodex has mobile.\nHappier runs both, and eleven more.',
+    title: `Claude Code has a remote.\nCodex has mobile.\nHappier runs both, and ${NAMED_AGENTS.length - 2} more.`,
     subline:
-        'One app for Claude Code, Codex, OpenCode, Pi and nine more — on your own computers, with your own accounts.',
+        `One app for Claude Code, Codex, OpenCode, Pi and ${NAMED_AGENTS.length - 4} more — on your own computers, with your own accounts.`,
     /**
      * The concession, for the /vs page. Accurate and unhedged, because a vague
      * concession is not a concession — and because every specific in it is
@@ -64,7 +65,7 @@ export const RC_SECTION = {
     concession:
         'Anthropic ships Remote Control for Claude Code, and it is good. It is a research preview, available on Pro, Max, Team and Enterprise. You reach a running session three ways: open the session URL in any browser, scan the QR code, or find the session by name in the list at claude.ai/code. Claude keeps running on your own computer the whole time, the session reconnects on its own after your laptop sleeps or the network drops, and it pushes to your phone when it needs a decision from you. If Claude Code is the whole of your workflow and none of the conditions below describe your setup, Remote Control already covers it, and it is first-party.',
     /** The turn. Names the reader's situation rather than attacking the product. */
-    turn: 'This page is about the rest of it: the setups Anthropic’s own documentation says Remote Control will not run in, and the twelve other agents it was never meant to cover.',
+    turn: `This page is about the rest of it: the setups Anthropic’s own documentation says Remote Control will not run in, and the ${NAMED_AGENTS.length - 1} other agents it was never meant to cover.`,
     /**
      * THE ARGUMENT. Six things that only exist because one client runs every
      * agent — not six ways Happier scores higher on somebody else's axes.
@@ -277,7 +278,7 @@ export const RC_SECTION = {
             when: 'You run on Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             rc: 'Anthropic’s docs list Remote Control as not available on Amazon Bedrock, Google Cloud’s Agent Platform, or Microsoft Foundry.',
             happier:
-                'Be precise about this one: Happier ships NO first-party Bedrock or Microsoft Foundry support, and claiming otherwise would be the same kind of overreach this page is arguing against. What it ships is a custom backend profile that sets whatever environment variables your deployment needs — including the Bedrock and Foundry selectors — which you configure yourself and we do not test. Google Cloud is the exception: Gemini ships a Vertex AI profile out of the box.',
+                'Be precise about this one: Happier ships NO first-party Bedrock or Microsoft Foundry support, and claiming otherwise would be the same kind of overreach this page is arguing against. What it ships is a custom backend profile that sets whatever environment variables your deployment needs — including the Bedrock and Foundry selectors — which you configure yourself and we do not test. Google Cloud is the exception: Happier offers Gemini models on Vertex AI through a launch profile.',
         },
         {
             id: 'telemetry',
@@ -296,9 +297,9 @@ export const RC_SECTION = {
         {
             id: 'otherAgents',
             when: 'You do not only use Claude Code.',
-            rc: 'Remote Control is a Claude Code feature. It does not extend to Codex, Cursor, Gemini, Copilot, OpenCode, Qwen, Kimi, Kilo, Kiro, Auggie, Pi or Grok.',
+            rc: 'Remote Control is a Claude Code feature. It does not extend to Codex, Cursor, Antigravity, Copilot, OpenCode, Qwen, Kimi, Kilo, Kiro, Auggie, Pi or Grok.',
             happier:
-                'Thirteen agents, one client, one transcript, one set of permissions and shortcuts — plus any ACP-compatible CLI you add yourself. A Codex delegate run can review what Claude Code just wrote.',
+                `${NAMED_AGENTS.length} agents, one client, one transcript, one set of permissions and shortcuts — plus any ACP-compatible CLI you add yourself. A Codex delegate run can review what Claude Code just wrote.`,
         },
     ],
 } as const;
@@ -326,7 +327,7 @@ export const COMPARISON_ROWS: ReadonlyArray<ComparisonRow> = [
         id: 'agents',
         capability: 'Agents supported',
         rc: 'Claude Code',
-        happier: '13 agents + any ACP CLI',
+        happier: `${NAMED_AGENTS.length} agents + any ACP CLI`,
     },
     {
         id: 'auth',
@@ -347,10 +348,10 @@ export const COMPARISON_ROWS: ReadonlyArray<ComparisonRow> = [
         // This cell used to read "Configurable per profile", which overstated
         // it: there is no first-party Bedrock or Foundry integration in Happier,
         // only a generic custom profile that sets environment variables and is
-        // not tested against those clouds. Vertex is different — Gemini ships a
+        // not tested against those clouds. Vertex is different — Happier offers a
         // real profile for it. A comparison page that shades one cell in its own
         // favour has spent the credibility it needs for the other seven.
-        happier: 'No first-party support; custom env profile, or Vertex via Gemini',
+        happier: 'No first-party support; custom env profile, or Gemini models on Vertex AI',
     },
     {
         id: 'zdr',
@@ -442,6 +443,6 @@ export const RC_SCOPE_LIMIT = {
     // "And one thing it was never built for" defined the section by a negative
     // and named no product, so it told a cold reader nothing. The section is
     // about scope: which agent each client drives. State that.
-    heading: 'Remote Control drives Claude Code. Happier drives thirteen agents.',
-    body: 'Remote Control is a Claude Code feature. It does not extend to Codex, Cursor, Gemini, Copilot, OpenCode, Qwen, Kimi, Kilo, Kiro, Auggie, Pi or Grok — some of those have a remote of their own, most have none, and none of them share an inbox with the others. Reaching one vendor’s agent from your phone and running thirteen vendors’ agents from one place are different jobs. Happier is built for the second one.',
+    heading: `Remote Control drives Claude Code. Happier drives ${NAMED_AGENTS.length} agents.`,
+    body: `Remote Control is a Claude Code feature. It does not extend to Codex, Cursor, Antigravity, Copilot, OpenCode, Qwen, Kimi, Kilo, Kiro, Auggie, Pi or Grok — some of those have a remote of their own, most have none, and none of them share an inbox with the others. Reaching one vendor’s agent from your phone and running ${NAMED_AGENTS.length} coding agents from one place are different jobs. Happier is built for the second one.`,
 } as const;

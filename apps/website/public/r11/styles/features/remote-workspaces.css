@@ -1,0 +1,202 @@
+
+/* Remote Workspaces only. */
+.ed--remote-workspaces .ed-hero__eyebrow { margin-bottom: 14px; }
+
+/* Bespoke interactive #copy-back switcher */
+.ed--remote-workspaces .rw-cb__rail { margin-bottom: clamp(24px, 2.8vw, 36px); }
+.ed--remote-workspaces .rw-cb__stage { display: grid; }
+.ed--remote-workspaces .rw-cb__panel {
+  grid-area: 1 / 1;
+  align-self: start;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  column-gap: var(--gap);
+  row-gap: 28px;
+  align-items: center;
+  opacity: 0;
+  visibility: hidden;
+  transition: opacity .3s var(--ease-out), visibility 0s .3s;
+}
+.ed--remote-workspaces .rw-cb__panel[data-on] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity .3s var(--ease-out);
+}
+/* The panel's steps: the shared step rail (editorial.css "Step rail") across the panel, then the current step's words
+   (stacked in one cell, so the panel keeps its height) beside the figure. */
+.ed--remote-workspaces .rw-cb__panel > .ed-loop__rail { grid-column: 1 / -1; }
+.ed--remote-workspaces .rw-cb__says { display: grid; }
+.ed--remote-workspaces .rw-cb__say { grid-area: 1 / 1; visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
+.ed--remote-workspaces .rw-cb__say[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
+.ed--remote-workspaces .rw-cb__say h3 { margin: 0; font-size: clamp(22px, 2vw, 28px); font-weight: 400; line-height: 1.15; letter-spacing: -0.026em; color: var(--fg); text-wrap: balance; }
+.ed--remote-workspaces .rw-cb__say p { margin: 12px 0 0; max-width: 44ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+/* The two machines above the sheet; the lane between them shows what moves at the current step. */
+.ed--remote-workspaces .rw-cbf {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: min(100%, 640px);
+  margin: 0 auto 16px;
+}
+.ed--remote-workspaces .rw-cbf__node {
+  display: grid;
+  gap: 1px;
+  padding: 9px 14px;
+  border-radius: 14px;
+  background: radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%), var(--glass-fill-strong);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--edge);
+  border-top-color: var(--edge-top);
+  border-bottom-color: var(--edge-bottom);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-card);
+  transition: box-shadow .3s var(--ease-out);
+}
+.ed--remote-workspaces .rw-cbf__node b { font-size: 14px; font-weight: 500; color: var(--fg); }
+.ed--remote-workspaces .rw-cbf__node small { font-size: 12px; color: var(--fg-3); white-space: nowrap; }
+.ed--remote-workspaces .rw-cbf__lane { position: relative; display: grid; justify-items: center; height: 44px; }
+.ed--remote-workspaces .rw-cbf__lane::before { content: ""; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px dashed var(--line-2); }
+.ed--remote-workspaces .rw-cbf__lane i { position: absolute; top: calc(50% - 4px); width: 8px; height: 8px; border-radius: 50%; background: var(--sun); opacity: 0; }
+.ed--remote-workspaces .rw-cbf__lane em {
+  position: absolute;
+  top: calc(50% + 8px);
+  font-style: normal;
+  font-size: 12px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="copy"] .rw-cbf__out { animation: rw-out 1.4s var(--ease-out) infinite; }
+.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="apply"] .rw-cbf__in { animation: rw-back 1.4s var(--ease-out) infinite; }
+.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="review"] .rw-cbf__out { animation: rw-out 1.4s var(--ease-out) infinite; }
+.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="work"] [data-n="to"],
+.ed--remote-workspaces [data-mode="controller-copy"][data-cb-at="review"] [data-n="to"],
+.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="work"] [data-n="from"],
+.ed--remote-workspaces [data-mode="in-workspace"][data-cb-at="copy"] [data-n="from"] {
+  box-shadow: inset 0 1px 0 var(--sheen), 0 0 0 3px color-mix(in srgb, var(--sun) 16%, transparent), var(--shadow-card);
+}
+.ed--remote-workspaces .rw-cb__plate { display: flex; flex-direction: column; align-items: stretch; padding: clamp(18px, 2.2vw, 28px); }
+.ed--remote-workspaces .rw-cb__pic { width: min(100%, calc(var(--nat-w) * 1px)); margin-inline: auto; }
+.ed--remote-workspaces .rw-cb__pic .ed-shot { --cap-r: 14px; box-shadow: var(--shadow-float); }
+.ed--remote-workspaces .rw-cb__foot { margin-top: 10px; }
+@media (prefers-reduced-motion: reduce) {
+  .ed--remote-workspaces .rw-cbf__lane i { animation: none !important; }
+}
+@media (max-width: 560px) {
+  .ed--remote-workspaces .rw-cbf { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
+  .ed--remote-workspaces .rw-cbf__lane { grid-column: 1 / -1; grid-row: 2; }
+  .ed--remote-workspaces .rw-cbf__node small { white-space: normal; }
+}
+.ed--remote-workspaces .rw-cb__visual { margin: 0; min-width: 0; }
+@media (max-width: 960px) {
+  .ed--remote-workspaces .rw-cb__panel { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* #worker-pool styles live in /r11/styles/components/worker-pool.css (shared with Machines). */
+
+/* Keep the portrait phone frame in Tab 1 compact and centered inside its plate */
+.ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit {
+  width: min(100%, 280px);
+  margin-inline: auto;
+}
+@media (max-width: 760px) {
+  .ed--remote-workspaces #workspace-tabs-p-stopped-forget .ed-tabs__pic > .ed-fit {
+    width: min(100%, 236px);
+  }
+}
+
+/* Inline cross-link inside tab copy */
+.ed--remote-workspaces .rw-inline-link {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-2);
+  transition: color .2s, text-decoration-color .2s;
+}
+.ed--remote-workspaces .rw-inline-link:hover {
+  color: var(--sun-ink);
+  text-decoration-color: var(--sun-ink);
+}
+
+/* Inline code tokens across interactive steps, extras, ledger, and FAQ */
+.ed--remote-workspaces .rw-cb__say code,
+.ed--remote-workspaces .ed-ex code,
+.ed--remote-workspaces .ed-specs code,
+.ed--remote-workspaces .ed-lg__p code,
+.ed--remote-workspaces .ed-qa code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 .86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+
+/* Close eyebrow and dual CTA row */
+.ed--remote-workspaces .ed-close__in .ed-eyebrow { margin-bottom: 10px; }
+.ed--remote-workspaces .rw-close-acts {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: center;
+  gap: 14px 24px;
+  margin-top: 26px;
+}
+
+/* ── R14 #project-first: steps on a glass card beside a Project recreation (header with server, controller and branch, the
+   Code / Changes / Terminal switcher, folder rows with last commits, a Terminal strip, the no-session line). ── */
+.ed--remote-workspaces .rw-pf { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; align-items: start; }
+.ed--remote-workspaces .rw-pf__flow { display: grid; gap: 4px; padding: 24px 24px 20px; }
+.ed--remote-workspaces .rw-pf__flow .ed-steps > li > span { display: block; }
+.ed--remote-workspaces .rw-pf__more { margin: 0 0 0 38px; font-size: 14px; color: var(--fg-2); }
+.ed--remote-workspaces .rw-pf__more a, .ed--remote-workspaces .rw-nd a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+.ed--remote-workspaces .rw-pf__app { margin: 0; padding: 16px 16px 14px; gap: 12px; }
+.ed--remote-workspaces .rw-pf__bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.ed--remote-workspaces .rw-pf__id { display: flex; align-items: baseline; gap: 8px; min-width: 0; margin-right: auto; }
+.ed--remote-workspaces .rw-pf__id b { font-size: 15px; font-weight: 600; }
+.ed--remote-workspaces .rw-pf__id small { display: inline-flex; align-items: center; gap: 4px; font-size: 12px; color: var(--fg-3); white-space: nowrap; }
+.ed--remote-workspaces .rw-pf__br svg, .ed--remote-workspaces .rw-pf__ic svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.ed--remote-workspaces .rw-pf__ic svg { width: 17px; height: 17px; }
+.ed--remote-workspaces .rw-pf__tabs > span { min-height: 26px; padding: 0 10px; font-size: 12.5px; }
+.ed--remote-workspaces .rw-pf__app .aui-row { min-height: 42px; padding-block: 7px; }
+.ed--remote-workspaces .rw-pf__app .aui-row__t { flex: 0 0 26%; }
+.ed--remote-workspaces .rw-pf__msg { flex: 1; min-width: 0; overflow: hidden; font-size: 12.5px; color: var(--fg-2); white-space: nowrap; text-overflow: ellipsis; }
+.ed--remote-workspaces .rw-pf__sh { display: grid; gap: 6px; padding: 12px 14px; border-radius: 12px; background: var(--aui-pane); box-shadow: inset 0 0 0 1px var(--aui-hair); }
+.ed--remote-workspaces .rw-pf__k { font-size: 12px; font-weight: 500; color: var(--fg-3); }
+.ed--remote-workspaces .rw-pf__sh code { font: 12.5px/1.6 var(--mono); color: var(--fg-2); white-space: pre; overflow: hidden; }
+.ed--remote-workspaces .rw-pf__foot { display: flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--fg-3); }
+.ed--remote-workspaces .rw-pf__dot { width: 7px; height: 7px; flex: none; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--fg-3); }
+@media (max-width: 860px) {
+  .ed--remote-workspaces .rw-pf { grid-template-columns: minmax(0, 1fr); }
+  .ed--remote-workspaces .rw-pf__flow { padding: 18px 16px 16px; }
+  .ed--remote-workspaces .rw-pf__app { padding: 14px 12px 12px; }
+  .ed--remote-workspaces .rw-pf__msg { display: none; }
+  .ed--remote-workspaces .rw-pf__app .aui-row__t { flex: 1; }
+  .ed--remote-workspaces .rw-pf__tabs { order: 3; }
+  .ed--remote-workspaces .rw-pf__id { flex: 1 1 0; flex-wrap: wrap; row-gap: 2px; }
+}
+
+/* ── R14 #needs: the path a remote folder is reached through (three numbered stops on one glass rail), then three cases
+   with the state chip the app shows. ── */
+.ed--remote-workspaces .rw-nd { display: grid; gap: 20px; }
+.ed--remote-workspaces .rw-nd__path { list-style: none; margin: 0; padding: 20px 24px; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; position: relative; }
+.ed--remote-workspaces .rw-nd__path li { position: relative; display: grid; gap: 4px; align-content: start; padding-top: 34px; }
+.ed--remote-workspaces .rw-nd__path li + li::before { content: ""; position: absolute; top: 11.5px; left: -24px; width: 24px; height: 1px; background: var(--line); }
+.ed--remote-workspaces .rw-nd__path li:not(:last-child)::after { content: ""; position: absolute; top: 11.5px; left: 34px; right: 0; height: 1px; background: var(--line); }
+.ed--remote-workspaces .rw-nd__n { position: absolute; top: 0; left: 0; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 12px; font-weight: 500; color: var(--fg-2); box-shadow: inset 0 0 0 1px var(--line); }
+.ed--remote-workspaces .rw-nd__path b { font-size: 15px; font-weight: 500; color: var(--fg); }
+.ed--remote-workspaces .rw-nd__path small { font-size: 13.5px; line-height: 1.5; color: var(--fg-2); }
+.ed--remote-workspaces .rw-nd__cases { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; }
+.ed--remote-workspaces .rw-nd__cases li { display: grid; gap: 8px; align-content: start; padding: 20px 22px 22px; }
+.ed--remote-workspaces .rw-nd__cases .ed-chip { justify-self: start; height: auto; min-height: 24px; padding-block: 4px; white-space: normal; line-height: 1.3; }
+.ed--remote-workspaces .rw-nd__cases b { margin-top: 4px; font-size: 16px; font-weight: 500; color: var(--fg); }
+.ed--remote-workspaces .rw-nd__cases li > span:last-child { font-size: 14px; line-height: 1.55; color: var(--fg-2); }
+@media (max-width: 860px) {
+  .ed--remote-workspaces .rw-nd__path, .ed--remote-workspaces .rw-nd__cases { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .ed--remote-workspaces .rw-nd__path { padding: 18px 16px; }
+  .ed--remote-workspaces .rw-nd__path li { padding: 0 0 0 38px; }
+  .ed--remote-workspaces .rw-nd__path li::before, .ed--remote-workspaces .rw-nd__path li::after { display: none; }
+  .ed--remote-workspaces .rw-nd__n { top: -2px; }
+  .ed--remote-workspaces .rw-nd__cases li { padding: 18px 16px; }
+}

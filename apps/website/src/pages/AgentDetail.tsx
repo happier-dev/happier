@@ -1,5 +1,5 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 import {
-    AGENTS,
     setupLinkFor,
     type AgentRecord,
     type ConnectedServiceId,
@@ -53,8 +53,7 @@ const CODE = (c: ReactNode) => <code className="font-mono">{c}</code>;
  * They used to be written for a reader who already knew what the page was:
  * "Claude Code in particular", "What it does", "Terminal or UI". Each named a
  * position in the argument rather than a thing the reader gets, and none of
- * them carried a noun anyone types into a search box. Someone arriving cold on
- * "gemini cli mobile app" got no purchase on any of them.
+ * them carried a noun anyone types into a search box.
  *
  * Every heading now says what its section covers, and carries the agent's name
  * where the sentence wants one — which is most of them, because that name is
@@ -64,7 +63,7 @@ const CODE = (c: ReactNode) => <code className="font-mono">{c}</code>;
  * watch if that ever stops being true.
  */
 
-const OTHER_AGENT_COUNT = AGENTS.length - 1;
+const OTHER_AGENT_COUNT = NAMED_AGENTS.length - 1;
 
 /**
  * How a connected service reads inside a sentence, keyed by the protocol id.
@@ -103,7 +102,7 @@ function docsHref(path: string): string {
  * `backticks` in an authored string become real <code> spans.
  *
  * The copy in src/data/agents.ts writes commands and package names the way
- * anyone writing them down does — `happier codex`, `@google/gemini-cli` — and
+ * anyone writing them down does — `happier codex`, `@openai/codex` — and
  * the old page rendered those backticks as literal punctuation, so every page
  * shipped visible grave accents. Doing it here rather than storing JSX keeps
  * the data file a data file: agents.test.ts reads those strings for the
@@ -373,7 +372,7 @@ export function AgentDetail({ slug }: { slug: string }) {
                 /*
                  * NOT "<agent> on your phone, browser and desktop", which was
                  * the first draft: three of the thirteen H1s are already that
-                 * sentence — Kimi's, Kilo's and Gemini's — and a page whose H2
+                 * sentence — Kimi's and Kilo's — and a page whose H2
                  * restates its own H1 has spent a heading saying nothing new.
                  * The verbs are what this section is actually about: these are
                  * full clients, not read-only mirrors, which is the sentence
@@ -465,7 +464,7 @@ export function AgentDetail({ slug }: { slug: string }) {
                 heading={`One app for ${agent.name} and ${OTHER_AGENT_COUNT} other agents`}
                 data-section="agent-other-agents"
             >
-                <P>{rich(PAGE_PROSE.agentDetail.p5, undefined, { name: agent.name, length: AGENTS.length })}</P>
+                <P>{rich(PAGE_PROSE.agentDetail.p5, undefined, { name: agent.name, length: NAMED_AGENTS.length })}</P>
                 <P>
                     {agent.runtime.toolsDelivery === 'native-mcp' ? (
                         <>

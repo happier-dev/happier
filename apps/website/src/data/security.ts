@@ -110,7 +110,7 @@ export const SECURITY_HOPS: ReadonlyArray<SecurityHop> = [
         id: 'device',
         label: 'Your phone',
         verb: 'Sealed here',
-        body: 'The message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else — 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is then sealed to your account’s own key with an ephemeral X25519 exchange, and it is the sealed copy the relay is handed.',
+        body: 'The message is encrypted on the device you typed it on, under a key that belongs to that session and nothing else: 32 random bytes drawn when the session is created, AES-256-GCM, a fresh nonce per message. The session key is then sealed to your account’s own key with an ephemeral X25519 exchange, and it is the sealed copy the relay is handed.',
     },
     {
         id: 'relay',
@@ -121,7 +121,7 @@ export const SECURITY_HOPS: ReadonlyArray<SecurityHop> = [
         // fact — it is sealed the whole way across — and the body below still
         // states the limit plainly, once.
         verb: 'Carried sealed',
-        body: 'What the server writes is a row shaped { t: "encrypted", c: "…" } — base64, plus a sealed key envelope it has no secret key for. It can route that row, count it, keep it and hand it back. It has nothing to open it with, and no endpoint asks it to.',
+        body: 'What the server writes is a row shaped { t: "encrypted", c: "…" }, in base64, plus a sealed key envelope it has no secret key for. It can route that row, count it, keep it and hand it back. It has nothing to open it with, and no endpoint asks it to.',
     },
     {
         id: 'computer',
@@ -164,7 +164,7 @@ export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
     {
         id: 'role',
         title: 'Which side each message came from',
-        body: 'Every message carries a role — user, agent, event or unknown — supplied by the client alongside the ciphertext. It is a column so a transcript can be paged and counted without being opened. On an encrypted row the server cannot derive it; it can only store what the client filed.',
+        body: 'Every message carries a role (user, agent, event or unknown), supplied by the client alongside the ciphertext. It is a column so a transcript can be paged and counted without being opened. On an encrypted row the server cannot derive it; it can only store what the client filed.',
     },
     {
         id: 'attention',
@@ -183,7 +183,7 @@ export const SECURITY_VISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         // rather than what it is. The claim a reader needs is why counters are
         // safe to hand a server: they are derived state, not content.
         title: 'A deliberately small activity projection',
-        body: 'Whether a session is unread, how many permission requests are waiting, how many questions the agent has asked, whether it is thinking, how the last turn ended. Every one of those is derived state — a counter, a flag or a timestamp the client writes as a session moves — never a word of what was said. It exists so a phone that has been shut for an hour shows a correct badge the moment you open it, and counting is the most the server is given to do that with.',
+        body: 'Whether a session is unread, how many permission requests are waiting, how many questions the agent has asked, whether it is thinking, how the last turn ended. Every one of those is derived state: a counter, a flag or a timestamp the client writes as a session moves, never a word of what was said. It exists so a phone that has been shut for an hour shows a correct badge the moment you open it, and counting is the most the server is given to do that with.',
     },
 ];
 
@@ -202,7 +202,7 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
     {
         id: 'credentials',
         title: 'Your provider credentials',
-        body: 'A connected account — the Claude or ChatGPT credential a session runs under — is sealed on the device before it is uploaded, under a key derived for that one purpose from your account secret. The relay stores an envelope and hands it back to your own devices.',
+        body: 'A connected account, the Claude or ChatGPT credential a session runs under, is sealed on the device before it is uploaded, under a key derived for that one purpose from your account secret. The relay stores an envelope and hands it back to your own devices.',
     },
     {
         id: 'code',
@@ -213,7 +213,7 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
         // downloaded a folder from the app would catch it, on the page where being
         // caught costs most. The true claim is narrower and still strong: the repo is
         // never synced or mirrored, and anything that does move is sealed like the rest.
-        body: 'Your repository is never synced or mirrored. The agent reads and writes files on the computer it runs on, and that computer stays the only full copy. When you ask for a file, a folder or a diff, it travels the same sealed path as everything else — because you asked for it, not because Happier keeps a copy.',
+        body: 'Your repository is never synced or mirrored. The agent reads and writes files on the computer it runs on, and that computer stays the only full copy. When you ask for a file, a folder or a diff, it travels the same sealed path as everything else, because you asked for it, not because Happier keeps a copy.',
     },
 ];
 
@@ -227,8 +227,8 @@ export const SECURITY_INVISIBLE: ReadonlyArray<SecurityLedgerEntry> = [
  * and that is the trade the whole page describes.
  */
 export const SECURITY_KEYS: ReadonlyArray<string> = [
-    'There is one secret at the root of your account, and it is created on a device — not issued by a server. Everything else is derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element. The keypair that opens sealed session keys comes out of that tree under the label "content", and so does a separate key for each other kind of stored blob, so no key is doing two jobs.',
-    'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it — from a device that already has it, or from the secret key you kept.',
+    'There is one secret at the root of your account, and it is created on a device, not issued by a server. Everything else is derived from it by a key tree: an HMAC-SHA-512 root, then one HMAC step per labelled path element. The keypair that opens sealed session keys comes out of that tree under the label "content", and so does a separate key for each other kind of stored blob, so no key is doing two jobs.',
+    'This is why a brand-new browser can sign in to your account and still show you nothing from last week. Signing in proves who you are to the Home. Reading an old session needs the key, and the key is not on the Home to send. Restoring the device is the step that moves it, from a device that already has it, or from the secret key you kept.',
     'It also means the loss case is real and worth stating once: if every signed-in device is gone and the secret key is gone with them, the encrypted sessions cannot be recovered by us or by anyone. A Home that could hand them back would be a Home that could read them.',
 ];
 
@@ -254,7 +254,7 @@ export const SECURITY_STORAGE: ReadonlyArray<string> = [
     // stated as a present reason. (2) "One lets an account choose" is not true of
     // `optional` alone: encryptionFeature.ts requires plaintextStorageEnabled &&
     // storagePolicy === 'optional' && allowAccountOptOut, and the last defaults false.
-    'A server operator has two other settings available. One can allow an account to choose, so encrypted and plaintext sessions coexist on the same relay — it takes both the optional policy and the opt-out allowance, and the allowance is off unless the operator turns it on. The other requires plaintext, for organisations that manage encryption at the infrastructure layer and need the server able to read and process session content. That last one is a real trade and it is worth saying without softening: on a plaintext session the server can read the transcript. That is the point of the setting.',
+    'A server operator has two other settings available. One can allow an account to choose, so encrypted and plaintext sessions coexist on the same relay; it takes both the optional policy and the opt-out allowance, and the allowance is off unless the operator turns it on. The other requires plaintext, for organisations that manage encryption at the infrastructure layer and need the server able to read and process session content. That last one is a real trade and it is worth saying without softening: on a plaintext session the server can read the transcript. That is the point of the setting.',
     'The mode is fixed per session at creation, so one session is never half of each, and changing an account’s mode changes what happens to new sessions rather than reaching back into old ones. Nothing is retroactively decrypted, and nothing is retroactively encrypted either.',
 ];
 
@@ -265,7 +265,7 @@ export const SECURITY_STORAGE: ReadonlyArray<string> = [
  */
 export const SECURITY_NOTIFICATIONS: ReadonlyArray<string> = [
     'A push notification is the one thing that leaves the model behind, because it has to arrive at a phone that has nothing open. Happier’s answer is that your own computer sends them. The server stores your push tokens; the CLI on your own computer reads them back and sends the notification itself, which keeps the relay out of a path it would otherwise have to be told the contents of.',
-    'What the payload carries is deliberately thin: the tool or request type, and a short hint where one helps — a file such as src/file.ts, a command name, a count like "3 questions". Raw tool input is not put into it. Enough to decide whether to reach for the phone, on a screen anyone standing behind you can read.',
+    'What the payload carries is deliberately thin: the tool or request type, and a short hint where one helps: a file such as src/file.ts, a command name, a count like "3 questions". Raw tool input is not put into it. Enough to decide whether to reach for the phone, on a screen anyone standing behind you can read.',
 ];
 
 /** The self-host paragraph, and the single link to /enterprise. */

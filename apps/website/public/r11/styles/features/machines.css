@@ -1,0 +1,976 @@
+/* Machines & Sandboxes only. */
+.ed--machines .ed-eco--wall {
+  display: grid;
+  justify-items: center;
+  gap: 22px;
+}
+.ed--machines .ed-eco--wall .ed-eco__label {
+  text-align: center;
+  max-width: 90ch;
+  text-wrap: balance;
+}
+/* Every provider: 11 x 2 on a wide screen, then 6, then 4 on a phone. */
+.ed--machines .ed-eco__wall {
+  display: grid;
+  grid-template-columns: repeat(11, minmax(0, 1fr));
+  gap: clamp(22px, 2.4vw, 32px) clamp(6px, 1vw, 14px);
+  width: 100%;
+  max-width: 1180px;
+}
+.ed--machines .ed-eco__fig span {
+  font-size: 13px;
+}
+@media (max-width: 1100px) {
+  .ed--machines .ed-eco__wall {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+.ed--machines .ed-eco__fig {
+  min-width: 0;
+}
+.ed--machines .ed-eco__fig span {
+  white-space: normal;
+  text-wrap: balance;
+}
+.ed--machines .ed-eco__foot {
+  margin: 4px 0 0;
+  max-width: 78ch;
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+@media (max-width: 760px) {
+  .ed--machines .ed-eco__wall {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 20px 6px;
+  }
+  .ed--machines .ed-eco__fig span {
+    margin-top: 8px;
+    font-size: 12px;
+  }
+  .ed--machines .ed-eco__fig small {
+    font-size: 11px;
+  }
+}
+
+/* Inline code inside extras, ledger specs, body, and FAQ. */
+.ed--machines .ed-ex code,
+.ed--machines .ed-specs code,
+.ed--machines .ed-lg__p code,
+.ed--machines .ed-qa code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+
+/* Hero & Close eyebrows + Close CTA row. */
+.ed--machines .ed-hero__words .ed-eyebrow {
+  margin-bottom: 12px;
+}
+.ed--machines .ed-close__in .ed-eyebrow {
+  margin-bottom: 10px;
+}
+.ed--machines .ed-close__acts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 14px 24px;
+  margin-top: 28px;
+}
+
+/* ── Shared materials (theme tokens only, so dark and pure-white light follow the page theme).
+   ms-sheet: the in-flow stage. ms-glass: Happier 0.3's top-lit card — a soft sheen from above, a lighter top edge. ── */
+.ed--machines .ms-sheet {
+  border-radius: var(--r-4);
+  background: var(--sheet);
+  border: 1px solid var(--edge);
+  border-top-color: var(--edge-top);
+  border-bottom-color: var(--edge-bottom);
+  box-shadow: var(--shadow-card);
+}
+.ed--machines .ms-glass {
+  position: relative;
+  border-radius: var(--r-3);
+  background:
+    radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%),
+    var(--card-fill);
+  border: 1px solid var(--line);
+  border-top-color: var(--card-edge-top);
+  border-bottom-color: var(--card-edge-bottom);
+  box-shadow:
+    inset 0 1px 0 var(--sheen),
+    var(--shadow-card);
+}
+.ed--machines .ms-svg {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+}
+.ed--machines .ms-svg svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ed--machines .ms-txtmark {
+  display: inline-grid;
+  place-items: center;
+  font: 700 12px/1 var(--mono);
+  letter-spacing: -0.02em;
+  color: var(--fg);
+}
+.ed--machines .ms-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--live);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--live) 18%, transparent);
+}
+
+/* Provider logos around the picker and the hero picker live in components/machine-picker.css. */
+/* ── Hero: the real picker menu alone over the plate. ── */
+.ed--machines .ed-hero__stage {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+/* ── #picker: the same menu, live, under a slice of the composer. ── */
+.ed--machines .ms-pk {
+  display: grid;
+  gap: 18px;
+}
+.ed--machines .ms-pk__plate {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-height: 720px;
+  padding: clamp(28px, 4vw, 56px) clamp(16px, 4vw, 48px);
+}
+.ed--machines .ms-pk__app {
+  z-index: 1;
+  display: grid;
+  gap: 8px;
+  width: min(100%, 470px);
+}
+.ed--machines .ms-pk__composer {
+  display: grid;
+  gap: 14px;
+  padding: 14px 12px 10px 16px;
+  border-radius: 18px;
+  background: var(--glass-fill-strong);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--edge);
+  border-top-color: var(--edge-top);
+  border-bottom-color: var(--edge-bottom);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-card);
+}
+.ed--machines .ms-pk__prompt {
+  margin: 0;
+  font-size: 15px;
+  color: var(--fg);
+}
+.ed--machines .ms-pk__chips {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 13.5px;
+  color: var(--fg-2);
+}
+.ed--machines .ms-pk__plus {
+  width: 26px;
+  text-align: center;
+  font-size: 18px;
+  line-height: 1;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pk__chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 9px;
+  white-space: nowrap;
+}
+.ed--machines .ms-pk__chip canvas {
+  display: block;
+  width: 14px;
+  height: 14px;
+}
+.ed--machines .ms-pk__chip .ms-svg {
+  width: 15px;
+  height: 15px;
+}
+.ed--machines .ms-pk__chip i {
+  font-style: normal;
+  font-size: 11px;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pk__chip.is-open {
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.ed--machines .ms-pk__live {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--live);
+}
+.ed--machines .ms-pk__send {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  margin-left: auto;
+  border-radius: 50%;
+  color: var(--fg-3);
+  box-shadow: inset 0 0 0 1px var(--line-2);
+}
+.ed--machines .ms-pk__send svg {
+  width: 15px;
+  height: 15px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ed--machines .ms-pk__hint {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 22px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 13px;
+  color: var(--fg-2);
+}
+.ed--machines .ms-pk__hint canvas {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.ed--machines .ms-pk__hint b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.ed--machines .ms-pk__menu {
+  display: grid;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--glass-fill-strong);
+  -webkit-backdrop-filter: var(--glass-filter);
+  backdrop-filter: var(--glass-filter);
+  border: 1px solid var(--edge);
+  border-top-color: var(--edge-top);
+  border-bottom-color: var(--edge-bottom);
+  box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-float);
+}
+.ed--machines .ms-pk__search {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0 0 4px;
+  padding: 8px 10px 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: 14px;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pk__search .ms-svg {
+  width: 15px;
+  height: 15px;
+}
+.ed--machines .ms-pk__grp {
+  display: flex;
+  justify-content: space-between;
+  margin: 0;
+  padding: 10px 10px 4px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pk__row {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 10px;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  transition: background-color 0.18s var(--ease-out);
+}
+.ed--machines .ms-pk__row:hover {
+  background: var(--fill);
+}
+.ed--machines .ms-pk__row[aria-checked='true'] {
+  background: var(--fill-2);
+}
+.ed--machines .ms-pk__row:focus-visible {
+  outline: 2px solid var(--sun);
+  outline-offset: 1px;
+}
+.ed--machines .ms-pk__ico {
+  display: grid;
+  place-items: center;
+  height: 20px;
+  color: var(--fg-2);
+}
+.ed--machines .ms-pk__ico canvas {
+  display: block;
+  width: 16px;
+  height: 16px;
+}
+.ed--machines .ms-pk__ico .ms-svg {
+  width: 16px;
+  height: 16px;
+}
+.ed--machines .ms-pk__ico .ms-txtmark {
+  font-size: 9.5px;
+  letter-spacing: -0.04em;
+}
+.ed--machines .ms-pk__who {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.ed--machines .ms-pk__who b {
+  font-size: 14.5px;
+  font-weight: 400;
+  color: var(--fg);
+}
+.ed--machines .ms-pk__who small {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pk__on {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--live);
+  translate: 0 -1px;
+}
+.ed--machines .ms-pk__meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding-top: 1px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.ed--machines .ms-pk__tick {
+  display: inline-grid;
+  width: 15px;
+  height: 15px;
+  color: var(--fg);
+  visibility: hidden;
+}
+.ed--machines .ms-pk__tick svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ed--machines .ms-pk__row[aria-checked='true'] .ms-pk__tick {
+  visibility: visible;
+}
+@media (max-width: 899px) {
+  .ed--machines .ms-pk__plate {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 22px;
+  }
+  .ed--machines .ms-pk__who small {
+    display: block;
+  }
+  .ed--machines .ms-pk__on {
+    display: inline-block;
+    margin-right: 5px;
+  }
+}
+
+/* ── #places: five tabs, each showing its mode as a small scene. ── */
+.ed--machines .ms-pl {
+  display: grid;
+  gap: 16px;
+}
+.ed--machines .ms-pl__rail {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+.ed--machines .ms-pl__tab {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 6px;
+  min-width: 0;
+  padding: 14px 14px 13px;
+  text-align: left;
+  border-radius: var(--r-3);
+  border: 1px solid var(--line);
+  background: var(--fill);
+  color: inherit;
+  cursor: pointer;
+  transition:
+    background-color 0.2s var(--ease-out),
+    border-color 0.2s var(--ease-out),
+    box-shadow 0.2s var(--ease-out);
+}
+.ed--machines .ms-pl__tab .ms-svg {
+  width: 22px;
+  height: 22px;
+  color: var(--fg-3);
+  transition: color 0.2s;
+}
+.ed--machines .ms-pl__tab b {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+.ed--machines .ms-pl__tab small {
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+.ed--machines .ms-pl__tab:hover {
+  background: var(--fill-2);
+}
+.ed--machines .ms-pl__tab[aria-selected='true'] {
+  background:
+    radial-gradient(120% 70% at 50% 0, var(--sheen), transparent 62%),
+    var(--card-fill);
+  border-color: color-mix(in srgb, var(--sun) 40%, var(--line));
+  border-top-color: color-mix(in srgb, var(--sun) 50%, var(--card-edge-top));
+  box-shadow:
+    inset 0 1px 0 var(--sheen),
+    var(--shadow-card);
+}
+.ed--machines .ms-pl__tab[aria-selected='true'] b {
+  color: var(--fg);
+}
+.ed--machines .ms-pl__tab[aria-selected='true'] .ms-svg {
+  color: var(--sun-ink);
+}
+.ed--machines .ms-pl__tab:focus-visible {
+  outline: 2px solid var(--sun);
+  outline-offset: 2px;
+}
+.ed--machines .ms-pl__stage {
+  display: grid;
+  padding: clamp(20px, 3vw, 36px);
+}
+.ed--machines .ms-pl__panel {
+  grid-area: 1 / 1;
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 6fr);
+  gap: clamp(20px, 3vw, 44px);
+  align-items: center;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 0.25s var(--ease-out),
+    visibility 0s 0.25s;
+}
+.ed--machines .ms-pl__panel[data-on] {
+  opacity: 1;
+  visibility: visible;
+  transition: opacity 0.25s var(--ease-out);
+}
+.ed--machines .ms-pl__copy h3 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 500;
+  letter-spacing: -0.018em;
+  color: var(--fg);
+}
+.ed--machines .ms-pl__copy > p {
+  margin: 8px 0 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--machines .ms-pl__copy ul {
+  list-style: none;
+  margin: 16px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 8px;
+}
+.ed--machines .ms-pl__copy li {
+  display: flex;
+  gap: 9px;
+  align-items: flex-start;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg);
+}
+.ed--machines .ms-pl__copy li .ms-svg {
+  width: 16px;
+  height: 16px;
+  margin-top: 1px;
+  color: var(--live);
+}
+.ed--machines .ms-pl__copy li .ms-svg svg {
+  stroke-width: 2.2;
+}
+.ed--machines .ms-pl__more {
+  display: inline-flex;
+  gap: 6px;
+  margin-top: 18px;
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--sun-ink);
+  text-decoration: none;
+}
+.ed--machines .ms-pl__more:hover i {
+  transform: translateY(2px);
+}
+.ed--machines .ms-pl__more i {
+  font-style: normal;
+  display: inline-block;
+  transition: transform 0.2s var(--ease-out);
+}
+.ed--machines .ms-pl__scene {
+  display: grid;
+  gap: 12px;
+}
+.ed--machines .ms-pl__host {
+  padding: 14px;
+}
+.ed--machines .ms-pl__hhead {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ed--machines .ms-pl__hhead > span:nth-child(2) {
+  display: grid;
+  gap: 1px;
+  flex: 1;
+  min-width: 0;
+}
+.ed--machines .ms-pl__hhead b {
+  font-size: 15px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--machines .ms-pl__hhead small {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pl__hico {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 38px;
+  color: var(--fg-2);
+}
+.ed--machines .ms-pl__hico .ms-svg {
+  width: 20px;
+  height: 20px;
+}
+.ed--machines .ms-pl__hico canvas {
+  display: block;
+  width: 22px;
+  height: 22px;
+}
+.ed--machines .ms-pl__inner {
+  display: grid;
+  gap: 0;
+  margin-top: 12px;
+}
+.ed--machines .ms-pl__inner.is-boxed {
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px dashed color-mix(in srgb, var(--azure) 45%, var(--line-2));
+  background: color-mix(in srgb, var(--azure) 5%, transparent);
+}
+.ed--machines .ms-pl__box {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 2px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: color-mix(in srgb, var(--azure) 75%, var(--fg));
+}
+.ed--machines .ms-pl__box .ms-svg {
+  width: 15px;
+  height: 15px;
+}
+.ed--machines .ms-pl__sess {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  position: relative;
+  padding: 11px 2px;
+}
+/* Session rows sit on inset hairlines, as the app's session list draws them (no box per row). */
+.ed--machines .ms-pl__sess + .ms-pl__sess::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 2px;
+  right: 0;
+  height: 1px;
+  background: var(--line);
+}
+.ed--machines .ms-pl__who {
+  font-size: 11.5px;
+  font-weight: 500;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--fill-2);
+  color: var(--fg-2);
+}
+.ed--machines .ms-pl__sess b {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ed--machines .ms-pl__sess em {
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  color: var(--fg-3);
+}
+.ed--machines .ms-pl__sess[data-st='run'] em {
+  color: var(--live);
+}
+.ed--machines .ms-pl__sess[data-st='wait'] em {
+  color: var(--sun-ink);
+}
+.ed--machines .ms-pl__where {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  padding: 0 4px;
+  font-size: 13.5px;
+  color: var(--fg-2);
+}
+@media (max-width: 1099px) {
+  .ed--machines .ms-pl__rail {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 899px) {
+  .ed--machines .ms-pl__panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .ed--machines .ms-pl__rail {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ed--machines .ms-pl__rail .ms-pl__tab:last-child {
+    grid-column: 1 / -1;
+  }
+  .ed--machines .ms-pl__tab small {
+    display: none;
+  }
+  .ed--machines .ms-pl__stage {
+    padding: 18px 14px;
+  }
+  .ed--machines .ms-pl__sess {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .ed--machines .ms-pl__who {
+    display: none;
+  }
+}
+
+/* ── #topology: the shared compute map (/r11/styles/components/compute-topology.css). ── */
+.ed--machines #topology .ctp { margin-top: 4px; }
+
+/* ── #lazy-start: the new-session composer before Send, then the composer's own status badge with its steps popover
+   open above it (managedComposerBadges.tsx), then the session with the agent's first turn. One window size for every
+   state; the line under the composer carries what exists and what is billed. ── */
+.ed--machines .ms-lz { display: grid; gap: 16px; }
+.ed--machines .ms-lz__bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; }
+.ed--machines .ms-lz__app { position: relative; display: flex; flex-direction: column; width: 100%; height: 616px; border-radius: 18px; overflow: hidden; }
+.ed--machines .ms-lz__top { position: relative; flex: 1; min-height: 0; }
+.ed--machines .ms-lz__hello { position: absolute; inset: 0 0 auto; padding: 28px 24px 0; font-size: clamp(20px, 2.4vw, 26px); font-weight: 600; letter-spacing: -0.01em; line-height: 1.25; text-align: center; color: var(--fg); transition: opacity 0.3s var(--ease-out); }
+.ed--machines .ms-lz__sess { position: absolute; inset: 0; display: flex; flex-direction: column; opacity: 0; transition: opacity 0.35s var(--ease-out); }
+/* The transcript and composer sit in the app's centred reading column inside a wide window. */
+.ed--machines .ms-lz__sess .aui-feed__in, .ed--machines .ms-ho__win .aui-feed__in { width: min(100%, 720px); margin: 0 auto; }
+.ed--machines .ms-ho__win .aui-comp { width: min(calc(100% - 24px), 720px); margin: 0 auto 12px; }
+.ed--machines .ms-lz__dock { position: relative; display: grid; gap: 8px; width: min(100%, 744px); margin: 0 auto; padding: 0 0 14px; }
+.ed--machines .ms-lz__dock .aui-comp { margin-bottom: 0; }
+.ed--machines .ms-lz__typed { color: var(--fg); }
+.ed--machines .ms-lz__caret { display: inline-block; width: 1.5px; height: 1.1em; margin-left: 2px; vertical-align: -0.18em; background: var(--fg); animation: ms-lz-caret 1s steps(1) infinite; }
+@keyframes ms-lz-caret { 50% { opacity: 0; } }
+.ed--machines .ms-lz:not([data-phase='draft']) .ms-lz__caret { display: none; }
+.ed--machines .ms-lz[data-phase='send'] .ms-lz__cdraft .aui-comp__send { color: var(--bg); background: var(--fg); transform: scale(0.94); transition: transform 0.12s var(--ease-out); }
+.ed--machines .ms-lz__cdraft .aui-comp__send { color: var(--bg); background: var(--fg); }
+.ed--machines .ms-lz[data-phase='boot'] .ms-lz__cdraft .aui-comp__send { color: var(--fg-3); background: var(--aui-fill-2); }
+.ed--machines .ms-lz__csess { display: none; }
+.ed--machines .ms-lz[data-phase='ready'] .ms-lz__cdraft { display: none; }
+.ed--machines .ms-lz[data-phase='ready'] .ms-lz__csess { display: block; }
+.ed--machines .ms-lz[data-phase='ready'] .ms-lz__hello { opacity: 0; }
+.ed--machines .ms-lz[data-phase='ready'] .ms-lz__sess { opacity: 1; }
+
+/* The composer's status row: one badge, right-aligned; its popover opens above it, anchored at the same edge. */
+.ed--machines .ms-lz__status { position: relative; display: flex; justify-content: flex-end; height: 30px; padding: 0 12px; }
+.ed--machines .ms-lz__badge { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 11px; border-radius: 999px; font-size: 12.5px; font-weight: 500; color: var(--fg); background: var(--aui-fill-2); opacity: 0; transform: translateY(4px); transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out); }
+.ed--machines .ms-lz__badge .aui-spin { animation: aui-breathe 1.3s ease-in-out infinite; }
+.ed--machines .ms-lz__badge .aui-i { color: var(--fg-3); }
+.ed--machines .ms-lz[data-phase='boot'] .ms-lz__badge { opacity: 1; transform: none; }
+.ed--machines .ms-lz__pop { position: absolute; right: 12px; bottom: calc(100% + 8px); z-index: 2; display: grid; gap: 10px; width: min(360px, calc(100% - 24px)); padding: 14px 16px 16px; border-radius: 14px; background: var(--aui-menu); box-shadow: var(--aui-menu-sh); opacity: 0; transform: translateY(6px) scale(0.98); transform-origin: bottom right; pointer-events: none; transition: opacity 0.2s var(--ease-out), transform 0.2s var(--ease-out); }
+.ed--machines .ms-lz[data-phase='boot'] .ms-lz__pop { opacity: 1; transform: none; }
+.ed--machines .ms-lz__ph { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ed--machines .ms-lz__ph b { flex: 1; min-width: 0; overflow: hidden; font-size: 14px; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; color: var(--fg); }
+.ed--machines .ms-lz__ph small, .ed--machines .ms-lz__st small { font-size: 12px; color: var(--fg-3); }
+.ed--machines .ms-lz__pq { margin-top: -6px !important; font-size: 12.5px; color: var(--fg-3); }
+.ed--machines .ms-lz__steps { display: grid; gap: 2px; }
+.ed--machines .ms-lz__st { display: flex; align-items: center; gap: 9px; min-height: 26px; font-size: 13px; color: var(--fg-3); }
+.ed--machines .ms-lz__sti { position: relative; display: grid; flex: none; place-items: center; width: 15px; height: 15px; border-radius: 50%; box-shadow: inset 0 0 0 1.4px var(--aui-hair); }
+.ed--machines .ms-lz__sti > * { display: none; }
+.ed--machines .ms-lz__stt { flex: 1; min-width: 0; }
+.ed--machines .ms-lz__st[data-state='run'] { color: var(--fg); font-weight: 500; }
+.ed--machines .ms-lz__st[data-state='run'] .ms-lz__sti { box-shadow: none; }
+.ed--machines .ms-lz__st[data-state='run'] .aui-spin { display: block; animation: aui-breathe 1.3s ease-in-out infinite; }
+.ed--machines .ms-lz__st[data-state='done'] { color: var(--fg-2); }
+.ed--machines .ms-lz__st[data-state='done'] .ms-lz__sti { box-shadow: none; }
+.ed--machines .ms-lz__st[data-state='done'] .aui-i { display: block; stroke-width: 2.2; }
+.ed--machines .ms-lz__pb { font-size: 13px; line-height: 1.45; color: var(--fg-2); text-wrap: pretty; }
+.ed--machines .ms-lz__arch { display: grid; justify-items: start; gap: 7px; padding-top: 11px; border-top: 1px solid var(--aui-hair); }
+.ed--machines .ms-lz__arch b { font-size: 13px; font-weight: 500; color: var(--fg); }
+.ed--machines .ms-lz__arch small { font-size: 12px; line-height: 1.4; color: var(--fg-3); }
+
+/* The line under the composer: what exists and what it costs, true at every moment. */
+.ed--machines .ms-lz__line { display: flex; align-items: flex-start; gap: 7px; min-height: 2.9em; padding: 0 16px; font-size: 12.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+.ed--machines .ms-lz__line .aui-m { flex: none; margin-top: 2px; }
+.ed--machines .ms-lz__line b { font-weight: 500; color: var(--fg); }
+.ed--machines .ms-lz__read { max-width: 72ch; margin: 0 auto; font-size: 14.5px; line-height: 1.55; color: var(--fg-2); text-align: center; text-wrap: pretty; }
+.ed--machines .ms-lz__live { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 600px) {
+  .ed--machines .ms-lz__app { height: 560px; border-radius: 16px; }
+  .ed--machines .ms-lz__hello { padding-top: 36px; }
+  .ed--machines .ms-lz[data-phase='boot'] .ms-lz__hello { opacity: 0; }
+  /* A phone opens the same steps anchored above the badge, spanning the window. */
+  .ed--machines .ms-lz__pop { left: 10px; right: 10px; width: auto; }
+  .ed--machines .ms-lz__status { padding: 0 10px; }
+  .ed--machines .ms-lz__dock .aui-comp { margin: 0 10px; }
+  .ed--machines .ms-lz__cdraft .aui-comp__chip:nth-child(4) { display: none; }
+  .ed--machines .ms-lz__line { padding: 0 14px; }
+  .ed--machines .ms-lz__read { text-align: left; }
+}
+
+/* ── #handoff: the session is the hero, drawn as a real session; the two machines are compact nodes on one track above
+   it, and the session's token travels that track while the header's machine changes. ── */
+.ed--machines .ms-ho { display: grid; gap: 22px; }
+.ed--machines .ms-ho__bar { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 16px 24px; }
+.ed--machines .ms-ho__files { min-width: 0; margin: 0; padding: 0; border: 0; }
+.ed--machines .ms-ho__files legend { padding: 0 0 8px 2px; font-size: 13px; font-weight: 500; color: var(--fg-3); }
+.ed--machines .ms-ho__seg { display: grid; grid-template-columns: repeat(2, minmax(0, auto)); gap: 6px; padding: 4px; border: 1px solid var(--line); border-radius: var(--r-3); background: var(--fill); }
+.ed--machines .ms-ho__files label { position: relative; display: block; cursor: pointer; }
+.ed--machines .ms-ho__files input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.ed--machines .ms-ho__files label > span { display: grid; gap: 2px; padding: 9px 14px; border-radius: calc(var(--r-3) - 4px); transition: background-color 0.2s var(--ease-out), box-shadow 0.2s var(--ease-out); }
+.ed--machines .ms-ho__files b { font-size: 14.5px; font-weight: 500; color: var(--fg-2); }
+.ed--machines .ms-ho__files small { font-size: 12.5px; color: var(--fg-3); }
+.ed--machines .ms-ho__files label:hover > span { background: var(--fill-2); }
+.ed--machines .ms-ho__files input:checked + span { background: var(--card-fill); box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow-card); }
+.ed--machines .ms-ho__files input:checked + span b { color: var(--fg); }
+.ed--machines .ms-ho__files input:focus-visible + span { outline: 2px solid var(--sun); outline-offset: 2px; }
+.ed--machines .ms-ho__acts { display: flex; align-items: center; gap: 10px; }
+.ed--machines .ms-ho__go { min-height: 40px; padding: 0 16px; border: 0; border-radius: 999px; font: 500 14px/1 var(--sans); color: var(--on-btn); background: var(--btn); cursor: pointer; transition: opacity 0.2s var(--ease-out), transform 0.12s var(--ease-out); }
+.ed--machines .ms-ho__go:active:not(:disabled) { transform: scale(0.97); }
+.ed--machines .ms-ho__go:disabled { opacity: 0.45; cursor: default; }
+.ed--machines .ms-ho__go:focus-visible { outline: 2px solid var(--sun); outline-offset: 2px; }
+
+.ed--machines .ms-ho__stage { display: grid; gap: 16px; }
+/* Two compact machine nodes on one grid row, the track between them. */
+.ed--machines .ms-ho__hosts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(64px, 0.7fr) minmax(0, 1fr); align-items: stretch; }
+.ed--machines .ms-ho__node { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; padding: 12px 14px; border-radius: 14px; background: var(--card-fill); box-shadow: inset 0 0 0 1px var(--line); transition: box-shadow 0.3s var(--ease-out); }
+.ed--machines .ms-ho__ni { width: 20px; height: 20px; color: var(--fg-2); }
+.ed--machines .ms-ho__nt { display: grid; min-width: 0; }
+.ed--machines .ms-ho__nt b, .ed--machines .ms-ho__nt small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ed--machines .ms-ho__nt b { font-size: 14.5px; font-weight: 600; color: var(--fg); }
+.ed--machines .ms-ho__nt small { font-size: 12.5px; color: var(--fg-3); }
+.ed--machines .ms-ho__disk { grid-column: 2 / -1; display: grid; gap: 1px; min-width: 0; font-size: 12.5px; color: var(--fg-3); }
+.ed--machines .ms-ho__disk code { font: 400 12px/1.5 var(--mono); color: var(--fg-2); }
+.ed--machines .ms-ho__pill { flex: none; padding: 4px 9px; border-radius: 999px; font: normal 500 12px/1.2 var(--sans); white-space: nowrap; color: var(--fg-3); background: var(--fill-2); transition: color 0.25s var(--ease-out), background-color 0.25s var(--ease-out); }
+.ed--machines .ms-ho__pill[data-tone='live'] { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.ed--machines .ms-ho__pill[data-tone='busy'] { color: var(--fg); }
+.ed--machines .ms-ho__pill[data-tone='rest'] { color: var(--fg-2); }
+/* The machine the session is on carries the one live edge. */
+.ed--machines .ms-ho[data-at='mac'] [data-host='mac'], .ed--machines .ms-ho[data-at='vps'] [data-host='vps'] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--live) 45%, var(--line)); }
+.ed--machines .ms-ho__track { position: relative; container-type: inline-size; align-self: center; height: 30px; margin: 0 -1px; }
+.ed--machines .ms-ho__rail { position: absolute; inset: 50% 0 auto; height: 0; border-top: 1.5px dashed var(--line-2); }
+.ed--machines .ms-ho[data-phase='move'] .ms-ho__rail { border-top-color: color-mix(in srgb, var(--live) 55%, transparent); }
+.ed--machines .ms-ho__tok { position: absolute; top: 0; left: 0; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--fg); background: var(--card-fill); box-shadow: inset 0 0 0 1px var(--line-2), var(--shadow-card); transform: translateX(calc(var(--ho-p, 0) * (100cqw - 100%))); transition: transform 1.3s cubic-bezier(0.65, 0, 0.35, 1) 0.1s; }
+.ed--machines .ms-ho[data-snap] .ms-ho__tok { transition: none; }
+
+/* The session window: the hero. Its header names the machine it runs on. */
+.ed--machines .ms-ho__win { display: flex; flex-direction: column; height: 372px; border-radius: 18px; overflow: hidden; }
+.ed--machines .ms-ho__mchip { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 26px; padding: 0 10px; border-radius: 8px; font-size: 12.5px; font-weight: 500; white-space: nowrap; color: var(--fg); background: var(--aui-fill); transition: background-color 0.3s var(--ease-out); }
+.ed--machines .ms-ho__mchip .ms-svg { width: 14px; height: 14px; color: var(--fg-2); }
+.ed--machines .ms-ho[data-phase='move'] .ms-ho__mchip { color: var(--fg-2); }
+.ed--machines .ms-ho__event { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--fg-3); opacity: 0; transition: opacity 0.3s var(--ease-out); }
+.ed--machines .ms-ho__event::before, .ed--machines .ms-ho__event::after { content: ''; flex: 1; height: 1px; background: var(--aui-hair); }
+.ed--machines .ms-ho[data-phase='ready'] .ms-ho__event { opacity: 1; }
+
+.ed--machines .ms-ho__steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ed--machines .ms-ho__steps li { position: relative; padding-top: 10px; font-size: 13px; color: var(--fg-3); transition: color 0.25s var(--ease-out); }
+.ed--machines .ms-ho__steps li::before { content: ''; position: absolute; inset: 0 0 auto; height: 3px; border-radius: 3px; background: var(--fill-2); transition: background-color 0.3s var(--ease-out); }
+.ed--machines .ms-ho__steps li[data-state='on'] { color: var(--fg); }
+.ed--machines .ms-ho__steps li[data-state='on']::before { background: var(--fg-2); }
+.ed--machines .ms-ho__steps li[data-state='done'] { color: var(--fg-2); }
+.ed--machines .ms-ho__steps li[data-state='done']::before { background: var(--live); }
+.ed--machines .ms-ho__read { min-height: 1.5em; margin: 0; font-size: 15px; line-height: 1.5; color: var(--fg); text-align: center; text-wrap: pretty; }
+.ed--machines .ms-ho__facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 clamp(14px, 2.4vw, 32px); margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.ed--machines .ms-ho__facts li { display: grid; align-content: start; gap: 4px; padding-top: 14px; }
+.ed--machines .ms-ho__facts b { font-size: 15px; font-weight: 500; color: var(--fg); }
+.ed--machines .ms-ho__facts span { font-size: 14px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed--machines .ms-ho__note { max-width: 78ch; margin: 0; font-size: 13.5px; line-height: 1.55; color: var(--fg-3); text-wrap: pretty; }
+@media (max-width: 760px) {
+  .ed--machines .ms-ho__bar { align-items: stretch; }
+  .ed--machines .ms-ho__files, .ed--machines .ms-ho__acts { width: 100%; }
+  .ed--machines .ms-ho__seg { grid-template-columns: minmax(0, 1fr); }
+  .ed--machines .ms-ho__go { flex: 1; }
+  .ed--machines .ms-ho__facts { grid-template-columns: minmax(0, 1fr); }
+  .ed--machines .ms-ho__read { text-align: left; }
+}
+@media (max-width: 600px) {
+  /* Phones: the nodes keep name and state; the path line moves under, the track keeps only the agent mark. */
+  .ed--machines .ms-ho__hosts { grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); }
+  .ed--machines .ms-ho__node { grid-template-columns: minmax(0, 1fr); gap: 6px; padding: 10px 11px; }
+  .ed--machines .ms-ho__ni { display: none; }
+  .ed--machines .ms-ho__nt b { font-size: 13.5px; }
+  .ed--machines .ms-ho__nt small { font-size: 12px; }
+  .ed--machines .ms-ho__pill { justify-self: start; }
+  .ed--machines .ms-ho__disk { grid-column: 1; }
+  .ed--machines .ms-ho__disk code { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .ed--machines .ms-ho__tok { width: 30px; padding: 0; justify-content: center; }
+  .ed--machines .ms-ho__tok > span { display: none; }
+  .ed--machines .ms-ho__win { height: 520px; border-radius: 16px; }
+  .ed--machines .ms-ho__win .aui-head { flex-wrap: wrap; }
+  .ed--machines .ms-ho__win .aui-head__t { flex-basis: calc(100% - 70px); }
+  .ed--machines .ms-ho__mchip { order: 5; margin-left: 38px; }
+  .ed--machines .ms-ho__steps li { font-size: 12px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--machines .ms-ho__tok, .ed--machines .ms-lz__pop, .ed--machines .ms-lz__badge { transition: none; }
+  .ed--machines .ms-pk__logo,
+  .ed--machines .ms-tp__item,
+  .ed--machines .ms-lz__caret { animation: none !important; }
+}
+
+/* ── #share (R13): connect a machine three ways beside the real Sharing page, facts beneath ── */
+.ed--machines .ms-sh { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 20px; align-items: start; }
+.ed--machines .ms-sh__ways { padding: 18px 10px 10px; }
+.ed--machines .ms-sh__k { margin: 0 12px 8px; font-size: 13px; font-weight: 600; color: var(--fg); }
+.ed--machines .ms-sh__ways .ed-rail > li { align-items: flex-start; padding-block: 12px; }
+.ed--machines .ms-sh__ways .ms-svg { width: 20px; height: 20px; flex: none; margin-top: 1px; color: var(--fg-2); }
+.ed--machines .ms-sh__wt { display: grid; gap: 3px; min-width: 0; }
+.ed--machines .ms-sh__wt b { font-size: 14px; font-weight: 500; }
+.ed--machines .ms-sh__wt small { line-height: 1.45; }
+.ed--machines .ms-sh__app { margin: 0; padding: 20px 20px 18px; gap: 14px; }
+.ed--machines .ms-sh__head { display: flex; align-items: center; gap: 12px; }
+.ed--machines .ms-sh__head .ms-svg { width: 22px; height: 22px; color: var(--fg-2); }
+.ed--machines .ms-sh__head > span:last-child { display: grid; gap: 1px; }
+.ed--machines .ms-sh__head b { font-size: 16px; font-weight: 600; }
+.ed--machines .ms-sh__head small, .ed--machines .ms-sh__desc { font-size: 12.5px; color: var(--fg-3); }
+.ed--machines .ms-sh__desc { margin: -4px 0 0; line-height: 1.45; text-wrap: pretty; }
+.ed--machines .ms-sh__av { display: grid; flex: none; place-items: center; width: 24px; height: 24px; border-radius: 50%; font-size: 10px; font-weight: 600; letter-spacing: .02em; color: #fff; background: var(--azure); }
+.ed--machines .ms-sh__av[data-hue="rose"] { background: var(--rose, #d4566b); }
+.ed--machines .ms-sh__av[data-hue="teal"] { background: var(--teal, #2a9d8f); }
+.ed--machines .ms-sh__app .aui-row__g.ms-svg { width: 24px; height: 18px; }
+.ed--machines .ms-sh__role { display: inline-flex; align-items: center; gap: 6px; color: var(--fg-3); }
+.ed--machines .ms-sh__role.is-pick { color: var(--fg); }
+.ed--machines .ms-sh__role i { font-style: normal; font-size: 11px; color: var(--fg-3); }
+.ed--machines .ms-sh__iso { display: flex; gap: 10px; margin: 0; padding: 0 2px; font-size: 12.5px; line-height: 1.45; color: var(--fg-3); }
+.ed--machines .ms-sh__iso .ms-svg { width: 16px; height: 16px; flex: none; margin-top: 1px; color: var(--fg-2); }
+.ed--machines .ms-sh__iso b { display: block; font-weight: 500; color: var(--fg-2); }
+.ed--machines .ms-sh__facts { grid-column: 1 / -1; list-style: none; margin: 8px 0 0; padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; }
+.ed--machines .ms-sh__facts li { display: grid; gap: 6px; }
+.ed--machines .ms-sh__facts b { font-size: 15px; font-weight: 500; color: var(--fg); }
+.ed--machines .ms-sh__facts span { font-size: 14px; line-height: 1.5; color: var(--fg-2); }
+@media (max-width: 899px) {
+  .ed--machines .ms-sh { grid-template-columns: minmax(0, 1fr); }
+  .ed--machines .ms-sh__facts { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .ed--machines .ms-sh__app { padding: 16px 14px; }
+}
+
+/* ── R14 #temporary: the journey on a glass card beside the shared Happier Runner window (.ed-runner, editorial.css);
+   the three facts reuse the #share facts row. ── */
+.ed--machines .ms-tc { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 5fr); gap: 20px; align-items: start; }
+.ed--machines .ms-tc__flow { display: grid; gap: 6px; padding: 24px 24px 20px; }
+.ed--machines .ms-tc__flow .ed-steps > li > span { display: block; }
+.ed--machines .ms-tc__link { justify-self: start; margin-left: 38px; font-size: 14px; font-weight: 500; color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+.ed--machines .ms-tc__link:hover { border-bottom-color: var(--fg-2); }
+.ed--machines .ms-tc__win { margin: 0; display: grid; gap: 10px; }
+.ed--machines .ms-tc__win .ed-runner { height: auto; }
+@media (max-width: 860px) {
+  .ed--machines .ms-tc { grid-template-columns: minmax(0, 1fr); }
+  .ed--machines .ms-tc__flow { padding: 18px 16px 16px; }
+}
+
+/* ── R14 #security: steps beside the Security summary recreation (MachineSecurityGradeSummary: letter tile, title and
+   body, evidence segments, counts, then To fix / Not checked / Passed rows on aui sheets). Amber only where it needs you. ── */
+.ed--machines .ms-se { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 32px; align-items: start; }
+.ed--machines .ms-se__text { padding-top: 46px; }
+.ed--machines .ms-se__text .ed-steps > li > span { display: block; }
+.ed--machines .ms-se__more { margin: 6px 0 0 38px; font-size: 14px; line-height: 1.5; color: var(--fg-2); }
+.ed--machines .ms-se__more a { color: var(--fg); text-decoration: none; border-bottom: 1px solid var(--line); }
+.ed--machines .ms-se__stage { display: grid; gap: 14px; min-width: 0; }
+.ed--machines .ms-se__stage > .ed-seg { justify-self: start; }
+.ed--machines .ms-se__app { margin: 0; padding: 20px 20px 18px; gap: 14px; }
+.ed--machines .ms-se__state { display: none; gap: 14px; }
+.ed--machines .ms-se__state[data-on] { display: grid; }
+.ed--machines .ms-se__card { display: flex; align-items: flex-start; gap: 18px; padding: 16px; border-radius: 12px; background: var(--aui-fill); }
+.ed--machines .ms-se__tile { display: grid; flex: none; place-items: center; width: 64px; height: 64px; border-radius: 14px; border: 1.5px solid var(--aui-hair);
+  font-size: 30px; font-weight: 600; letter-spacing: -.02em; color: var(--fg-3); }
+.ed--machines .ms-se__tile.is-warn { color: var(--attention); background: color-mix(in srgb, var(--sun) 14%, transparent); border-color: color-mix(in srgb, var(--sun) 42%, transparent); }
+.ed--machines .ms-se__ct { display: grid; gap: 4px; min-width: 0; }
+.ed--machines .ms-se__ct > b { font-size: 17px; font-weight: 600; letter-spacing: -.01em; }
+.ed--machines .ms-se__ct > span:not(.ms-se__bar) { font-size: 13.5px; line-height: 1.45; color: var(--fg-2); }
+.ed--machines .ms-se__ct small { font-size: 12px; color: var(--fg-2); }
+.ed--machines .ms-se__bar { display: flex; gap: 4px; padding: 8px 0 4px; }
+.ed--machines .ms-se__bar i { flex: 1; height: 6px; border-radius: 3px; background: var(--aui-fill-2); }
+.ed--machines .ms-se__bar i[data-k="fail"] { background: var(--attention); }
+.ed--machines .ms-se__bar i[data-k="unread"] { background: none; box-shadow: none; border: 1px dashed var(--aui-fill-2); }
+.ed--machines .ms-se__dot { display: block; width: 8px; height: 8px; border-radius: 50%; background: var(--attention); }
+.ed--machines .ms-se__q { display: grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; border: 1.25px solid currentColor; font: 600 10px/1 var(--sans); font-style: normal; color: var(--fg-3); }
+.ed--machines .ms-se__app .aui-row__g .ms-svg { width: 18px; height: 18px; color: var(--fg-2); }
+.ed--machines .ms-se__app .aui-row__t :is(b, small) { white-space: normal; text-wrap: pretty; }
+@media (max-width: 860px) {
+  .ed--machines .ms-se { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .ed--machines .ms-se__text { padding-top: 0; }
+  .ed--machines .ms-se__app { padding: 16px 14px; }
+  .ed--machines .ms-se__card { gap: 14px; padding: 14px; }
+  .ed--machines .ms-se__tile { width: 52px; height: 52px; font-size: 25px; }
+}

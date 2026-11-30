@@ -1,0 +1,24 @@
+
+/* Monitoring & Telemetry only. */
+.ed--monitoring .ed-eco--wall .ed-eco__label { order: 2; }
+.ed--monitoring .ed-eco__wall { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: clamp(24px, 2.6vw, 34px) clamp(8px, 1.4vw, 18px); width: 100%; max-width: 1120px; }
+.ed--monitoring .ed-eco__fig { min-width: 0; }
+.ed--monitoring .ed-eco__fig span { white-space: normal; text-wrap: balance; }
+@media (max-width: 1040px) { .ed--monitoring .ed-eco__wall { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .ed--monitoring .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 8px; }
+  .ed--monitoring .ed-eco__fig span { font-size: 12.5px; }
+}
+
+/* Keep tall phone frames compact and centered inside loop and tab plates. */
+.ed--monitoring #incident-loop [data-lp="3"] .ed-fit { width: min(100%, 300px); margin-inline: auto; }
+.ed--monitoring #ops-tabs-p-alerts .ed-fit { width: min(100%, 300px); margin-inline: auto; }
+.ed--monitoring #ops-tabs-p-sentry-posthog .ed-fit { width: min(100%, 620px); margin-inline: auto; }
+@media (max-width: 760px) {
+  .ed--monitoring #incident-loop [data-lp="3"] .ed-fit,
+  .ed--monitoring #ops-tabs-p-alerts .ed-fit { width: min(100%, 240px); }
+}
+
+/* Inline code tokens in spotlight bullets and ledger specs. */
+.ed--monitoring .ed-spot__pts code,
+.ed--monitoring .ed-specs code { padding: 1px 6px; border-radius: 6px; font: 400 .88em/1 var(--mono); color: var(--fg); background: var(--fill-2); }

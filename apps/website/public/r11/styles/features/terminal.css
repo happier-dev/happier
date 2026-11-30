@@ -1,0 +1,24 @@
+
+/* Terminal only. */
+.ed--terminal .ed-eco--wall .ed-eco__label { order: 2; }
+.ed--terminal .ed-eco__wall { display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(22px, 2.6vw, 34px) clamp(20px, 2.8vw, 40px); max-width: 960px; }
+.ed--terminal .ed-eco__fig { min-width: 88px; }
+.ed--terminal .ed-eco__fig span { white-space: normal; text-wrap: balance; }
+@media (max-width: 760px) {
+  .ed--terminal .ed-eco__wall { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 8px; width: 100%; }
+  .ed--terminal .ed-eco__fig { min-width: 0; }
+  .ed--terminal .ed-eco__fig span { font-size: 12.5px; }
+}
+
+/* Keep the portrait phone capture in Spotlight 3 compact and centered inside its plate. */
+.ed--terminal #phone-terminal .ed-spot__pic > .ed-fit { width: min(100%, 300px); margin-inline: auto; }
+@media (max-width: 760px) {
+  .ed--terminal #phone-terminal .ed-spot__pic > .ed-fit { width: min(100%, 248px); }
+}
+
+/* Keep the tall states capture cleanly bounded inside its tab plate. */
+.ed--terminal #workspace-tabs-p-offline .ed-fit { width: min(100%, 640px); margin-inline: auto; }
+
+/* Inline code tokens in spotlight bullets and ledger specs. */
+.ed--terminal .ed-spot__pts code,
+.ed--terminal .ed-specs code { padding: 1px 6px; border-radius: 6px; font: 400 .88em/1 var(--mono); color: var(--fg); background: var(--fill-2); }

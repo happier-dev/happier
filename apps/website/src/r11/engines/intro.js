@@ -1,0 +1,470 @@
+// First-visit opening for the home hero: the app's first-open grammar at website size.
+// Style "type" (default): the line is set in the headline's own type, size and colour, crisp, in the first line's exact
+// place, with the page's real second line "Everywhere you go." settling under it. Then only the first line breaks into
+// digits behind a soft front; they stream into the planet as it rises, and the headline's first phrase takes its place.
+// Style "overlay" (default): a frosted glass covers the whole viewport; the line assembles in its centre from digits that
+// fly in from every edge; then the glass clears from where the planet rises (one wide, slow front) while the line's digits
+// stream into the rising planet and the hero (with "Everywhere you go.") settles in as the front passes it. The line
+// spans 70% of a wide viewport. ?introtail=carry instead shows "Everywhere you go." under the line and glides it home.
+// Style "digits" (?introstyle=digits): the earlier line built from steady digits, high in the sky, then the whole hero.
+// Either way it ends on exactly the normal hero, so the hand-off is just the canvas going away.
+//
+// Adapted from the first-open lab's in-app opening (overlay-mark: seeded flights on curved paths that snap to the cell
+// grid in their last fifth, a progressive dissolve whose travellers aim at live targets on the moving planet, digits in
+// the colour of the planet cell they lock into) and Brand's mark sampler (glyph-mark.mjs). Canvas 2D only.
+//
+// The page is ready under it: the headline and buttons are in the DOM, focusable and clickable from first paint. Any
+// scroll, wheel, touch, press, key or focus settles it at once. Nothing runs while the tab is hidden: hiding it settles too.
+// Every layer is drawn from the one clock (t) each frame, and settling removes every layer in the same frame.
+// Flash safety: glyphs never retype; every region changes monotonically (write in, then leave); the writing front is a
+// soft ramp, not a bright band; the planet rises once with no recoil.
+import { markSdfAt } from './glyph-mark.mjs';
+import { PLANET_PALETTES } from './planet.mjs';
+
+// `|` marks the preferred line break: phrases stay whole when they fit, and only a phrase too wide for the frame wraps.
+// Line 1 is the intro's own line (owner, 2026-11-30): the intro spells the era line, then the headline arrives on its
+// opener, "Orchestrate teams of agents.", and rotates. Lines 2 and 3 are the Lab's alternatives (?line=2|3).
+export const INTRO_LINES = [
+  'A new era of|software development.',
+  'The way software|gets built has changed.',
+  'Every agent, every machine,|in your hands.',
+];
+export const INTRO_SEEN_KEY = 'happier-intro-seen';
+
+const clamp = (v, a = 0, b = 1) => (v < a ? a : v > b ? b : v);
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const mix = (a, b, k) => a + (b - a) * k;
+const inOutSine = (u) => 0.5 - 0.5 * Math.cos(Math.PI * u);
+const outCubic = (u) => 1 - (1 - u) ** 3;
+const smooth = (u) => u * u * (3 - 2 * u);
+const crit = (u, w = 6) => (1 - (1 + w * u) * Math.exp(-w * u)) / (1 - (1 + w) * Math.exp(-w));
+const bez = (a, c, b, p) => (1 - p) * (1 - p) * a + 2 * (1 - p) * p * c + p * p * b;
+const h = (i, k) => { let x = Math.imul((i + 1) * 2654435761 ^ (k + 7) * 40503, 1597334677); x ^= x >>> 15; x = Math.imul(x, 2246822519); x ^= x >>> 13; return (x >>> 0) / 4294967296; };
+
+// When things happen, in seconds from the start. Two routes: straight into the planet, or through the mark first.
+const TIMING = {
+  overlay: { asm0: 0.3, asm1: 0.95, flyIn: 0.55, flyInVar: 0.25, fade: 0.08, rel0: 1.75, rel: 1.25, rise0: 1.6, rise1: 3.05, leave0: 1.85, leave: 0.5, fly: 0.62, flyVar: 0.14, tailIn: [1.0, 1.4], glide: [1.95, 2.8], logos: [2.9, 3.4], end: 3.5 },
+  type: { lineIn: [0.08, 0.62], line2In: [0.42, 1.0], fade: 0.08, leave0: 1.55, leave: 0.5, fly: 0.58, flyVar: 0.14, rise0: 1.2, rise1: 2.66, phraseIn: [2.0, 2.5], copy: [2.16, 2.24, 2.32], copyDur: 0.5, logos: [2.4, 2.92], end: 2.98 },
+  direct: { write0: 0.05, write: 0.45, fade: 0.16, leave0: 1.42, leave: 0.5, fly: 0.6, flyVar: 0.14, rise0: 1.15, rise1: 2.62, copy: [2.12, 2.2, 2.26, 2.32], copyDur: 0.55, logos: [2.4, 2.92], end: 2.98 },
+  mark: { write0: 0.06, write: 0.42, fade: 0.14, leave0: 0.98, leave: 0.3, gather: 0.42, gatherVar: 0.1, read: 1.62, leave2: 0.42, fly: 0.52, flyVar: 0.12, rise0: 1.25, rise1: 2.6, copy: [2.12, 2.2, 2.26, 2.34], copyDur: 0.55, logos: [2.35, 2.9], end: 2.98 },
+};
+const RAMP = 8; // atlas rows after the ink row: the planet's body ramp, top of the disc to bottom
+const STAGE_GRID = [8, 16]; // the hero planet's glyph cell (home.js PLANET().grid): travellers lock onto it
+
+function rampColour(theme, u) {
+  const P = PLANET_PALETTES[theme === 'light' ? 'light' : 'dark'].body; let c = P[P.length - 1][1];
+  for (let i = 1; i < P.length; i++) if (u <= P[i][0]) { const k = (u - P[i - 1][0]) / Math.max(1e-4, P[i][0] - P[i - 1][0]); c = P[i - 1][1].map((v, j) => mix(v, P[i][1][j], k)); break; }
+  const pk = Math.max(...c); return theme === 'light' ? c.map((v) => clamp((pk - (pk - v) * 1.7) / 255) * 0.82 * 255) : c.map((v) => (v / pk) * 255);
+}
+// Digits 0-9, one row in the page's ink, then the sunrise ramp. Drawn once per start.
+function sheet(theme, cw, ch, dpr, ink) {
+  const c = document.createElement('canvas'); c.width = Math.ceil(10 * cw * dpr); c.height = Math.ceil((1 + RAMP) * ch * dpr); const x = c.getContext('2d');
+  x.font = `500 ${Math.max(5, ch * 0.84) * dpr}px "JetBrains Mono", ui-monospace, monospace`; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const row = (k, rgb) => { x.fillStyle = `rgb(${rgb.map(Math.round).join(',')})`; for (let d = 0; d < 10; d++) x.fillText(String(d), (d + 0.5) * cw * dpr, (k + 0.5) * ch * dpr + 0.5 * dpr); };
+  row(0, ink); for (let k = 0; k < RAMP; k++) row(1 + k, rampColour(theme, (k + 0.5) / RAMP));
+  return c;
+}
+const rampRow = (ly) => 1 + Math.min(RAMP - 1, Math.max(0, Math.floor(clamp(0.06 + (ly + 1) * 0.9) * RAMP)));
+
+/**
+ * frame: the hero frame (canvas goes inside it). stage: the hero planet. copy: { h1, box (the words' column), hl (the
+ * first line's box), line1() (what shows in it now), line2 (the real "Everywhere you go."), rest: [eyebrow, sub, buttons],
+ * items: [h1, ...rest] (the digits style settles the whole headline) }.
+ * hooks.frame(): repaint the hero (it reads planetGeo/logoK). hooks.settled(): the intro is gone.
+ */
+export function createIntro({ frame, copy, stage, theme, hooks }) {
+  const canvas = document.createElement('canvas'); canvas.className = 'intro'; canvas.setAttribute('aria-hidden', 'true');
+  const ctx = canvas.getContext('2d');
+  let buildMs = 0;
+  let active = false, pending = false, raf = 0, t0 = 0, set = null, T = TIMING.direct, rest = null, t = 0;
+  const root = document.documentElement;
+
+  function lineLayout(text, W, { scale: sc = null, weight = 600, whole = false, fill = 0, minPx = 0 } = {}) {
+    const cs = getComputedStyle(copy.h1); const size = parseFloat(cs.fontSize);
+    const narrow = W < 700; const scale = sc ?? (narrow ? 1.3 : 1.5);
+    const fam = cs.fontFamily; let px = size * scale; const font = (p) => `${weight} ${p}px ${fam}`;
+    const m = document.createElement('canvas').getContext('2d');
+    const maxW = W * (narrow ? 0.9 : 0.84);
+    const greedy = (phrase, p) => { m.font = font(p); const out = []; let cur = '';
+      for (const w of phrase.split(' ')) { const next = cur ? cur + ' ' + w : w; if (m.measureText(next).width > maxW && cur) { out.push(cur); cur = w; } else cur = next; }
+      out.push(cur); return out; };
+    const wrap = (p) => text.split('|').flatMap((phrase) => greedy(phrase, p));
+    // whole: every phrase stays on one line; the size gives way instead (the overlay's two balanced lines on a phone).
+    // fill: size the line so its longest phrase spans exactly this width (grow or shrink), but never under minPx; then a
+    // phrase that no longer fits wraps instead (a phone too narrow for two readable lines gets three).
+    if (whole) { m.font = font(px); const widest = Math.max(...text.split('|').map((ph) => m.measureText(ph).width)); if (fill) px = Math.max(minPx, Math.floor(px * fill / widest)); else if (widest > maxW) px = Math.floor(px * maxW / widest); }
+    let lines = wrap(px); while (lines.some((l) => { m.font = font(px); return m.measureText(l).width > maxW; }) && px > 18) { px -= 2; lines = wrap(px); }
+    return { lines, font: font(px), px, lh: px * 1.06, track: parseFloat(cs.letterSpacing) || 0 };
+  }
+
+  // Everything that moves is decided here, once: cells of the line, (cells of the mark), travellers, planet targets.
+  function build(text, via) {
+    const W = frame.clientWidth, H = frame.clientHeight, dpr = Math.min(2, devicePixelRatio || 1); const narrow = W < 700;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    const fr = frame.getBoundingClientRect(), hr = copy.h1.getBoundingClientRect();
+    const cx = W / 2; // the line stands in the open sky above the hidden planet, no higher than the headline it gives way to
+    const L = lineLayout(text, W); const cw = narrow ? 4 : 6, ch = narrow ? 7 : 11; // the line's own glyph cell
+    const cy = Math.max(hr.top + hr.height / 2 - fr.top, H * (narrow ? 0.34 : 0.38));
+    // The line's coverage map, at one sample per css px.
+    const bw = Math.ceil(W), bh = Math.ceil(L.lh * L.lines.length + L.px); const off = document.createElement('canvas'); off.width = bw; off.height = bh;
+    const ox = off.getContext('2d', { willReadFrequently: true }); ox.font = L.font; ox.textAlign = 'center'; ox.textBaseline = 'middle'; ox.fillStyle = '#fff';
+    try { ox.letterSpacing = `${L.track}px`; } catch {}
+    L.lines.forEach((l, i) => ox.fillText(l, bw / 2, L.px * 0.5 + (i + 0.5) * L.lh));
+    const top = cy - bh / 2; const px = ox.getImageData(0, 0, bw, bh).data;
+    const dark = theme() === 'dark'; const ink = dark ? [238, 234, 226] : [28, 26, 30];
+    // The line's cells: a digit in every cell the letters cover. Steady: a cell's digit never changes.
+    const cells = []; let minX = 1e9, maxX = -1e9;
+    for (let y = 0; y + ch <= bh; y += ch) for (let x = 0; x + cw <= bw; x += cw) {
+      let a = 0; for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) a += px[((y + yy) * bw + x + xx) * 4 + 3];
+      a /= cw * ch * 255; if (a < 0.26) continue;
+      const n = cells.length; const X = x + cw / 2, Y = top + y + ch / 2; minX = Math.min(minX, X); maxX = Math.max(maxX, X);
+      cells.push({ n, x: X, y: Y, row: Math.floor((y / bh) * L.lines.length), a: 0.78 + 0.22 * a, d: Math.floor(h(n, 3) * 10) });
+    }
+    // The writing front: one sweep left to right across every line, the same front that reveals the wash below. A soft ramp, never a bright edge.
+    const rows = L.lines.length;
+    for (const c of cells) c.appear = T.write0 + T.write * ((c.x - minX) / Math.max(1, maxX - minX)) + 0.05 * h(c.n, 5);
+    // The wash: the letters themselves, faint under the digits, so the words read solid between glyphs.
+    const wash = document.createElement('canvas'); wash.width = canvas.width; wash.height = canvas.height; const wx = wash.getContext('2d');
+    wx.setTransform(dpr, 0, 0, dpr, 0, 0); wx.font = L.font; wx.textAlign = 'center'; wx.textBaseline = 'middle'; wx.fillStyle = `rgb(${ink.join(',')})`; try { wx.letterSpacing = `${L.track}px`; } catch {}
+    L.lines.forEach((l, i) => wx.fillText(l, cx, top + L.px * 0.5 + (i + 0.5) * L.lh));
+    const tmp = document.createElement('canvas'); tmp.width = canvas.width; tmp.height = canvas.height;
+
+    const fly = []; let mark = null;
+    const toPlanet = planetFlights(fly, W, H, Math.min(cells.length, narrow ? 420 : 900));
+    if (via === 'mark') {
+      // The mark at the headline's place, about two lines tall; cells on the line's grid, sunrise colours top to bottom.
+      const M = Math.min(narrow ? 150 : 230, H * 0.3); const mcw = cw, mch = ch; const mcells = [];
+      for (let y = cy - M / 2; y < cy + M / 2; y += mch) for (let x = cx - M / 2; x < cx + M / 2; x += mcw) {
+        const lx = ((x + mcw / 2 - cx) / (M / 2)) * 1.08, ly = ((y + mch / 2 - cy) / (M / 2)) * 1.08; const s = markSdfAt(lx, ly); if (s <= 0) continue;
+        const n = mcells.length; mcells.push({ n, x: x + mcw / 2, y: y + mch / 2, lx, ly, edge: s < 0.06, tone: rampRow(-1 + ((ly + 1.08) / 2.16) * 0.5) /* the cap's warm half of the ramp */, d: Math.floor(h(n, 81) * 10), arrive: 99, leave: 99 });
+      }
+      // Gather: each line cell flies to a mark cell, paired by rank so the shape folds in rather than scrambling.
+      const byX = [...cells].sort((a, b) => a.x - b.x || a.y - b.y); const mByX = [...mcells].sort((a, b) => a.x - b.x || a.y - b.y);
+      byX.forEach((c, i) => { const m = mByX[Math.min(mByX.length - 1, Math.floor((i / byX.length) * mByX.length))];
+        c.dep = T.leave0 + T.leave * (0.7 * h(c.n, 21) + 0.3 * (m.edge ? 0 : 1)); const dur = T.gather + T.gatherVar * h(c.n, 22);
+        m.arrive = Math.min(m.arrive, c.dep + dur * 0.9);
+        fly.push({ id: c.n, sx: c.x, sy: c.y, dep: c.dep, dur, ex: m.x, ey: m.y, arc: (h(c.n, 23) - 0.5) * 0.45, tone: m.tone, d: c.d, a: c.a * 0.9, from: 0 }); });
+      for (const m of mcells) m.leave = T.read + T.leave2 * (0.6 * h(m.n, 31) + 0.4 * ((m.ly + 1.08) / 2.16));
+      // Then each disc target takes a digit from a mark cell, leaving when that cell leaves.
+      const n2 = Math.min(targets.length, narrow ? 360 : 760); const mSorted = [...mcells].sort((a, b) => a.lx - b.lx);
+      for (let i = 0; i < n2; i++) { const m = mSorted[Math.min(mSorted.length - 1, Math.floor((i / n2) * mSorted.length + (h(i, 41) - 0.5) * 6))] || mSorted[0];
+        toPlanet(50000 + i, m.x, m.y, m.leave + 0.04 * h(i, 42), i / n2, m); }
+      mark = { cells: mcells, cw: mcw, ch: mch };
+    } else {
+      // Straight to the planet: a cell leaves where it stands, lower rows a little first, paired by rank left to right.
+      const byX = [...cells].sort((a, b) => a.x - b.x);
+      byX.forEach((c, i) => { c.dep = T.leave0 + T.leave * (0.7 * h(c.n, 21) + 0.3 * (1 - c.row / Math.max(1, rows - 1 || 1))); toPlanet(c.n, c.x, c.y, c.dep, i / byX.length, c); });
+    }
+    return { W, H, dpr, cw, ch, cells, fly, mark, wash, tmp, sheet: sheet(theme(), cw, ch, dpr, ink), sheetCell: [cw, ch], minX, maxX, top, bh };
+  }
+
+  // Travellers into the planet: targets on the disc's cap that the frame will show at rest (planet units, sorted left to
+  // right, so flights pair by rank); toPlanet(id, x, y, departure, rank 0..1, source cell) adds one.
+  function planetFlights(fly, W, H, want) {
+    const g = rest; const capBottom = (H - g.cy) / g.R; const xr = Math.min(0.97, W / 2 / g.R);
+    const targets = []; let k = 0;
+    while (targets.length < want && k < want * 40) { k++; const lx = (h(k, 61) * 2 - 1) * xr, ly = -1 + h(k, 62) * (capBottom + 1); if (lx * lx + ly * ly < 0.94) targets.push({ lx, ly }); }
+    targets.sort((a, b) => a.lx - b.lx);
+    return (id, sx, sy, dep, rank, from) => {
+      const q = targets[Math.min(targets.length - 1, Math.floor(rank * targets.length))] || { lx: 0, ly: -0.9 };
+      const lx = q.lx + (h(id, 71) - 0.5) * 0.04, ly = q.ly + (h(id, 72) - 0.5) * 0.03;
+      fly.push({ id, sx, sy, dep, dur: T.fly + T.flyVar * h(id, 73), lx, ly, arc: (h(id, 74) - 0.5) * 0.22, tone: rampRow(ly), d: from ? from.d : Math.floor(h(id, 75) * 10), a: 0.78 + 0.2 * h(id, 76), from: from && from.tone ? from.tone : 0, planet: true });
+    };
+  }
+
+  // Style "type": the line as real text over the first line's box, in the headline's own font; cells sampled from its
+  // glyphs; each cell leaves when the erasing front reaches it. keep: the line is the headline itself (?head=era).
+  function buildType(text, keep) {
+    const W = frame.clientWidth, H = frame.clientHeight, dpr = Math.min(2, devicePixelRatio || 1), narrow = W < 700;
+    canvas.width = Math.round(W * dpr); canvas.height = Math.round(H * dpr); canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    const dark = theme() === 'dark'; const ink = dark ? [238, 234, 226] : [28, 26, 30]; const cw = narrow ? 4 : 5, ch = narrow ? 7 : 9;
+    const S = { W, H, dpr, cw, ch, cells: [], fly: [], mark: null, sheet: sheet(theme(), cw, ch, dpr, ink), sheetCell: [cw, ch], type: { keep, ov: null, bw: 0 } };
+    if (keep) return S;
+    const ov = document.createElement('span'); ov.className = 'hl__intro'; ov.setAttribute('aria-hidden', 'true');
+    const parts = text.split('|'); const esc = (x) => x.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+    ov.innerHTML = parts.map((x, i) => `<span class="hl__il${i === parts.length - 1 ? ' hl-grad' : ''}">${esc(x)}</span>`).join(' ');
+    copy.hl.appendChild(ov); S.type.ov = ov;
+    // Fit: one line when it fits the words' column; otherwise one line per phrase, shrunk only as far as the widest needs.
+    const pc = getComputedStyle(copy.box), avail = copy.box.clientWidth - parseFloat(pc.paddingLeft) - parseFloat(pc.paddingRight) - 4;
+    if (ov.getBoundingClientRect().width > avail) {
+      ov.dataset.wrap = ''; const widest = Math.max(...[...ov.children].map((c) => c.getBoundingClientRect().width));
+      if (widest > avail) ov.style.fontSize = (parseFloat(getComputedStyle(ov).fontSize) * avail / widest).toFixed(2) + 'px';
+    }
+    // Rasterise its glyphs where they stand (character by character, in their own computed font) and sample the cells.
+    const fr = frame.getBoundingClientRect(), box = ov.getBoundingClientRect(); const bx = box.left - fr.left, by = box.top - fr.top, bw = Math.ceil(box.width), bh = Math.ceil(box.height);
+    const off = document.createElement('canvas'); off.width = bw + 8; off.height = bh + 8; const ox = off.getContext('2d', { willReadFrequently: true }); ox.fillStyle = '#fff'; ox.textBaseline = 'middle';
+    const walker = document.createTreeWalker(ov, NodeFilter.SHOW_TEXT); const range = document.createRange();
+    while (walker.nextNode()) { const n = walker.currentNode, str = n.textContent; const cs = getComputedStyle(n.parentElement); ox.font = `${cs.fontWeight} ${cs.fontSize} ${cs.fontFamily}`;
+      for (let j = 0; j < str.length; j++) { if (str[j] === ' ') continue; range.setStart(n, j); range.setEnd(n, j + 1); const r = range.getBoundingClientRect(); if (r.width) ox.fillText(str[j], r.left - box.left + 4, r.top - box.top + r.height / 2 + 4); } }
+    const px = ox.getImageData(0, 0, off.width, off.height).data; const grad = [...ov.querySelector('.hl-grad').getClientRects()].map((r) => [r.left - fr.left, r.right - fr.left, r.top - fr.top, r.bottom - fr.top]);
+    for (let y = 0; y + ch <= off.height; y += ch) for (let x = 0; x + cw <= off.width; x += cw) {
+      let a = 0; for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) a += px[((y + yy) * off.width + x + xx) * 4 + 3];
+      a /= cw * ch * 255; if (a < 0.3) continue;
+      const n = S.cells.length, X = bx - 4 + x + cw / 2, Y = by - 4 + y + ch / 2, xl = X - bx;
+      const g = grad.find(([l, r, t2, b2]) => X >= l && X <= r && Y >= t2 && Y <= b2);
+      const dep = T.leave0 + T.leave * clamp((xl + 110) / (bw + 120)) + 0.03 * h(n, 5);
+      S.cells.push({ n, x: X, y: Y, a: 0.72 + 0.25 * a, d: Math.floor(h(n, 3) * 10), dep, appear: dep - T.fade, tone: g ? 1 + Math.min(2, Math.floor(clamp((X - g[0]) / Math.max(1, g[1] - g[0])) * 3)) : 0 });
+    }
+    S.type.bw = bw;
+    const toPlanet = planetFlights(S.fly, W, H, Math.min(S.cells.length, narrow ? 420 : 900));
+    [...S.cells].sort((p, q) => p.x - q.x).forEach((c, i, arr) => toPlanet(c.n, c.x, c.y, c.dep, i / arr.length, c));
+    return S;
+  }
+
+  // ── Style "overlay" ────────────────────────────────────────────────────────────────────────────────────────────────
+  // The glass is built once from what lies under it (sky, field, the frame's own fill), blurred at quarter resolution and
+  // veiled in the theme's material: a static frosted layer, so nothing pays for a live full-screen backdrop blur.
+  const layer = (cls, z) => { const c = document.createElement('canvas'); c.className = cls; c.setAttribute('aria-hidden', 'true'); return c; };
+  // The letter wash is its own static layer, faded by opacity on the compositor (no full-screen blit per frame).
+  const glassCanvas = layer('intro-glass'), washCanvas = layer('intro-wash'), digitCanvas = layer('intro-digits');
+  const edgeStart = (VW, VH, cx, cy, x, y, n) => { const th = Math.atan2(y - cy, x - cx) + (h(n, 15) - 0.5) * 1.1, c = Math.cos(th), s2 = Math.sin(th);
+    const k = Math.min(c ? (c > 0 ? VW + 14 - cx : -14 - cx) / c : 1e9, s2 ? (s2 > 0 ? VH + 14 - cy : -14 - cy) / s2 : 1e9); return [cx + c * k, cy + s2 * k]; };
+  function buildOverlay(text, carry) {
+    const VW = innerWidth, VH = innerHeight, dpr = Math.min(2, devicePixelRatio || 1), narrow = VW < 700, dark = theme() === 'dark';
+    const fr = frame.getBoundingClientRect();
+    // Glass: quarter-resolution snapshot of the page's own canvases and frame fill, blurred, then veiled.
+    const q = 4, gw = Math.ceil(VW / q), gh = Math.ceil(VH / q); const base = document.createElement('canvas'); base.width = gw; base.height = gh; const bx = base.getContext('2d');
+    const bg = getComputedStyle(document.body).backgroundColor; bx.fillStyle = /rgba?\(0, 0, 0, 0\)|transparent/.test(bg) ? getComputedStyle(root).backgroundColor : bg; bx.fillRect(0, 0, gw, gh);
+    for (const id of ['sky', 'field']) { const c = document.getElementById(id); if (c && c.width) try { bx.drawImage(c, 0, 0, gw, gh); } catch {} }
+    bx.fillStyle = getComputedStyle(frame).backgroundColor; bx.beginPath(); bx.roundRect(fr.left / q, fr.top / q, fr.width / q, fr.height / q, 6); bx.fill();
+    const glass = document.createElement('canvas'); glass.width = gw; glass.height = gh; const gx = glass.getContext('2d');
+    gx.filter = `blur(${narrow ? 6 : 9}px)`; gx.drawImage(base, -12, -12, gw + 24, gh + 24); gx.filter = 'none';
+    gx.fillStyle = dark ? 'rgba(13, 12, 15, 0.6)' : 'rgba(250, 248, 243, 0.64)'; gx.fillRect(0, 0, gw, gh);
+    glassCanvas.width = VW; glassCanvas.height = VH;
+    digitCanvas.width = Math.round(VW * dpr); digitCanvas.height = Math.round(VH * dpr);
+    // The line: the headline's typeface at its regular weight, centred in the viewport, sampled into fine cells.
+    // The longer line's ink spans about 70% of the viewport on a wide screen, the width between the gutters on a phone.
+    const L = lineLayout(text, VW, { scale: 1, weight: 400, whole: true, fill: narrow ? VW - 48 : VW * 0.76, minPx: 26 }); // 0.76 of advance width reads as about 70% of the screen in ink
+    // Cells grow with the type so it stays fine texture, and grow again if the count would pass the cap (flat frame cost).
+    const CELL_CAP = 2600; let cw = Math.max(3, Math.round(4 * L.px / 79)), ch = Math.max(5, Math.round(7 * L.px / 79));
+    const bw = Math.ceil(VW), bh = Math.ceil(L.lh * L.lines.length + L.px); const off = document.createElement('canvas'); off.width = bw; off.height = bh;
+    const ox = off.getContext('2d', { willReadFrequently: true }); ox.font = L.font; ox.textAlign = 'center'; ox.textBaseline = 'middle'; ox.fillStyle = '#fff'; try { ox.letterSpacing = `${L.track}px`; } catch {}
+    L.lines.forEach((l, i) => ox.fillText(l, bw / 2, L.px * 0.5 + (i + 0.5) * L.lh));
+    const cy = carry ? VH * (narrow ? 0.42 : 0.44) - L.lh * 0.45 : VH * 0.48, top = cy - bh / 2; const px = ox.getImageData(0, 0, bw, bh).data;
+    const ink = dark ? [244, 240, 232] : [26, 24, 29]; const rows = L.lines.length;
+    const sampleCells = () => { const out = []; for (let y = 0; y + ch <= bh; y += ch) for (let x = 0; x + cw <= bw; x += cw) {
+      let a = 0; for (let yy = 0; yy < ch; yy++) for (let xx = 0; xx < cw; xx++) a += px[((y + yy) * bw + x + xx) * 4 + 3];
+      a /= cw * ch * 255; if (a >= 0.24) out.push([x, y, a]); } return out; };
+    let raw = sampleCells(); while (raw.length > CELL_CAP) { cw += 1; ch = Math.round(cw * 1.75); raw = sampleCells(); }
+    const cells = [];
+    for (const [x, y, a] of raw) {
+      const n = cells.length, X = x + cw / 2, Y = top + y + ch / 2, row = Math.floor((y / bh) * rows);
+      // Assembly: each digit enters from the viewport edge in its own direction, on a curved, damped flight, and keeps its glyph.
+      const at = T.asm0 + (T.asm1 - T.asm0) * h(n, 11) ** 0.9, dur0 = T.flyIn + T.flyInVar * h(n, 14), emit = Math.max(0.02, at - dur0);
+      cells.push({ n, x: X, y: Y, row, a: 0.64 + 0.34 * a, d: Math.floor(h(n, 3) * 10), at, emit, S: edgeStart(VW, VH, VW / 2, cy, X, Y, n), arc: (h(n, 17) - 0.5) * 0.35,
+        dep: T.leave0 + T.leave * (0.65 * h(n, 21) + 0.35 * (1 - row / Math.max(1, rows - 1))) });
+    }
+    // Release: the digits stream into the planet (flights in the frame's own pixels, drawn at the frame's offset).
+    const fly = []; const toPlanet = planetFlights(fly, frame.clientWidth, frame.clientHeight, Math.min(cells.length, narrow ? 420 : 900));
+    [...cells].sort((p2, q2) => p2.x - q2.x).forEach((c, i, arr) => toPlanet(c.n, c.x - fr.left, c.y - fr.top, c.dep, i / arr.length, c));
+    // The clearing front: from the planet's rise point, wide and slow, one pass.
+    const O = [fr.left + fr.width / 2, fr.bottom]; const maxR = Math.max(...[[0, 0], [VW, 0], [0, VH], [VW, VH]].map(([x, y]) => Math.hypot(x - O[0], y - O[1]))); const width = 0.75 * maxR;
+    // The wash is painted at its own faint strength; its CSS opacity is only a 0..1 envelope, so it can never show bright.
+    washCanvas.width = digitCanvas.width; washCanvas.height = digitCanvas.height; washCanvas.style.opacity = '0'; const wx = washCanvas.getContext('2d'); wx.globalAlpha = dark ? 0.16 : 0.12;
+    wx.setTransform(dpr, 0, 0, dpr, 0, 0); wx.font = L.font; wx.textAlign = 'center'; wx.textBaseline = 'middle'; wx.fillStyle = `rgb(${ink.join(',')})`; try { wx.letterSpacing = `${L.track}px`; } catch {}
+    L.lines.forEach((l, i) => wx.fillText(l, VW / 2, top + L.px * 0.5 + (i + 0.5) * L.lh));
+    const S = { VW, VH, dpr, fr, cw, ch, cells, fly, glass, O, maxR, width, lineBottom: top + L.px * 0.5 + rows * L.lh, sheet: sheet(theme(), cw, ch, dpr, ink), sheetCell: [cw, ch], overlay: true, carry: null, dark };
+    if (carry) {
+      const real = copy.line2, cs = getComputedStyle(real); const el = document.createElement('span'); el.className = 'hl2 intro-carry'; el.setAttribute('aria-hidden', 'true'); el.textContent = real.textContent;
+      Object.assign(el.style, { fontFamily: cs.fontFamily, fontSize: cs.fontSize, fontWeight: cs.fontWeight, letterSpacing: cs.letterSpacing, lineHeight: cs.lineHeight, left: '0px', top: '0px' });
+      document.body.appendChild(el); const r0 = el.getBoundingClientRect(); const rr = real.getBoundingClientRect();
+      const from = [VW / 2 - r0.width / 2, S.lineBottom + L.px * 0.12], to = [rr.left + rr.width / 2 - r0.width / 2, rr.top];
+      S.carry = { el, from, to };
+    }
+    // When the front reaches each part of the hero, that part settles in.
+    const radius = (t2) => (maxR + width) * inOutSine(seg(t2, T.rel0, T.rel0 + T.rel));
+    const reach = (el) => { const r = el.getBoundingClientRect(); const d = Math.hypot(r.left + r.width / 2 - O[0], r.top + r.height / 2 - O[1]); const s2 = clamp((d + width * 0.5) / (maxR + width)); return T.rel0 + T.rel * Math.acos(1 - 2 * s2) / Math.PI; };
+    // With the carried line, the words under it wait until it has (nearly) landed, so it never glides across them.
+    S.radius = radius; S.when = new Map([...copy.rest, copy.line2, ...copy.line1()].map((el) => [el, carry && copy.rest.includes(el) ? Math.max(reach(el), T.glide[1] - 0.15) : reach(el)]));
+    return S;
+  }
+
+  function drawOverlay(tt) {
+    const S = set; const r = S.radius(tt);
+    // Glass: drawn once, then only while it clears.
+    if (!S.glassDrawn || r > 0) {
+      const g = glassCanvas.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, S.VW, S.VH);
+      if (r < S.maxR + S.width) {
+        g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(S.glass, 0, 0, S.VW, S.VH);
+        if (r > 0) { g.globalCompositeOperation = 'destination-out'; const inner = Math.max(0, r - S.width);
+          const gr = g.createRadialGradient(S.O[0], S.O[1], 0, S.O[0], S.O[1], r); gr.addColorStop(0, `rgba(0,0,0,${clamp(r / S.width).toFixed(3)})`); gr.addColorStop(inner / r, `rgba(0,0,0,${clamp(r / S.width).toFixed(3)})`); gr.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = gr; g.fillRect(0, 0, S.VW, S.VH); }
+      }
+      S.glassDrawn = true;
+    }
+    washCanvas.style.opacity = (seg(tt, 0.7, 1.1) * (1 - seg(tt, T.leave0 - 0.05, T.leave0 + T.leave * 0.6))).toFixed(3);
+    // While the finished line holds, nothing in it moves: draw it once and leave the canvas alone.
+    const holding = tt > T.asm1 + 0.02 && tt < T.leave0; if (holding && S.heldDrawn) return; S.heldDrawn = holding;
+    const ctx2 = digitCanvas.getContext('2d'); ctx2.setTransform(1, 0, 0, 1, 0, 0); ctx2.clearRect(0, 0, digitCanvas.width, digitCanvas.height);
+    ctx2.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+    const [gw, gh] = S.sheetCell; const g2 = (d, tone, X, Y, a) => { if (a <= 0.01) return; ctx2.globalAlpha = a; ctx2.drawImage(S.sheet, d * gw * S.dpr, tone * gh * S.dpr, gw * S.dpr, gh * S.dpr, X - gw / 2, Y - gh / 2, gw, gh); };
+    for (const c of S.cells) {
+      if (tt >= c.dep || tt < c.emit) continue;
+      if (tt >= c.at) { g2(c.d, 0, c.x, c.y, c.a); continue; }
+      const u = (tt - c.emit) / (c.at - c.emit), qq = crit(u ** 1.4); const dx = c.x - c.S[0], dy = c.y - c.S[1], len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+      const C = [(c.S[0] + c.x) / 2 + nx * c.arc * len, (c.S[1] + c.y) / 2 + ny * c.arc * len];
+      g2(c.d, 0, bez(c.S[0], C[0], c.x, qq), bez(c.S[1], C[1], c.y, qq), c.a * (0.55 + 0.45 * u) * seg(tt - c.emit, 0, 0.06));
+    }
+    // Into the planet, in the frame's pixels.
+    ctx2.setTransform(S.dpr, 0, 0, S.dpr, S.fr.left * S.dpr, S.fr.top * S.dpr);
+    for (const f of S.fly) {
+      const u = (tt - f.dep) / f.dur; if (u <= 0 || u >= 1) continue;
+      const Q = planetAt(Math.min(tt, f.dep + f.dur)); const ex = Q.cx + f.lx * Q.R, ey = Q.cy + f.ly * Q.R;
+      const qq = inOutSine(u); const dx = ex - f.sx, dy = ey - f.sy, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+      const C = [(f.sx + ex) / 2 + nx * f.arc * len, (f.sy + ey) / 2 + ny * f.arc * len];
+      let X = bez(f.sx, C[0], ex, qq), Y = bez(f.sy, C[1], ey, qq); const sn = seg(u, 0.8, 1); X = mix(X, (Math.floor(X / STAGE_GRID[0]) + 0.5) * STAGE_GRID[0], sn); Y = mix(Y, (Math.floor(Y / STAGE_GRID[1]) + 0.5) * STAGE_GRID[1], sn);
+      const a = f.a * 0.85 * (1 - seg(u, 0.9, 1)), k = seg(u, 0.05, 0.55); g2(f.d, f.from, X, Y, a * (1 - k)); g2(f.d, f.tone, X, Y, a * k);
+    }
+    ctx2.globalAlpha = 1;
+  }
+
+  function paintOverlayCopy(tt) {
+    const S = set;
+    for (const [el, at] of S.when) { if (S.carry && el === copy.line2) continue; const k = outCubic(seg(tt, at - 0.15, at + 0.4)); if (copy.line1().includes(el)) el.style.opacity = k.toFixed(3); else rise(el, k); }
+    if (S.carry) {
+      const { el, from, to } = S.carry; const k = inOutSine(seg(tt, T.glide[0], T.glide[1])), inK = outCubic(seg(tt, T.tailIn[0], T.tailIn[1]));
+      if (k >= 1) { if (el.isConnected) { el.remove(); copy.line2.style.opacity = '1'; copy.line2.style.transform = ''; } }
+      else { el.style.opacity = inK.toFixed(3); el.style.transform = `translate3d(${mix(from[0], to[0], k).toFixed(2)}px, ${(mix(from[1], to[1], k) + 10 * (1 - inK)).toFixed(2)}px, 0)`; }
+    }
+    if (!S.released && tt >= T.rel0) { S.released = true; hooks.hold?.(false); } // the page under the glass moves again as it clears
+  }
+
+  // The planet at time t: below the frame at first, rising once to its resting pose (no recoil).
+  function planetAt(tt) {
+    const g = stage.rest || rest; const drop = Math.max(0, g.H - (g.cy - g.R)) + g.R * 0.14; // live: a font or layout change moves the rest pose
+    const k = 1 - (1 - smooth(seg(tt, T.rise0, T.rise1))) ** 2; return { cx: g.cx, cy: g.cy + drop * (1 - k), R: g.R }; // soft start, long soft settle
+  }
+
+  function glyph(S, d, tone, X, Y, a) {
+    if (a <= 0.01) return; const [gw, gh] = S.sheetCell; ctx.globalAlpha = a;
+    ctx.drawImage(S.sheet, d * gw * S.dpr, tone * gh * S.dpr, gw * S.dpr, gh * S.dpr, X - gw / 2, Y - gh / 2, gw, gh);
+  }
+
+  function draw(tt) {
+    const S = set; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, canvas.width, canvas.height);
+    // The wash under the line: revealed by the same front, gone as the digits leave.
+    const washA = (theme() === 'dark' ? 0.26 : 0.18) * (1 - seg(tt, T.leave0 - 0.05, T.leave0 + T.leave * 0.6));
+    if (S.wash && washA > 0.005) {
+      const k = seg(tt, T.write0, T.write0 + T.write + T.fade), front = S.minX - 40 + (S.maxX - S.minX + 120) * k; // keeps pace with the digits' own fade-in
+      if (k < 1) {
+        const tx = S.tmp.getContext('2d'); tx.setTransform(1, 0, 0, 1, 0, 0); tx.globalCompositeOperation = 'source-over'; tx.clearRect(0, 0, S.tmp.width, S.tmp.height); tx.drawImage(S.wash, 0, 0);
+        tx.globalCompositeOperation = 'destination-in'; tx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+        const gr = tx.createLinearGradient(front - 60, 0, front + 20, 0); gr.addColorStop(0, '#000'); gr.addColorStop(1, 'rgba(0,0,0,0)'); tx.fillStyle = gr; tx.fillRect(0, 0, S.W, S.H);
+        ctx.globalAlpha = washA; ctx.drawImage(S.tmp, 0, 0);
+      } else { ctx.globalAlpha = washA; ctx.drawImage(S.wash, 0, 0); }
+    }
+    ctx.setTransform(S.dpr, 0, 0, S.dpr, 0, 0);
+    // The line's digits, resting until they leave.
+    for (const c of S.cells) if (tt < c.dep) glyph(S, c.d, c.tone || 0, c.x, c.y, c.a * seg(tt, c.appear, c.appear + T.fade));
+    // The mark, while it holds.
+    if (S.mark) for (const m of S.mark.cells) if (tt >= m.arrive && tt < m.leave) glyph(S, m.d, m.tone, m.x, m.y, 0.92 * seg(tt, m.arrive, m.arrive + 0.08));
+    // Travellers.
+    const P = planetAt(tt);
+    for (const f of S.fly) {
+      const u = (tt - f.dep) / f.dur; if (u <= 0 || u >= 1) continue;
+      let ex = f.ex, ey = f.ey;
+      if (f.planet) { const Q = planetAt(Math.min(tt, f.dep + f.dur)); ex = Q.cx + f.lx * Q.R; ey = Q.cy + f.ly * Q.R; } // live: it streams with the rising planet
+      const q = f.planet ? inOutSine(u) : crit(u ** 1.3); const dx = ex - f.sx, dy = ey - f.sy, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+      const C = [(f.sx + ex) / 2 + nx * f.arc * len, (f.sy + ey) / 2 + ny * f.arc * len];
+      let X = bez(f.sx, C[0], ex, q), Y = bez(f.sy, C[1], ey, q);
+      const grid = f.planet ? STAGE_GRID : [S.mark?.cw || S.cw, S.mark?.ch || S.ch];
+      const sn = seg(u, 0.8, 1); X = mix(X, (Math.floor(X / grid[0]) + 0.5) * grid[0], sn); Y = mix(Y, (Math.floor(Y / grid[1]) + 0.5) * grid[1], sn);
+      const a = f.a * (1 - seg(u, 0.9, 1)); const k = seg(u, 0.05, 0.55);
+      if (f.from === f.tone) glyph(S, f.d, f.tone, X, Y, a); else { glyph(S, f.d, f.from, X, Y, a * (1 - k)); glyph(S, f.d, f.tone, X, Y, a * k); }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  // The real hero settling in: opacity and a short rise only, so nothing lays out.
+  const rise = (el, k) => { el.style.opacity = k.toFixed(3); el.style.transform = k < 1 ? `translate3d(0, ${(10 * (1 - k)).toFixed(2)}px, 0)` : ''; };
+  function paintCopy(tt) {
+    if (set?.type) {
+      const lk = outCubic(seg(tt, T.lineIn[0], T.lineIn[1])), ov = set.type.ov;
+      if (ov) {
+        ov.style.opacity = lk.toFixed(3); ov.style.transform = `translate3d(-50%, ${(10 * (1 - lk)).toFixed(2)}px, 0)`;
+        const k = seg(tt, T.leave0, T.leave0 + T.leave); // the erasing front, left to right: soft, never a bright edge
+        if (k > 0) { const f = -60 + (set.type.bw + 120) * k; ov.style.maskImage = ov.style.webkitMaskImage = `linear-gradient(90deg, transparent ${(f - 50).toFixed(1)}px, #000 ${(f + 30).toFixed(1)}px)`; }
+      }
+      const pk = set.type.keep ? lk : outCubic(seg(tt, T.phraseIn[0], T.phraseIn[1])); copy.line1().forEach((el) => { el.style.opacity = pk.toFixed(3); });
+      rise(copy.line2, outCubic(seg(tt, T.line2In[0], T.line2In[1])));
+      copy.rest.forEach((el, i) => rise(el, outCubic(seg(tt, T.copy[i], T.copy[i] + T.copyDur))));
+      return;
+    }
+    copy.items.forEach((el, i) => { const k = outCubic(seg(tt, T.copy[i] ?? T.copy[T.copy.length - 1], (T.copy[i] ?? 0) + T.copyDur));
+      el.style.opacity = k.toFixed(3); el.style.transform = k < 1 ? `translate3d(0, ${(10 * (1 - k)).toFixed(2)}px, 0)` : ''; });
+  }
+
+  function tick(now) {
+    raf = 0; if (!active) return;
+    t = (now - t0) / 1000;
+    if (t >= T.end) { settle(); return; }
+    if (t > T.rise0 && !stage.ready) { settle({ fade: true }); return; } // the planet never warmed up: show the settled hero
+    if (set.overlay) { drawOverlay(t); paintOverlayCopy(t); } else { draw(t); paintCopy(t); } hooks.frame();
+    raf = requestAnimationFrame(tick);
+  }
+
+  const SKIP = ['wheel', 'touchstart', 'pointerdown', 'keydown', 'focusin'];
+  const onSkip = () => settle();
+  const onScroll = () => { if (scrollY > 2) settle(); };
+  const onVis = () => { if (document.hidden) settle(); };
+  function arm(on) {
+    const f = on ? addEventListener : removeEventListener;
+    SKIP.forEach((e) => f(e, onSkip, { capture: true, passive: true })); f('scroll', onScroll, { passive: true });
+    (on ? document.addEventListener : document.removeEventListener).call(document, 'visibilitychange', onVis);
+  }
+
+  /** Start now. Resolves false (and settles) when it cannot run well. */
+  function play({ text: first = '', line = 0, via = 'direct', style = 'overlay', keep = false, tail = 'none' } = {}) {
+    if (active) settle();
+    pending = false;
+    if (document.hidden || !stage.rest || !ctx) { settle({ fade: true }); return false; }
+    const over = style === 'overlay', type = style === 'type'; T = over ? TIMING.overlay : type ? TIMING.type : TIMING[via] || TIMING.direct;
+    rest = stage.rest; const text = INTRO_LINES[line] || first;
+    const b0 = performance.now();
+    try { set = over ? buildOverlay(text, tail === 'carry') : type ? buildType(text, keep) : build(text, via); } catch (e) { console.warn('intro: build failed', e); settle({ fade: true }); return false; }
+    buildMs = performance.now() - b0;
+    if (!set.cells.length && !set.type?.keep) { settle({ fade: true }); return false; }
+    root.dataset.intro = 'play';
+    if (over) { document.body.append(glassCanvas, washCanvas, digitCanvas); hooks.hold?.(true); copy.h1.style.opacity = '1'; [...copy.rest, copy.line2, ...copy.line1()].forEach((el) => { el.style.opacity = '0'; }); drawOverlay(0); paintOverlayCopy(0); }
+    else frame.appendChild(canvas);
+    if (type) { copy.h1.style.opacity = '1'; [...copy.rest, copy.line2, ...copy.line1()].forEach((el) => { el.style.opacity = '0'; }); paintCopy(0); }
+    else if (!over) copy.items.forEach((el) => { el.style.opacity = '0'; });
+    active = true; t0 = performance.now(); t = 0; arm(false); arm(true);
+    try { localStorage.setItem(INTRO_SEEN_KEY, '1'); } catch {}
+    hooks.frame(); raf = requestAnimationFrame(tick);
+    return true;
+  }
+
+  /** The settled hero, at once (or with a 200 ms fade of the words when the intro never got going). */
+  function settle({ fade = false } = {}) {
+    const was = active; active = false; pending = false; if (raf) cancelAnimationFrame(raf); raf = 0; arm(false);
+    canvas.remove(); delete root.dataset.intro; copy.hl.querySelectorAll('.hl__intro').forEach((el) => el.remove());
+    // The glass and its line leave in a short fade (the page is usable at once: they never take pointer events).
+    // The end state is forced: every intro layer goes in this same frame, however many frames a slow machine dropped. No
+    // fade: a fade here kept the last drawn (possibly stale) digits and the wash at full opacity over the settled hero.
+    for (const c of [glassCanvas, washCanvas, digitCanvas]) c.remove();
+    document.querySelectorAll('.intro-carry').forEach((el) => el.remove()); if (set?.overlay && !set.released) hooks.hold?.(false);
+    copy.line2.style.opacity = ''; copy.line2.style.transform = ''; copy.line1().forEach((el) => { el.style.opacity = ''; }); // line 1's parts keep their placing transforms
+    copy.h1.style.opacity = '';
+    copy.items.forEach((el) => { el.style.opacity = ''; el.style.transform = ''; if (fade && !was) el.animate?.([{ opacity: 0 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); });
+    set = null; hooks.settled();
+  }
+
+  /** Before play: hold the planet below the frame from its first sample and let any input cancel. */
+  function prepare() { if (active) return; pending = true; rest = stage.rest; t = 0; T = TIMING.direct; arm(true); }
+
+  return {
+    play, settle, prepare,
+    get pending() { return pending; },
+    get active() { return active; },
+    get time() { return t; },
+    /** Glyph cells in the current line (for measuring the frame cost). */
+    get cells() { return set?.cells?.length ?? 0; },
+    /** How long the one-time build took, ms (glass, line raster, cells, flights). */
+    get buildMs() { return buildMs; },
+    /** Where the planet is while the intro runs (home.js follows this instead of the rest pose). */
+    planetGeo() { return (active || pending) && stage.rest ? planetAt(t) : null; },
+    /** 0..1: how much of the provider marks shows. */
+    get logoK() { return pending ? 0 : active ? smooth(seg(t, T.logos[0], T.logos[1])) : 1; },
+  };
+}

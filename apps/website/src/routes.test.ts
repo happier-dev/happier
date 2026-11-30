@@ -3,6 +3,8 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 import { AGENTS } from './data/agents';
+import { LOCALES, LOCALE_META } from './i18n/locales';
+import { BUNDLED_PLUGIN_COUNT } from './r11/generated/bundled-plugins';
 import { ROUTES, fileForRoute, findRoute, headTagsFor, routeManifest } from './routes';
 
 /**
@@ -17,6 +19,13 @@ import { ROUTES, fileForRoute, findRoute, headTagsFor, routeManifest } from './r
 const REDIRECTS = readFileSync(path.resolve(__dirname, '../public/_redirects'), 'utf8');
 
 describe('route table', () => {
+    // The count is generated from the CLI's bundled plugin registry; `pnpm run check:actions`
+    // (part of `generated:finite`) fails when it is stale, so this reads the website's own copy.
+    it('advertises the current bundled plugin inventory in the Store metadata', () => {
+        const store = routeManifest().find((entry) => entry.path === '/store');
+        expect(store?.title).toContain(`${BUNDLED_PLUGIN_COUNT} built-in plugins`);
+    });
+
     it('gives every route a unique path', () => {
         const paths = ROUTES.map((route) => route.path);
         expect(new Set(paths).size).toBe(paths.length);
@@ -105,6 +114,25 @@ describe('route table', () => {
         expect(findRoute('/nope')).toBeUndefined();
     });
 
+    it('redirects retired Google agent pages without including them in the build manifest', () => {
+        const manifest = new Set(routeManifest().map((route) => route.path));
+        for (const locale of LOCALES) {
+            const prefix = LOCALE_META[locale].pathPrefix;
+            const oldPath = `${prefix}/agents/gemini`;
+            const directory = `${prefix}/agents`;
+            expect(manifest.has(oldPath), oldPath).toBe(false);
+            expect(manifest.has(directory), directory).toBe(true);
+            for (const source of [oldPath, `${oldPath}/`]) {
+                const rule = REDIRECTS.split('\n')
+                    .map((line) => line.trim().split(/\s+/))
+                    .find(([from]) => from === source);
+                expect(rule, source).toEqual([
+                    source, prefix ? directory : `${directory}#agent-antigravity`, '301',
+                ]);
+            }
+        }
+    });
+
     it('writes each route to its own real file, never a rewrite', () => {
         expect(fileForRoute('/')).toBe('index.html');
         expect(fileForRoute('/agents')).toBe('agents/index.html');
@@ -114,12 +142,22 @@ describe('route table', () => {
     });
 
     it('emits a self-referencing canonical in every head', () => {
+        const origin = process.env.HAPPIER_NEXT_DEPLOYMENT === 'true'
+            ? 'https://next.happier.dev'
+            : 'https://happier.dev';
         for (const route of ROUTES) {
             const head = headTagsFor(route);
-            expect(head).toContain(`<link rel="canonical" href="https://happier.dev${route.path}" />`);
-            expect(head).toContain('property="og:url"');
+            expect(head).toContain(`<link rel="canonical" href="${origin}${route.path}" />`);
+            expect(head).toContain(`property="og:url" content="${origin}${route.path}"`);
             expect(head).toContain('application/ld+json');
         }
+    });
+
+    it('keeps site pages indexable and noindexes the checkout confirmation', () => {
+        const manifest = routeManifest();
+        const excluded = manifest.filter(({ head }) => head.includes('<meta name="robots" content="noindex" />'));
+        expect(excluded.map(({ path }) => path)).toEqual(['/thanks']);
+        expect(manifest.find(({ path }) => path === '/')?.head).toContain('content="index, follow,');
     });
 
     it('escapes `<` inside JSON-LD so a script tag cannot be closed early', () => {
@@ -157,7 +195,7 @@ describe('route table', () => {
             if (!trimmed || trimmed.startsWith('#')) continue;
             const [, destination] = trimmed.split(/\s+/);
             if (!destination?.startsWith('/')) continue;
-            expect(findRoute(destination), `_redirects sends ${trimmed} to a non-route`).toBeDefined();
+            expect(findRoute(destination.split('#')[0]), `_redirects sends ${trimmed} to a non-route`).toBeDefined();
         }
     });
 

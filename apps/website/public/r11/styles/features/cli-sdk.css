@@ -1,0 +1,498 @@
+/* Round 11 · CLI, API, External MCP & SDK. Every rule is scoped under .ed--cli-sdk.
+   Colours come from the shared theme tokens (which flip between dark and light), so both themes
+   follow without per-theme overrides; syntax colours are mixed from those same tokens. */
+
+.ed--cli-sdk {
+  --cs-mono: var(--mono, ui-monospace, 'SF Mono', Menlo, Consolas, monospace);
+  --cs-radius: var(--r-4, 20px);
+  --cs-flag: color-mix(in srgb, var(--azure) 72%, var(--fg));
+  --cs-str: var(--sun-ink);
+}
+
+/* Hero & brand wall */
+.ed--cli-sdk .ed-hero__words--center h1 {
+  max-width: min(20ch, 960px, 100%);
+}
+.ed--cli-sdk .ed-hero__words--center .ed-hero__lede {
+  max-width: min(68ch, 760px, 100%);
+}
+.ed--cli-sdk .ed-eco__wall {
+  column-gap: clamp(24px, 3vw, 48px);
+  max-width: 960px;
+}
+@media (max-width: 639px) {
+  .ed--cli-sdk .ed-eco__wall {
+    gap: 22px 2%;
+  }
+  .ed--cli-sdk .ed-eco__fig {
+    flex: 0 0 31%;
+    min-width: 0;
+  }
+  .ed--cli-sdk .ed-eco__fig span {
+    font-size: 12.5px;
+    white-space: normal;
+    text-wrap: balance;
+  }
+  .ed--cli-sdk .ed-eco__fig small {
+    font-size: 11.5px;
+  }
+}
+
+/* Four-up benefit rows on wide screens (the shared rule drops them to two columns below 1040px). */
+@media (min-width: 1041px) {
+  .ed--cli-sdk #ways-in .ed-bn,
+  .ed--cli-sdk #same-rules .ed-bn {
+    --bn-cols: 4;
+  }
+}
+
+/* Inline code in body copy, spotlights and FAQ */
+.ed--cli-sdk .cs__info code,
+.ed--cli-sdk .ed-spot__pts code,
+.ed--cli-sdk .ed-qa code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--cs-mono);
+  color: var(--fg);
+  background: var(--fill-2);
+  overflow-wrap: anywhere;
+}
+.ed--cli-sdk .ed-spot__pts strong {
+  font-weight: 500;
+  color: var(--fg);
+}
+
+/* ── #console: CLI / External MCP / SDK / API keys switcher ──────────────────────────────────────────────────────── */
+.ed--cli-sdk .cs {
+  display: grid;
+  gap: 14px;
+}
+
+.ed--cli-sdk .cs__tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+  padding: 6px;
+  border-radius: calc(var(--cs-radius) - 2px);
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--cli-sdk .cs__tab {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 60px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  text-align: left;
+  color: var(--fg-3);
+  scroll-margin-top: 96px;
+  transition:
+    color 0.18s,
+    background-color 0.18s,
+    box-shadow 0.18s;
+}
+.ed--cli-sdk .cs__tab canvas {
+  display: block;
+  flex: none;
+  width: 22px;
+  height: 22px;
+  opacity: 0.7;
+  transition: opacity 0.18s;
+}
+.ed--cli-sdk .cs__tabtext {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ed--cli-sdk .cs__tabtext b {
+  font-size: 15px;
+  font-weight: 500;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+  color: inherit;
+}
+.ed--cli-sdk .cs__tabtext small {
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.3;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--cli-sdk .cs__tab:hover {
+  color: var(--fg);
+  background: var(--fill);
+}
+.ed--cli-sdk .cs__tab[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow:
+    0 0 0 1px var(--line-2) inset,
+    0 1px 2px rgba(0, 0, 0, 0.08);
+}
+.ed--cli-sdk .cs__tab[aria-selected='true'] canvas {
+  opacity: 1;
+}
+.ed--cli-sdk .cs__tab:focus-visible,
+.ed--cli-sdk .cs__chip:focus-visible,
+.ed--cli-sdk .cs__copy:focus-visible,
+.ed--cli-sdk .cs__docs:focus-visible,
+.ed--cli-sdk .cs__code pre:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+.ed--cli-sdk .cs__panel {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  overflow: hidden;
+  border-radius: var(--cs-radius);
+  background: var(--sheet);
+  box-shadow: 0 0 0 1px var(--sheet-edge) inset;
+}
+.ed--cli-sdk .cs__panel[hidden] {
+  display: none;
+}
+.ed--cli-sdk .cs__panel[data-on] {
+  animation: cs-in 0.32s var(--ease-out, cubic-bezier(0.2, 0.8, 0.2, 1));
+}
+@keyframes cs-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.ed--cli-sdk .cs__info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: clamp(24px, 2.8vw, 40px);
+  border-right: 1px solid var(--line);
+}
+.ed--cli-sdk .cs__info h3 {
+  margin: 0;
+  font-size: clamp(21px, 1.8vw, 26px);
+  font-weight: 500;
+  line-height: 1.2;
+  letter-spacing: -0.025em;
+  color: var(--fg);
+  text-wrap: balance;
+}
+.ed--cli-sdk .cs__info > p {
+  margin: 12px 0 0;
+  font-size: 15.5px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--cli-sdk .cs__pts {
+  list-style: none;
+  margin: 20px 0 0;
+  padding: 0;
+  display: grid;
+  gap: 11px;
+}
+.ed--cli-sdk .cs__pts li {
+  position: relative;
+  padding-left: 18px;
+  font-size: 14.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--cli-sdk .cs__pts li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sun);
+}
+.ed--cli-sdk .cs__pts strong {
+  font-weight: 500;
+  color: var(--fg);
+}
+.ed--cli-sdk .cs__docs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  align-self: flex-start;
+  margin-top: auto;
+  padding-top: 24px;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--sun-ink);
+  text-decoration: none;
+}
+.ed--cli-sdk .cs__docs span {
+  transition: transform 0.18s;
+}
+.ed--cli-sdk .cs__docs:hover span {
+  transform: translateX(3px);
+}
+
+.ed--cli-sdk .cs__work {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+  padding: clamp(18px, 2.2vw, 28px);
+}
+.ed--cli-sdk .cs__chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ed--cli-sdk .cs__chip {
+  min-height: 34px;
+  padding: 6px 13px;
+  border-radius: 999px;
+  font-size: 13.5px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--fg-3);
+  background: transparent;
+  box-shadow: 0 0 0 1px var(--line) inset;
+  transition:
+    color 0.15s,
+    background-color 0.15s,
+    box-shadow 0.15s;
+}
+.ed--cli-sdk .cs__chip:hover {
+  color: var(--fg);
+  background: var(--fill);
+}
+.ed--cli-sdk .cs__chip[aria-pressed='true'] {
+  color: var(--fg);
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+
+/* The window stacks every example in one grid cell, so switching examples never shifts the page. */
+.ed--cli-sdk .cs__win {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto 1fr;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--bg-1);
+  box-shadow:
+    var(--shadow-window, 0 12px 32px rgba(0, 0, 0, 0.18)),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--cli-sdk .cs__bar {
+  grid-row: 1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 42px;
+  padding: 0 8px 0 14px;
+  border-bottom: 1px solid var(--line);
+}
+.ed--cli-sdk .cs__dots {
+  display: inline-flex;
+  gap: 6px;
+  flex: none;
+}
+.ed--cli-sdk .cs__dots i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--fg-4);
+  opacity: 0.55;
+}
+.ed--cli-sdk .cs__file {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font: 500 12.5px/1 var(--cs-mono);
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ed--cli-sdk .cs__copy {
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--fg-2);
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  transition:
+    color 0.18s,
+    background-color 0.18s;
+}
+.ed--cli-sdk .cs__copy:hover {
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.ed--cli-sdk .cs__copy[data-done] {
+  color: var(--live);
+}
+
+.ed--cli-sdk .cs__code {
+  grid-row: 2;
+  grid-column: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  visibility: hidden;
+}
+.ed--cli-sdk .cs__code[data-on] {
+  visibility: visible;
+}
+.ed--cli-sdk .cs__code pre {
+  flex: 1;
+  margin: 0;
+  padding: 16px 18px 18px;
+  overflow-x: auto;
+  tab-size: 2;
+  font: 400 13px/1.65 var(--cs-mono);
+  letter-spacing: 0;
+  color: var(--fg);
+  white-space: pre;
+}
+.ed--cli-sdk .cs__note {
+  margin: 0;
+  padding: 12px 18px 14px;
+  border-top: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+.ed--cli-sdk .cs__status {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* Syntax: comments recede, strings and flags carry the warm/cool accents, commands stay strong. */
+.ed--cli-sdk .cs-c,
+.ed--cli-sdk .cs-d {
+  color: var(--fg-3);
+}
+.ed--cli-sdk .cs-s {
+  color: var(--cs-str);
+}
+.ed--cli-sdk .cs-f {
+  color: var(--cs-flag);
+}
+.ed--cli-sdk .cs-k {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--cli-sdk .cs__panel[data-on] {
+    animation: none;
+  }
+  .ed--cli-sdk .cs__tab,
+  .ed--cli-sdk .cs__chip,
+  .ed--cli-sdk .cs__copy,
+  .ed--cli-sdk .cs__docs span {
+    transition: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .ed--cli-sdk .cs__tabs {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .ed--cli-sdk .cs__panel {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--cli-sdk .cs__info {
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .ed--cli-sdk .cs__docs {
+    margin-top: 0;
+    padding-top: 18px;
+  }
+}
+@media (max-width: 639px) {
+  .ed--cli-sdk .cs__tabs {
+    gap: 4px;
+    padding: 4px;
+  }
+  .ed--cli-sdk .cs__tab {
+    gap: 9px;
+    min-height: 52px;
+    padding: 8px 10px;
+  }
+  .ed--cli-sdk .cs__tab canvas {
+    width: 18px !important;
+    height: 18px !important;
+  }
+  .ed--cli-sdk .cs__tabtext b {
+    font-size: 14px;
+  }
+  .ed--cli-sdk .cs__tabtext small {
+    font-size: 11.5px;
+    white-space: normal;
+    text-overflow: clip;
+  }
+  .ed--cli-sdk .cs__info {
+    padding: 22px 18px;
+  }
+  .ed--cli-sdk .cs__work {
+    padding: 14px 12px 16px;
+  }
+  .ed--cli-sdk .cs__chip {
+    min-height: 32px;
+    padding: 6px 11px;
+    font-size: 12.5px;
+  }
+  .ed--cli-sdk .cs__code pre {
+    padding: 14px;
+    font-size: 11.5px;
+  }
+  .ed--cli-sdk .cs__note {
+    padding: 11px 14px 13px;
+    font-size: 12.5px;
+  }
+}
+
+/* ── Hero (R13): the same session from a terminal and in the app. Terminal reuses the console window; the app side is .aui. ── */
+.ed--cli-sdk .ed-hero__stage { flex: 1 1 auto; width: 100%; min-width: 0; }
+.ed--cli-sdk .cs-hero { position: relative; display: grid; grid-template-columns: minmax(0, 1.05fr) auto minmax(0, 1fr); align-items: center; gap: 0; width: 100%; max-width: 1120px; margin: 0 auto; }
+.ed--cli-sdk .cs-hero__term { box-shadow: var(--shadow-float); text-align: left; }
+.ed--cli-sdk .cs-hero__term .cs__code pre { font-size: 12.5px; line-height: 1.7; white-space: pre-wrap; word-break: break-word; }
+.ed--cli-sdk .cs-hero__link { display: grid; place-items: center; width: 92px; height: 100%; position: relative; }
+.ed--cli-sdk .cs-hero__link::before { content: ''; position: absolute; left: 6px; right: 6px; top: 50%; border-top: 1px dashed var(--line-2); }
+.ed--cli-sdk .cs-hero__link span { position: absolute; top: calc(50% + 10px); width: 84px; text-align: center; font-size: 11.5px; line-height: 1.35; color: var(--fg-3); }
+.ed--cli-sdk .cs-hero__app { width: 100%; text-align: left; box-shadow: var(--shadow-float); }
+.ed--cli-sdk .cs-sheet { width: 100%; }
+.ed--cli-sdk .cs-sheet .aui-body { padding-top: 18px; }
+.ed--cli-sdk .cs-sheet__seg > span { min-height: 24px; padding: 0 9px; font-size: 12px; }
+@media (max-width: 900px) {
+  .ed--cli-sdk .cs-hero { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .ed--cli-sdk .cs-hero__link { width: 100%; height: 44px; }
+  .ed--cli-sdk .cs-hero__link::before { left: 50%; right: auto; top: 6px; bottom: 6px; border-top: 0; border-left: 1px dashed var(--line-2); }
+  .ed--cli-sdk .cs-hero__link span { top: 50%; transform: translateY(-50%); left: calc(50% + 12px); width: auto; text-align: left; }
+}
+
+/* Phones (R13): sheet rows wrap their words instead of truncating, as the app's rows do on a phone. */
+@media (max-width: 760px) {
+  .ed--cli-sdk .cs-sheet .aui-row__t b, .ed--cli-sdk .cs-sheet .aui-row__t small { white-space: normal; text-wrap: pretty; }
+  .ed--cli-sdk .cs-sheet .aui-row { flex-wrap: wrap; row-gap: 6px; }
+  .ed--cli-sdk .cs-sheet .aui-row:has(> .ed-seg) > .aui-row__t { flex: 1 0 100%; }
+}

@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — open source dla Claude Code, Codex i 11 innych",
-    "description": "Uruchamiaj Claude Code, Codex i 11 innych agentów z telefonu, przeglądarki i pulpitu. Open source, szyfrowanie end-to-end, samohosting, twoje subskrypcje.",
+    "title": "Happier — open source dla Claude Code, Codex i {agentCount-2} innych",
+    "description": "Uruchamiaj Claude Code, Codex i {agentCount-2} innych agentów z telefonu, przeglądarki i pulpitu. Open source, szyfrowanie end-to-end, samohosting, twoje subskrypcje.",
     "ogTitle": "Happier — jeden klient do każdego agenta kodującego.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor i 9 innych — w jednej aplikacji szyfrowanej end-to-end, na każdym urządzeniu, na twoich własnych subskrypcjach. Open source i do samodzielnego hostowania.",
-    "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot i 7 innych."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor i {agentCount-4} innych — w jednej aplikacji szyfrowanej end-to-end, na każdym urządzeniu, na twoich własnych subskrypcjach. Open source i do samodzielnego hostowania.",
+    "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Agenty kodujące AI, które uruchamia Happier — 13 i rośnie",
-    "description": "Jedna aplikacja open source do 13 agentów kodujących w wierszu poleceń: Claude Code, Codex, OpenCode, Pi i dziewięć innych. Twoje komputery, twoje konta.",
+    "title": "Agenty kodujące AI, które uruchamia Happier — {agentCount} i rośnie",
+    "description": "Jedna aplikacja open source do {agentCount} agentów kodujących w wierszu poleceń: Claude Code, Codex, OpenCode, Pi i {agentCount-4} innych. Twoje komputery, twoje konta.",
     "ogTitle": "Wszystkie agenty kodujące AI, które uruchamia Happier",
-    "ogDescription": "Trzynaście agentów kodujących w wierszu poleceń, jedna aplikacja na telefonie, w przeglądarce i na pulpicie. Każdy działa na twoim własnym komputerze, na twojej własnej subskrypcji albo kluczu API.",
+    "ogDescription": "{agentCount} agentów kodujących w wierszu poleceń, jedna aplikacja na telefonie, w przeglądarce i na pulpicie. Każdy działa na twoim własnym komputerze, na twojej własnej subskrypcji albo kluczu API.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor dostarcza agenta headless, który nie potrzebuje okna edytora. Happier uruchamia go na twoim komputerze i przenosi rozmowę na twój telefon.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI na każdym urządzeniu — Happier",
-    "description": "Terminalowy agent Google o otwartym kodzie działa w twoim środowisku, także w twoim projekcie Cloud. Happier niesie sesję na telefon, zaszyfrowaną.",
-    "ogTitle": "Gemini CLI na każdym urządzeniu, którego używasz",
-    "ogDescription": "Terminalowy agent Google o otwartym kodzie, działający na twoim własnym projekcie Google Cloud, jeśli tak pracuje twoja organizacja, czytelny z telefonu.",
-    "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI z telefonu — Happier",
     "description": "Uruchom agenta Copilot na swoim komputerze albo maszynie budującej i steruj nim skądkolwiek. Niezależny klient open source, nie produkt GitHuba.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI na telefonie, laptopie i w przeglądarce",
-    "description": "Jedna aplikacja open source dla Kilo CLI i dwunastu innych agentów w wierszu poleceń, na twoich komputerach i kontach. Bez stanowisk i bramek funkcji.",
+    "description": "Jedna aplikacja open source dla Kilo CLI i {agentCount-1} innych agentów w wierszu poleceń, na twoich komputerach i kontach. Bez stanowisk i bramek funkcji.",
     "ogTitle": "Kilo CLI na telefonie, laptopie i w przeglądarce",
-    "ogDescription": "Jedna aplikacja open source dla Kilo i dwunastu pozostałych agentów kodujących w wierszu poleceń, które możesz mieć zainstalowane.",
+    "ogDescription": "Jedna aplikacja open source dla Kilo i {agentCount-1} pozostałych agentów kodujących w wierszu poleceń, które możesz mieć zainstalowane.",
     "ogImageAlt": "Logotyp Happier nad słowami: Jeden klient do każdego agenta kodującego."
   },
   "/agents/kiro": {

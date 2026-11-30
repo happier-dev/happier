@@ -1,0 +1,496 @@
+
+/* Workflows only. */
+/* Happier 0.3 glass: in dark, a top-lit surface (a luminous 1px top highlight over a faint hairline and a soft drop); in
+   light, pure white with one crisp hairline. --gl-win is a window or panel, --gl-card a card inside one, --gl-well an inset
+   field (chips, inputs, diagram frames) and --gl-hair a divider. */
+.ed--workflows {
+  --gl-win-bg: linear-gradient(180deg, rgba(255, 255, 255, .045), rgba(255, 255, 255, 0) 42%), color-mix(in srgb, var(--bg-1) 90%, transparent);
+  --gl-win-sh: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 0 0 1px rgba(255, 255, 255, .07), 0 30px 70px -30px rgba(0, 0, 0, .7), 0 10px 24px -14px rgba(0, 0, 0, .45);
+  --gl-card-bg: linear-gradient(180deg, rgba(255, 255, 255, .06), rgba(255, 255, 255, .022)), color-mix(in srgb, var(--bg-1) 72%, transparent);
+  --gl-card-sh: inset 0 1px 0 rgba(255, 255, 255, .12), inset 0 0 0 1px rgba(255, 255, 255, .065), 0 1px 2px rgba(0, 0, 0, .28);
+  --gl-card-hover: inset 0 1px 0 rgba(255, 255, 255, .16), inset 0 0 0 1px rgba(255, 255, 255, .11), 0 8px 22px -12px rgba(0, 0, 0, .55);
+  --gl-well: rgba(255, 255, 255, .04);
+  --gl-well-edge: inset 0 0 0 1px rgba(255, 255, 255, .06);
+  --gl-hair: rgba(255, 255, 255, .07);
+}
+:root[data-theme="light"] .ed--workflows {
+  --gl-win-bg: #fff; --gl-card-bg: #fff;
+  --gl-win-sh: inset 0 0 0 1px rgba(17, 17, 26, .08), 0 1px 2px rgba(17, 17, 26, .04), 0 24px 56px -28px rgba(17, 17, 26, .22);
+  --gl-card-sh: inset 0 0 0 1px rgba(17, 17, 26, .09), 0 1px 2px rgba(17, 17, 26, .05);
+  --gl-card-hover: inset 0 0 0 1px rgba(17, 17, 26, .14), 0 8px 22px -14px rgba(17, 17, 26, .22);
+  --gl-well: rgba(17, 17, 26, .035); --gl-well-edge: inset 0 0 0 1px rgba(17, 17, 26, .06); --gl-hair: rgba(17, 17, 26, .07);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) .ed--workflows {
+    --gl-win-bg: #fff; --gl-card-bg: #fff;
+    --gl-win-sh: inset 0 0 0 1px rgba(17, 17, 26, .08), 0 1px 2px rgba(17, 17, 26, .04), 0 24px 56px -28px rgba(17, 17, 26, .22);
+    --gl-card-sh: inset 0 0 0 1px rgba(17, 17, 26, .09), 0 1px 2px rgba(17, 17, 26, .05);
+    --gl-card-hover: inset 0 0 0 1px rgba(17, 17, 26, .14), 0 8px 22px -14px rgba(17, 17, 26, .22);
+    --gl-well: rgba(17, 17, 26, .035); --gl-well-edge: inset 0 0 0 1px rgba(17, 17, 26, .06); --gl-hair: rgba(17, 17, 26, .07);
+  }
+}
+.ed--workflows .ed-eco--wall .ed-eco__label { order: 2; }
+.ed--workflows .ed-lede code, .ed--workflows .ed-spot__fact code, .ed--workflows .ed-spot__pts code { padding: 1px 6px; border-radius: 6px; font: 400 .86em/1 var(--mono); color: var(--fg); background: var(--fill-2); white-space: nowrap; }
+
+/* The wall: two balanced rows of nine (starts from; runs with + reports to), six a row on tablets, three on phones. */
+.ed--workflows .ed-eco__wall { display: grid; grid-template-columns: repeat(9, minmax(0, 1fr)); gap: clamp(24px, 2.6vw, 34px) clamp(8px, 1.2vw, 16px); width: 100%; max-width: 1160px; }
+.ed--workflows .ed-eco__fig { min-width: 0; }
+.ed--workflows .ed-eco__fig span { white-space: normal; text-wrap: balance; }
+@media (max-width: 1040px) { .ed--workflows .ed-eco__wall { grid-template-columns: repeat(6, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .ed--workflows .ed-eco__wall { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px 8px; }
+  .ed--workflows .ed-eco__fig span { font-size: 12.5px; }
+}
+
+/* Arrow link-outs inside extras. */
+.ed .wf-more { display: inline-block; margin-right: 10px; font-weight: 500; color: var(--fg); text-decoration: none; white-space: nowrap; }
+.ed .wf-more:hover { color: var(--sun-ink); }
+.ed .wf-more:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; border-radius: 3px; }
+
+/* ── Say when. Say what. (#sentence): the Sentence builder beside a Live events rail. ─────────────────────────────── */
+.wfs__top { display: flex; align-items: center; justify-content: flex-end; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+.ed .wfs__hint { margin: 0; font-size: 13.5px; color: var(--fg-3); }
+.wfs__stage { display: grid; grid-template-columns: minmax(0, 1fr) clamp(244px, 22vw, 300px); align-items: center; gap: clamp(24px, 3.4vw, 56px); padding: clamp(24px, 3.6vw, 56px); }
+.wfs__win { position: relative; z-index: 1; min-width: 0; max-width: 760px; width: 100%; justify-self: center; margin: 0; border-radius: 14px; background: var(--bg-1); box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2) inset; }
+.wfs__bar { display: flex; align-items: center; gap: 10px; padding: 12px 16px; border-bottom: 1px solid var(--line); }
+.wfs__bar canvas { display: block; flex: none; width: 20px; height: 20px; }
+.wfs__ttl { display: grid; min-width: 0; }
+.wfs__ttl b { font-size: 14.5px; font-weight: 600; line-height: 1.3; color: var(--fg); }
+.wfs__ttl small { overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ed .wfs__sentence { margin: 0; padding: 18px 18px 14px; font-size: 17px; line-height: 2.05; color: var(--fg); border-radius: 10px; }
+.wfs__sentence.is-flash { animation: wfs-flash .9s var(--ease-out); }
+@keyframes wfs-flash { 0% { background: color-mix(in srgb, var(--sun) 14%, transparent); } 100% { background: transparent; } }
+.wfs__w { color: var(--fg-2); }
+.wfs__chip { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 11px; border-radius: 999px; font-size: 14.5px; font-weight: 500; line-height: 1; color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line) inset; vertical-align: middle; white-space: nowrap; }
+.wfs__chip canvas { display: block; flex: none; width: 14px; height: 14px; }
+.wfs__chip--trig { background: color-mix(in srgb, var(--sun) 13%, var(--bg-1)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 34%, transparent) inset; }
+.wfs__chip--any { color: var(--sun-ink); }
+.wfs__chip--verb { box-shadow: 0 0 0 1px var(--line-2) inset; }
+.wfs__step { margin: 0 16px; padding: 12px 14px 14px; border-radius: 12px; background: color-mix(in srgb, var(--fill-2) 70%, transparent); box-shadow: 0 0 0 1px var(--line) inset; }
+.wfs__sh { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.wfs__sh canvas { display: block; flex: none; width: 14px; height: 14px; }
+.wfs__sh b { font-size: 13.5px; font-weight: 600; color: var(--fg); }
+.wfs__sh small { overflow: hidden; font-size: 12.5px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ed .wfs__ask { margin: 8px 0 0; font-size: 14px; line-height: 1.7; color: var(--fg); text-wrap: pretty; }
+.wfs__tok { display: inline; padding: 2px 6px; border-radius: 6px; font-size: 13px; color: var(--azure); background: color-mix(in srgb, var(--azure) 14%, transparent); white-space: nowrap; }
+.wfs__tok b { font-weight: 600; }
+.wfs__cmd { margin: 8px 0 0; font: 400 13px/1.5 var(--mono); color: var(--fg); white-space: pre-wrap; }
+.ed .wfs__sm { margin: 6px 0 0; font-size: 12.5px; color: var(--fg-3); }
+.wfs__pickers { display: grid; gap: 10px; padding: 16px 16px 14px; }
+.wfs__pk { display: grid; grid-template-columns: 52px minmax(0, 1fr); align-items: start; gap: 10px; }
+.wfs__pkl { padding-top: 7px; font-size: 12.5px; font-weight: 500; color: var(--fg-3); }
+.wfs__opts { display: flex; flex-wrap: wrap; gap: 6px; }
+.wfs__opts[data-off] { opacity: .45; }
+.wfs__opts button, .wfs__add, .wfs__save { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border-radius: 999px; font: 500 13px/1 var(--sans); color: var(--fg-2); box-shadow: 0 0 0 1px var(--line) inset; transition: color .2s, background-color .2s, box-shadow .2s, transform .16s var(--ease-out); }
+.wfs__opts button:hover:not(:disabled), .wfs__add:hover { color: var(--fg); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.wfs__opts button[aria-checked="true"] { color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.wfs__opts button:disabled { cursor: default; }
+.wfs__foot { display: flex; align-items: center; gap: 10px 12px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.wfs__saves { flex: none; font-size: 12.5px; color: var(--fg-3); }
+.wfs__foot code { flex: 1; min-width: 0; overflow: hidden; padding: 6px 10px; border-radius: 8px; font: 400 12.5px/1.3 var(--sans); color: var(--fg-2); background: var(--fill-2); white-space: nowrap; text-overflow: ellipsis; }
+.wfs__save { flex: none; color: var(--on-sun); background: var(--sun); box-shadow: none; }
+.wfs__save:hover { filter: brightness(1.06); }
+.wfs__save[data-done] { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.wfs__events { position: relative; z-index: 1; min-width: 0; }
+.ed .wfs__h { display: inline-flex; align-items: center; gap: 8px; margin: 0 0 10px; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; line-height: 1.3; color: var(--fg-2); background: color-mix(in srgb, var(--bg-1) 82%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line) inset; }
+.wfs__h i { width: 7px; height: 7px; border-radius: 50%; background: var(--live); animation: wfs-live 2s ease-in-out infinite; }
+@keyframes wfs-live { 50% { opacity: .35; } }
+.wfs__events ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.wfs__ev { display: grid; grid-template-columns: 22px minmax(0, 1fr); align-items: center; gap: 4px 12px; padding: 12px 14px; border-radius: 12px; background: color-mix(in srgb, var(--bg-1) 86%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 0 0 1px var(--line) inset; }
+.wfs__ev canvas { display: block; width: 22px; height: 22px; }
+.wfs__ev > span { display: grid; gap: 1px; min-width: 0; }
+.wfs__ev b { font-size: 14px; font-weight: 500; line-height: 1.3; color: var(--fg); }
+.wfs__ev small { overflow: hidden; font-size: 12px; line-height: 1.3; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.wfs__add { grid-column: 2; justify-self: start; margin-top: 6px; height: 28px; font-size: 12.5px; color: var(--fg); background: var(--fill-2); }
+.wfs__add[aria-pressed="true"] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); box-shadow: none; }
+.ed .wfs__evnote { margin: 12px 2px 0; font-size: 12px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
+.wfs__opts button.is-press, .wfs__add.is-press, .wfs__save.is-press { transform: scale(.94); box-shadow: 0 0 0 2px var(--sun) inset; }
+.wfs__opts button:focus-visible, .wfs__add:focus-visible, .wfs__save:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.wfs__foot2 { display: flex; align-items: baseline; justify-content: space-between; gap: 10px 32px; flex-wrap: wrap; margin-top: 18px; }
+.ed .wfs__status { min-height: 1.45em; max-width: 66ch; margin: 0; font-size: 16px; line-height: 1.45; color: var(--fg); text-wrap: pretty; }
+.ed .wfs__note { margin: 0; font-size: 13.5px; line-height: 1.45; color: var(--fg-3); }
+@media (max-width: 1040px) {
+  .wfs__stage { grid-template-columns: minmax(0, 1fr); padding: 28px; }
+  .wfs__events ul { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 760px) {
+  .wfs__hint { display: none; }
+  .wfs__stage { padding: 14px 10px 20px; gap: 20px; }
+  .ed .wfs__sentence { padding: 14px 12px 10px; font-size: 15px; line-height: 2.1; }
+  .wfs__chip { height: 28px; padding: 0 9px; font-size: 13px; white-space: normal; text-align: left; line-height: 1.2; }
+  .wfs__step { margin: 0 10px; }
+  .wfs__pickers { padding: 14px 10px 12px; }
+  .wfs__pk { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .wfs__pkl { padding-top: 0; }
+  .wfs__foot { flex-wrap: wrap; padding: 12px 10px; }
+  .wfs__foot code { flex: 1 1 100%; order: 3; white-space: normal; }
+  .wfs__events ul { grid-template-columns: minmax(0, 1fr); }
+  .ed .wfs__status { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wfs__sentence.is-flash, .wfs__h i { animation: none; }
+}
+
+/* ── Ten patterns (#patterns): a grid of dotted pattern shapes and the panel for the one you pick. ────────────────── */
+.wfp__grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px; }
+.wfp__tile { display: grid; grid-template-rows: 56px auto 1fr; justify-items: center; align-content: start; gap: 5px; min-width: 0; padding: 16px 14px 16px; border-radius: 14px; text-align: center; background: var(--gl-card-bg); box-shadow: var(--gl-card-sh); transition: box-shadow .2s, transform .16s var(--ease-out); }
+.wfp__tile:hover { box-shadow: var(--gl-card-hover); }
+.wfp__tile:active { transform: scale(.98); }
+.wfp__tile[aria-checked="true"] { box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 62%, transparent) inset, var(--gl-card-hover); }
+.wfp__tile:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+/* Every mini diagram sits dead-centre in one fixed frame, so ten different shapes line up across the grid. */
+.wfp__frame { display: grid; place-items: center; width: 100%; height: 56px; margin-bottom: 6px; border-bottom: 1px solid var(--gl-hair, var(--line)); padding-bottom: 6px; }
+.wfp__frame .wfp__shape { width: 100%; max-width: 148px; }
+.wfp__tile b { max-width: 22ch; font-size: 14.5px; font-weight: 500; line-height: 1.3; color: var(--fg); text-wrap: balance; }
+.wfp__tile small { max-width: 26ch; font-size: 12.5px; line-height: 1.4; color: var(--fg-3); text-wrap: pretty; }
+.wfp__shape { display: block; width: 100%; max-width: 132px; height: auto; overflow: visible; }
+.wfp__shape path { fill: none; stroke: var(--fg-3); stroke-width: 2; stroke-linecap: round; stroke-dasharray: 0 5; }
+.wfp__shape circle { fill: var(--fg-2); }
+.wfp__shape circle.y { fill: var(--sun); }
+.wfp__tile[aria-checked="true"] .wfp__shape path { stroke: var(--fg-2); }
+.wfp__tile[aria-checked="true"] .wfp__shape circle:not(.y) { fill: var(--fg); }
+.wfp__panel { display: grid; margin-top: 16px; padding: clamp(22px, 3.4vw, 52px); border-radius: var(--r-4, 20px); }
+.wfp__say { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); align-items: center; gap: clamp(24px, 4vw, 64px); padding: clamp(22px, 3vw, 40px); border-radius: 16px; background: var(--gl-win-bg); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--gl-win-sh); visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
+.wfp__say[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
+.wfp__big { display: grid; place-items: center; min-height: 150px; padding: 18px 24px; border-radius: 14px; background: var(--gl-well); box-shadow: var(--gl-well-edge); }
+.wfp__big .wfp__shape { max-width: 340px; }
+.wfp__big .wfp__shape path { stroke-width: 1.6; stroke: var(--fg-2); stroke-dasharray: 0 4; }
+.wfp__big .wfp__shape circle { r: 3; fill: var(--fg); }
+.wfp__big .wfp__shape circle.y { fill: var(--sun); }
+.ed .wfp__txt h3 { font-size: clamp(22px, 2vw, 28px); line-height: 1.15; letter-spacing: -0.024em; }
+.ed .wfp__txt > p { margin: 10px 0 0; max-width: 54ch; font-size: 16px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.wfp__txt ul { display: grid; gap: 8px; margin: 16px 0 0; padding: 0; list-style: none; }
+.wfp__txt li { display: flex; align-items: flex-start; gap: 10px; font-size: 14.5px; line-height: 1.45; color: var(--fg); }
+.wfp__txt li svg { flex: none; margin-top: 4px; color: var(--live); }
+.ed .wfp__start { margin: 18px 0 0; padding-top: 14px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.5; color: var(--fg-2); }
+.wfp__start b { font-weight: 600; color: var(--fg); }
+.ed .wfp__foot { margin: 18px 0 0; max-width: 72ch; font-size: 14.5px; line-height: 1.5; color: var(--fg-3); }
+.wfp__foot b { font-weight: 500; color: var(--fg-2); }
+@media (max-width: 900px) {
+  .wfp__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .wfp__say { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .wfp__big { min-height: 0; }
+  .wfp__big .wfp__shape { max-width: 220px; }
+}
+@media (max-width: 760px) {
+  .wfp__tile { grid-template-rows: 48px auto 1fr; padding: 12px 10px 14px; }
+  .wfp__frame { height: 48px; }
+  .wfp__tile b { font-size: 14px; }
+  .wfp__tile small { font-size: 12px; }
+  .wfp__panel { padding: 12px 10px; }
+  .wfp__say { padding: 20px 16px 22px; }
+}
+@media (prefers-reduced-motion: reduce) { .wfp__say, .wfp__tile { transition: none; } }
+
+/* ── What you can do (#gets): five jobs in two balanced hairline columns (Build + Start | Run + Control + Ship). ──────── */
+.wfg { columns: 2; column-gap: clamp(32px, 4vw, 64px); }
+.wfg__job { break-inside: avoid; padding-bottom: clamp(22px, 2.4vw, 30px); }
+.ed .wfg__h { margin: 0 0 10px; font-size: 13px; font-weight: 500; line-height: 1.3; letter-spacing: 0; color: var(--fg-3); }
+.ed--workflows .wfg__list { grid-template-columns: minmax(0, 1fr); }
+@media (max-width: 760px) { .wfg { columns: 1; } }
+
+/* ── Ship & operate (#more): code panels and the phone sheet fill their plate whole, never clipped. ───────────────── */
+.ed--workflows #more .ed-tabs__pic .ed-code { width: 100%; max-width: 720px; margin-inline: auto; }
+.ed--workflows #more .ed-tabs__pic .ed-code pre { max-height: none; overflow-x: auto; }
+.ed--workflows #more-p-phone .ed-fit { width: min(100%, 300px); margin-inline: auto; }
+@media (max-width: 760px) {
+  .ed--workflows #more .ed-tabs__pic .ed-code pre { font-size: 11.5px; }
+  .ed--workflows #more-p-phone .ed-fit { width: min(100%, 240px); }
+}
+
+/* ── One prompt, a multi-agent Workflow on the fly (#in-session). The session on the left, the live graph on the right,
+   an inspector under it. Items carry `data-at` (shown from that step) and `data-for` (one mode only). ─────────────────── */
+.ed--workflows .wfi__top { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+.ed--workflows .wfi__modes { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--gl-well); box-shadow: var(--gl-well-edge); }
+.ed--workflows .wfi__modes button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 15px; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--fg-2); white-space: nowrap; transition: background-color .2s, color .2s, box-shadow .2s; }
+.ed--workflows .wfi__modes button:hover { color: var(--fg); }
+.ed--workflows .wfi__modes button[aria-selected="true"] { color: var(--fg); background: var(--gl-card-bg); box-shadow: var(--gl-card-sh); }
+.ed--workflows .wfi__modes canvas { display: block; flex: none; width: 16px; height: 16px; }
+.ed--workflows .wfi__modes button:focus-visible, .ed--workflows .wfi__node:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+
+.ed--workflows .wfi__stage { position: relative; display: grid; grid-template-columns: clamp(280px, 26vw, 350px) clamp(56px, 4.6vw, 72px) minmax(0, 1fr); align-items: center; padding: clamp(24px, 3.6vw, 56px); }
+.ed--workflows .wfi__sess, .ed--workflows .wfi__link, .ed--workflows .wfi__flow { position: relative; z-index: 1; min-width: 0; }
+.ed--workflows .wfi[data-mode="once"] [data-for="save"], .ed--workflows .wfi[data-mode="save"] [data-for="once"] { display: none !important; }
+.ed--workflows .wfi [data-at]:not([data-on]) { display: none; }
+.ed--workflows .wfi [data-at][data-on] { animation: wfi-in .46s var(--ease-out) both; }
+@keyframes wfi-in { from { opacity: 0; transform: translateY(8px); } }
+
+/* The session is the real session UI (.aui, editorial.css); only its size and the plan body live here. */
+.ed--workflows .wfi__sess { height: clamp(500px, 40vw, 560px); margin: 0; }
+.ed--workflows .wfi__sess .aui-feed__in { gap: 12px; }
+.ed--workflows .wfi__sess .aui-say, .ed--workflows .wfi__sess .aui-you p { font-size: 13.5px; }
+.ed--workflows .wfi__sess .aui-tool__d { white-space: normal; }
+
+/* The link: a dotted wire; a sun dot runs out when the steps are planned and back when the result returns. */
+.ed--workflows .wfi__link { display: grid; justify-items: center; gap: 10px; }
+.ed--workflows .wfi__wire { position: relative; display: block; width: 100%; height: 10px; border-radius: 999px; background: radial-gradient(circle at 4px 5px, var(--fg-3) 1.4px, transparent 1.7px) 0 0 / 8px 10px repeat-x, color-mix(in srgb, var(--bg-1) 78%, transparent); }
+.ed--workflows .wfi__wire i { position: absolute; top: 50%; left: 0; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: var(--sun); box-shadow: 0 0 0 4px color-mix(in srgb, var(--sun) 22%, transparent); opacity: 0; }
+.ed--workflows .wfi[data-step="1"] .wfi__wire i { animation: wfi-go-r .7s var(--ease-out) both; }
+.ed--workflows .wfi[data-step="7"] .wfi__wire i { animation: wfi-go-l .7s var(--ease-out) both; }
+@keyframes wfi-go-r { 0% { left: 0; opacity: 0; } 15%, 85% { opacity: 1; } 100% { left: 100%; opacity: 0; } }
+@keyframes wfi-go-l { 0% { left: 100%; opacity: 0; } 15%, 85% { opacity: 1; } 100% { left: 0; opacity: 0; } }
+.ed--workflows .wfi__link small { max-width: calc(100% - 4px); padding: 5px 7px; text-wrap: balance; border-radius: 10px; font-size: 11.5px; line-height: 1.3; color: var(--fg-2); text-align: center; background: color-mix(in srgb, var(--bg-1) 84%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line) inset; }
+.ed--workflows .wfi[data-step="7"] .wfi__link small[data-at="1"] { display: none; }
+
+/* The flow: a trigger banner, the graph, the inspector. */
+.ed--workflows .wfi__flow { display: grid; gap: 12px; }
+.ed--workflows .wfi__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
+.ed--workflows .wfi__trig { justify-self: start; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin: 0; padding: 7px 8px 7px 12px; border-radius: 999px; font-size: 13px; color: var(--fg); background: var(--gl-card-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--gl-card-sh); }
+.ed--workflows .wfi__trig canvas { display: block; flex: none; width: 16px; height: 16px; }
+.ed--workflows .wfi__trig b { font-weight: 500; }
+.ed--workflows .wfi__or { font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfi__tag { display: inline-flex; align-items: center; height: 22px; margin-left: 4px; padding: 0 9px; border-radius: 999px; font-size: 11.5px; font-weight: 500; color: var(--fg-2); background: var(--fill-2); }
+.ed--workflows .wfi__tag--on { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
+.ed--workflows .wfi__graph { display: flex; align-items: stretch; padding: 16px; border-radius: 18px; background: var(--gl-win-bg); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--gl-win-sh); }
+.ed--workflows .wfi__node { position: relative; display: grid; flex: 1 1 0; gap: 8px; min-width: 0; padding: 10px 11px; border-radius: 13px; text-align: left; color: var(--fg); background: var(--gl-card-bg); box-shadow: var(--gl-card-sh); transition: box-shadow .3s, transform .25s var(--ease-out), opacity .3s; }
+.ed--workflows .wfi__node[data-state="idle"] { opacity: .62; }
+.ed--workflows .wfi__node[data-state="run"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 52%, transparent) inset, 0 0 0 4px color-mix(in srgb, var(--sun) 12%, transparent); }
+.ed--workflows .wfi__node:hover { opacity: 1; }
+.ed--workflows .wfi__node[aria-pressed="true"] { transform: translateY(-2px); box-shadow: var(--gl-card-hover), 0 0 0 1.5px var(--fg-2) inset; }
+.ed--workflows .wfi__node[aria-pressed="true"][data-state="run"] { box-shadow: 0 8px 22px rgba(0, 0, 0, .14), 0 0 0 1.5px var(--sun) inset, 0 0 0 4px color-mix(in srgb, var(--sun) 12%, transparent); }
+.ed--workflows .wfi__node:active { transform: scale(.98); }
+.ed--workflows .wfi__nh { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+.ed--workflows .wfi__n { display: grid; place-items: center; min-width: 22px; height: 22px; padding: 0 5px; border-radius: 7px; font: 500 11.5px/1 var(--mono); color: var(--fg-2); background: var(--fill-2); }
+.ed--workflows .wfi__nb { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.ed--workflows .wfi__nb canvas { display: block; flex: none; width: 20px; height: 20px; }
+.ed--workflows .wfi__nb > span { display: grid; min-width: 0; }
+.ed--workflows .wfi__nb b, .ed--workflows .wfi__nb small { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.ed--workflows .wfi__nb b { font-size: 13.5px; font-weight: 600; line-height: 1.3; }
+.ed--workflows .wfi__nb small { font-size: 11.5px; color: var(--fg-3); }
+.ed--workflows .wfi__st { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 20px; padding: 0 7px; border-radius: 999px; font: 500 11px/1 var(--sans); font-style: normal; color: var(--fg-3); background: var(--fill-2); }
+.ed--workflows .wfi__st i { width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.ed--workflows .wfi__st [data-l] { display: none; }
+.ed--workflows [data-state="idle"] .wfi__st [data-l="idle"], .ed--workflows [data-state="run"] .wfi__st [data-l="run"], .ed--workflows [data-state="done"] .wfi__st [data-l="done"] { display: inline; }
+.ed--workflows [data-state="run"] .wfi__st { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 15%, transparent); }
+.ed--workflows [data-state="run"] .wfi__st i { animation: wfi-blink 1s ease-in-out infinite; }
+.ed--workflows [data-state="done"] .wfi__st { color: var(--live); background: color-mix(in srgb, var(--live) 14%, transparent); }
+@keyframes wfi-blink { 50% { opacity: .25; } }
+.ed--workflows .wfi__v { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; }
+.ed--workflows .wfi__v > svg, .ed--workflows .wfi__v > i { display: grid; flex: none; place-items: center; box-sizing: border-box; width: 16px; height: 16px; padding: 2px; border-radius: 50%; font: 700 11px/1 var(--sans); font-style: normal; }
+.ed--workflows .wfi__v--ok { color: var(--live); }
+.ed--workflows .wfi__v--ok > svg { background: color-mix(in srgb, var(--live) 15%, transparent); }
+.ed--workflows .wfi__v--warn { color: var(--attention); }
+.ed--workflows .wfi__v--warn > i { background: color-mix(in srgb, var(--attention) 16%, transparent); }
+.ed--workflows .wfi__node:not([data-state="done"]) .wfi__v { visibility: hidden; }
+.ed--workflows .wfi__node--sm { gap: 6px; padding: 8px 10px; }
+.ed--workflows .wfi__graph > .wfi__node, .ed--workflows .wfi__graph > .wfi__w { align-self: center; }
+/* Before the plan exists, the graph is only a sketch of what Claude will draft. */
+.ed--workflows .wfi__head, .ed--workflows .wfi__graph { transition: opacity .45s var(--ease-out); }
+.ed--workflows .wfi[data-mode="once"][data-step="0"] :is(.wfi__head, .wfi__graph) { opacity: .34; }
+.ed--workflows .wfi__fan { position: relative; display: grid; flex: 1.15 1 0; align-content: start; gap: 8px; min-width: 0; padding-inline: 12px; }
+.ed--workflows .wfi__fan::before, .ed--workflows .wfi__fan::after { content: ""; position: absolute; top: 34px; bottom: 26px; width: 4px; background: radial-gradient(circle at 2px 2px, var(--fg-4) 1.3px, transparent 1.6px) 0 0 / 4px 7px repeat-y; }
+.ed--workflows .wfi__fan::before { left: 2px; }
+.ed--workflows .wfi__fan::after { right: 2px; }
+.ed--workflows .wfi__fan[data-hot-in]::before, .ed--workflows .wfi__fan[data-hot-out]::after { background-image: radial-gradient(circle at 2px 2px, var(--sun) 1.6px, transparent 1.9px); }
+.ed--workflows .wfi__fanh { margin: 0; font-size: 11.5px; font-weight: 500; color: var(--fg-3); text-align: center; }
+.ed--workflows .wfi__w { flex: none; width: clamp(14px, 1.7vw, 26px); height: 6px; background: radial-gradient(circle at 3px 3px, var(--fg-4) 1.3px, transparent 1.6px) 0 0 / 7px 6px repeat-x; }
+.ed--workflows .wfi__w[data-hot] { background-image: radial-gradient(circle at 3px 3px, var(--sun) 1.7px, transparent 2px); animation: wfi-flow .8s linear infinite; }
+@keyframes wfi-flow { to { background-position: 7px 0; } }
+
+/* The inspector: the picked step's typed result. */
+.ed--workflows .wfi__insp { min-height: 128px; padding: 14px 16px; border-radius: 16px; background: var(--gl-win-bg); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px); box-shadow: var(--gl-win-sh); }
+.ed--workflows [data-wfi-insp] > * { animation: wfi-in .3s var(--ease-out) both; }
+.ed--workflows .wfi__ih { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.ed--workflows .wfi__ih > canvas { display: block; flex: none; width: 18px; height: 18px; }
+.ed--workflows .wfi__ih > span { display: grid; flex: 1; min-width: 0; }
+.ed--workflows .wfi__ih b { font-size: 14px; font-weight: 600; color: var(--fg); }
+.ed--workflows .wfi__ih small { font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfi__res { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin: 12px 0 0; }
+.ed--workflows .wfi__res div { min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--gl-well); box-shadow: var(--gl-well-edge); }
+.ed--workflows .wfi__res dt { font: 400 11.5px/1.3 var(--mono); color: var(--fg-3); }
+.ed--workflows .wfi__res dd { margin: 3px 0 0; font-size: 13.5px; font-weight: 500; line-height: 1.35; color: var(--fg); }
+.ed .wfi__wait { display: flex; align-items: center; gap: 10px; margin: 14px 0 0; font-size: 13px; color: var(--fg-3); }
+.ed--workflows .wfi__scan { position: relative; flex: none; width: 56px; height: 6px; overflow: hidden; background: radial-gradient(circle at 3px 3px, var(--fg-4) 1.3px, transparent 1.6px) 0 0 / 7px 6px repeat-x; }
+.ed--workflows .wfi__scan::after { content: ""; position: absolute; inset: 0 auto 0 0; width: 40%; background: radial-gradient(circle at 3px 3px, var(--sun) 1.7px, transparent 2px) 0 0 / 7px 6px repeat-x; animation: wfi-scan 1.2s ease-in-out infinite; }
+@keyframes wfi-scan { from { transform: translateX(-100%); } to { transform: translateX(260%); } }
+
+/* The drafted plan, the steer, the Save button (in the session) and Pause run (over the graph). */
+.ed--workflows .wfi__plan { display: grid; gap: 6px; margin: 2px 0 0 !important; padding: 10px 12px !important; border-radius: 9px; background: var(--aui-fill); counter-reset: wfi-s; }
+.ed--workflows .wfi__plan li { display: flex; align-items: baseline; gap: 8px; min-width: 0; font-size: 12.5px; color: var(--fg); counter-increment: wfi-s; }
+.ed--workflows .wfi__plan li::before { content: counter(wfi-s); flex: none; width: 10px; font: 500 11px/1 var(--mono); color: var(--fg-3); }
+.ed--workflows .wfi__plan li b { flex: none; font-weight: 500; }
+.ed--workflows .wfi__plan li span { min-width: 0; margin-left: auto; overflow: hidden; font-size: 12px; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ed--workflows .wfi__planf { display: inline-flex; justify-self: start; align-items: center; gap: 5px; font-size: 12px; font-weight: 500; color: var(--live); }
+.ed--workflows .wfi__acts { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfi__save { display: inline-flex; align-items: center; height: 30px; padding: 0 13px; border-radius: 999px; font-size: 12.5px; font-weight: 600; color: var(--bg); background: var(--fg); transition: transform .2s var(--ease-out), opacity .2s; }
+.ed--workflows .wfi__save:hover { opacity: .9; }
+.ed--workflows .wfi__save:active { transform: scale(.97); }
+.ed--workflows .wfi__steer { justify-self: start; font-size: 11.5px; font-weight: 500; color: var(--azure); }
+.ed--workflows .wfi__pause { display: inline-flex; flex: none; align-items: center; height: 30px; padding: 0 12px; border-radius: 999px; font-size: 12.5px; font-weight: 500; color: var(--fg); background: var(--gl-card-bg); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--gl-card-sh); transition: opacity .2s, background-color .2s, color .2s; }
+.ed--workflows .wfi__pause > span { display: inline-flex; align-items: center; gap: 6px; }
+.ed--workflows .wfi__pause [data-l="resume"], .ed--workflows .wfi__pause[aria-pressed="true"] [data-l="pause"] { display: none; }
+.ed--workflows .wfi__pause[aria-pressed="true"] [data-l="resume"] { display: inline-flex; }
+.ed--workflows .wfi__pause[aria-pressed="true"] { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 14%, var(--bg-1)); box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 45%, transparent) inset; }
+.ed--workflows .wfi__pause:disabled { opacity: .42; cursor: default; }
+.ed--workflows .wfi__pause:focus-visible, .ed--workflows .wfi__save:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--workflows .wfi__steered { display: grid; gap: 2px; margin: 10px 0 0; padding: 7px 10px; border-radius: 10px; font-size: 13px; color: var(--fg); background: color-mix(in srgb, var(--azure) 9%, transparent); }
+.ed--workflows .wfi__steered b { font-size: 11.5px; font-weight: 500; color: var(--azure); }
+.ed--workflows .wfi__hint { margin: 8px 0 0; font-size: 12.5px; color: var(--fg-3); }
+/* A paused Run: running steps go grey and stop moving. */
+.ed--workflows .wfi[data-paused] .wfi__node[data-state="run"] { box-shadow: 0 0 0 1px var(--line-2) inset, 0 0 0 4px var(--fill-2); }
+.ed--workflows .wfi[data-paused] [data-state="run"] .wfi__st { color: var(--fg-2); background: var(--fill-2); }
+.ed--workflows .wfi[data-paused] [data-state="run"] .wfi__st i { animation: none; }
+.ed--workflows .wfi[data-paused] [data-state="run"] .wfi__st [data-l="run"] { display: none; }
+.ed--workflows .wfi[data-paused] [data-state="run"] .wfi__st [data-l="paused"] { display: inline; }
+.ed--workflows .wfi[data-paused] .wfi__w[data-hot], .ed--workflows .wfi[data-paused] .wfi__scan::after { animation-play-state: paused; }
+
+/* The four beats of the journey; each one jumps the Run there. */
+
+.ed--workflows .wfi__foot { margin-top: 18px; }
+.ed .wfi__status { min-height: 1.45em; max-width: 64ch; margin: 0; font-size: 16px; line-height: 1.45; color: var(--fg); text-wrap: pretty; }
+
+@media (max-width: 1040px) {
+  .ed--workflows .wfi__stage { grid-template-columns: minmax(0, 1fr); padding: 28px; }
+  .ed--workflows .wfi__sess { justify-self: center; width: min(100%, 560px); }
+  .ed--workflows .wfi__sess { height: 460px; }
+  .ed--workflows .wfi__link { grid-auto-flow: column; align-items: center; justify-content: center; gap: 12px; height: 56px; }
+  .ed--workflows .wfi__wire { width: 10px; height: 56px; background: radial-gradient(circle at 5px 4px, var(--fg-3) 1.4px, transparent 1.7px) 0 0 / 10px 8px repeat-y, color-mix(in srgb, var(--bg-1) 78%, transparent); }
+  .ed--workflows .wfi__wire i { left: 50%; top: 0; }
+  .ed--workflows .wfi[data-step="1"] .wfi__wire i { animation-name: wfi-go-d; }
+  .ed--workflows .wfi[data-step="7"] .wfi__wire i { animation-name: wfi-go-u; }
+  @keyframes wfi-go-d { 0% { top: 0; opacity: 0; } 15%, 85% { opacity: 1; } 100% { top: 100%; opacity: 0; } }
+  @keyframes wfi-go-u { 0% { top: 100%; opacity: 0; } 15%, 85% { opacity: 1; } 100% { top: 0; opacity: 0; } }
+}
+@media (max-width: 760px) {
+  .ed--workflows .wfi__modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+  .ed--workflows .wfi__modes button { justify-content: center; height: auto; min-height: 36px; padding: 6px 8px; font-size: 12.5px; line-height: 1.2; white-space: normal; text-align: center; }
+  .ed--workflows .wfi__modes canvas { display: none; }
+  .ed--workflows .wfi__stage { padding: 14px 10px 20px; }
+  .ed--workflows .wfi__trig { border-radius: 14px; }
+  .ed--workflows .wfi__graph { flex-direction: column; align-items: stretch; padding: 12px; }
+  .ed--workflows .wfi__node, .ed--workflows .wfi__graph > .wfi__node { flex: none; align-self: stretch; }
+  .ed--workflows .wfi__w { align-self: center; width: 6px; height: 16px; background: radial-gradient(circle at 3px 3px, var(--fg-4) 1.3px, transparent 1.6px) 0 0 / 6px 7px repeat-y; }
+  .ed--workflows .wfi__w[data-hot] { background-image: radial-gradient(circle at 3px 3px, var(--sun) 1.7px, transparent 2px); animation-name: wfi-flow-y; }
+  @keyframes wfi-flow-y { to { background-position: 0 7px; } }
+  .ed--workflows .wfi__fan { flex: none; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-inline: 0; }
+  .ed--workflows .wfi__fan::before, .ed--workflows .wfi__fan::after { display: none; }
+  .ed--workflows .wfi__fanh { grid-column: 1 / -1; }
+  .ed--workflows .wfi__res { grid-template-columns: minmax(0, 1fr); }
+  .ed .wfi__status { font-size: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ed--workflows .wfi [data-at][data-on], .ed--workflows [data-wfi-insp] > *, .ed--workflows .wfi__wire i, .ed--workflows .wfi__w[data-hot],
+  .ed--workflows .wfi__scan::after, .ed--workflows [data-state="run"] .wfi__st i { animation: none !important; }
+  .ed--workflows .wfi__node { transition: none; }
+}
+
+/* ── What you combine (#in-session, above the stage): four top-lit cards, engine marks overlapping in the first. ─────── */
+.ed--workflows .wfi__love { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px clamp(20px, 2.4vw, 36px); margin: 0 0 26px; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.ed--workflows .wfi__love li { display: grid; align-content: start; gap: 10px; min-width: 0; padding: 18px 0 4px; }
+.ed--workflows .wfi__lic { display: flex; align-items: center; height: 24px; }
+.ed--workflows .wfi__lic canvas { display: block; }
+.ed--workflows .wfi__marks { display: inline-flex; gap: 6px; }
+.ed--workflows .wfi__marks canvas { width: 20px; height: 20px; }
+.ed--workflows .wfi__lt { display: grid; gap: 4px; min-width: 0; }
+.ed--workflows .wfi__lt b { font-size: 15px; font-weight: 600; line-height: 1.3; color: var(--fg); text-wrap: balance; }
+.ed--workflows .wfi__lt small { font-size: 13.5px; line-height: 1.45; color: var(--fg-3); text-wrap: pretty; }
+@media (max-width: 1040px) { .ed--workflows .wfi__love { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 620px) { .ed--workflows .wfi__love { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 20px; } .ed--workflows .wfi__love li { padding-top: 14px; } }
+
+/* ── Starters & Session habits (#recipes): recipe cards whose body is the stage flow as a small vertical graph. ─────── */
+.ed--workflows .wfr__top { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+.ed--workflows .wfr__tabs { display: inline-flex; gap: 2px; padding: 3px; border-radius: 999px; background: var(--gl-well); box-shadow: var(--gl-well-edge); }
+.ed--workflows .wfr__tabs button { display: inline-flex; align-items: center; gap: 8px; height: 34px; padding: 0 15px; border-radius: 999px; font-size: 14px; font-weight: 500; color: var(--fg-2); white-space: nowrap; transition: background-color .2s, color .2s, box-shadow .2s; }
+.ed--workflows .wfr__tabs button:hover { color: var(--fg); }
+.ed--workflows .wfr__tabs button[aria-selected="true"] { color: var(--fg); background: var(--gl-card-bg); box-shadow: var(--gl-card-sh); }
+.ed--workflows .wfr__tabs button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed--workflows .wfr__tabs canvas { display: block; flex: none; width: 16px; height: 16px; }
+.ed .wfr__hint { margin: 0; font-size: 13.5px; color: var(--fg-3); }
+.ed--workflows .wfr__stage { position: relative; padding: clamp(18px, 3vw, 44px); }
+.ed--workflows .wfr__panel { position: relative; z-index: 1; }
+.ed--workflows .wfr__panel[hidden] { display: none; }
+.ed--workflows .wfr__panel[data-on] { animation: wfi-in .34s var(--ease-out) both; }
+.ed--workflows .wfr__grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-items: start; gap: 12px; }
+.ed--workflows .wfr__card { display: grid; grid-template-rows: auto 1fr auto; gap: 14px; min-width: 0; padding: 16px 16px 12px; border-radius: 16px; background: radial-gradient(120% 60% at 50% 0, var(--sheen), transparent 62%), var(--card-fill);
+  border: 1px solid var(--line); border-top-color: var(--card-edge-top); border-bottom-color: var(--card-edge-bottom); -webkit-backdrop-filter: blur(16px); backdrop-filter: blur(16px); box-shadow: var(--shadow-card); }
+:root[data-theme="dark"] .ed--workflows .wfr__card { background: radial-gradient(120% 60% at 50% 0, rgba(255, 255, 255, .05), transparent 62%), color-mix(in srgb, #141416 82%, transparent); }
+.ed--workflows .wfr__ch { display: grid; gap: 4px; min-width: 0; }
+.ed--workflows .wfr__ch b { font-size: 14.5px; font-weight: 600; line-height: 1.3; color: var(--fg); text-wrap: balance; }
+.ed--workflows .wfr__ch small { display: -webkit-box; overflow: hidden; font-size: 12.5px; line-height: 1.4; color: var(--fg-3); -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+/* The graph: the trigger pill, then every step on one rail, its shape saying its kind; nested steps hang off an elbow. */
+.ed--workflows .wfr__graph { display: grid; align-content: start; gap: 0; min-width: 0; }
+.ed--workflows .wfr__trig { display: inline-flex; justify-self: start; align-items: center; gap: 7px; max-width: 100%; height: 28px; margin: 0; padding: 0 11px 0 9px; border-radius: 999px; font-size: 12.5px; color: var(--fg); background: color-mix(in srgb, var(--sun) 12%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sun) 32%, transparent); }
+.ed--workflows .wfr__trig b { overflow: hidden; font-weight: 600; white-space: nowrap; text-overflow: ellipsis; }
+.ed--workflows .wfr__trig small { flex: none; font-size: 11.5px; color: var(--fg-3); }
+.ed--workflows .wfr__trig svg { flex: none; color: var(--fg); }
+.ed--workflows .wfr__nodes { position: relative; display: grid; margin: 0; padding: 6px 0 0; list-style: none; }
+.ed--workflows .wfr__n { position: relative; display: grid; grid-template-columns: 20px minmax(0, 1fr); align-items: start; gap: 8px; min-width: 0; padding: 7px 0 3px; }
+.ed--workflows .wfr__n::before { content: ""; position: absolute; left: 9.5px; top: -7px; height: 18px; border-left: 1px solid var(--line-2); }
+.ed--workflows .wfr__n:first-child::before { top: -6px; height: 17px; }
+.ed--workflows .wfr__n[data-d="1"] { padding-left: 22px; }
+.ed--workflows .wfr__n[data-d="2"] { padding-left: 44px; }
+.ed--workflows .wfr__n[data-d="1"]::after, .ed--workflows .wfr__n[data-d="2"]::after { content: ""; position: absolute; top: -4px; width: 14px; height: 18px; border-left: 1px solid var(--line-2); border-bottom: 1px solid var(--line-2); border-bottom-left-radius: 7px; }
+.ed--workflows .wfr__n[data-d="1"]::after { left: 9.5px; }
+.ed--workflows .wfr__n[data-d="2"]::after { left: 31.5px; }
+.ed--workflows .wfr__n[data-d="1"]::before { left: 9.5px; top: -10px; height: 100%; }
+.ed--workflows .wfr__n[data-d="2"]::before { left: 9.5px; top: -10px; height: 100%; }
+.ed--workflows .wfr__shape { position: relative; z-index: 1; display: block; justify-self: center; width: 10px; height: 10px; margin-top: 4px; border-radius: 50%; background: var(--fg); box-shadow: 0 0 0 3px var(--card-fill); }
+:root[data-theme="dark"] .ed--workflows .wfr__shape { box-shadow: 0 0 0 3px #19191b; }
+.ed--workflows .wfr__n[data-k="action"] .wfr__shape { border-radius: 3px; background: var(--fg-2); }
+.ed--workflows .wfr__n[data-k="you"] .wfr__shape { background: var(--sun); }
+.ed--workflows .wfr__n[data-k="if"] .wfr__shape { width: 9px; height: 9px; border-radius: 1.5px; background: transparent; border: 1.5px solid var(--fg); transform: rotate(45deg); }
+.ed--workflows .wfr__n[data-k="loop"] .wfr__shape { background: transparent; border: 1.5px dashed var(--fg); }
+.ed--workflows .wfr__n[data-k="lanes"] .wfr__shape, .ed--workflows .wfr__n[data-k="lane"] .wfr__shape { width: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--fg) 0 4px, transparent 4px 8px, var(--fg) 8px); }
+.ed--workflows .wfr__n[data-k="workflow"] .wfr__shape { border-radius: 3px; background: transparent; border: 1.5px solid var(--fg); }
+.ed--workflows .wfr__n--more .wfr__shape { width: 6px; height: 6px; margin-top: 6px; background: var(--fg-4); }
+.ed--workflows .wfr__n > span { display: grid; gap: 1px; min-width: 0; }
+.ed--workflows .wfr__n b { overflow: hidden; font-size: 13px; font-weight: 500; line-height: 1.35; color: var(--fg); white-space: nowrap; text-overflow: ellipsis; }
+.ed--workflows .wfr__n small { overflow: hidden; font-size: 11.5px; line-height: 1.3; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ed--workflows .wfr__cf { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--fg-3); }
+.ed--workflows .wfr__count { display: inline-grid; place-items: center; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 999px; font-size: 11.5px; font-weight: 600; color: var(--fg-2); background: var(--gl-well); }
+.ed--workflows .wfr__cli { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px 12px; margin: 18px 0 0; font-size: 13px; color: var(--fg-2); }
+.ed--workflows .wfr__cli code { max-width: 100%; overflow-x: auto; padding: 8px 12px; border-radius: 10px; font: 400 12.5px/1.4 var(--mono); color: var(--fg); white-space: nowrap; background: var(--gl-win-bg); box-shadow: var(--gl-win-sh); }
+.ed--workflows .wfr__cli code i { font-style: normal; color: var(--sun-ink); }
+@media (max-width: 1160px) { .ed--workflows .wfr__grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) {
+  .ed--workflows .wfr__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .ed--workflows .wfr__tabs button { height: auto; min-height: 40px; white-space: normal; line-height: 1.2; text-align: center; }
+  .ed--workflows .wfr__count { display: none; }
+  .ed--workflows .wfr__tabs button { justify-content: center; padding: 0 8px; font-size: 13px; }
+  .ed--workflows .wfr__tabs canvas { display: none; }
+  .ed--workflows .wfr__stage { padding: 12px 10px 16px; }
+  .ed--workflows .wfr__grid { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: 84%; gap: 10px; margin: 0 -10px; padding: 2px 10px 6px; overflow-x: auto; overscroll-behavior-x: contain; scroll-snap-type: x mandatory; scroll-padding-inline: 10px; scrollbar-width: none; }
+  .ed--workflows .wfr__grid::-webkit-scrollbar { display: none; }
+  .ed--workflows .wfr__card { scroll-snap-align: start; }
+  .ed--workflows .wfr__cli code { white-space: normal; overflow-wrap: anywhere; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--workflows .wfr__panel[data-on] { animation: none; }  }
+
+/* ── Approvals in a Workflow (#approvals, R15): one release Run on the shared step rail (editorial.css "Step rail"), then
+   one panel for the current stop: its sentence and, where a person decides, the real controls on an .aui sheet. Panels
+   share one grid cell, so the section keeps the tallest panel's height and never moves the page as the rail walks. ── */
+.ed--workflows .wfa { display: grid; gap: 28px; }
+.ed--workflows .wfa__stage { display: grid; }
+.ed--workflows .wfa__panel { grid-area: 1 / 1; display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: clamp(20px, 4vw, 64px); align-items: center;
+  visibility: hidden; opacity: 0; transition: opacity .3s var(--ease-out), visibility 0s .3s; }
+.ed--workflows .wfa__panel[data-on] { visibility: visible; opacity: 1; transition: opacity .3s var(--ease-out); }
+.ed--workflows .wfa__panel--quiet { grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); }
+.ed--workflows .wfa__copy h3 { margin: 0; font-size: clamp(22px, 2vw, 28px); font-weight: 400; line-height: 1.15; letter-spacing: -0.026em; color: var(--fg); text-wrap: balance; }
+.ed--workflows .wfa__copy p { margin: 12px 0 0; max-width: 44ch; font-size: var(--fs-lede); line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ed--workflows .wfa__copy .wf-more { margin-top: 16px; }
+.ed--workflows .wfa__ui { width: 100%; max-width: 520px; justify-self: center; }
+.ed--workflows .wfa__ui .aui-body { gap: 16px; padding: 22px; }
+.ed--workflows .wfa__q { display: grid; gap: 4px; margin: 0; }
+.ed--workflows .wfa__q b { font-size: 16px; font-weight: 600; color: var(--fg); }
+.ed--workflows .wfa__q small { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; color: var(--fg-3); }
+.ed--workflows .wfa__dot { width: 6px; height: 6px; border-radius: 50%; background: var(--attention); }
+.ed--workflows .wfa__row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0; }
+.ed--workflows .wfa__row--end { justify-content: flex-end; }
+.ed--workflows .wfa__sp { flex: 1; }
+.ed--workflows .wfa__btn { display: inline-flex; align-items: center; height: 34px; padding: 0 14px; border-radius: 9px; font-size: 14px; font-weight: 500; white-space: nowrap; color: var(--fg); box-shadow: inset 0 0 0 1px var(--line-2); }
+.ed--workflows .wfa__btn--primary { color: var(--bg); background: var(--fg); box-shadow: none; }
+.ed--workflows .wfa__field { flex: 1 1 90px; display: inline-flex; align-items: center; height: 34px; padding: 0 12px; border-radius: 9px; font: 500 14px/1 var(--mono); color: var(--fg); background: var(--aui-fill); box-shadow: inset 0 0 0 1px var(--line-2); }
+.ed--workflows .wfa__check { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 13.5px; color: var(--fg-2); }
+.ed--workflows .wfa__foot { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin: 0; font-size: 14px; line-height: 1.5; color: var(--fg-3); }
+.ed--workflows .wfa__foot a { color: var(--fg-2); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; }
+.ed--workflows .wfa__foot a:hover { color: var(--fg); }
+.ed--workflows .wfa__pause { display: inline-flex; align-items: center; gap: 7px; height: 32px; padding: 0 12px; border-radius: 999px; font: 500 13px/1 var(--sans); color: var(--fg-2); box-shadow: inset 0 0 0 1px var(--line-2); }
+.ed--workflows .wfa__pause:hover { color: var(--fg); background: var(--fill); }
+.ed--workflows .wfa__pause:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+@media (max-width: 760px) {
+  .ed--workflows .wfa { gap: 20px; }
+  .ed--workflows .wfa__panel, .ed--workflows .wfa__panel--quiet { grid-template-columns: minmax(0, 1fr); align-items: start; align-content: start; gap: 18px; }
+  .ed--workflows .wfa__ui .aui-body { padding: 18px; }
+}
+@media (prefers-reduced-motion: reduce) { .ed--workflows .wfa__panel { transition: none; } }
+.ed--workflows .wfi__foot > .ed-loop__rail { margin-bottom: 14px; }

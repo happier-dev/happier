@@ -2,7 +2,6 @@
 import { mountAgentPage } from './_agent';
 import { registerOverlay } from '../i18n/siteData';
 import ns_agents from '../i18n/generated/slices/pl/agents.json';
-import ns_navigation from '../i18n/generated/slices/pl/navigation.json';
 import ns_pageProse from '../i18n/generated/slices/pl/pageProse.json';
 
 
@@ -12,7 +11,7 @@ import ns_pageProse from '../i18n/generated/slices/pl/pageProse.json';
 // was measured to read — scripts/i18n-slice-overlays.mjs renders the page to
 // find them and proves the set reproduces its HTML byte for byte. Rollup
 // shares each namespace chunk between the routes that import it.
-registerOverlay('pl', Object.assign({}, ns_agents, ns_navigation, ns_pageProse));
+registerOverlay('pl', Object.assign({}, ns_agents, ns_pageProse));
 
 /** `/agents/qwen` — see src/entries/_agent.tsx for the shared half. */
 mountAgentPage('pl', 'qwen');

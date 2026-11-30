@@ -1,0 +1,227 @@
+/* The machine picker with its providers around it (src/r11/engines/machine-picker.js). Used by the Machines hero, the
+   Machines #picker block (logos only) and the Agents page. Marks stand on their own: no tile behind them. */
+/* Two staggered columns of marks either side of the menu (wide), a logo wall under it (phone). Each mark sits in a soft
+   clearing of the page colour so the plate art never runs through it; no tile. --ox: the outer column's centre from the
+   edge, --ix: how far the inner column steps in. */
+.mp-orbit {
+  --ox: 7%;
+  --ix: 13%;
+  --mk: 36px;
+  --y0: 9%;
+  --span: 84%;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.mp-orbit ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.mp-orbit__cap {
+  position: absolute;
+  z-index: 1;
+  top: calc(var(--y0) - 7%);
+  left: calc(var(--ox) + var(--ix) / 2);
+  transform: translateX(-50%);
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+[data-side='r'] > .mp-orbit__cap {
+  left: auto;
+  right: calc(var(--ox) + var(--ix) / 2);
+  transform: translateX(50%);
+}
+.mp-orbit__logo {
+  --col: 0;
+  position: absolute;
+  left: calc(var(--ox) + var(--col) * var(--ix));
+  top: calc(var(--y0) + var(--t) * var(--span));
+  transform: translate(-50%, -50%);
+  display: grid;
+  justify-items: center;
+  gap: 6px;
+  color: var(--fg);
+  transition: scale 0.3s var(--ease-out);
+  animation: mp-float 7s ease-in-out var(--d, 0s) infinite alternate;
+}
+.mp-orbit__logo[data-col='1'] {
+  --col: 1;
+}
+[data-side='r'] .mp-orbit__logo {
+  left: calc(100% - var(--ox) - var(--col) * var(--ix));
+}
+.mp-orbit__logo canvas {
+  display: block;
+  width: var(--mk) !important;
+  height: var(--mk) !important;
+}
+.mp-orbit__logo span {
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--fg);
+  white-space: nowrap;
+}
+.mp-orbit__logo[data-on] {
+  scale: 1.12;
+}
+@keyframes mp-float {
+  from {
+    translate: 0 -4px;
+  }
+  to {
+    translate: 0 4px;
+  }
+}
+
+/* The real picker menu alone, at no more than its natural (1x of the 2x capture) width. */
+.mp-hx {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: clamp(560px, 58vw, 780px);
+}
+.mp-hx--plate {
+  min-height: 0;
+  padding-block: clamp(36px, 4vw, 56px);
+}
+.mp-hx__pick {
+  z-index: 1;
+  width: min(100%, calc(var(--nat-w) * 1px));
+}
+.mp-hx__pick .ed-shot {
+  --cap-r: 14px;
+  box-shadow: var(--shadow-float);
+}
+
+/* As a figure in a tab, spotlight or ledger slot (pickerFigure): the box keeps the figure's ratio so it fits its frame,
+   and the menu narrows so the marks sit beside it rather than over it. */
+.mp-hx--fig {
+  min-height: 0;
+  aspect-ratio: 1.3;
+}
+.mp-hx--fig .mp-hx__pick {
+  width: min(42%, calc(var(--nat-w) * 1px));
+}
+.mp-hx--fig .mp-orbit {
+  --ox: 8%;
+  --ix: 12%;
+  --mk: 26px;
+  --y0: 13%;
+  --span: 80%;
+}
+.mp-hx--fig .mp-orbit__logo {
+  gap: 3px;
+}
+.mp-hx--fig .mp-orbit__logo span,
+.mp-hx--fig .mp-orbit__cap {
+  font-size: 10.5px;
+}
+
+/* Section framing (plate + footnote) when the picture stands alone in a custom section. */
+.mp {
+  display: grid;
+  gap: 18px;
+}
+.mp__plate {
+  position: relative;
+  padding-inline: clamp(16px, 4vw, 48px);
+}
+.mp__foot {
+  margin: 0;
+  max-width: 78ch;
+  font-size: 13.5px;
+  line-height: 1.55;
+  color: var(--fg-3);
+  text-wrap: pretty;
+}
+
+@media (max-width: 899px) {
+  .mp-hx {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 24px;
+  }
+  /* Under the menu: each side becomes a captioned logo wall. */
+  /* A calm region of the page colour under the wall, so the plate art never runs through the marks. */
+  .mp-orbit {
+    --mk: 28px;
+    position: static;
+    order: 2;
+    display: grid;
+    gap: 20px;
+    width: 100%;
+    max-width: 520px;
+    padding: 16px 6px 18px;
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--bg) 82%, transparent);
+  }
+  .mp-orbit__cap,
+  [data-side='r'] > .mp-orbit__cap {
+    position: static;
+    transform: none;
+    margin: 0 0 10px;
+    text-align: center;
+  }
+  .mp-orbit ul {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(68px, 1fr));
+    gap: 16px 4px;
+  }
+  .mp-orbit__logo,
+  [data-side='r'] .mp-orbit__logo {
+    position: static;
+    transform: none;
+    animation: none;
+    gap: 5px;
+  }
+  .mp-orbit__logo span {
+    font-size: 11px;
+    white-space: normal;
+    text-align: center;
+    text-wrap: balance;
+  }
+  /* A figure in a fixed phone frame: the marks alone lead in two dense rows (names stay for screen readers), so the menu
+     still starts near the top of the frame. */
+  .mp-hx--fig {
+    aspect-ratio: auto;
+    gap: 16px;
+  }
+  .mp-hx--fig .mp-orbit {
+    --mk: 22px;
+    order: -1;
+    padding: 10px 8px;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 10px 12px;
+  }
+  .mp-hx--fig .mp-orbit__side,
+  .mp-hx--fig .mp-orbit ul {
+    display: contents;
+  }
+  .mp-hx--fig .mp-orbit__cap,
+  .mp-hx--fig .mp-orbit__logo span {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .mp-hx--fig .mp-hx__pick {
+    width: min(100%, calc(var(--nat-w) * 1px));
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .mp-orbit__logo {
+    animation: none;
+  }
+}

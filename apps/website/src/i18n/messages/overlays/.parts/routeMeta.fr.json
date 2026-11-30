@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — open-source pour Claude Code, Codex et 11 autres",
-    "description": "Lance Claude Code, Codex et 11 autres agents depuis ton téléphone, ton navigateur ou ton bureau. Open-source, chiffré de bout en bout, auto-hébergeable.",
+    "title": "Happier — open-source pour Claude Code, Codex et {agentCount-2} autres",
+    "description": "Lance Claude Code, Codex et {agentCount-2} autres agents depuis ton téléphone, ton navigateur ou ton bureau. Open-source, chiffré de bout en bout, auto-hébergeable.",
     "ogTitle": "Happier — un seul client pour tous les agents de code IA.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor et 9 autres — dans une app chiffrée de bout en bout, sur tous tes appareils, avec tes propres abonnements. Open-source et auto-hébergeable.",
-    "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot et 7 autres."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor et {agentCount-4} autres — dans une app chiffrée de bout en bout, sur tous tes appareils, avec tes propres abonnements. Open-source et auto-hébergeable.",
+    "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Les 13 agents de code IA que Happier fait tourner",
-    "description": "Une app open-source pour 13 agents de code en ligne de commande — Claude Code, Codex, OpenCode, Pi et neuf autres — sur tes machines, avec tes comptes.",
+    "title": "Les {agentCount} agents de code IA que Happier fait tourner",
+    "description": "Une app open-source pour {agentCount} agents de code en ligne de commande — Claude Code, Codex, OpenCode, Pi et {agentCount-4} autres — sur tes machines, avec tes comptes.",
     "ogTitle": "Tous les agents de code IA que Happier fait tourner",
-    "ogDescription": "Treize agents de code en ligne de commande, une seule app sur ton téléphone, ton navigateur et ton bureau. Chacun tourne sur ta machine, avec ton abonnement ou ta clé API.",
+    "ogDescription": "{agentCount} agents de code en ligne de commande, une seule app sur ton téléphone, ton navigateur et ton bureau. Chacun tourne sur ta machine, avec ton abonnement ou ta clé API.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor livre un agent headless qui n’a pas besoin de l’éditeur. Happier le fait tourner sur ta machine et met la conversation sur ton téléphone.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI sur tous tes appareils — Happier",
-    "description": "L’agent de terminal open-source de Google tourne dans ton environnement, y compris ton projet Cloud. Happier porte la session sur ton téléphone, chiffrée.",
-    "ogTitle": "Gemini CLI sur tous les appareils que tu utilises",
-    "ogDescription": "L’agent de terminal open-source de Google, exécuté sur ton propre projet Google Cloud si c’est ainsi que ton organisation travaille, lisible depuis un téléphone.",
-    "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI depuis ton téléphone — Happier",
     "description": "Fais tourner l’agent Copilot en ligne de commande sur ta machine ou ta machine de build et pilote-le de partout. Client open-source indépendant de GitHub.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI sur ton téléphone, ton portable et le web",
-    "description": "Une app open-source pour Kilo CLI et douze autres agents de code en ligne de commande, sur tes machines et tes comptes. Sans sièges, sans option payante.",
+    "description": "Une app open-source pour Kilo CLI et {agentCount-1} autres agents de code en ligne de commande, sur tes machines et tes comptes. Sans sièges, sans option payante.",
     "ogTitle": "Kilo CLI sur ton téléphone, ton portable et ton navigateur",
-    "ogDescription": "Une seule app open-source pour Kilo et les douze autres agents de code en ligne de commande que tu as peut-être installés.",
+    "ogDescription": "Une seule app open-source pour Kilo et les {agentCount-1} autres agents de code en ligne de commande que tu as peut-être installés.",
     "ogImageAlt": "Le logo Happier au-dessus des mots : un seul client pour tous les agents de code IA."
   },
   "/agents/kiro": {

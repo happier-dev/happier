@@ -1,0 +1,673 @@
+/* Your own PRs & Issues Actions in five beats (JS: src/r11/engines/custom-actions.js; on /features/actions, /features/issues
+   and /features/software-factory). Windows are the shared app material (.aui); the step rail is the shared loop rail
+   (.ed-loop__stops, editorial.css). One beat at a time on one plate, on phones too (the rail scrolls sideways). */
+.cax {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cax [hidden] {
+  display: none !important;
+}
+.cax__rail {
+  max-width: 880px;
+  width: 100%;
+  margin: 0 auto;
+}
+.ed .cax__say {
+  min-height: 3em;
+  max-width: 64ch;
+  margin: 6px auto 22px;
+  font-size: 15.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-align: center;
+  text-wrap: balance;
+}
+.cax__stage {
+  padding: clamp(24px, 4vw, 56px) clamp(16px, 3vw, 40px);
+}
+.cax__panes {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+.cax__pane {
+  grid-area: 1 / 1;
+  display: grid;
+  justify-items: center;
+  align-content: center;
+  min-width: 0;
+  visibility: hidden;
+  opacity: 0;
+  transform: translateY(6px);
+  transition:
+    opacity 0.3s var(--ease-out),
+    transform 0.3s var(--ease-out),
+    visibility 0s 0.3s;
+}
+.cax__pane[data-on] {
+  visibility: visible;
+  opacity: 1;
+  transform: none;
+  transition:
+    opacity 0.3s var(--ease-out),
+    transform 0.3s var(--ease-out);
+}
+.cax__win {
+  width: 100%;
+}
+.cax__win--ed {
+  max-width: 520px;
+}
+.cax__win--entry {
+  max-width: 600px;
+}
+.cax__win--list {
+  max-width: 820px;
+}
+
+/* 1 · the Action editor */
+.cax__eh {
+  display: grid;
+  gap: 3px;
+  padding: 18px 20px 4px;
+}
+.cax__crumb {
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.cax__crumb span {
+  margin: 0 3px;
+}
+.cax__form {
+  padding: 8px 20px 6px;
+}
+.cax__act--mine:focus-visible,
+.cax__bact:focus-visible,
+.cax__bx:focus-visible,
+.cax__pick input:focus-visible + i {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.cax__foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  padding: 10px 20px 18px;
+}
+
+/* 2, 3 · the entry and what pressing your Action opens */
+.cax__entry {
+  display: grid;
+  gap: 3px;
+  padding: 20px 22px 18px;
+}
+.cax__src {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.cax__tt {
+  margin-top: 4px !important;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+}
+.cax__meta {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.cax__acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.cax__act {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 9px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+}
+.cax__act--mine {
+  color: var(--on-btn);
+  background: var(--btn);
+  box-shadow: none;
+}
+button.cax__act--mine {
+  cursor: pointer;
+  transition: transform 0.16s var(--ease-out);
+}
+button.cax__act--mine:active {
+  transform: scale(0.97);
+}
+.cax__act--mine[data-in] {
+  animation:
+    cax-arrive 0.45s var(--ease-out) both,
+    cax-ring 1.8s 0.35s var(--ease-out) both;
+}
+.cax__act--mine[data-pressed] {
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--fg) 14%, transparent);
+}
+@keyframes cax-arrive {
+  from {
+    opacity: 0;
+    transform: translateX(-8px) scale(0.96);
+  }
+}
+@keyframes cax-ring {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--sun) 0%, transparent);
+  }
+  25% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--sun) 45%, transparent);
+  }
+  100% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--sun) 0%, transparent);
+  }
+}
+.cax__session {
+  display: grid;
+  gap: 10px;
+  margin: 0 22px;
+  padding: 16px 0 20px;
+  border-top: 1px solid var(--aui-hair);
+}
+.cax__session[data-in] {
+  animation: cax-rise 0.4s var(--ease-out) both;
+}
+@keyframes cax-rise {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.cax__sh {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 14px;
+  color: var(--fg-2);
+}
+.cax__sh b {
+  font-weight: 600;
+  color: var(--fg);
+}
+.cax__sh small {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+.cax__draft {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px 10px;
+  padding: 12px 12px 10px 14px;
+  border-radius: 14px;
+  background: var(--aui-fill);
+}
+.cax__draft p {
+  grid-column: 1 / -1;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg);
+}
+.cax__att {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  justify-self: start;
+  height: 26px;
+  padding: 0 9px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  color: var(--fg-2);
+  background: var(--aui-fill-2);
+}
+.cax__send {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  color: var(--bg);
+  background: var(--fg);
+}
+.cax__note {
+  font-size: 13px;
+  color: var(--fg-3);
+}
+
+/* 4, 5 · the list, its selection bar and the Agent column */
+.cax__win--list {
+  padding-bottom: 76px;
+}
+.cax__tb {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 48px;
+  padding: 10px 14px;
+}
+.cax__tabs {
+  display: inline-flex;
+  gap: 2px;
+}
+.cax__tabs span {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+.cax__tabs span[data-on] {
+  color: var(--fg);
+  background: var(--aui-fill-2);
+}
+.cax__search {
+  display: inline-flex;
+  flex: 1;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  max-width: 260px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  background: var(--aui-fill);
+}
+.cax__search span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cax__pickact {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg);
+  box-shadow: inset 0 0 0 1px var(--aui-hair);
+  white-space: nowrap;
+}
+.cax__th,
+.cax__row {
+  display: grid;
+  grid-template-columns: 22px 18px minmax(0, 1fr) 150px 160px;
+  align-items: center;
+  column-gap: 12px;
+  padding: 0 16px;
+}
+.cax__th {
+  grid-template-columns: minmax(0, 1fr) 150px 160px;
+  padding-left: 68px;
+  min-height: 30px;
+  font-size: 12px;
+  color: var(--fg-3);
+  border-bottom: 1px solid var(--aui-hair);
+}
+.cax__rows {
+  display: grid;
+}
+.cax__row {
+  position: relative;
+  min-height: 48px;
+  transition: background-color 0.2s;
+}
+.cax__row + .cax__row::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 68px;
+  right: 0;
+  height: 1px;
+  background: var(--aui-hair);
+}
+.cax__row[data-on] {
+  background: var(--aui-fill);
+}
+.cax__pick {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  cursor: pointer;
+}
+.cax__pick::after {
+  content: '';
+  position: absolute;
+  inset: -11px;
+}
+.cax__pick input {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.cax__pick input:disabled {
+  cursor: default;
+}
+.cax__pick i {
+  display: grid;
+  place-items: center;
+  width: 17px;
+  height: 17px;
+  border-radius: 5px;
+  color: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--fg-4);
+  transition:
+    background-color 0.15s,
+    color 0.15s,
+    box-shadow 0.15s;
+}
+.cax__pick input:checked + i {
+  color: var(--bg);
+  background: var(--fg);
+  box-shadow: none;
+}
+.cax__kind {
+  display: grid;
+  place-items: center;
+  color: var(--fg-2);
+}
+.cax__t {
+  display: grid;
+  min-width: 0;
+}
+.cax__t b {
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cax__t small {
+  display: none;
+}
+.cax__where,
+.cax__t small {
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.cax__where {
+  display: flex;
+}
+.cax__agent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+.cax__agent[data-tone='live'] {
+  color: var(--fg-2);
+}
+.cax__agent[data-tone='live'] svg {
+  color: var(--live);
+}
+.cax__agent[data-tone='needs'] {
+  color: var(--attention);
+  font-weight: 500;
+}
+.cax__spin {
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 1.6px solid var(--fg-4);
+  border-top-color: var(--fg-2);
+  animation: cax-spin 0.8s linear infinite;
+}
+@keyframes cax-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+/* The floating selection bar (plugin-ui SelectionActionBar, pill geometry): count chip, destinations, ⋯, ✕. */
+.cax__bar {
+  position: absolute;
+  left: 50%;
+  bottom: 16px;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  max-width: calc(100% - 24px);
+  padding: 4px;
+  border-radius: 12px;
+  background: var(--aui-menu);
+  box-shadow: var(--aui-menu-sh);
+  transform: translateX(-50%);
+  animation: cax-bar 0.22s var(--ease-out) both;
+}
+@keyframes cax-bar {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+}
+.cax__count {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 32px;
+  padding: 0 8px 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+  background: var(--aui-fill-2);
+}
+.cax__count[data-state] {
+  background: none;
+  padding-right: 10px;
+}
+.cax__count[data-state] svg {
+  display: none;
+}
+.cax__bacts {
+  display: inline-flex;
+  gap: 2px;
+  min-width: 0;
+}
+.cax__bact {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  transition: background-color 0.15s;
+}
+button.cax__bact:hover {
+  background: var(--aui-fill-2);
+}
+button.cax__bact:active,
+.cax__bact[data-pressed] {
+  background: var(--aui-fill-2);
+}
+.cax__bact--more {
+  width: 32px;
+  padding: 0;
+  justify-content: center;
+  color: var(--fg-2);
+}
+.cax__prog {
+  width: 72px;
+  height: 3px;
+  margin: 0 8px;
+  border-radius: 2px;
+  background: var(--aui-fill-2);
+  overflow: hidden;
+}
+.cax__prog i {
+  display: block;
+  height: 100%;
+  width: 0;
+  border-radius: inherit;
+  background: var(--fg-2);
+  transition: width 0.4s var(--ease-out);
+}
+.cax__bx {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  color: var(--fg-2);
+}
+.cax__bx[data-label] {
+  width: auto;
+  padding: 0 10px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+}
+.cax__bx:hover {
+  background: var(--aui-fill-2);
+}
+
+@media (max-width: 960px) {
+  .cax__th,
+  .cax__row {
+    grid-template-columns: 22px 18px minmax(0, 1fr) 150px;
+  }
+  .cax__th {
+    grid-template-columns: minmax(0, 1fr) 150px;
+  }
+  .cax__where,
+  .cax__th span:nth-child(2) {
+    display: none;
+  }
+  .cax__t small {
+    display: flex;
+  }
+}
+@media (max-width: 720px) {
+  .ed .cax__say {
+    min-height: 4.5em;
+    margin-bottom: 14px;
+    font-size: 14.5px;
+  }
+  .cax__stage {
+    padding: 20px 12px;
+  }
+  .cax__win {
+    max-width: none;
+  }
+  .cax__eh {
+    padding: 16px 16px 2px;
+  }
+  .cax__form {
+    padding: 10px 16px 4px;
+  }
+  .cax__foot {
+    padding: 8px 16px 14px;
+  }
+  .cax__entry {
+    padding: 16px 16px 14px;
+  }
+  .cax__tt {
+    font-size: 16px;
+  }
+  .cax__session {
+    margin: 0 16px;
+    padding: 14px 0 16px;
+  }
+  .cax__tb {
+    padding: 8px 10px;
+  }
+  .cax__tabs span:first-child,
+  .cax__search {
+    display: none;
+  }
+  .cax__th {
+    padding-left: 58px;
+  }
+  .cax__th,
+  .cax__row {
+    grid-template-columns: 22px 16px minmax(0, 1fr) auto;
+    column-gap: 10px;
+    padding: 0 12px;
+  }
+  .cax__th {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .cax__row {
+    min-height: 56px;
+    padding-block: 7px;
+  }
+  .cax__row + .cax__row::before {
+    left: 58px;
+  }
+  .cax__t b {
+    white-space: normal;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    -webkit-box-orient: vertical;
+    line-height: 1.35;
+  }
+  .cax__agent {
+    justify-self: end;
+    white-space: normal;
+    text-align: right;
+    max-width: 92px;
+  }
+  /* The bar folds as the shared bar does on a narrow column: the count, the one kept action, ⋯ and ✕. */
+  .cax__bact[data-fold] {
+    display: none;
+  }
+  .cax__bar {
+    bottom: 12px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .cax__pane,
+  .cax__pane[data-on] {
+    transform: none;
+    transition: opacity 0.15s;
+  }
+  .cax__act--mine[data-in],
+  .cax__session[data-in],
+  .cax__bar {
+    animation: none;
+  }
+  .cax__spin {
+    animation: none;
+  }
+}

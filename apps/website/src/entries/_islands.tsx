@@ -8,6 +8,8 @@ import { ProviderMarkRow } from '../components/ProviderMarkRow';
 import { Footer } from '../sections/Footer';
 import { HeroBackdrop } from '../sections/HeroBackdrop';
 import { Nav } from '../sections/Nav';
+import { R11Nav } from '../r11/components/R11Nav';
+import { R11Footer } from '../r11/components/R11Footer';
 
 /**
  * Every island the site has, in one map shared by all 21 entries.
@@ -40,6 +42,14 @@ export const ISLANDS: IslandMap = {
     // Chrome — on every route, above the fold, needed for the first interaction.
     nav: Nav,
     footer: Footer,
+    'r11-nav': R11Nav,
+    'r11-footer': R11Footer,
+    'r11-world': lazyIsland(() => import('../r11/components/R11World').then((m) => m.R11World)),
+    'r11-editorial': lazyIsland(() => import('../r11/editorialHydrate').then((m) => m.R11EditorialIsland)),
+    'r11-page-boot': lazyIsland(() => import('../r11/components/R11PageBootIsland').then((m) => m.R11PageBootIsland)),
+    'supporter-code': lazyIsland(() => import('../r11/components/SupporterCodeIsland').then((m) => m.SupporterCodeIsland)),
+    'r11-agents': lazyIsland(() => import('../r11/components/R11AgentsIsland').then((m) => m.R11AgentsIsland)),
+    'agent-switch': lazyIsland(() => import('../r11/components/AgentSwitchIsland').then((m) => m.AgentSwitchIsland)),
     'install-command': InstallCommand,
     'handoff-to-computer': HandoffToComputer,
     'download-badges': DownloadBadges,

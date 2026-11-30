@@ -1,16 +1,16 @@
 {
   "/": {
-    "title": "Happier — Open-Source-App für Claude Code, Codex & 11",
-    "description": "Fahr Claude Code, Codex und 11 weitere Agents vom Handy, Browser oder Desktop. Open Source, Ende-zu-Ende-verschlüsselt, selbst hostbar.",
+    "title": "Happier — Open-Source-App für Claude Code, Codex & {agentCount-2}",
+    "description": "Fahr Claude Code, Codex und {agentCount-2} weitere Agents vom Handy, Browser oder Desktop. Open Source, Ende-zu-Ende-verschlüsselt, selbst hostbar.",
     "ogTitle": "Happier — Ein Client für jeden KI-Coding-Agent.",
-    "ogDescription": "Claude Code, Codex, OpenCode, Cursor und 9 weitere – in einer Ende-zu-Ende-verschlüsselten App, auf jedem Gerät, mit deinen eigenen Abos. Open Source und selbst hostbar.",
-    "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent. Claude Code, Codex, OpenCode, Cursor, Gemini, Copilot und 7 weitere."
+    "ogDescription": "Claude Code, Codex, OpenCode, Cursor und {agentCount-4} weitere – in einer Ende-zu-Ende-verschlüsselten App, auf jedem Gerät, mit deinen eigenen Abos. Open Source und selbst hostbar.",
+    "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent. Claude Code, Codex, OpenCode, Cursor, Antigravity, Copilot."
   },
   "/agents": {
-    "title": "Jeder KI-Coding-Agent, den Happier fährt – 13 und mehr",
-    "description": "Eine Open-Source-App für 13 Kommandozeilen-Coding-Agents – Claude Code, Codex, OpenCode, Pi und neun weitere – auf deinen Rechnern, mit deinen Konten.",
+    "title": "Jeder KI-Coding-Agent, den Happier fährt – {agentCount} und mehr",
+    "description": "Eine Open-Source-App für {agentCount} Kommandozeilen-Coding-Agents – Claude Code, Codex, OpenCode, Pi und {agentCount-4} weitere – auf deinen Rechnern, mit deinen Konten.",
     "ogTitle": "Jeder KI-Coding-Agent, den Happier fährt",
-    "ogDescription": "Dreizehn Kommandozeilen-Coding-Agents, eine App auf Handy, Browser und Desktop. Jeder läuft auf deinem eigenen Rechner, unter deinem Abo oder API-Key.",
+    "ogDescription": "{agentCount} Kommandozeilen-Coding-Agents, eine App auf Handy, Browser und Desktop. Jeder läuft auf deinem eigenen Rechner, unter deinem Abo oder API-Key.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
   "/agents/claude-code": {
@@ -41,13 +41,6 @@
     "ogDescription": "Cursor liefert einen headless Agent, der kein Editor-Fenster braucht. Happier fährt ihn auf deinem Rechner und legt die Unterhaltung auf dein Handy.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
-  "/agents/gemini": {
-    "title": "Gemini CLI auf jedem Gerät — Happier",
-    "description": "Googles Open-Source-Terminal-Agent läuft in deiner eigenen Umgebung, auch in deinem Cloud-Projekt. Happier trägt die Session verschlüsselt aufs Handy.",
-    "ogTitle": "Gemini CLI auf jedem Gerät, das du nutzt",
-    "ogDescription": "Googles Open-Source-Terminal-Agent, laufend gegen dein eigenes Google-Cloud-Projekt, wenn deine Organisation so arbeitet – lesbar vom Handy aus.",
-    "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
-  },
   "/agents/github-copilot": {
     "title": "GitHub Copilot CLI vom Handy — Happier",
     "description": "Fahr den Copilot-CLI-Agent auf deinem Rechner oder Build-Server und steuer ihn von überall. Unabhängiger Open-Source-Client, kein GitHub-Produkt.",
@@ -71,9 +64,9 @@
   },
   "/agents/kilo": {
     "title": "Kilo CLI auf Handy, Laptop und im Browser",
-    "description": "Eine Open-Source-App für Kilo CLI und zwölf weitere Kommandozeilen-Coding-Agents, auf deinen Rechnern mit deinen Konten. Keine Plätze, kein Gate.",
+    "description": "Eine Open-Source-App für Kilo CLI und {agentCount-1} weitere Kommandozeilen-Coding-Agents, auf deinen Rechnern mit deinen Konten. Keine Plätze, kein Gate.",
     "ogTitle": "Kilo CLI auf Handy, Laptop und im Browser",
-    "ogDescription": "Eine Open-Source-App für Kilo und die zwölf anderen Kommandozeilen-Coding-Agents, die du installiert haben könntest.",
+    "ogDescription": "Eine Open-Source-App für Kilo und die {agentCount-1} anderen Kommandozeilen-Coding-Agents, die du installiert haben könntest.",
     "ogImageAlt": "Der Happier-Schriftzug über den Worten: Ein Client für jeden KI-Coding-Agent."
   },
   "/agents/kiro": {

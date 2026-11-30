@@ -298,6 +298,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     steps:
       - name: Checkout exact candidate
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -314,6 +315,25 @@ jobs:
         env:
           npm_config_production: "false"
         uses: ./.github/actions/install-pnpm-dependencies
+      - name: Load the static Store export
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ job.workflow_repository }}
+          REFRESH_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          if [ ! -f apps/website/scripts/export-store.mjs ]; then exit 0; fi
+          run_id=$(gh run list --workflow refresh-website-store.yml --branch "$REFRESH_BRANCH" --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')
+          if [ -z "$run_id" ]; then
+            echo 'Run Refresh website Store on the default branch before promoting this candidate.' >&2
+            exit 1
+          fi
+          gh run download "$run_id" --name website-store-v1 --dir apps/website/public/r11/data/store
+          test -s apps/website/public/r11/data/store/index.json
+          if [ ! -d apps/website/public/r11/data/store/locations ]; then
+            echo 'Run Refresh website Store with the chunked exporter before promoting this candidate.' >&2
+            exit 1
+          fi
       # The build is unconditional: deploy_cloudflare publishes exactly these
       # bytes, so `run_build: false` must not be able to produce a promotion
       # with nothing to upload. The build itself is the gate — it runs

@@ -1,0 +1,81 @@
+/* MCP servers & Skills, set up once (engines/tools-hub.js): sources → Happier → every agent, on dotted wires. Shared by
+   /features/agents (#tools-skills, and its #providers-hub stage) and /features/plugins (#configure-once). */
+.ts__top { display: flex; align-items: center; justify-content: space-between; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 16px; }
+/* Tabs: the site's standard segmented control (.ed-seg, editorial.css); only the icon size is set here. */
+.ts__tabs canvas { display: block; flex: none; width: 16px; height: 16px; }
+.ts__tabs button:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ts__stage { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) clamp(176px, 17vw, 224px) minmax(0, 1fr); align-items: center; column-gap: clamp(48px, 7vw, 112px); min-height: 528px; padding: clamp(24px, 3.6vw, 56px); }
+.ts__wires { position: absolute; inset: 0; z-index: 1; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.ts__col, .ts__hub { position: relative; z-index: 2; min-width: 0; }
+.ed .ts__h { display: inline-block; margin: 0 0 10px; padding: 4px 10px; border-radius: 999px; font-size: 12.5px; line-height: 1.3; color: var(--fg-2); background: color-mix(in srgb, var(--bg-1) 82%, transparent); -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px); box-shadow: 0 0 0 1px var(--line) inset; }
+.ts__dst [data-ts-why] small { color: var(--fg-2); }
+.ts__dst [data-ts-why] .ts__got { color: var(--fg-2); background: var(--fill-2); }
+.ed .ts__status { min-height: 1.45em; max-width: 62ch; margin: 18px 0 0; font-size: 16px; line-height: 1.45; color: var(--fg); text-wrap: pretty; }
+@media (max-width: 760px) { .ed .ts__status { font-size: 15px; } }
+.ts__list { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.ts__item { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 10px 14px; border-radius: 12px; background: color-mix(in srgb, var(--bg-1) 84%, transparent); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); box-shadow: 0 0 0 1px var(--line) inset; }
+.ts__item canvas { display: block; flex: none; width: 22px; height: 22px; }
+.ts__item span { display: grid; gap: 1px; min-width: 0; }
+.ts__item b { overflow: hidden; font-size: 14.5px; font-weight: 500; line-height: 1.3; color: var(--fg); white-space: nowrap; text-overflow: ellipsis; }
+.ts__item small { overflow: hidden; font-size: 12.5px; line-height: 1.3; color: var(--fg-3); white-space: nowrap; text-overflow: ellipsis; }
+.ts[data-tab="skills"] .ts__src small { font-family: var(--mono); font-size: 12px; }
+.ts__got { flex: none; margin-left: auto; padding: 5px 9px; border-radius: 999px; font: 500 12px/1 var(--sans); font-variant-numeric: tabular-nums; color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); white-space: nowrap; transition: opacity .3s, transform .4s var(--ease-out); }
+.ts__hub { display: grid; justify-items: center; gap: 3px; padding: 20px 16px 18px; border-radius: 18px; text-align: center; background: color-mix(in srgb, var(--bg-1) 92%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); box-shadow: var(--shadow-window), 0 0 0 1px var(--line-2) inset; }
+.ts__hub canvas { display: block; width: 34px; height: 34px; margin-bottom: 6px; }
+.ts__hub b { font-size: 16px; font-weight: 600; letter-spacing: -.01em; color: var(--fg); }
+.ts__hub strong { font: 500 13.5px/1.3 var(--sans); font-variant-numeric: tabular-nums; color: var(--sun-ink); }
+.ed .ts__hub small { margin-top: 4px; font-size: 12.5px; line-height: 1.4; color: var(--fg-2); text-wrap: balance; }
+/* Dotted wires that always drift toward the agents; a sun pulse runs each wire once when the set changes. */
+.ts__u { fill: none; stroke: color-mix(in srgb, var(--bg-1) 80%, transparent); stroke-width: 10; stroke-linecap: round; }
+.ts__w { fill: none; stroke: var(--fg-2); stroke-width: 2.6; stroke-linecap: round; stroke-dasharray: 0 7; animation: ts-flow 1.4s linear infinite; }
+@keyframes ts-flow { to { stroke-dashoffset: -14; } }
+.ts__p { fill: none; stroke: var(--sun); stroke-width: 7; stroke-linecap: round; stroke-dasharray: 0 200; opacity: 0; }
+.ts[data-flow="run"] .ts__p--in { animation: ts-pulse .8s var(--ease-out) calc(var(--i) * 70ms) both; }
+.ts[data-flow="run"] .ts__p--out { animation: ts-pulse .8s var(--ease-out) calc(700ms + var(--i) * 90ms) both; }
+@keyframes ts-pulse { 0% { stroke-dashoffset: 0; opacity: 0; } 12% { opacity: 1; } 88% { opacity: 1; } 100% { stroke-dashoffset: -100; opacity: 0; } }
+.ts[data-flow="run"] .ts__src .ts__item { animation: ts-in .42s var(--ease-out) calc(var(--i) * 50ms) both; }
+@keyframes ts-in { from { opacity: 0; transform: translateY(6px); } }
+.ts[data-flow="run"] .ts__got { opacity: 0; transform: translateX(-4px); }
+.ts[data-flow="done"] .ts__got { transition-delay: calc(var(--i) * 90ms); }
+@media (max-width: 1040px) {
+  .ts__stage { grid-template-columns: minmax(0, 1fr) 168px minmax(0, 1fr); column-gap: 44px; padding: 28px; }
+  .ts__got { display: none; }
+}
+@media (max-width: 760px) {
+  .ts__stage { grid-template-columns: minmax(0, 1fr); row-gap: 48px; min-height: 0; padding: 20px 14px 24px; }
+  .ts__hub { justify-self: center; width: min(100%, 280px); }
+  .ts__src .ts__list { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .ts__src .ts__item { gap: 9px; padding: 9px 10px; }
+  .ts__src .ts__item small { display: none; }
+  .ts__src .ts__item b { font-size: 13.5px; white-space: normal; }
+  .ts__got { display: inline-block; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ts__w, .ts__p, .ts[data-flow] .ts__src .ts__item { animation: none !important; }
+  .ts__got { transition: none; }
+}
+
+/* ── MCP & Skills v8: per-tool Off / Ask / Allow, Adopt, and the "Where it's on" rule under the hub. ────────────────── */
+.ts__item--perm { flex-wrap: wrap; row-gap: 8px; }
+.ts__item > .ts__perm { display: inline-flex; flex-basis: 100%; gap: 4px; padding-left: 34px; }
+.ts__perm button, .ts__adopt { height: 24px; padding: 0 9px; border-radius: 999px; font: 500 11.5px/1 var(--sans); color: var(--fg-3); box-shadow: 0 0 0 1px var(--line) inset; transition: color .2s, background-color .2s, box-shadow .2s; }
+.ts__perm button:hover, .ts__adopt:hover { color: var(--fg); }
+.ts__perm button[aria-pressed="true"] { color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.ts__perm button[aria-pressed="true"][data-ts-perm="allow"] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); box-shadow: none; }
+.ts__perm button[aria-pressed="true"][data-ts-perm="ask"] { color: var(--sun-ink); background: color-mix(in srgb, var(--sun) 16%, transparent); box-shadow: none; }
+.ts__adopt { display: inline-flex; align-items: center; gap: 5px; flex: none; margin-left: auto; color: var(--fg); background: var(--fill-2); box-shadow: 0 0 0 1px var(--line-2) inset; }
+.ts__adopt[aria-pressed="true"] { color: var(--live); background: color-mix(in srgb, var(--live) 13%, transparent); box-shadow: none; }
+.ts__perm button:focus-visible, .ts__adopt:focus-visible { outline: 2px solid var(--azure); outline-offset: 2px; }
+.ed .ts__rule { display: grid; gap: 2px; width: 100%; margin: 12px 0 0; padding-top: 11px; border-top: 1px solid var(--line); font-size: 12px; line-height: 1.35; color: var(--fg-3); text-wrap: balance; }
+.ts__hub .ts__rule b { font-size: 12px; font-weight: 500; letter-spacing: 0; color: var(--fg-2); }
+
+@media (max-width: 760px) {
+  .ts__tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
+  .ts__tabs button { justify-content: center; height: auto; min-height: 34px; padding: 6px 6px; font-size: 11.5px; line-height: 1.2; white-space: normal; text-align: center; }
+  .ts__tabs canvas { display: none; }
+  .ts__item > .ts__perm { padding-left: 0; }
+  .ts__item--perm small { display: block !important; }
+  .ts[data-tab="found"] .ts__src .ts__list, .ts[data-tab="mcp"] .ts__src .ts__list { grid-template-columns: minmax(0, 1fr); }
+  .ts[data-tab="found"] .ts__src .ts__item small { display: block; }
+  .ts__dst .ts__item small { white-space: normal; text-wrap: pretty; }
+}

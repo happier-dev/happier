@@ -117,6 +117,7 @@ export function setTheme(next: ThemeName): void {
     const root = document.documentElement;
     root.classList.toggle('dark', next === 'dark');
     root.classList.toggle('light', next === 'light');
+    root.dataset.theme = next;
     try {
         window.localStorage.setItem(STORAGE_KEY, next);
     } catch {

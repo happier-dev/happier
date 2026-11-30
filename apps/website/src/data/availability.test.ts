@@ -112,11 +112,15 @@ describe('an upcoming agent is never described as though it ran', () => {
      * unreleased agent into the list of ones you can install.
      */
     it('keeps upcoming agents out of the shipped grid', () => {
-        const gridEnd = markup.indexOf('data-section="agents-upcoming"');
+        // The page's own content. The sitewide 0.3 header (its Agents menu lists every bundled 0.3 Agent,
+        // agentRoster.ts) sits outside <main> on every page and is not this page's shipped grid.
+        const content = markup.slice(markup.indexOf('<main'), markup.lastIndexOf('</main>'));
+        expect(content, '/agents renders its content inside <main>').not.toBe('');
+        const gridEnd = content.indexOf('data-section="agents-upcoming"');
         expect(gridEnd, 'the upcoming band is missing from /agents').toBeGreaterThan(-1);
         for (const agent of UPCOMING_AGENTS) {
             expect(
-                markup.indexOf(agent.name),
+                content.indexOf(agent.name),
                 `'${agent.name}' appears above the upcoming band, where every other name on ` +
                     'the page is something you can install today',
             ).toBeGreaterThan(gridEnd);

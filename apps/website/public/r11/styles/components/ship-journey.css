@@ -1,0 +1,159 @@
+/* Steppable journey (src/r11/engines/ship-journey.js): the shared step rail (editorial.css "Step rail"), one panel per stop with copy and a real screen on a
+   plate. Used on /features/servers (#ship, #server-story) and /features/deployments (#journey). */
+  .sv-sh {
+    display: grid;
+    gap: 18px;
+  }
+  .sv-sh .sv-ico {
+    display: inline-grid;
+    place-items: center;
+    flex: none;
+    width: 16px;
+    height: 16px;
+    font-style: normal;
+  }
+  .sv-sh .sv-ico svg {
+    width: 100%;
+    height: 100%;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .sv-sh .sv-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 40px;
+    padding: 0 16px;
+    border: 0;
+    border-radius: 999px;
+    font: 500 14px/1 var(--sans);
+    color: var(--on-btn);
+    background: var(--btn);
+    cursor: pointer;
+    transition:
+      opacity 0.2s,
+      transform 0.12s;
+  }
+  .sv-sh .sv-btn:active {
+    transform: scale(0.97);
+  }
+  .sv-sh .sv-btn:focus-visible {
+    outline: 2px solid var(--azure);
+    outline-offset: 2px;
+  }
+
+  .sv-sh__stage {
+    display: grid;
+  }
+  .sv-sh__panel {
+    grid-area: 1 / 1;
+    display: grid;
+    grid-template-columns: minmax(0, 4fr) minmax(0, 7fr);
+    gap: clamp(20px, 3vw, 44px);
+    align-items: center;
+    opacity: 0;
+    visibility: hidden;
+    transition:
+      opacity 0.3s var(--ease-out),
+      visibility 0s 0.3s;
+  }
+  .sv-sh__panel[data-on] {
+    opacity: 1;
+    visibility: visible;
+    transition: opacity 0.3s var(--ease-out);
+  }
+  .sv-sh__copy h3 {
+    margin: 0;
+    font-size: clamp(20px, 2vw, 24px);
+    font-weight: 500;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    color: var(--fg);
+    text-wrap: balance;
+  }
+  .sv-sh__copy > p {
+    margin: 10px 0 0;
+    font-size: 15.5px;
+    line-height: 1.55;
+    color: var(--fg-2);
+    text-wrap: pretty;
+  }
+  .sv-sh__copy .sv-btn {
+    margin-top: 18px;
+  }
+  .sv-sh__fig {
+    margin: 0;
+    min-width: 0;
+  }
+  .sv-sh__plate {
+    display: grid;
+    place-items: center;
+    min-height: clamp(380px, 38vw, 520px);
+    padding: clamp(18px, 3vw, 40px);
+  }
+  .sv-sh__vis {
+    display: grid;
+    place-items: center;
+    width: 100%;
+    min-width: 0;
+  }
+  .sv-sh__vis > .ed-fit {
+    width: min(100%, calc(var(--nat-w, 4000) * 1px));
+    max-height: 100%;
+  }
+  .sv-sh__panel[id$='-p-describe'] .sv-sh__vis > .ed-fit {
+    width: min(100%, 470px);
+  }
+  .sv-sh__panel[id$='-p-live'] .sv-sh__vis > .ed-fit {
+    width: min(100%, 520px);
+  }
+  .sv-sh__vis .ed-shot {
+    box-shadow: var(--shadow-float);
+  }
+  .sv-sh__pts {
+    list-style: none;
+    margin: 16px 0 0;
+    padding: 0;
+    display: grid;
+    gap: 9px;
+  }
+  .sv-sh__pts li {
+    display: flex;
+    gap: 9px;
+    align-items: flex-start;
+    font-size: 14.5px;
+    line-height: 1.45;
+    color: var(--fg);
+  }
+  .sv-sh__pts .sv-ico {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    margin-top: 2px;
+    color: var(--live);
+  }
+  .sv-sh__read {
+    margin: 0;
+    min-height: 1.5em;
+    font-size: 14.5px;
+    color: var(--fg-2);
+  }
+
+  @media (max-width: 1023px) {
+    /* Panels keep sharing one cell on phones too, so the section holds the tallest stop's height and the page never
+       moves while the rail walks (owner, 2026-11-29: demos must not grow while they animate). */
+    .sv-sh__panel {
+      grid-template-columns: minmax(0, 1fr);
+      align-items: start;
+      align-content: start;
+    }
+  }
+  @media (max-width: 639px) {
+    .sv-sh__plate {
+      min-height: 0;
+      padding: 16px 12px;
+    }
+  }

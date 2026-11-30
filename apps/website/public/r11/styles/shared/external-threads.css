@@ -1,0 +1,616 @@
+/* External conversations into Happier: one diagram shared by /features/discussions and /features/channels
+   (src/r11/shared/externalThreads.js). Pages opt in with `styles: ['external-threads']` in their data. */
+.xt {
+  --xt-fill: color-mix(in srgb, var(--bg-1) 86%, transparent);
+  --xt-top: rgba(255, 255, 255, 0.1);
+  --xt-ring: var(--line-2);
+  --xt-shadow: var(--shadow-window);
+  --xt-row: rgba(255, 255, 255, 0.035);
+}
+:root[data-theme='light'] .xt {
+  --xt-fill: #fff;
+  --xt-top: #fff;
+  --xt-ring: rgba(25, 23, 20, 0.07);
+  --xt-row: rgba(25, 23, 20, 0.028);
+  --xt-shadow:
+    0 30px 70px -28px rgba(60, 40, 20, 0.22),
+    0 8px 22px -10px rgba(60, 40, 20, 0.12);
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .xt {
+    --xt-fill: #fff;
+    --xt-top: #fff;
+    --xt-ring: rgba(25, 23, 20, 0.07);
+    --xt-row: rgba(25, 23, 20, 0.028);
+    --xt-shadow:
+      0 30px 70px -28px rgba(60, 40, 20, 0.22),
+      0 8px 22px -10px rgba(60, 40, 20, 0.12);
+  }
+}
+/* Top-lit glass: the top edge brighter than the sides. */
+.xt-glass {
+  position: relative;
+  border-radius: 16px;
+  background: var(--xt-fill);
+  -webkit-backdrop-filter: blur(18px) saturate(1.3);
+  backdrop-filter: blur(18px) saturate(1.3);
+  box-shadow:
+    inset 0 1px 0 var(--xt-top),
+    0 0 0 1px var(--xt-ring) inset,
+    var(--xt-shadow);
+}
+.xt-glass::before {
+  content: '';
+  position: absolute;
+  inset: 0 12% auto;
+  height: 1px;
+  border-radius: 1px;
+  background: linear-gradient(90deg, transparent, var(--xt-top), transparent);
+  pointer-events: none;
+}
+.xt button:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+.xt__stage {
+  display: grid;
+  padding: clamp(22px, 3.4vw, 52px);
+}
+.xt__grid {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 0.82fr) minmax(36px, 0.26fr) minmax(
+      0,
+      1.2fr
+    ) minmax(36px, 0.26fr) minmax(0, 1.05fr);
+  align-items: stretch;
+}
+.xt__col {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  min-width: 0;
+}
+.xt .xt__h {
+  margin: 0 0 4px 4px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+}
+
+/* Sources: the app's own mark leads, name and place beside it. */
+.xt__src {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 14px;
+  text-align: left;
+  opacity: 0.6;
+  transition:
+    opacity 0.25s,
+    transform 0.3s var(--ease-out),
+    box-shadow 0.25s;
+}
+.xt__src:hover {
+  opacity: 0.9;
+}
+.xt__src[aria-checked='true'] {
+  opacity: 1;
+  transform: translateX(5px);
+  box-shadow:
+    inset 0 1px 0 var(--xt-top),
+    0 0 0 1.5px color-mix(in srgb, var(--sun) 55%, transparent) inset,
+    var(--xt-shadow);
+}
+.xt__logo {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+}
+.xt__src canvas {
+  display: block;
+  width: 26px;
+  height: 26px;
+}
+.xt__src > span:last-child {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.xt__src b {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.xt__src small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Wires: dotted at rest; the active one carries the message in, the out wires carry the result. */
+.xt__wires {
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.xt__w {
+  fill: none;
+  stroke: var(--line-2);
+  stroke-width: 1.5;
+  stroke-dasharray: 1 2.4;
+  transition: stroke 0.3s;
+}
+.xt__w.is-on {
+  stroke: color-mix(in srgb, var(--sun) 70%, transparent);
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+.xt__w--out {
+  stroke: var(--line-2);
+}
+.xt[data-phase='4'] .xt__w--out {
+  stroke: color-mix(in srgb, var(--live) 70%, transparent);
+  stroke-width: 2;
+  stroke-dasharray: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .xt[data-phase='0'] .xt__w.is-on,
+  .xt[data-phase='1'] .xt__w.is-on {
+    stroke: var(--sun);
+    stroke-dasharray: 5 5;
+    animation: xt-flow 1.1s linear infinite;
+  }
+  .xt[data-phase='4'] .xt__w--out {
+    stroke: var(--live);
+    stroke-dasharray: 5 5;
+    animation: xt-flow 1.4s linear 2;
+  }
+}
+@keyframes xt-flow {
+  from {
+    stroke-dashoffset: 100;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+/* Happier: the wordmark and the lock on top; the two checks and the target inside. */
+.xt__hub {
+  display: grid;
+  gap: 14px;
+  padding: 16px 16px 16px;
+}
+.xt .xt__brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 0 2px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.xt-logo {
+  display: block;
+  height: 20px;
+  width: auto;
+}
+.xt-logo--on-light {
+  display: none;
+}
+:root[data-theme='light'] .xt-logo--on-dark {
+  display: none;
+}
+:root[data-theme='light'] .xt-logo--on-light {
+  display: block;
+}
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme='dark']) .xt-logo--on-dark {
+    display: none;
+  }
+  :root:not([data-theme='dark']) .xt-logo--on-light {
+    display: block;
+  }
+}
+.xt__e2e {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 13%, transparent);
+  white-space: nowrap;
+}
+.xt__steps {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xt__step {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  min-width: 0;
+}
+.xt__step i {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  font: 600 11px/1 var(--sans);
+  font-style: normal;
+  color: var(--fg-3);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+  transition:
+    color 0.25s,
+    background-color 0.25s,
+    box-shadow 0.25s;
+}
+.xt__step.is-now i {
+  color: var(--fg);
+  box-shadow: 0 0 0 1.5px var(--sun) inset;
+}
+.xt__step.is-done i {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 15%, transparent);
+  box-shadow: none;
+}
+.xt__step > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.xt__step b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.xt__step small {
+  overflow: hidden;
+  font-size: 12.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xt__step.is-done small {
+  color: var(--fg-2);
+}
+.xt__target {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 13px;
+  background: var(--xt-row);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.xt .xt__th {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+}
+.xt__th canvas {
+  display: block;
+  flex: none;
+  width: 18px;
+  height: 18px;
+}
+.xt__th > span {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+.xt__th b {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xt__th small {
+  overflow: hidden;
+  font-size: 12px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xt__msg {
+  min-height: 74px;
+  padding: 11px 12px;
+  border-radius: 11px;
+  background: var(--xt-fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  animation: xt-in 0.4s var(--ease-out) both;
+}
+.xt .xt__from {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0;
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.xt__from b {
+  font-weight: 600;
+  color: var(--fg-2);
+}
+.xt__from canvas {
+  display: block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.xt .xt__mb {
+  margin: 5px 0 0;
+  font-size: 14px;
+  line-height: 1.45;
+  color: var(--fg);
+  text-wrap: pretty;
+}
+.xt__mark {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+.xt__msg--wait {
+  display: grid;
+  align-content: center;
+  gap: 8px;
+  animation: none;
+}
+.xt__msg--wait span {
+  height: 8px;
+  border-radius: 4px;
+  background: var(--fill-2);
+}
+.xt__msg--wait span:last-child {
+  width: 62%;
+}
+@keyframes xt-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+/* Who hears it / what happens next. */
+.xt__col--out {
+  gap: 14px;
+}
+.xt__card {
+  padding: 12px 12px 8px;
+}
+.xt .xt__ch {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0 0 6px;
+  padding: 0 2px;
+}
+.xt__ch canvas {
+  display: block;
+  flex: none;
+  width: 16px;
+  height: 16px;
+  align-self: center;
+}
+.xt__ch b {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.xt__ch small {
+  font-size: 12px;
+  color: var(--fg-3);
+}
+.xt__card ul {
+  display: grid;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.xt__card li {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  min-width: 0;
+  padding: 7px 2px;
+}
+.xt__card li + li {
+  border-top: 1px solid var(--line);
+}
+.xt__av {
+  position: relative;
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  font: 600 9.5px/1 var(--sans);
+  color: #fff;
+  background: var(--av, var(--fill-2));
+}
+.xt__av--agent {
+  color: var(--fg);
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.xt__av canvas {
+  display: block;
+  width: 15px;
+  height: 15px;
+}
+.xt__card li > span:nth-child(2) {
+  display: grid;
+  gap: 0;
+  flex: 1;
+  min-width: 0;
+}
+.xt__card li b {
+  overflow: hidden;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--fg);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xt__card li small {
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--fg-3);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.xt__res {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 3px 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--fg-3);
+  background: var(--fill);
+  transition:
+    color 0.25s,
+    background-color 0.25s;
+}
+.xt__res.is-on {
+  color: var(--live);
+  background: color-mix(in srgb, var(--live) 14%, transparent);
+}
+.xt__res.is-wait {
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 15%, transparent);
+}
+.xt .xt__reply {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 2px 2px 6px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  font-size: 13px;
+  color: var(--fg-3);
+  background: var(--xt-row);
+}
+.xt .xt__reply.is-on {
+  color: var(--fg);
+}
+.xt__reply svg {
+  flex: none;
+  color: var(--live);
+}
+.xt .xt__status {
+  min-height: 2.9em;
+  max-width: 72ch;
+  margin: 16px 0 0;
+  font-size: 15.5px;
+  line-height: 1.45;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+
+@media (max-width: 1040px) {
+  .xt__grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .xt__wires {
+    display: none;
+  }
+  .xt__col {
+    position: relative;
+  }
+  .xt__col + .xt__col {
+    margin-top: 44px;
+  }
+  .xt__col + .xt__col::before {
+    content: '';
+    position: absolute;
+    left: 50%;
+    top: -38px;
+    width: 2px;
+    height: 30px;
+    border-radius: 2px;
+    background: linear-gradient(
+      var(--sun),
+      color-mix(in srgb, var(--sun) 0%, transparent)
+    );
+  }
+  .xt__col--src {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .xt__col--src .xt__h {
+    grid-column: 1 / -1;
+  }
+  .xt__src {
+    flex-direction: column;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 4px;
+    text-align: center;
+  }
+  .xt__src > span:last-child {
+    justify-items: center;
+  }
+  .xt__src small {
+    display: none;
+  }
+  .xt__src[aria-checked='true'] {
+    transform: none;
+  }
+  .xt__col--out {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 720px) {
+  .xt__stage {
+    padding: 14px 10px 18px;
+  }
+  .xt__src b {
+    font-size: 11.5px;
+    font-weight: 500;
+  }
+  .xt__src canvas {
+    width: 22px;
+    height: 22px;
+  }
+  .xt__col--out {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .xt .xt__status {
+    font-size: 14.5px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .xt__msg,
+  .xt__src,
+  .xt__step i {
+    animation: none;
+    transition: none;
+  }
+}

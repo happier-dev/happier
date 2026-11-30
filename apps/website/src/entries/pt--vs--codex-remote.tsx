@@ -3,7 +3,6 @@ import { mount } from './_mount';
 import { registerOverlay } from '../i18n/siteData';
 import ns_agents from '../i18n/generated/slices/pt/agents.json';
 import ns_codexRemote from '../i18n/generated/slices/pt/codexRemote.json';
-import ns_navigation from '../i18n/generated/slices/pt/navigation.json';
 import ns_pageProse from '../i18n/generated/slices/pt/pageProse.json';
 
 
@@ -13,7 +12,7 @@ import ns_pageProse from '../i18n/generated/slices/pt/pageProse.json';
 // was measured to read — scripts/i18n-slice-overlays.mjs renders the page to
 // find them and proves the set reproduces its HTML byte for byte. Rollup
 // shares each namespace chunk between the routes that import it.
-registerOverlay('pt', Object.assign({}, ns_agents, ns_codexRemote, ns_navigation, ns_pageProse));
+registerOverlay('pt', Object.assign({}, ns_agents, ns_codexRemote, ns_pageProse));
 
 /** `/vs/codex-remote` — see src/entries/home.tsx for what an entry may and may not import. */
 mount('pt');

@@ -12,6 +12,11 @@ import type {
 } from '@/keyboard/types';
 import type { Settings } from '@/sync/domains/settings/settings';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
+import {
+    KEYBOARD_SHORTCUT_COMMAND_GROUP_ORDER,
+    resolveKeyboardShortcutCommandGroupId,
+    type KeyboardShortcutCommandGroupId,
+} from '@/keyboard/commandGroups';
 
 export type KeyboardShortcutSettingsConflict = Readonly<{
     id: string;
@@ -53,57 +58,16 @@ export type KeyboardShortcutSettingsCommandRow = Readonly<{
     hasOverride: boolean;
 }>;
 
-/** The part of the app a command acts on; settings list commands under these headings. */
-export type KeyboardShortcutCommandGroupId = 'general' | 'panes' | 'sessions' | 'composer' | 'transcript' | 'splitView' | 'browser' | 'review' | 'terminal' | 'search' | 'files' | 'code' | 'annotate';
+export {
+    KEYBOARD_SHORTCUT_COMMAND_GROUP_ORDER,
+    resolveKeyboardShortcutCommandGroupId,
+    type KeyboardShortcutCommandGroupId,
+} from '@/keyboard/commandGroups';
 
 export type KeyboardShortcutSettingsCommandGroup = Readonly<{
     id: KeyboardShortcutCommandGroupId;
     rows: readonly KeyboardShortcutSettingsCommandRow[];
 }>;
-
-export const KEYBOARD_SHORTCUT_COMMAND_GROUP_ORDER: readonly KeyboardShortcutCommandGroupId[] = [
-    'general', 'panes', 'sessions', 'composer', 'transcript', 'review', 'splitView', 'browser', 'terminal', 'search', 'files', 'code', 'annotate',
-];
-
-/** Commands are grouped by their id's area; anything new and unrecognised lands under General. */
-export function resolveKeyboardShortcutCommandGroupId(commandId: KeyboardCommandId): KeyboardShortcutCommandGroupId {
-    if (commandId === 'session.model.choose') return 'composer';
-    if (commandId.startsWith('session.action:')) return 'sessions';
-    if (commandId.startsWith('annotation.') || commandId === 'media.annotate') return 'annotate';
-    if (commandId.startsWith('review.') || commandId === 'editor.selection.ask' || commandId === 'files.track.toggle' || commandId === 'file.blame.toggle') return 'review';
-    const area = commandId.split('.')[0];
-    switch (area) {
-        case 'shell':
-        case 'panes':
-            return 'panes';
-        case 'terminal':
-            return 'terminal';
-        case 'find':
-        case 'search':
-            return 'search';
-        case 'files':
-        case 'media':
-            return 'files';
-        case 'code':
-            return 'code';
-        case 'session':
-        case 'sessions':
-        case 'sessionList':
-            return 'sessions';
-        case 'composer':
-        case 'mode':
-        case 'permission':
-            return 'composer';
-        case 'transcript':
-            return 'transcript';
-        case 'workspace':
-            return 'splitView';
-        case 'browser':
-            return 'browser';
-        default:
-            return 'general';
-    }
-}
 
 export type KeyboardShortcutSettingsModel = Readonly<{
     singleKeyShortcutsEnabled: boolean;

@@ -1,0 +1,146 @@
+/* Plans, open, supporters and badges: what these four pages share on top of lab.css. Type, rhythm and sections repeat the
+   home page's values so the pages read as one site; the pass, the badge chips and the money marks live here too. */
+:root {
+  --band: clamp(88px, 9vw, 144px); --gut: clamp(20px, 2.6vw, 36px); --frame-inset: 12px; --frame-top: 72px;
+  --rule: var(--line); --rule-2: var(--line-2);
+  --gold: #e8a93e; --gold-ink: #ffcf86;
+  --frame-fill: rgba(14, 13, 12, 0.46); --frame-pool: rgba(12, 11, 10, 0.86);
+}
+:root[data-theme="light"] { --gold: #c98510; --gold-ink: #8f4c00; --frame-fill: #fff; --frame-pool: rgba(255, 255, 255, 0.92); }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) { --gold: #c98510; --gold-ink: #8f4c00; --frame-fill: #fff; --frame-pool: rgba(255, 255, 255, 0.92); } }
+html { scroll-padding-top: 88px; }
+[hidden] { display: none !important; }
+
+/* ── Type: the home page's ──────────────────────────────────────────────────────────────────────────────── */
+h1, .h2, h3 { font-family: var(--display); margin: 0; text-wrap: balance; }
+h1 { font-size: var(--fs-display); font-weight: 400; line-height: 1.02; letter-spacing: var(--track-display); }
+.h2 { font-size: var(--fs-h2); font-weight: 400; line-height: 1.08; letter-spacing: var(--track-h2); }
+h3 { font-size: var(--fs-h3); font-weight: 500; line-height: 1.3; letter-spacing: -0.014em; }
+.soft { color: var(--fg-3); }
+.lede { margin: 18px 0 0; max-width: 58ch; color: var(--fg-2); font-size: var(--fs-lede); line-height: 1.55; text-wrap: pretty; }
+.ul { color: var(--fg); text-decoration: underline; text-decoration-color: var(--line-2); text-underline-offset: 3px; transition: text-decoration-color .2s; }
+.ul:hover { text-decoration-color: var(--fg-3); }
+.kicker { display: inline-flex; align-items: center; gap: 9px; margin: 0 0 16px; font-size: 15px; font-weight: 500; letter-spacing: -0.008em; color: var(--fg-2); }
+.kicker canvas, .kicker svg { flex: none; }
+
+/* ── Sections: a rule above each, the home page's bands ─────────────────────────────────────────────────── */
+main { position: relative; }
+.s { position: relative; z-index: 1; }
+.s > .page { position: relative; width: min(100% - 24px, var(--page)); margin-inline: auto; padding: var(--band) var(--gut); border-top: 1px solid var(--rule); }
+.s--norule > .page { border-top: 0; }
+.s--tight > .page { padding-block: clamp(64px, 6vw, 96px); }
+.head { max-width: 760px; margin-bottom: clamp(36px, 4vw, 56px); }
+.head--center { margin-inline: auto; text-align: center; }
+.head--center .lede { margin-inline: auto; }
+.read { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 7fr); gap: 64px; align-items: start; }
+.read__head { position: sticky; top: 112px; }
+@media (max-width: 900px) { .read { grid-template-columns: minmax(0, 1fr); gap: 32px; } .read__head { position: static; } }
+
+/* A hero that is not framed: words on the sky, first thing under the nav. */
+.plainhero { padding-top: calc(var(--frame-top) + clamp(56px, 7vw, 104px)); padding-bottom: clamp(40px, 5vw, 72px); }
+.plainhero--center { text-align: center; }
+.plainhero--center h1, .plainhero--center .lede { margin-inline: auto; }
+.plainhero .eyebrow { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--fg-2); margin-bottom: 20px; }
+.plainhero .eyebrow i { width: 6px; height: 6px; border-radius: 9px; background: var(--sun); }
+.actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 28px; }
+.plainhero--center .actions { justify-content: center; }
+.btn svg { flex: none; }
+.btn .count { color: inherit; opacity: .6; font-weight: 400; font-variant-numeric: tabular-nums; }
+
+/* In-flow sheet: strong fill, flat edge, cells flush. */
+.sheet { border-radius: var(--r-3); overflow: hidden; background: linear-gradient(to bottom, var(--finish-top), transparent 32px), linear-gradient(to top, var(--finish-bottom), transparent 32px), var(--sheet);
+  border: 1px solid var(--edge); border-top-color: var(--card-edge-top); border-bottom-color: var(--card-edge-bottom); box-shadow: var(--shadow-card); }
+
+/* Honest labels. A placeholder always says so, in the same quiet pill. */
+.tag { display: inline-flex; align-items: center; gap: 6px; height: 24px; padding: 0 9px; border-radius: 999px; font-size: 12.5px; line-height: 1; white-space: nowrap; color: var(--fg-2); box-shadow: 0 0 0 1px var(--line-2) inset; background: var(--fill); }
+.tag i { width: 5px; height: 5px; border-radius: 9px; background: var(--attention); flex: none; }
+.tag--plain i { display: none; }
+.token { font: 400 0.86em/1 var(--mono); padding: 2px 6px; border-radius: 5px; background: var(--fill-2); color: var(--fg-2); }
+
+/* FAQ: the home page's. */
+.faq__list { padding: 4px 24px; border-radius: var(--r-3); }
+.qa + .qa { border-top: 1px solid var(--line); }
+.qa summary { list-style: none; cursor: pointer; display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 17px 0; font-weight: 500; font-size: 16px; letter-spacing: -.01em; border-radius: 6px; }
+.qa summary::-webkit-details-marker { display: none; }
+.qa summary svg { flex: none; color: var(--fg-3); transition: transform .4s var(--ease-out); }
+.qa[open] summary svg { transform: rotate(45deg); }
+.qa__a { padding: 0 40px 20px 0; color: var(--fg-2); font-size: 15px; line-height: 1.65; }
+.qa__a p { margin: 0 0 12px; text-wrap: pretty; } .qa__a p:last-child { margin-bottom: 0; }
+@media (prefers-reduced-motion: no-preference) { @supports selector(::details-content) {
+  :root { interpolate-size: allow-keywords; }
+  .qa::details-content { height: 0; overflow: clip; opacity: 0; transition: height .4s var(--ease-out), opacity .3s, content-visibility .4s allow-discrete; }
+  .qa[open]::details-content { height: auto; opacity: 1; }
+} }
+@media (max-width: 620px) { .faq__list { padding: 2px 16px; } .qa__a { padding-right: 0; } }
+
+/* The planet behind a page's closing or opening words: the home page's stage layers. */
+.stage { position: absolute; inset: 0; }
+.stage__layer { position: absolute; inset: 0; }
+.stage__bloom { filter: blur(16px) saturate(1.4); mix-blend-mode: screen; opacity: .8; }
+:root[data-theme="light"] .stage__bloom { filter: blur(22px) saturate(1.15); mix-blend-mode: multiply; opacity: .32; }
+@media (prefers-color-scheme: light) { :root:not([data-theme="dark"]) .stage__bloom { filter: blur(22px) saturate(1.15); mix-blend-mode: multiply; opacity: .32; } }
+.dusk { position: relative; min-height: 84svh; display: grid; align-items: center; padding-block: 112px 180px; text-align: center; overflow: hidden; }
+.dusk .stage { pointer-events: none; }
+.dusk__inner { position: relative; z-index: 1; display: flex; flex-direction: column; align-items: center; }
+.dusk .lede { margin-inline: auto; }
+.dusk .actions { justify-content: center; }
+
+/* ── Badge chips and specimens ──────────────────────────────────────────────────────────────────────────── */
+.b-tiny { display: block; flex: none; }
+.b-ring { position: absolute; inset: 0; display: block; pointer-events: none; }
+.b-chip { display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 10px 0 5px; border-radius: 999px; font-size: 13px; line-height: 1; color: var(--fg); background: var(--fill); box-shadow: 0 0 0 1px var(--line) inset; white-space: nowrap; }
+.b-chip--word { padding-left: 10px; color: var(--fg-2); }
+.av { position: relative; display: inline-grid; place-items: center; flex: none; border-radius: 50%; background: var(--av-bg, #3b3a44); color: #f4f1ea; font-weight: 500; letter-spacing: -.01em; }
+
+/* ── The pass. Every length comes from the pass's own width, so it aligns at 120 and at 360. The pass is an object: it
+      keeps its palette in both themes, like an app icon. ─────────────────────────────────────────────────── */
+.pass { --w: 320px; position: relative; width: var(--w); max-width: 100%; aspect-ratio: .72; border-radius: calc(var(--w) * .062); overflow: hidden; isolation: isolate; font-size: calc(var(--w) / 24); color: var(--p-fg); background: var(--p-bg); flex: none;
+  box-shadow: 0 0 0 .5px var(--p-edge) inset, 0 calc(var(--w) * .07) calc(var(--w) * .2) calc(var(--w) * -.05) rgba(20, 12, 4, .42), 0 calc(var(--w) * .012) calc(var(--w) * .04) rgba(20, 12, 4, .16);
+  display: grid; grid-template-rows: auto auto auto 1fr auto; padding: 1.85em; line-height: 1.2; letter-spacing: -.012em; }
+.pass--supporter { --p-bg: #efebe3; --p-fg: #2b2722; --p-mute: rgba(43, 39, 34, .62); --p-edge: rgba(43, 39, 34, .16); }
+.pass--plus { --p-bg: #171514; --p-fg: #f4f1ea; --p-mute: rgba(244, 241, 234, .62); --p-edge: rgba(255, 255, 255, .14); }
+.pass__art { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; display: block; }
+.pass__top { display: flex; align-items: center; justify-content: space-between; }
+.pass__top img { height: 1.5em; width: auto; }
+.pass__top span { font-size: .92em; color: var(--p-mute); }
+.pass__no { margin-top: .26em; font-size: 5em; line-height: .98; letter-spacing: -.055em; font-variant-numeric: tabular-nums; font-weight: 400; }
+.pass__no small { font-size: .166em; line-height: 1.2; letter-spacing: -.012em; color: var(--p-mute); display: block; margin-bottom: .5em; font-weight: 400; }
+.pass__fields { display: flex; justify-content: space-between; gap: 1em; margin-top: .85em; font-size: 1em; }
+.pass__fields div { min-width: 0; }
+.pass__fields small { display: block; font-size: .78em; color: var(--p-mute); margin-bottom: .3em; }
+.pass__fields b { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pass__fields div:last-child { text-align: right; flex: none; }
+.pass__foot { grid-row: 5; display: flex; align-items: end; justify-content: space-between; gap: 1em; }
+.pass__foot > small { font-size: .78em; color: var(--p-mute); font-variant-numeric: tabular-nums; }
+.pass__qr { width: 6.6em; height: 6.6em; padding: .5em; border-radius: .85em; background: #fbfaf6; flex: none; box-shadow: 0 0 0 .5px rgba(43, 39, 34, .12); }
+.pass__qr svg { display: block; width: 100%; height: 100%; }
+.pass__qr--blank { display: grid; place-items: center; color: #8d8679; background: rgba(251, 250, 246, .55); }
+/* Tilt and turn are the page's one signature moment; both vanish under reduced motion. */
+.tilt { perspective: 1100px; display: inline-block; max-width: 100%; }
+.tilt .pass { transform: rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg)); transition: transform .5s var(--ease-out); will-change: transform; }
+.tilt .pass::after { content: ""; position: absolute; inset: 0; pointer-events: none; opacity: var(--sheen, 0); transition: opacity .4s; background: radial-gradient(60% 45% at var(--mx, 50%) var(--my, 30%), rgba(255, 255, 255, .28), transparent 70%); mix-blend-mode: soft-light; }
+.tilt.is-live .pass { transition: transform .12s linear; }
+@media (prefers-reduced-motion: reduce) { .tilt .pass { transform: none !important; transition: none; } .tilt .pass::after { display: none; } }
+
+/* ── Who sees it: orbits of visibility. A diagram, not an app screen. ───────────────────────────────────── */
+.orbits { display: grid; grid-template-columns: minmax(0, 6fr) minmax(0, 6fr); gap: clamp(28px, 4vw, 64px); align-items: center; }
+.orbits__art { position: relative; aspect-ratio: 1; width: 100%; max-width: 520px; margin-inline: auto; }
+.orbits__art canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.orbits__art .av { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); }
+.orbits__list { list-style: none; margin: 0; padding: 0; }
+.orbits__list li { display: grid; grid-template-columns: 14px minmax(0, 1fr); gap: 2px 14px; padding: 17px 0; border-top: 1px solid var(--line); }
+.orbits__list li:first-child { border-top: 0; }
+.orbits__list i { width: 8px; height: 8px; border-radius: 50%; margin-top: 7px; background: var(--c, var(--gold)); }
+.orbits__list b { font-weight: 500; letter-spacing: -.01em; }
+.orbits__list p { grid-column: 2; margin: 4px 0 0; font-size: 14.5px; line-height: 1.55; color: var(--fg-2); text-wrap: pretty; }
+.orbits__list .never i { background: transparent; box-shadow: 0 0 0 1.5px var(--fg-4) inset; }
+@media (max-width: 860px) { .orbits { grid-template-columns: minmax(0, 1fr); } .orbits__art { max-width: 340px; } }
+
+/* The lab's state picker, in the same place and material as the home page's Lab button. */
+.statebar { position: fixed; z-index: 45; left: 12px; bottom: 12px; display: flex; align-items: center; gap: 4px; padding: 4px; border-radius: 12px; font-size: 12.5px; max-width: calc(100vw - 24px); overflow-x: auto; scrollbar-width: none; }
+.statebar b { font-weight: 500; color: var(--fg-3); padding: 0 6px 0 8px; white-space: nowrap; }
+.statebar a { flex: none; height: 26px; display: inline-flex; align-items: center; padding: 0 9px; border-radius: 8px; color: var(--fg-2); white-space: nowrap; }
+.statebar a:hover { background: var(--fill); }
+.statebar a[aria-current="true"] { background: var(--fill-2); color: var(--fg); }
+.statebar .sep { width: 1px; height: 16px; background: var(--line-2); flex: none; margin-inline: 4px; }
+@media (max-width: 620px) { .statebar { left: 8px; right: 8px; bottom: 8px; } }

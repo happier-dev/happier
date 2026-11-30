@@ -1,3 +1,4 @@
+import { NAMED_AGENTS } from '../r11/agentRoster';
 import { P, PageHeader, PageShell, Prose } from '../components/PageShell';
 import { InstallCommand } from '../components/InstallCommand';
 import { useSiteData } from '../i18n/siteData';
@@ -41,7 +42,7 @@ export function CodexRemotePage() {
     const { pageProse: { PAGE_PROSE } } = useSiteData();
     const localeHref = useLocalePath();
 
-    const { codexRemote: { CODEX_COMPARISON_ROWS, CODEX_SCOPE_LIMIT, CODEX_SECTION }, agents: { AGENTS } } = useSiteData();
+    const { codexRemote: { CODEX_COMPARISON_ROWS, CODEX_SCOPE_LIMIT, CODEX_SECTION } } = useSiteData();
 
     return (
         <PageShell>
@@ -178,7 +179,7 @@ export function CodexRemotePage() {
             <section className="relative" data-section="codex-difference">
                 <div className="mx-auto max-w-[1400px] px-6 py-10 md:px-10 md:py-14">
                     <div className="max-w-[860px]">
-                        <h2 className="font-display text-[26px] font-normal leading-[1.14] tracking-[-0.025em] md:text-[34px]">{rich(PAGE_PROSE.codexRemotePage.p19, undefined, { length: AGENTS.length })}</h2>
+                        <h2 className="font-display text-[26px] font-normal leading-[1.14] tracking-[-0.025em] md:text-[34px]">{rich(PAGE_PROSE.codexRemotePage.p19, undefined, { length: NAMED_AGENTS.length })}</h2>
                         <p className="mt-4 max-w-[720px] text-[16px] leading-[1.65]" style={{ color: 'var(--muted)' }}>{rich(PAGE_PROSE.codexRemotePage.p4)}</p>
                         <dl className="mt-7 grid gap-6 md:grid-cols-2">
                             {CODEX_SECTION.arguments.map((item) => (

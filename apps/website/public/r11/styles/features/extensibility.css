@@ -1,0 +1,898 @@
+/* Build & Extend Happier (.ed--extensibility): the UI surface map, contribution families and the spectrum.
+   Colours come from the page theme tokens (--bg-*, --fg-*, --line*, --fill*, --sun, --azure), so light and
+   dark follow the site theme. The notch stays hardware black in both themes, as on the desktop. */
+
+.ed--extensibility {
+  --xm-shell: var(--bg-1);
+  --xm-chrome: var(--bg-2);
+  --xm-pane: color-mix(in srgb, var(--bg-2) 55%, var(--bg-1));
+  --xm-ink: color-mix(in srgb, var(--fg) 16%, transparent);
+  --xm-ink-2: color-mix(in srgb, var(--fg) 26%, transparent);
+  --xm-hi: var(--sun);
+  --xm-notch: #000;
+  --xm-notch-ink: rgba(242, 239, 233, 0.34);
+  --xm-ease: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.ed--extensibility .ed-hero__words--center h1 {
+  max-width: min(20ch, 900px, 100%);
+}
+.ed--extensibility .ed-hero__words--center .ed-hero__lede {
+  max-width: min(64ch, 720px, 100%);
+}
+
+/* Inline code in copy */
+.ed--extensibility .ed-hero__lede code,
+.ed--extensibility .ed-lede code,
+.ed--extensibility .ed-spot__text code,
+.ed--extensibility .ed-qa code,
+.ed--extensibility .xs__text code,
+.ed--extensibility .xs__foot code {
+  padding: 1px 6px;
+  border-radius: 6px;
+  font: 400 0.86em/1.2 var(--mono);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.ed--extensibility .ed-qa a {
+  color: var(--fg);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  text-decoration-color: var(--line-2);
+}
+
+/* ── 1. UI surface map (#surface-map) ─────────────────────────────────────────────────────────────────────────────── */
+.ed--extensibility .xm {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr);
+  gap: clamp(20px, 3vw, 40px);
+  align-items: start;
+}
+.ed--extensibility .xm__left {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.ed--extensibility .xm__stage {
+  container-type: inline-size;
+  padding: clamp(12px, 2vw, 22px);
+  border-radius: 20px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+
+/* The shell: a simplified Happier window drawn with theme tokens */
+.ed--extensibility .xm__shell {
+  position: relative;
+  aspect-ratio: 16 / 10.4;
+  display: grid;
+  grid-template-rows: 9% 1fr;
+  border-radius: clamp(8px, 1.6cqi, 14px);
+  overflow: hidden;
+  background: var(--xm-shell);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__chrome {
+  display: flex;
+  align-items: center;
+  gap: 1.1cqi;
+  padding-inline: 2.2cqi;
+  background: var(--xm-chrome);
+  border-bottom: 1px solid var(--line);
+}
+.ed--extensibility .xm__chrome i {
+  width: 1.3cqi;
+  height: 1.3cqi;
+  border-radius: 50%;
+  background: var(--xm-ink-2);
+}
+.ed--extensibility .xm__body {
+  display: grid;
+  grid-template-columns: 6% 24% 1fr 25%;
+  min-height: 0;
+}
+.ed--extensibility .xm__rail {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2.2cqi;
+  padding-top: 2.4cqi;
+  background: var(--xm-chrome);
+  border-right: 1px solid var(--line);
+  grid-row: 1;
+  grid-column: 1;
+}
+.ed--extensibility .xm__rail i {
+  width: 2cqi;
+  height: 2cqi;
+  border-radius: 0.5cqi;
+  background: var(--xm-ink);
+}
+.ed--extensibility .xm__main {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  min-width: 0;
+  min-height: 0;
+  grid-column: 3;
+}
+.ed--extensibility .xm__aside {
+  display: grid;
+  grid-template-rows: 1fr 1fr;
+  min-width: 0;
+  min-height: 0;
+  grid-column: 4;
+  border-left: 1px solid var(--line);
+  background: var(--xm-pane);
+}
+
+/* Hotspots: each region is one button; the wireframe inside is decorative */
+.ed--extensibility .xm__hot {
+  position: relative;
+  display: block;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  background: transparent;
+  cursor: pointer;
+  border-radius: clamp(4px, 0.9cqi, 8px);
+  outline: 0;
+  transition:
+    background-color 0.22s var(--xm-ease),
+    box-shadow 0.22s var(--xm-ease),
+    opacity 0.22s var(--xm-ease);
+}
+.ed--extensibility .xm__hot::after {
+  content: '';
+  position: absolute;
+  inset: 3px;
+  border-radius: inherit;
+  box-shadow: 0 0 0 1.5px transparent inset;
+  pointer-events: none;
+  transition:
+    box-shadow 0.22s var(--xm-ease),
+    background-color 0.22s var(--xm-ease);
+}
+.ed--extensibility .xm__hot[data-on]::after {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--xm-hi) 80%, transparent)
+    inset;
+  background: color-mix(in srgb, var(--xm-hi) 9%, transparent);
+}
+.ed--extensibility .xm[data-active] .xm__hot:not([data-on]) .xm__wire {
+  opacity: 0.62;
+}
+.ed--extensibility .xm__wire {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1.1cqi;
+  padding: 2cqi;
+  overflow: hidden;
+  transition: opacity 0.22s var(--xm-ease);
+}
+.ed--extensibility .xm__ln {
+  display: block;
+  flex: none;
+  width: var(--w, 70%);
+  height: 0.9cqi;
+  border-radius: 99px;
+  background: var(--xm-ink);
+}
+.ed--extensibility .xm__h {
+  display: block;
+  flex: none;
+  width: 46%;
+  height: 1.4cqi;
+  border-radius: 99px;
+  background: var(--xm-ink-2);
+  margin-bottom: 0.6cqi;
+}
+.ed--extensibility .xm__sep {
+  display: block;
+  flex: none;
+  height: 1px;
+  margin-block: 0.6cqi;
+  background: var(--line);
+}
+
+.ed--extensibility .xm__tag {
+  position: absolute;
+  z-index: 2;
+  right: 1.2cqi;
+  bottom: 1.2cqi;
+  padding: 0.35cqi 1cqi;
+  border-radius: 99px;
+  font: 500 clamp(9px, 1.55cqi, 12px)/1.3 var(--sans);
+  color: var(--fg-2);
+  background: color-mix(in srgb, var(--bg-1) 88%, transparent);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+  white-space: nowrap;
+  transition:
+    color 0.2s,
+    background-color 0.2s,
+    box-shadow 0.2s;
+}
+.ed--extensibility .xm__hot[data-on] .xm__tag {
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--bg-1) 70%, var(--sun) 12%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--sun) 45%, transparent) inset;
+}
+
+/* Region placement */
+.ed--extensibility .xm__hot--sidebar {
+  grid-row: 1;
+  grid-column: 2;
+  border-radius: 0;
+  border-right: 1px solid var(--line);
+}
+.ed--extensibility .xm__hot--sidebar .xm__wire {
+  padding-top: 2.4cqi;
+}
+.ed--extensibility .xm__page {
+  display: grid;
+  gap: 0.8cqi;
+  margin-top: auto;
+  padding: 1.2cqi;
+  border-radius: 0.8cqi;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--extensibility .xm__page b {
+  display: block;
+  width: 40%;
+  height: 1.1cqi;
+  border-radius: 99px;
+  background: var(--xm-ink-2);
+}
+.ed--extensibility .xm__hot--settings {
+  grid-row: 1;
+  grid-column: 1;
+  align-self: end;
+  justify-self: center;
+  width: 82%;
+  aspect-ratio: 1;
+  margin-bottom: 1.6cqi;
+}
+.ed--extensibility .xm__hot--settings .xm__wire {
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+.ed--extensibility .xm__gear {
+  width: 2.4cqi;
+  height: 2.4cqi;
+  border-radius: 50%;
+  box-shadow: 0 0 0 0.45cqi var(--xm-ink-2) inset;
+}
+.ed--extensibility .xm__hot--settings .xm__tag {
+  left: 0;
+  right: auto;
+  bottom: calc(100% + 0.6cqi);
+}
+.ed--extensibility .xm__hot--session {
+  border-radius: 0;
+}
+.ed--extensibility .xm__hot--session .xm__wire {
+  padding: 2.4cqi 3cqi;
+  gap: 1.6cqi;
+}
+.ed--extensibility .xm__hot--session .xm__h {
+  margin-bottom: auto;
+}
+.ed--extensibility .xm__msg {
+  display: grid;
+  gap: 0.8cqi;
+  width: 76%;
+}
+.ed--extensibility .xm__msg--me {
+  align-self: flex-end;
+  width: 52%;
+  padding: 1.2cqi;
+  border-radius: 1cqi;
+  background: var(--fill-2);
+}
+.ed--extensibility .xm__hot--composer {
+  margin: 0 2cqi 2cqi;
+  min-height: 9cqi;
+}
+.ed--extensibility .xm__hot--composer .xm__wire {
+  position: relative;
+  inset: auto;
+  height: 100%;
+  justify-content: space-between;
+  padding: 1.6cqi;
+  border-radius: inherit;
+  background: var(--xm-pane);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__chips {
+  display: flex;
+  gap: 0.8cqi;
+}
+.ed--extensibility .xm__chips i {
+  width: 7cqi;
+  height: 2cqi;
+  border-radius: 99px;
+  background: var(--fill-2);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__chips i:first-child {
+  background: color-mix(in srgb, var(--azure) 18%, transparent);
+}
+.ed--extensibility .xm__hot--details {
+  border-radius: 0;
+  border-bottom: 1px solid var(--line);
+}
+.ed--extensibility .xm__tabs {
+  display: flex;
+  gap: 0.8cqi;
+  margin-bottom: 0.6cqi;
+}
+.ed--extensibility .xm__tabs i {
+  width: 3.4cqi;
+  height: 1.8cqi;
+  border-radius: 0.5cqi;
+  background: var(--fill-2);
+}
+.ed--extensibility .xm__tabs i:first-child {
+  background: var(--xm-ink-2);
+}
+.ed--extensibility .xm__hot--widgets {
+  border-radius: 0;
+}
+.ed--extensibility .xm__wg {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 1cqi;
+  height: 100%;
+}
+.ed--extensibility .xm__wg i {
+  border-radius: 0.9cqi;
+  background: var(--xm-shell);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__wg .xm__wg--wide {
+  grid-column: 1 / -1;
+}
+
+.ed--extensibility .xm__hot--notch {
+  position: absolute;
+  z-index: 3;
+  top: 0;
+  left: 50%;
+  width: 28%;
+  height: 7.6%;
+  transform: translateX(-50%);
+  border-radius: 0 0 clamp(8px, 1.8cqi, 16px) clamp(8px, 1.8cqi, 16px);
+  background: var(--xm-notch);
+}
+.ed--extensibility .xm__hot--notch::after {
+  inset: 0;
+}
+.ed--extensibility .xm__hot--notch .xm__wire {
+  flex-direction: row;
+  align-items: center;
+  gap: 1cqi;
+  padding: 0 1.8cqi;
+}
+.ed--extensibility .xm__hot--notch .xm__ln {
+  background: var(--xm-notch-ink);
+}
+.ed--extensibility .xm__dot {
+  width: 1.4cqi;
+  height: 1.4cqi;
+  border-radius: 50%;
+  background: #e0b65a;
+  flex: none;
+}
+.ed--extensibility .xm__pill {
+  margin-left: auto;
+  width: 5cqi;
+  height: 1.6cqi;
+  border-radius: 99px;
+  background: rgba(242, 239, 233, 0.82);
+  flex: none;
+}
+.ed--extensibility .xm__hot--notch .xm__tag {
+  top: calc(100% + 0.8cqi);
+  bottom: auto;
+  right: 50%;
+  transform: translateX(50%);
+}
+.ed--extensibility .xm__hot--notch[data-on]::after {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--xm-hi) 85%, transparent)
+    inset;
+  background: transparent;
+}
+
+.ed--extensibility .xm__hot--palette {
+  position: absolute;
+  z-index: 4;
+  top: 17%;
+  left: 39%;
+  width: 34%;
+  height: 26%;
+  background: color-mix(in srgb, var(--bg-1) 94%, transparent);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__search {
+  display: block;
+  flex: none;
+  height: 2.6cqi;
+  border-radius: 0.8cqi;
+  background: var(--fill-2);
+  margin-bottom: 0.4cqi;
+}
+
+.ed--extensibility .xm__hot:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+
+/* Region tabs under the map: the keyboard and phone path */
+.ed--extensibility .xm__rail-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ed--extensibility .xm__chip {
+  min-height: 36px;
+  padding: 7px 14px;
+  border: 0;
+  border-radius: 999px;
+  font: 500 13px/1.3 var(--sans);
+  color: var(--fg-2);
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+  cursor: pointer;
+  transition:
+    color 0.2s,
+    background-color 0.2s,
+    box-shadow 0.2s,
+    transform 0.16s var(--xm-ease);
+}
+.ed--extensibility .xm__chip:hover {
+  color: var(--fg);
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__chip:active {
+  transform: scale(0.98);
+}
+.ed--extensibility .xm__chip[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 65%, transparent) inset;
+}
+.ed--extensibility .xm__chip:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--extensibility .xm__hint {
+  margin: 0;
+  font-size: 13px;
+  color: var(--fg-3);
+}
+
+/* Detail panel */
+.ed--extensibility .xm__right {
+  min-width: 0;
+}
+.ed--extensibility .xm__panel {
+  display: grid;
+  gap: 14px;
+  padding: clamp(20px, 2.4vw, 28px);
+  border-radius: 18px;
+  background: var(--bg-1);
+  box-shadow:
+    var(--shadow-window),
+    0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__panel[hidden] {
+  display: none;
+}
+.ed--extensibility .xm__panel[data-on] {
+  animation: xm-in 0.28s var(--xm-ease) both;
+}
+@keyframes xm-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.ed--extensibility .xm__eyebrow {
+  margin: 0;
+  font: 500 12px/1.3 var(--sans);
+  color: var(--fg-3);
+}
+.ed--extensibility .xm__panel h3 {
+  margin: 0;
+  font: 600 clamp(20px, 2vw, 24px)/1.2 var(--sans);
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  text-wrap: balance;
+}
+.ed--extensibility .xm__sum {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility .xm__adds {
+  display: grid;
+  gap: 8px;
+  margin: 2px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xm__adds li {
+  position: relative;
+  padding-left: 18px;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fg);
+}
+.ed--extensibility .xm__adds li::before {
+  content: '';
+  position: absolute;
+  left: 2px;
+  top: 0.62em;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--sun);
+}
+.ed--extensibility .xm__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xm__keys code {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 7px;
+  font: 400 12px/1.4 var(--mono);
+  color: var(--fg-2);
+  background: var(--fill-2);
+  word-break: break-word;
+}
+.ed--extensibility .xm__code {
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xm__code pre {
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.ed--extensibility .xm__doc {
+  justify-self: start;
+  font: 500 14px/1.3 var(--sans);
+  color: var(--fg);
+  text-decoration: none;
+}
+.ed--extensibility .xm__doc:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 980px) {
+  .ed--extensibility .xm {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 640px) {
+  .ed--extensibility .xm__tag {
+    display: none;
+  }
+  .ed--extensibility .xm__hot[data-on] .xm__tag {
+    display: block;
+  }
+  .ed--extensibility .xm__hot--settings[data-on] .xm__tag {
+    display: none;
+  }
+  .ed--extensibility .xm__chip {
+    font-size: 12.5px;
+    padding: 7px 12px;
+  }
+  .ed--extensibility .xm__code pre {
+    font-size: 12px;
+  }
+}
+
+/* ── 2. Contribution families (#families) ─────────────────────────────────────────────────────────────────────────── */
+.ed--extensibility .xf {
+  display: grid;
+  grid-template-columns: minmax(220px, 280px) minmax(0, 1fr);
+  gap: clamp(16px, 2.4vw, 32px);
+  align-items: start;
+}
+.ed--extensibility .xf__rail {
+  display: grid;
+  gap: 6px;
+  position: sticky;
+  top: 88px;
+}
+.ed--extensibility .xf__tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  padding: 11px 14px;
+  border: 0;
+  border-radius: 12px;
+  font: 500 14px/1.3 var(--sans);
+  color: var(--fg-2);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    color 0.2s,
+    background-color 0.2s,
+    box-shadow 0.2s;
+}
+.ed--extensibility .xf__tab:hover {
+  color: var(--fg);
+  background: var(--fill);
+}
+.ed--extensibility .xf__tab[aria-selected='true'] {
+  color: var(--fg);
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 60%, transparent) inset;
+}
+.ed--extensibility .xf__tab:focus-visible {
+  outline: 2px solid var(--azure);
+  outline-offset: 2px;
+}
+.ed--extensibility .xf__tab canvas {
+  display: block;
+  flex: none;
+  width: 20px;
+  height: 20px;
+}
+.ed--extensibility .xf__tab-txt {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  flex: 1;
+  min-width: 0;
+}
+.ed--extensibility .xf__tab-txt b {
+  font-weight: 500;
+}
+.ed--extensibility .xf__tab-txt i {
+  font-style: normal;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+
+.ed--extensibility .xf__stage {
+  min-width: 0;
+}
+.ed--extensibility .xf__panel {
+  display: grid;
+  gap: 16px;
+}
+.ed--extensibility .xf__panel[hidden] {
+  display: none;
+}
+.ed--extensibility .xf__panel[data-on] {
+  animation: xm-in 0.28s var(--xm-ease) both;
+}
+.ed--extensibility .xf__line {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.ed--extensibility .xf__grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 236px), 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xf__card {
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  padding: 16px 16px 18px;
+  border-radius: 14px;
+}
+.ed--extensibility .xf__card h3 {
+  margin: 0;
+  font: 600 15px/1.3 var(--sans);
+  color: var(--fg);
+  text-wrap: balance;
+}
+.ed--extensibility .xf__card code {
+  justify-self: start;
+  max-width: 100%;
+  padding: 2px 7px;
+  border-radius: 6px;
+  font: 400 12px/1.45 var(--mono);
+  color: var(--sun-ink);
+  background: color-mix(in srgb, var(--sun) 10%, transparent);
+  overflow-wrap: anywhere;
+}
+.ed--extensibility .xf__card p {
+  margin: 0;
+  font-size: 13.5px;
+  line-height: 1.5;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+
+@media (max-width: 860px) {
+  .ed--extensibility .xf {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .ed--extensibility .xf__rail {
+    position: static;
+    display: flex;
+    gap: 6px;
+    margin-inline: -16px;
+    padding: 2px 16px 6px;
+    overflow-x: auto;
+    scroll-snap-type: x proximity;
+    scrollbar-width: none;
+  }
+  .ed--extensibility .xf__rail::-webkit-scrollbar {
+    display: none;
+  }
+  .ed--extensibility .xf__tab {
+    flex: none;
+    scroll-snap-align: start;
+    padding: 9px 12px;
+    box-shadow: 0 0 0 1px var(--line) inset;
+  }
+  .ed--extensibility .xf__tab-txt {
+    gap: 8px;
+  }
+}
+
+/* ── 3. Spectrum (#spectrum) ──────────────────────────────────────────────────────────────────────────────────────── */
+.ed--extensibility .xs {
+  display: grid;
+  gap: 22px;
+}
+.ed--extensibility .xs__rungs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.ed--extensibility .xs__rung {
+  display: grid;
+  grid-template-rows: auto auto 1fr;
+  gap: 12px;
+  min-width: 0;
+  padding: 18px;
+  border-radius: 16px;
+  background: var(--bg-1);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--extensibility .xs__rung:last-child {
+  box-shadow: 0 0 0 1.5px color-mix(in srgb, var(--sun) 50%, transparent) inset;
+}
+.ed--extensibility .xs__head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.ed--extensibility .xs__n {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  font: 600 13px/1 var(--sans);
+  color: var(--fg);
+  background: var(--fill-2);
+}
+.ed--extensibility .xs__rung:last-child .xs__n {
+  color: var(--on-sun, #fff8ee);
+  background: var(--sun);
+}
+.ed--extensibility .xs__head h3 {
+  margin: 2px 0 0;
+  font: 600 17px/1.25 var(--sans);
+  color: var(--fg);
+}
+.ed--extensibility .xs__effort {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: var(--fg-3);
+}
+.ed--extensibility .xs__text {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.55;
+  color: var(--fg-2);
+  text-wrap: pretty;
+}
+.ed--extensibility .xs__code {
+  /* Fill the rung's last row so a short snippet in a tall row reads as a full panel, not a gap above it. */
+  align-self: stretch;
+  box-shadow: 0 0 0 1px var(--line-2) inset;
+}
+.ed--extensibility .xs__code .ed-code__bar span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ed--extensibility .xs__code pre {
+  padding: 14px 16px 16px;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+.ed--extensibility .xs__foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 24px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: var(--fill);
+  box-shadow: 0 0 0 1px var(--line) inset;
+}
+.ed--extensibility .xs__foot p {
+  margin: 0;
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--fg-2);
+}
+.ed--extensibility .xs__links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.ed--extensibility .xs__links a {
+  font-weight: 500;
+  color: var(--fg);
+  text-decoration: none;
+}
+.ed--extensibility .xs__links a:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+@media (max-width: 760px) {
+  .ed--extensibility .xs__rungs {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .ed--extensibility .xm__panel[data-on],
+  .ed--extensibility .xf__panel[data-on] {
+    animation: none;
+  }
+  .ed--extensibility .xm__hot,
+  .ed--extensibility .xm__hot::after,
+  .ed--extensibility .xm__wire {
+    transition: none;
+  }
+}
