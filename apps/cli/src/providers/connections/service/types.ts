@@ -139,6 +139,7 @@ export type ProviderConnectionServiceDeps = Readonly<{
     registryProjection?: ProviderConnectionRegistryProjection,
     secretSelection?: Readonly<{ connectionId?: string }>,
     signal?: AbortSignal,
+    catalogObservation?: 'settled',
   ): Promise<ProviderConnectionServiceSnapshot>;
   updateProviderSettings(
     mutate: (

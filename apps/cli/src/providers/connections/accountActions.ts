@@ -28,7 +28,8 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
       operationContext: params.operationContext, signal: context.signal, isCredentialCurrent: params.isCredentialCurrent });
     const demandsCatalog = request.actionId === 'providers.connections.create_contribution'
       || request.actionId === 'providers.connections.create_custom' || request.actionId === 'providers.connections.describe';
-    if (demandsCatalog && (await store.readRow()).status === 'absent') {
+    const row = demandsCatalog ? await store.readRow() : undefined;
+    if (row?.status === 'absent') {
       // First demand consumes the existing retained-source transfer owner. Mutation reads stay side-effect-free.
       const admitted = await store.readCatalog();
       if (admitted.status !== 'ready') return { ok: false, errorCode: 'provider_catalog_unavailable',
@@ -43,7 +44,9 @@ export function createCliAccountProviderActionExecuteV1(params: Readonly<{
     };
     const execute = createAccountProviderActionExecuteV1({
       assertCurrent: () => store.assertCurrent(),
-      readCatalog: () => store.readCatalogForMutation(),
+      // If the row already existed, this operation's admission just read it.
+      // An absent row may have been initialized, so it requires the settled revision.
+      readCatalog: () => store.readCatalogForMutation(row?.status === 'absent' ? undefined : row),
       writeCatalog: async value => {
         if (!params.preparedSavedSecret) {
           const result = await store.mutateCatalog(value);

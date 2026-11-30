@@ -148,7 +148,7 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
     accountProviderActionExecute: executeAccount,
     machineId: input.machineId,
     featureGate: input.featureGate,
-    loadSnapshot: async (registryProjection, secretSelection, signal) => {
+    loadSnapshot: async (registryProjection, secretSelection, signal, catalogObservation) => {
       const current = readSnapshot();
       let active = current?.scopeKey === resolveAccountSettingsScopeKey(input.credentials)
         ? current
@@ -159,15 +159,17 @@ export function createRuntimeProviderConnectionServices(input: Readonly<{
         });
       if (!active) throw createProviderErrorV1('provider_catalog_unavailable');
       const capturedStore = captureStore(signal);
-      // An explicit operation reads current row authority even when the
-      // daemon's asynchronous Account-change observer has not caught up yet.
-      const catalog = input.operationContext && active.providerConnectionsCatalog?.status === 'ready'
-        ? active.providerConnectionsCatalog
-        : await (input.operationContext ? prepareProviderConnectionsCatalogForCli : refreshProviderConnectionsCatalogForCli)({
-        expectedScopeKey: resolveAccountSettingsScopeKey(input.credentials), credentials: input.credentials,
-        ...(input.operationContext ? { operationContext: input.operationContext } : {}),
-        ...(signal ? { signal } : {}),
-      });
+      // The Account-change observer invalidates settled presentation rows.
+      // Operations that need a fresh row still read it through the same owner.
+      const reuseSettled = input.operationContext || catalogObservation === 'settled';
+      const settled = active.providerConnectionsCatalog;
+      const catalog = reuseSettled && (settled?.status === 'ready' || !input.operationContext && settled?.status === 'partial')
+        ? settled
+        : await (reuseSettled ? prepareProviderConnectionsCatalogForCli : refreshProviderConnectionsCatalogForCli)({
+          expectedScopeKey: active.scopeKey, credentials: input.credentials,
+          ...(input.operationContext ? { operationContext: input.operationContext } : {}),
+          ...(signal ? { signal } : {}),
+        });
       capturedStore.assertCurrent();
       if (catalog.status !== 'ready' && catalog.status !== 'partial') throw createProviderErrorV1('provider_catalog_unavailable');
       const refreshed = readSnapshot();

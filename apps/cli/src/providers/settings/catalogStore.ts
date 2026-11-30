@@ -191,9 +191,10 @@ function createCapturedStore(input: Readonly<{
     return { status: 'applied' as const, settingsVersion: response.version };
   };
   /** Mutations require existing row authority and never initialize or clean a retained source. */
-  const readCatalogForMutation = async () => (async () => {
+  const readCatalogForMutation = async (observedRow?: Awaited<ReturnType<typeof readRow>>) => (async () => {
     const context = await readStorageContext('identity');
-    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal, readRow: readCatalogRow });
+    const catalog = await loadProviderConnectionsCatalogV1({ ...context, signal: input.signal,
+      readRow: observedRow ? async () => observedRow : readCatalogRow });
     const admitted = await readStorageContext();
     await verifyCurrent();
     return admitted.mode === context.mode ? catalog : { status: 'unavailable' as const, reason: 'account-mode-mismatch' };

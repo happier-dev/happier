@@ -375,9 +375,9 @@ describe('runtime Provider connection composition', () => {
     });
   });
 
-  it('reobserves deletion without withdrawing admitted authority from overlapping descriptions', async () => {
-    const { setActiveAccountSettingsSnapshot, getActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
-    const { readProviderSettingsForCli } = await import('@/providers/settings/read');
+  it('reuses the settled catalog across descriptions and reopens it on a change signal', async () => {
+    const { setActiveAccountSettingsSnapshot } = await import('@/settings/accountSettings/activeAccountSettingsSnapshot');
+    const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
     const credentials: StoredCredentials = { token: 'provider-describe-overlap', encryption: null };
     const { defaultsByAgentTargetKey: _defaults, ...catalog } = DEFAULT_PROVIDER_SETTINGS_V1;
     const connection = ProviderConnectionV1Schema.parse({ v: 1, id: 'pc_deleted', role: 'named',
@@ -387,33 +387,22 @@ describe('runtime Provider connection composition', () => {
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials),
       providerConnectionsCatalog: { status: 'ready', revision: 0, catalog: { ...catalog, connections: [connection] } } });
     persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
-    mockProviderCatalogReadHttp(catalog);
-    const get = vi.mocked(axios.get).getMockImplementation()!;
-    let releaseRow!: () => void;
-    let enterRow!: () => void;
-    const rowReleased = new Promise<void>(resolve => { releaseRow = resolve; });
-    const rowEntered = new Promise<void>(resolve => { enterRow = resolve; });
-    vi.mocked(axios.get).mockImplementation(async (url, options) => {
-      if (new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections') {
-        enterRow(); await rowReleased;
-      }
-      return get(url, options);
-    });
+    mockProviderCatalogReadHttp({ ...catalog, connections: [connection] });
+    const rowReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
+      new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections').length;
     const { createRuntimeProviderConnectionServices } = await import('./runtimeServices');
     const services = createRuntimeProviderConnectionServices({ machineId: 'machine-a', credentials,
       happyHomeDir: configuration.happyHomeDir, featureGate: { isEnabled: () => true },
       runtimeSummary: async () => ({ status: 'error', error: createProviderErrorV1('provider_secret_missing') }), resolveRegistry: async () => ({ providersByContributionKey: new Map() }) });
-    const first = services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
-    await rowEntered;
-    const second = services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
-    try {
-      // A read is not a change notification. Native consumer currentness must
-      // still see the admitted row while this explicit reobservation waits.
-      expect(readProviderSettingsForCli(getActiveAccountSettingsSnapshot()!).settings.connections).toHaveLength(1);
-    } finally { releaseRow(); await Promise.all([first, second]); }
-    expect(await first).toMatchObject({ status: 'success', connections: [] });
-    expect(await second).toMatchObject({ status: 'success', connections: [] });
-    expect(readProviderSettingsForCli(getActiveAccountSettingsSnapshot()!).settings.connections).toEqual([]);
+    const describe = () => services.describeConnections({ machineId: 'machine-a', connectionId: connection.id });
+    for (let i = 0; i < 2; i++) {
+      await expect(describe()).resolves.toMatchObject({ status: 'success', connections: [{ connectionId: connection.id }] });
+    }
+    expect(rowReads()).toBe(0);
+    mockProviderCatalogReadHttp(catalog);
+    await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
+    await expect(describe()).resolves.toMatchObject({ status: 'success', connections: [] });
+    expect(rowReads()).toBe(1);
   });
 
   it('reads admitted gateway custody without activation and leaves unavailable authority unchecked', async () => {
@@ -512,6 +501,20 @@ describe('runtime Provider connection composition', () => {
     expect(catalog.connections[0]?.displayName).toBe('Edited Account');
     expect(resolveAddresses).not.toHaveBeenCalled();
     expect(runtimeSummary).not.toHaveBeenCalled();
+
+    const source = catalog.connections[0]!.source;
+    if (source.kind !== 'custom') throw new Error('Expected custom Provider fixture');
+    const get = vi.mocked(axios.get);
+    const post = vi.mocked(axios.post);
+    get.mockClear();
+    post.mockClear();
+    await expect(services.mutateConnection({ action: 'createCustom', machineId: 'machine-a',
+      connectionId: ProviderConnectionIdSchema.parse('pc_new_account'), template: source.template,
+      savedSecretId: null, enable: false })).resolves.toMatchObject({ status: 'success', created: true,
+      connection: { connectionId: 'pc_new_account' } });
+    expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections'))
+      .toHaveLength(2);
+    expect(post).toHaveBeenCalledTimes(1);
   });
 
   it.each(['none', 'row', 'history'] as const)('loads the Provider row through the admitted HTTP boundary without a Settings root (outage: %s)', async outage => {
@@ -578,10 +581,12 @@ describe('runtime Provider connection composition', () => {
     });
     expect(post).not.toHaveBeenCalled();
     if (outage === 'none') {
-      // A successful write from another client can precede the daemon's row hint.
+      const { refreshDemandedActiveProviderConnectionsCatalog } = await import('@/providers/settings/hydrate');
+      persistenceBoundary.readStoredCredentials.mockResolvedValue(credentials);
       rowRevision += 1;
       catalog = { ...catalog, connections: catalog.connections.map(connection => ({ ...connection,
         revision: connection.revision + 1, displayName: 'Current Row Provider' })) };
+      await refreshDemandedActiveProviderConnectionsCatalog({ token: credentials.token });
       expect(await services.describeConnections({ machineId: 'machine-a' })).toMatchObject({
         status: 'success', connections: [{ connectionId: 'pc_row', revision: 1, displayName: 'Current Row Provider' }],
       });

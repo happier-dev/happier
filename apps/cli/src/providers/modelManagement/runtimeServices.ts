@@ -541,7 +541,8 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         snapshot = request.connectedServices
           ? (accountContext?.getAccountSettingsSnapshot ?? input.getAccountSettingsSnapshot ?? getActiveAccountSettingsSnapshot)()
           : await awaitWithinProviderOperation(observeSnapshot
-            ? observeSnapshot(operationLifetime.signal) : readAdmittedSnapshot(accountContext, operationLifetime.signal), operationLifetime);
+            ? observeSnapshot(operationLifetime.signal)
+            : readAdmittedSnapshot(accountContext, operationLifetime.signal, routeConsumer), operationLifetime);
       }
     } catch (error) {
       if (error instanceof ProviderOperationAbandonedError && error.reason !== 'cancelled') {
@@ -710,8 +711,10 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
               sources.push({ target: binding.target, provider, sessionPurpose: binding.purpose });
             }
           }
-          if (!purpose && !accountContext && adapter && input.listProviderConnectedAccountProfiles) {
-            const inventories = new Map<string, ReturnType<NonNullable<typeof input.listProviderConnectedAccountProfiles>>>();
+          const listProfiles = input.listProviderConnectedAccountProfiles;
+          if (!purpose && !accountContext && adapter && listProfiles) {
+            const inventories = new Map<string, ReturnType<typeof listProfiles>>();
+            const discoveries: Array<Promise<(typeof sources)[number] | null>> = [];
             for (const provider of registry.providersByContributionKey.values()) {
               for (const declaration of provider.connectedAccountDeclarations?.connectedAccounts ?? []) {
                 if (sources.some(source => source.provider === provider && source.sessionPurpose?.purpose === declaration.purpose)
@@ -721,17 +724,21 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
                 if (Object.hasOwn(request.connectedServices.bindingsByServiceId, serviceKey)) continue;
                 let inventory = inventories.get(serviceKey);
                 if (!inventory) {
-                  inventory = input.listProviderConnectedAccountProfiles(operationLifetime.signal, declaration.service);
+                  inventory = listProfiles(operationLifetime.signal, declaration.service);
                   inventories.set(serviceKey, inventory);
                 }
-                const profiles = (await awaitWithinProviderOperation(inventory, operationLifetime)).filter(profile =>
-                  profile.status === 'connected' && profile.configurationReady
-                  && !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
-                if (profiles.length === 1) {
-                  sources.push({ provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
-                    target: { kind: 'account', account: profiles[0]!.ref } });
-                }
+                discoveries.push(inventory.then((rows): (typeof sources)[number] | null => {
+                  const profiles = rows.filter(profile => profile.status === 'connected' && profile.configurationReady
+                    && !readConnectedServiceCredentialKindRefusal(profile.kind, declaration.credentialKinds, 'provider'));
+                  return profiles.length === 1
+                    ? { provider, sessionPurpose: { consumer: provider.identity, purpose: declaration.purpose },
+                        target: { kind: 'account', account: profiles[0]!.ref } }
+                    : null;
+                }));
               }
+            }
+            for (const discovered of await awaitWithinProviderOperation(Promise.all(discoveries), operationLifetime)) {
+              if (discovered) sources.push(discovered);
             }
           }
         } else if (request.connectedAccountTarget) {

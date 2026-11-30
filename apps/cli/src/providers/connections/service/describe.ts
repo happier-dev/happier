@@ -80,7 +80,7 @@ export async function describeProviderConnections(
   const lifetime = input.lifetime ?? createProviderOperationLifetime({});
   const snapshot = await deps.loadSnapshot(input.registryProjection,
     input.admitSavedSecrets ? { ...(input.connectionId ? { connectionId: input.connectionId } : {}) } : undefined,
-    lifetime.signal);
+    lifetime.signal, 'settled');
   const read = { settings: snapshot.providerSettings, diagnostics: snapshot.providerSettingsDiagnostics ?? [] };
   if (read.diagnostics.some((diagnostic) => diagnostic.path === 'providerSettingsV1')) {
     return { status: 'error', error: createProviderErrorV1('provider_settings_invalid', { machineId: input.machineId }) };

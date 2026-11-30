@@ -640,6 +640,86 @@ describe('runtime provider model-management composition', () => {
       expect(native).toMatchObject({ status: 'success', groups: [] });
     } finally { await fixture.cleanup(); }
   });
+  it('starts independent Provider profile reads in one wave', async () => {
+    const fixture = await createManagedRunLaunchFixture({ physicalGateway: true });
+    const first = { pluginId: 'acme.shared-registry', localId: 'accounts' };
+    const second = { pluginId: 'acme.shared-registry', localId: 'other-accounts' };
+    const started: string[] = [];
+    let releaseFirst!: () => void;
+    let firstStarted!: () => void;
+    const release = new Promise<void>(resolve => { releaseFirst = resolve; });
+    const entered = new Promise<void>(resolve => { firstStarted = resolve; });
+    const registry = fixture.lease.registry;
+    const providersByContributionKey = new Map([...registry.contributes.providersByContributionKey].map(([key, provider]) => {
+      const connectedAccountDeclarations = provider.connectedAccountDeclarations;
+      const upstream = connectedAccountDeclarations?.connectedAccounts.find(declaration => declaration.service.localId === first.localId);
+      if (!connectedAccountDeclarations || !upstream) return [key, provider] as const;
+      return [key, { ...provider, connectedAccountDeclarations: { ...connectedAccountDeclarations, connectedAccounts: [
+        upstream, { ...upstream, service: second, purpose: 'other-upstream' },
+      ] } }] as const;
+    }));
+    const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+      featureGate: { isEnabled: () => true },
+      acquireRuntimeLease: async () => ({ ...fixture.lease, registry: { ...registry,
+        contributes: { ...registry.contributes, providersByContributionKey } } }),
+      getAccountSettingsSnapshot: () => fixture.snapshot,
+      resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection,
+      listProviderConnectedAccountProfiles: async (_signal, service) => {
+        if (service?.pluginId !== first.pluginId) return [];
+        started.push(service.localId);
+        if (service.localId === first.localId) {
+          firstStarted();
+          await release;
+        }
+        return [];
+      },
+      modelSettingsMutation: unexpectedModelSettingsMutation,
+    });
+    const result = services.projectModels({ machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey,
+      connectedServices: { v: 2, bindingsByServiceId: {} } });
+    try {
+      await Promise.race([entered, result.then(() => { throw new Error('First profile read never started'); })]);
+      expect(started).toEqual([first.localId, second.localId]);
+    } finally {
+      releaseFirst();
+      try { await result; }
+      finally { await fixture.cleanup(); }
+    }
+    await expect(result).resolves.toMatchObject({ status: 'success', groups: [] });
+  });
+
+  it('reuses the settled catalog in ordinary Machine model projections', async () => {
+    const fixture = await createManagedRunLaunchFixture();
+    try {
+      const credentials = { token: 'provider-picker-settled-catalog', encryption: null };
+      const catalog = splitProviderSettingsV1(DEFAULT_PROVIDER_SETTINGS_V1).catalog;
+      vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(credentials);
+      setActiveAccountSettingsSnapshot({ ...fixture.snapshot, rawSettings: {},
+        scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token),
+        providerConnectionsCatalog: { status: 'ready', revision: 1, catalog } });
+      const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const path = new URL(String(url)).pathname;
+        if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+          mode: 'plain', version: 1, settingsVersion: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1,
+        } };
+        if (path === '/v1/account/entity-rows/provider-connections') return { status: 200, data: {
+          status: 'present', revision: 1, content: { t: 'plain', v: catalog },
+        } };
+        const history = emptyAccountSettingsHistoryCaptureResponse(path);
+        if (history) return history;
+        throw new Error('Unexpected picker HTTP boundary: ' + path);
+      });
+      const services = createRuntimeProviderModelManagementServices({ machineId: fixture.machineId,
+        featureGate: { isEnabled: () => true }, acquireRuntimeLease: async () => fixture.lease,
+        modelSettingsMutation: unexpectedModelSettingsMutation });
+      const request = { machineId: fixture.machineId, agentTargetKey: fixture.agentTargetKey, refreshPolicy: 'current_only' as const };
+      await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'success', groups: [] });
+      await expect(services.projectModels(request)).resolves.toMatchObject({ status: 'success', groups: [] });
+      expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections'))
+        .toHaveLength(0);
+    } finally { await fixture.cleanup(); }
+  });
+
   it('projects observed membership for a selected custom upstream with native refs and only the adapter protocol', async () => {
     const service = { pluginId: 'acme.managed-run', localId: 'accounts' };
     const fixture = await createManagedRunLaunchFixture({ connectedAccounts: [{ purpose: 'custom-upstream', service: service.localId,
@@ -1386,11 +1466,12 @@ describe('runtime provider model-management composition', () => {
       .resolves.toMatchObject({ status: 'error', error: { code: 'agent_unavailable' } });
 
     if (custody === 'ambient') {
-      // A different client completed this row write; this daemon has no hint yet.
+      // A different client completes the write and the Account observer refreshes the projection.
       observedCatalog = { ...observedCatalog, connections: observedCatalog.connections.map(connection => ({
         ...connection, displayName: 'Current Gateway', displayNameMode: 'custom' as const,
       })) };
       observedRevision += 1;
+      await refreshDemandedActiveProviderConnectionsCatalog({ token });
     }
     // Observe real work; do not substitute the catalog owner or connection resolver.
     const nameCatalogReads = vi.spyOn(providerContributions, 'readProviderModelNameCatalog');
