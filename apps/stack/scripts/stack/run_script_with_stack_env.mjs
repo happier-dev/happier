@@ -22,6 +22,7 @@ export { selectStackServicePort as allocateFreshEphemeralServerPort } from '../u
 import { getComponentDir, getRepoDir, resolveStackEnvPath } from '../utils/paths/paths.mjs';
 import { resolveLocalhostHost } from '../utils/paths/localhost_host.mjs';
 import { killProcessTree, redactFailureDiagnostic, run, runCaptureResult } from '../utils/proc/proc.mjs';
+import { createWorkspaceBuildWaitNotifier } from '../utils/proc/workspaceBuildWaitNotifier.mjs';
 import {
   DEFAULT_CLI_DIST_BUILD_LOCK_TIMEOUT_MS,
   observeCliDistBuildLock,
@@ -675,8 +676,14 @@ async function withDevRestartProducerLease({ rootDir, stackName, baseDir, env },
     createRepoIdentityIfMissing: false });
   if (authority.producerStackName !== stackName) return await stop();
   const { sourceRuntimeProducerBuildLockPath } = await import('../build/build_source_runtime.mjs');
-  return await withWorkspaceBundleLock(stop, { lockPath: sourceRuntimeProducerBuildLockPath(baseDir),
-    env, wait: false, staleAfterMs: Infinity });
+  return await withWorkspaceBundleLock(stop, {
+    lockPath: sourceRuntimeProducerBuildLockPath(baseDir),
+    env,
+    // The lock owner's ordinary wait keeps its priority through publication contention.
+    timeoutMs: null,
+    staleAfterMs: Infinity,
+    onWait: createWorkspaceBuildWaitNotifier({ env, label: 'restart source-bundle producer', kind: 'lock' }),
+  });
 }
 
 export async function stopObservedStackForRestart({

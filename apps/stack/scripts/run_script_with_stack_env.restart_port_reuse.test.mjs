@@ -16,7 +16,7 @@ import { pickNextFreeTcpPort } from './utils/net/ports.mjs';
 import { withJsonOwnerFileLock } from './utils/proc/jsonOwnerFileLock.mjs';
 import { markDependencyMutation, withDependencyRefreshLock } from './utils/proc/dependency_refresh.mjs';
 import { resolveStackCleanupExecutorLockTimeoutMs } from './utils/stack/stop.mjs';
-import { DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
+import { createFileChangeObserver, DEFAULT_FILE_CHANGE_CATCH_UP_MS } from '../../../packages/cli-common/fileChangeObserver.mjs';
 
 import * as stackEnvRunner from './stack/run_script_with_stack_env.mjs';
 import { SOURCE_START_SUPERSEDED_MARKER } from './runtime/shared/pending_source_start.mjs';
@@ -527,6 +527,7 @@ async function createRestartPreflightFixture(t, scriptPath) {
   const env = {
     HAPPIER_STACK_REPO_DIR: rootDir,
     HAPPIER_STACK_STORAGE_DIR: storageDir,
+    HAPPIER_STACK_CLI_HOME_DIR: fixture.path('cli-home'),
     HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: 'producer',
     HAPPIER_STACK_RUNTIME_MODE: 'source-snapshot',
     HAPPIER_STACK_SERVER_COMPONENT: 'happier-server-light',
@@ -564,23 +565,72 @@ async function createRestartPreflightFixture(t, scriptPath) {
   return { rootDir, stackName, runtimeStatePath, markerPath, incumbent };
 }
 
-test('dev restart cannot retire the build producer while another stack holds its lease', async t => {
+test('dev restart retires the producer at the next publication release while two publishers keep building', { timeout: 15_000 }, async t => {
+  withPatchedProcessEnv(t, { HAPPIER_WORKSPACE_DIST_BUILD_LOCK_WAIT_ALLOWED: undefined });
   const { rootDir, stackName, runtimeStatePath, markerPath, incumbent } = await createRestartPreflightFixture(t, 'dev.mjs');
   const { sourceRuntimeProducerBuildLockPath } = await import('./build/build_source_runtime.mjs');
-  const { withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
+  const { observeWorkspaceBundleLockPriority, withWorkspaceBundleLock } = await import('../../../packages/cli-common/workspaceBundleLock.mjs');
   const lockPath = sourceRuntimeProducerBuildLockPath(dirname(runtimeStatePath));
   const input = {
     rootDir, stackName, scriptPath: 'dev.mjs',
     args: ['--restart', '--no-dev-targets', '--no-daemon', '--no-ui', '--no-browser'],
     extraEnv: { HAPPIER_STACK_RUNTIME_BUILD_AUTHORITY_STACK: stackName },
   };
-  await withWorkspaceBundleLock(async () => {
-    await assert.rejects(stackEnvRunner.runStackScriptWithStackEnv(input), { code: 'EWORKSPACEBUNDLELOCKBUSY' });
-    await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+  const firstPublication = Promise.withResolvers();
+  const releaseFirst = Promise.withResolvers();
+  const secondQueued = Promise.withResolvers();
+  const secondPublication = Promise.withResolvers();
+  const thirdQueued = Promise.withResolvers();
+  const order = [];
+  const publish = (name, work, onWait) => withWorkspaceBundleLock(async () => {
+    order.push(name);
+    await work?.();
+  }, { lockPath, onWait, signal: t.signal, timeoutMs: null });
+  const first = publish('A1', async () => {
+    firstPublication.resolve();
+    await releaseFirst.promise;
+  });
+  let restart, second, alternating;
+  const observer = createFileChangeObserver([dirname(lockPath)]);
+  const cancelObservation = new AbortController();
+  const waitSignal = AbortSignal.any([t.signal, cancelObservation.signal]);
+  try {
+    await firstPublication.promise;
+    const queued = observer.wait({ snapshot: '[]', readSnapshot: () => observeWorkspaceBundleLockPriority(lockPath),
+      maxWaitMs: 10_000, signal: waitSignal });
+    restart = stackEnvRunner.runStackScriptWithStackEnv(input);
+    await Promise.race([queued, restart.then(() => assert.fail('restart completed while the producer held the lease'))]);
+    assert.notEqual(observeWorkspaceBundleLockPriority(lockPath), '[]', 'restart must have a publication place before release');
     assert.deepEqual(JSON.parse(await readFile(runtimeStatePath, 'utf8')), incumbent);
-  }, { lockPath, staleAfterMs: Infinity });
-  await stackEnvRunner.runStackScriptWithStackEnv(input);
-  assert.equal(await readFile(markerPath, 'utf8'), 'started');
+    await assert.rejects(readFile(markerPath), { code: 'ENOENT' });
+
+    second = publish('B1', async () => {
+      try {
+        // The restart lease covers retirement and is released before replacement startup.
+        const state = await readFile(runtimeStatePath, 'utf8').then(JSON.parse, error => {
+          if (error?.code === 'ENOENT') return null;
+          throw error;
+        });
+        assert.notEqual(state?.sentinel, incumbent.sentinel, 'the restart must retire the incumbent before B1 enters');
+      } finally {
+        secondPublication.resolve();
+      }
+      await thirdQueued.promise;
+    }, secondQueued.resolve).then(() => publish('B2'));
+    alternating = secondPublication.promise.then(() => publish('A2', undefined, thirdQueued.resolve));
+    await secondQueued.promise;
+    releaseFirst.resolve();
+    await Promise.all([restart, first, second, alternating]);
+    assert.deepEqual(order, ['A1', 'B1', 'A2', 'B2']);
+    assert.equal(await readFile(markerPath, 'utf8'), 'started');
+    assert.equal(observeWorkspaceBundleLockPriority(lockPath), '[]');
+  } finally {
+    cancelObservation.abort();
+    observer.close();
+    releaseFirst.resolve();
+    thirdQueued.resolve();
+    await Promise.allSettled([restart, first, second, alternating]);
+  }
 });
 
 for (const scriptPath of ['run.mjs', 'dev.mjs']) {
