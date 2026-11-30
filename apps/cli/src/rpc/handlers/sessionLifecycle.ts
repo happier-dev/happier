@@ -15,6 +15,8 @@ import {
 import { registerActionSpecRpcHandlers, type RegisterActionSpecRpcHandlersParams } from './registerActionSpecRpcHandlers';
 import { normalizeSpawnSessionNonceResolution } from '@happier-dev/protocol/sessions/spawnSessionNonce';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { SessionHandoffPrepareTargetResponseSchema } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
+import { logger } from '@/ui/logger';
 import {
     awaitSpawnedSessionId,
     type SpawnSessionNonceResolver,
@@ -152,6 +154,7 @@ export type SessionHandoffRequesterBootstrapBoundary = Readonly<{
     readInstallation?(): Promise<CurrentMachineInstallation | null>;
     retainHandoffRequesterCustody?(request: SessionRequesterHandoffBootstrapRpcRequestV1['input'],
         bootstrap: AdmittedRequesterSessionBootstrap): Promise<void>;
+    readActiveHandoffPrepareJob?(jobId: string): Promise<void> | undefined;
 }>;
 
 /** Handoff ingress owns the private carriers; preflight reads never acquire persistent transfer custody.
@@ -216,11 +219,26 @@ export async function withSessionHandoffRequesterBootstrap(params: Readonly<{
         }
         const result = await handler(parsed.data.input, { ...context, requesterSessionBootstrap: custody.admitted,
             ...(authorization ? { callerInputAuthorization: authorization } : {}) });
-        if (!readOnly) {
+        if (capture) {
             // Only a created member capture keeps the bootstrap; its release disposes it.
             if (!result || typeof result !== 'object' || Reflect.get(result, 'ok') !== true
-                || capture && Reflect.get(result, 'capture') !== 'member') await custody.cleanupOnFailure();
+                || Reflect.get(result, 'capture') !== 'member') await custody.cleanupOnFailure();
             else custody.admitted.savedSecretOperationContext.withdrawCatalog();
+        } else if (!readOnly) {
+            const prepared = SessionHandoffPrepareTargetResponseSchema.safeParse(result);
+            if (!prepared.success) {
+                await custody.cleanupOnFailure();
+            } else {
+                // Later signed phases recover the protected Session credentials.
+                // Release this bootstrap when the prepare job is done borrowing it.
+                const jobId = prepared.data.status.jobId;
+                const job = jobId ? boundary.readActiveHandoffPrepareJob?.(jobId) : undefined;
+                const dispose = () => custody.admitted.dispose().catch(() => {
+                    logger.warn('[Session handoff] Could not release the target preparation bootstrap');
+                });
+                if (job) void job.then(dispose, dispose);
+                else await dispose();
+            }
         }
         return result;
     } catch {

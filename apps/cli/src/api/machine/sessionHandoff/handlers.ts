@@ -506,6 +506,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
     },
     ...(params.requesterSessionRuntime ? { requesterSessionRuntime: params.requesterSessionRuntime } : {}),
     ...(params.requesterBootstrapBoundary ? { requesterBootstrapBoundary: { ...params.requesterBootstrapBoundary,
+      readActiveHandoffPrepareJob: jobId => activePrepareJobs.get(jobId),
       retainHandoffRequesterCustody: async (request, bootstrap) => {
         // Called only after exact target admission and same-Session credential binding.
         if (bootstrap.getBoundSessionId() !== request.sessionId || bootstrap.attribution.machineId !== request.targetMachineId

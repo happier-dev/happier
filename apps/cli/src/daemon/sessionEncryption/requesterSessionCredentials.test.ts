@@ -1913,6 +1913,118 @@ describe('requester Session lifecycle custody', () => {
       else expect(status).toMatchObject({ handoffId: 'handoff', status: { status: 'pending' } });
     } finally { await custody.cleanupOnFailure(); }
   });
+  it('retains the cross-Account Separate-users handoff requester for signed status after pending prepare', async () => {
+    const host = await home({ creationMachineId: 'source-machine' });
+    const { prepareMemberSessionHandoffImport } = await import('@/session/handoff/agentBundle/memberImport');
+    const { deriveAgentIsolationMemberIdentity } = await import('@/daemon/agentIsolation/provisioning');
+    const { createSessionHandoffPrepareTargetJobStore } = await import('@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore');
+    const homeId = 'srv_requester_home';
+    const nativeIdentity = deriveAgentIsolationMemberIdentity({ requester: attribution, homeServerIdentityId: homeId });
+    const member = { ...nativeIdentity, agentUid: 997, agentGid: 987 };
+    const readMember = async () => ({ identity: member, daemonObservation: {
+      daemonIdentity: 'nonRoot' as const, daemonUid: 1000, daemonUsername: 'daemon', daemonPrimaryGroup: 'daemon',
+    } });
+    const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice',
+      machineId: 'machine', installationId: 'installation', role: 'use', encryptionMode: 'plain' } as const;
+    const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',
+      serverHttpBaseUrl: origin, boundary: host.boundary });
+    const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {} });
+    const trackedSessions = new Map<SessionTrackingKey, TrackedSession>();
+    const registry = new ConnectedServiceRuntimeRegistry();
+    const materializationDir = join(directory!, 'materialized');
+    const control = sessionControlFixture = await createRequesterSessionControlRuntimeFixture({
+      happyHomeDir: directory!, activeServerDir: directory!, serverId: attribution.serverId, serverHttpBaseUrl: origin,
+      machineId: 'machine', custodianAccountId: 'alice', credentials, connectedServicesMaterializationBaseDir: materializationDir,
+      registry, trackedSessions, getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+    });
+    const resolve = requesterCredentialOwner.createRequesterSessionRuntimeContextResolver({
+      trackedSessions,
+      getCreateRuntime: () => (bootstrap, signal) => createRequesterSessionRuntimeContext({
+        bootstrap, signal, providerAccountUsageStore: createProviderAccountUsageStore(), activeServerDir: directory!,
+        connectedServicesMaterializationBaseDir: materializationDir, resolveQualifiedConnectedAccountV4Support: () => 'indeterminate',
+        coordinatorInput: { machineId: 'machine', machineIdProvider: () => 'machine', runtimeId: 'runtime', happyHomeDir: directory!,
+          logger: { debug: () => {}, info: () => {}, warn: () => {} },
+          processEnv: { HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '0', HAPPIER_CONNECTED_SERVICES_QUOTAS_ENABLED: '0' },
+          trackedSessionsByKey: trackedSessions, connectedServiceRuntimeRegistry: registry,
+          connectedServiceAuthGroupPreTurnSwitchCoordinator: control.runtime.connectedServiceAuthGroupPreTurnSwitchCoordinator },
+      }),
+      recoverBootstrap: ({ sessionId, attribution: expectedAttribution, signal }) =>
+        requesterCredentialOwner.resolveRequesterSessionBootstrapFromCustody({ happyHomeDir: directory!, sessionId,
+          serverId: attribution.serverId, expectedAttribution, signal, serverHttpBaseUrl: origin,
+          machineAdmissionBoundary: { ...host.boundary, getObservedServerIdentityId: () => homeId } }),
+    });
+    const transfer = createDeferred();
+    const jobs = createSessionHandoffPrepareTargetJobStore({ activeServerDir: directory! });
+    const handoffId = 'handoff';
+    let prepareBootstrap: requesterCredentialOwner.AdmittedRequesterSessionBootstrap | undefined;
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager: rpc, runtimeConfig: { activeServerDir: directory! }, localMachineId: 'machine',
+      requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => homeId },
+      requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
+      prepareMemberImport: context => {
+        prepareBootstrap = context?.requesterSessionBootstrap;
+        return prepareMemberSessionHandoffImport(context, { platform: 'linux', agentIsolation: {
+          read: () => ({ enabled: true, memberProvisioning: 'linuxUsersV1',
+            status: { kind: 'unavailable', code: 'provisioning_unavailable' }, workspaceRoots: [] }),
+          readMember,
+        } });
+      },
+      directPeerTransfer: { publishTransfer: () => [], clearPublishedTransfer: () => {},
+        requestPayloadFile: async () => {
+          await transfer.promise;
+          throw new Error('Fixture transfer closed');
+        } },
+    });
+    const phase = (actionId: 'session.handoff.prepare_target' | 'session.handoff.status.get') => ({
+      admissionResult: { ok: true as const },
+      rpcContext: {
+        callerAuthority: 'account_automation' as const, machineAdmission, verifyMachineAdmissionCurrent: current,
+        // Home signature verification terminates at this authenticated ingress.
+        callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-handoff-continuation', binding: {
+          accountId: 'bob', custodianAccountId: 'alice', authentication: { kind: 'account', tokenEpoch: 1 },
+          serverIdentityId: homeId, machineId: 'machine', installationId: 'installation',
+          actionId, requestId: 'root-request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+          handoffAdmission: { sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
+            sourceInstallationId: 'source-installation', targetInstallationId: 'installation' },
+          handoffContinuation: { handoffId, rootRequestId: 'root-request', rootRequestEnvelopeDigest: 'b'.repeat(43) },
+        } }),
+      },
+    });
+    const prepare = (targetPath: string) => rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_PREPARE_TARGET_V3, {
+      kind: 'requester_session_handoff_bootstrap_v1',
+      input: { handoffId, sessionId: 'session', sourceMachineId: 'source-machine', targetMachineId: 'machine',
+        stateTransfer: 'transfer', workspaceAction: { kind: 'none' }, targetPath,
+        negotiatedTransportStrategy: 'direct_peer', sourceSessionStorageMode: 'persisted',
+        handoffMetadataV2: { agentBundleTransferPublication: { transferId: `session-handoff:${handoffId}:agent-bundle-file`,
+          sizeBytes: 0, manifestHash: `sha256:${'0'.repeat(64)}`, endpointCandidates: [
+            { kind: 'http', url: 'http://127.0.0.1:1111', expiresAt: Date.now() + 60_000, authorizationToken: 'fixture' },
+          ] } } },
+      requesterBootstrap: { v: 1, disposition: 'ordinary_requester', credentials: encodeRequesterCredentials(credentials) },
+    }, phase('session.handoff.prepare_target'));
+    try {
+      await expect(prepare('/outside-member-root')).resolves.toMatchObject({
+        ok: false, errorCode: 'workspace_private_checkout_review_required',
+      });
+      await expect(prepare(member.workspaceRoot)).resolves.toMatchObject({ handoffId, status: { status: 'pending' } });
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId },
+        phase('session.handoff.status.get'))).resolves.toMatchObject({ handoffId, status: { status: 'pending' } });
+      transfer.resolve();
+      await expect.poll(() => prepareBootstrap?.isCurrent()).toBe(false);
+      await expect(rpc.invokeLocal(RPC_METHODS.DAEMON_SESSION_HANDOFF_STATUS_GET_V3, { handoffId },
+        phase('session.handoff.status.get'))).resolves.toMatchObject({ handoffId, status: { status: 'awaiting_recovery' } });
+    } finally {
+      transfer.resolve();
+      try {
+        if (await jobs.findByHandoffId(handoffId)) {
+          await expect.poll(async () => (await jobs.findByHandoffId(handoffId))?.status.status).toBe('awaiting_recovery');
+        }
+      } finally {
+        if (await prepareBootstrap?.isCurrent()) await prepareBootstrap?.dispose();
+      }
+    }
+  });
+
   it('uses admitted requester credentials at the source handoff coordinator instead of the daemon sign-in', async () => {
     const sessionId = `c${'b'.repeat(24)}`;
     const host = await home({ sessionId });
