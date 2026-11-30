@@ -82,7 +82,7 @@ it.each(['2 selected', 'More actions'])('hides the %s tooltip throughout its ope
         await act(async () => { button.dispatchEvent(new Event('pointerover', { bubbles: true })); });
         await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).not.toBeNull());
         await act(async () => { button.click(); });
-        expect(document.body.querySelector(`[data-testid="${name === '2 selected' ? 'select-all-menu-item' : 'rare-menu-item'}"]`)).not.toBeNull();
+        await vi.waitFor(() => expect(document.body.querySelector(`[data-testid="${name === '2 selected' ? 'select-all-menu-item' : 'rare-menu-item'}"]`)).not.toBeNull());
         await vi.waitFor(() => expect(document.body.querySelector('[role="tooltip"]')).toBeNull());
     } finally {
         await act(async () => { root.unmount(); });
