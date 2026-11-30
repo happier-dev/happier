@@ -219,6 +219,19 @@ describe('useVoiceProviderLocalAvailability', () => {
         expect(hook.getCurrent().daemon?.route).toBe('direct');
         const held = hook.getCurrent();
         const settledRenders = renders;
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { resolveServerScopedMachine } = await import('@/sync/domains/machines/resolveServerScopedMachine');
+        const selected = resolveServerScopedMachine(storage.getState(), account.serverId, machine.id)!;
+        const selectedEndpoint = selected.daemonState!.peerMediation!.loopback!.endpoint!;
+        const originalUrl = selectedEndpoint.url;
+        const readDaemon = vi.fn(() => originalUrl);
+        Object.defineProperty(selectedEndpoint, 'url', { configurable: true, enumerable: true, get: readDaemon });
+        readDaemon.mockClear();
+        await act(async () => storage.setState(state => ({ machines: { ...state.machines,
+            unrelated: createMachineFixture({ id: 'unrelated' }),
+        } })));
+        await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages } })));
+        expect(readDaemon).toHaveBeenCalledTimes(0);
         let latest = machine;
         for (let tick = 1; tick <= 3; tick += 1) {
             latest = createMachineFixture({

@@ -55,7 +55,7 @@ export function useVoiceDiagnosticsRuntimeSync(rawVoiceSettings: unknown): void 
       starts[id] = state.machines[id]?.daemonState?.startedAt ?? null;
     }
     return starts;
-  }));
+  }), { machines: machineId ? [machineId, ...formerMachineIds] : formerMachineIds });
   const startedAt = machineId ? machineRuntimeStarts[machineId] ?? null : null;
   const previousSelectionRef = React.useRef<Readonly<{
     machineId: string | null;

@@ -111,6 +111,35 @@ describe("voiceRoutes (session complete)", () => {
         };
     }
 
+    it("starts digest and legacy lookups together and gives the digest row precedence", async () => {
+        vi.stubGlobal("fetch", vi.fn(async () => providerJsonResponse(providerConversationDetails({ durationSeconds: 42 }))));
+        let finishKey!: (value: unknown) => void;
+        let keyStarted!: () => void;
+        const started = new Promise<void>(resolve => { keyStarted = resolve; });
+        conversationFindUnique.mockImplementationOnce(() => {
+            keyStarted();
+            return new Promise(resolve => { finishKey = resolve; });
+        });
+        conversationFindFirst.mockResolvedValueOnce({ accountId: "another-account", leaseId: "other-lease" });
+        leaseFindFirst.mockResolvedValue({ ...await leaseFindFirst(), grantedBy: "free", periodKey: "2026-11" });
+        const { createAuthenticatedTestApp } = await import('../../testkit/sqliteFastify');
+        const app = createAuthenticatedTestApp();
+        const { registerVoiceSessionCompleteRoute } = await import('./registerVoiceSessionCompleteRoute');
+        registerVoiceSessionCompleteRoute(app);
+        const pending = app.inject({ method: "POST", url: "/v1/voice/session/complete",
+            headers: { "x-test-user-id": "u1" }, payload: { leaseId: "lease_1", providerConversationId: "conv_123" } });
+        await started;
+        expect.soft(conversationFindFirst, "legacy read starts before digest read settles").toHaveBeenCalledTimes(1);
+        const { createVoiceProviderConversationIdentity } = await import('./voiceProviderConversationIdentity');
+        finishKey({ id: "key-row", accountId: "u1", leaseId: "lease_1",
+            ...createVoiceProviderConversationIdentity({ providerId: "elevenlabs_agents", providerConversationId: "conv_123" }),
+            durationSeconds: 42, grantedBy: "free", grantPeriodKey: "2026-11" });
+        const response = await pending;
+        expect(response.statusCode).toBe(200);
+        expect(response.json()).toEqual({ ok: true, durationSeconds: 42 });
+        await app.close();
+    });
+
     it("fetches conversation details and stores duration for a valid lease", async () => {
         (globalThis.fetch as any).mockResolvedValueOnce(
             providerJsonResponse(providerConversationDetails({ durationSeconds: 42 })),

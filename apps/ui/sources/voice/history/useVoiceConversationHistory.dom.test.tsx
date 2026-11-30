@@ -96,6 +96,18 @@ describe.each([true, false])('Voice conversation History discovery (filtered lis
                 ...Object.fromEntries(voiceSessions.map(session => [session.id, transcript(session.id, 'Original turn', 1)])),
             } })));
             expect(projected.size).toBe(20);
+            const selectedRows = storage.getState().sessionListRowsByServerId[serverId]!;
+            const readMetadata = vi.fn(() => selectedRows['voice-0']!.metadata);
+            await act(async () => storage.setState(state => ({ sessionListRowsByServerId: {
+                ...state.sessionListRowsByServerId, [serverId]: { ...selectedRows,
+                    'voice-0': { ...selectedRows['voice-0']!, get metadata() { return readMetadata(); } },
+                },
+            } })));
+            readMetadata.mockClear();
+            await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages,
+                unrelated: createSessionMessagesFixture(),
+            } })));
+            expect(readMetadata).toHaveBeenCalledTimes(0);
             const settledRenders = renders;
             projected.clear();
             for (let index = 0; index < 10; index++) {

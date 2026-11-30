@@ -143,12 +143,8 @@ export function registerVoiceMintRoute(
 
         // Opportunistic per-user cleanup to avoid unbounded growth for long-running servers.
         // Best-effort only: never block token minting on cleanup failures.
-        try {
-            const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
-            await pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now });
-        } catch {
-            // ignore
-        }
+        const cutoff = new Date(now.getTime() - 24 * 60 * 60 * 1000);
+        void pruneExpiredVoiceSessionLeases({ accountId: userId, cutoff, now }).catch(() => {});
 
         const grantedBy = "free";
         const enforceFreeMinutesPerMonth = freeMinutesPerMonth > 0;

@@ -136,7 +136,7 @@ export async function completeVoiceSession(input: Readonly<{
         const result = await inTx(async (tx) => {
             // All rejection/conflict reads must finish before the first mutation. Returning a
             // rejection after a write would commit that write in an interactive transaction.
-            const [currentLease, existingForConversationByKey] = await Promise.all([
+            const [currentLease, existingForConversationByKey, legacyExistingForConversation] = await Promise.all([
                 tx.voiceSessionLease.findFirst({
                     where: {
                         id: lease.id,
@@ -171,6 +171,27 @@ export async function completeVoiceSession(input: Readonly<{
                         grantPeriodKey: true,
                     },
                 }),
+                // During the rolling migration, old rows can have a null digest. The exact-value
+                // fallback is read-only compatibility and disappears after the backfill gate.
+                // Start it with the digest read; the digest result still wins.
+                tx.voiceConversation.findFirst({
+                    where: {
+                        providerId: providerIdentity.providerId,
+                        providerConversationId: providerIdentity.providerConversationId,
+                        providerConversationKey: null,
+                    },
+                    select: {
+                        id: true,
+                        accountId: true,
+                        leaseId: true,
+                        providerId: true,
+                        providerConversationId: true,
+                        providerConversationKey: true,
+                        durationSeconds: true,
+                        grantedBy: true,
+                        grantPeriodKey: true,
+                    },
+                }),
             ]);
             if (existingForConversationByKey) {
                 assertVoiceProviderConversationIdentityExactMatch({
@@ -183,28 +204,6 @@ export async function completeVoiceSession(input: Readonly<{
                 });
             }
 
-            // During the rolling migration, old rows can have a null digest. The exact-value
-            // fallback is read-only compatibility and disappears after the backfill gate.
-            const legacyExistingForConversation = existingForConversationByKey
-                ? null
-                : await tx.voiceConversation.findFirst({
-                      where: {
-                          providerId: providerIdentity.providerId,
-                          providerConversationId: providerIdentity.providerConversationId,
-                          providerConversationKey: null,
-                      },
-                      select: {
-                          id: true,
-                          accountId: true,
-                          leaseId: true,
-                          providerId: true,
-                          providerConversationId: true,
-                          providerConversationKey: true,
-                          durationSeconds: true,
-                          grantedBy: true,
-                          grantPeriodKey: true,
-                      },
-                  });
             const existingForConversation = existingForConversationByKey ?? legacyExistingForConversation;
 
             const existingForLease = currentLease?.conversation;

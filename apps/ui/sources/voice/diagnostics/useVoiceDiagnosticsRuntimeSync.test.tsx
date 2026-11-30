@@ -206,6 +206,23 @@ describe('useVoiceDiagnosticsRuntimeSync', () => {
     resetVoiceDiagnosticsSessionPolicyForTests();
   });
 
+  it('does no runtime-start selector work for other Machines or streaming arrivals', async () => {
+    const tree = await mountHarness({ voice: { diagnostics, executionMachine: { mode: 'fixed', machineId: 'm1' } } });
+    const machine = storage.getState().machines.m1!;
+    const readStart = vi.fn(() => machine.daemonState?.startedAt);
+    const observed = { ...machine, daemonState: { ...machine.daemonState, get startedAt() { return readStart(); } } };
+    await act(async () => storage.setState(state => ({ machines: { ...state.machines, m1: observed } })));
+    readStart.mockClear();
+    await act(async () => storage.setState(state => ({ machines: { ...state.machines, unrelated: createMachineFixture({ id: 'unrelated' }) } })));
+    await act(async () => storage.setState(state => ({ sessionMessages: { ...state.sessionMessages } })));
+    expect(readStart).toHaveBeenCalledTimes(0);
+    const calls = configureCalls.length;
+    await act(async () => storage.setState(state => ({ machines: { ...state.machines, m1: { ...machine,
+      daemonState: { ...machine.daemonState, startedAt: 99 } } } })));
+    expect(configureCalls.length).toBeGreaterThan(calls);
+    await act(async () => tree.unmount());
+  });
+
   it.each([true, false])('configures diagnostics only when policy or daemon facts change (enabled: %s)', async (enabled) => {
     const initialDiagnostics = enabled ? diagnostics : VoiceSpeechDiagnosticsSettingsV1Schema.parse({});
     const first = { diagnostics: initialDiagnostics, executionMachine: { mode: 'fixed', machineId: 'm1' } };

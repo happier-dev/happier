@@ -64,7 +64,7 @@ export function useVoiceConversationHistory(query = '') {
         // the projection still reports incomplete coverage until their display arrives.
         return rows ? Object.fromEntries(Object.entries(rows).filter(([, row]) => row.metadata?.hiddenSystemSession === true
             || row.metadata === null || row.metadataUnavailable === true)) : null;
-    }, [serverId]), undefined, shallow);
+    }, [serverId]), { sessionListRowsByServerId: true }, shallow);
     const hiddenSessionIds = React.useMemo(() => Object.values(rows ?? {}).filter(row => row.metadata?.hiddenSystemSession === true)
         .map(row => row.id), [rows]);
     const hiddenSessions = storage(React.useCallback(state => hiddenSessionIds.map(id => state.sessions[id]), [hiddenSessionIds]),

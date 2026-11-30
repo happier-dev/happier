@@ -442,7 +442,7 @@ export function useVoiceProviderLocalAvailability(input: Readonly<{
             endpoint: resolveServerScopedMachine(state, activeServer.serverId, daemonMachineId)
                 ?.daemonState?.peerMediation?.loopback?.endpoint ?? null,
         })
-    ), [activeServer.serverId, daemonMachineId, serverFeatures, credentials]));
+    ), [activeServer.serverId, daemonMachineId, serverFeatures, credentials]), { machines: [daemonMachineId] });
 
     return React.useMemo(
         () => resolveVoiceProviderLocalAvailability({

@@ -32,6 +32,7 @@ function observeTransactions() {
 }
 
 describe("Voice database cost contracts", () => {
+    let releasePendingCleanup = () => {};
     let harness: Awaited<ReturnType<typeof createDatabaseIntegrationHarness>>;
     beforeAll(async () => {
         harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-performance-", env: {
@@ -41,8 +42,39 @@ describe("Voice database cost contracts", () => {
             ELEVENLABS_API_KEY: "fixture-key", ELEVENLABS_AGENT_ID: "fixture-agent",
         } });
     }, 120_000);
-    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
+    afterEach(() => { releasePendingCleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); harness.resetEnv(); });
     afterAll(async () => { await harness?.close(); });
+
+    it.each(['/v1/voice/token', '/v1/voice/lease/mint'])("mints %s while cleanup is pending and tolerates its rejection", async (path) => {
+        const account = await db.account.create({ data: { encryptionMode: "plain" } });
+        const app = createAuthenticatedTestApp();
+        registerVoiceMintRoute(app, path, undefined);
+        vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ token: "fixture-token" }))));
+        let rejectPrune!: (error: Error) => void;
+        let started!: () => void;
+        const pruneStarted = new Promise<void>(resolve => { started = resolve; });
+        const pending = new Promise<never>((_resolve, reject) => { rejectPrune = reject; });
+        // Hold cleanup at the database boundary before it acquires a writer connection.
+        const transaction = db.$transaction;
+        let first = true;
+        db.$transaction = new Proxy(transaction, { apply(target, receiver, args) {
+            if (first) { first = false; started(); return pending; }
+            return Reflect.apply(target, receiver, args);
+        } });
+        let pruneSettled = false;
+        void pending.catch(() => { pruneSettled = true; });
+        releasePendingCleanup = () => { rejectPrune(new Error("cleanup unavailable")); db.$transaction = transaction; };
+        const response = app.inject({ method: "POST", url: path, headers: { "x-test-user-id": account.id }, payload: {} })
+            .then(result => result);
+        try {
+            await pruneStarted;
+            const result = await response;
+            expect(pruneSettled, "mint returned with cleanup still pending").toBe(false);
+            rejectPrune(new Error("cleanup unavailable"));
+            expect(result.statusCode, result.body).toBe(200);
+            expect(result.json()).toMatchObject({ allowed: true, token: "fixture-token" });
+        } finally { releasePendingCleanup(); await app.close(); }
+    });
 
     it("bounds the prune cohort and transfers distinct legacy grants without per-row updates", async () => {
         const account = await db.account.create({ data: { encryptionMode: "plain" } });
