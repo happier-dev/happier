@@ -2,7 +2,7 @@ import { THEME_ARTIFACT_KIND } from '@happier-dev/protocol/account/settings/them
 import { settleMountedWidgetAreaLayoutDeletion } from '../../domains/widgets/widgetAreaLayoutSelection';
 import type { DecryptedArtifact } from '../../domains/artifacts/artifactTypes';
 import type { ArtifactInventoryPublication, ArtifactInventorySelection } from '../../domains/artifacts/artifactInventory';
-import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection } from '../../domains/artifacts/artifactInventory';
+import { doesArtifactInventoryViewMatchRow, readArtifactBrowserMembership, isApprovalSessionInventorySelection, isApprovalStateInventorySelection, isArtifactInventoryLoaded } from '../../domains/artifacts/artifactInventory';
 import { patchInboxArtifactOrder, readInboxArtifactEntry, type InboxArtifactEntry, type InboxArtifactOrderChange } from '../../domains/artifacts/inboxArtifacts';
 import type { ListedOpenApproval, OpenApprovalInboxEntry } from '../../domains/artifacts/approvalArtifactAdmission';
 import { APPROVAL_ARTIFACT_KINDS_V1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -96,6 +96,7 @@ function retainOpenedContent(previous: DecryptedArtifact | undefined, incoming: 
 function reconcileArtifacts(
   previous: Record<string, DecryptedArtifact>,
   incoming: readonly DecryptedArtifact[],
+  newArtifactsChangeStorage = true,
 ): Readonly<{ artifacts: Record<string, DecryptedArtifact>; storageChanged: boolean; changedIds: readonly string[] }> {
   let next = previous;
   let storageChanged = false;
@@ -126,8 +127,8 @@ function reconcileArtifacts(
     const artifact = retainArtifactSlices(before, retainOpenedContent(before, retainSize
       ? { ...withKnownAccess, storedSizeBytes: before.storedSizeBytes } : withKnownAccess));
     if (sameStrictJsonValue(before, artifact)) continue;
-    if (!before || before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
-      || before.storageMode !== artifact.storageMode) storageChanged = true;
+    if (before ? before.headerVersion !== artifact.headerVersion || before.bodyVersion !== artifact.bodyVersion
+      || before.storageMode !== artifact.storageMode : newArtifactsChangeStorage) storageChanged = true;
     if (next === previous) next = { ...previous };
     next[artifact.id] = artifact;
     changedIds.add(artifact.id);
@@ -389,7 +390,10 @@ export function createArtifactsDomain<S extends ArtifactsDomain & { profileScope
         // inventory member from a socket/create/update that raced that read.
         const admitted = inventoryReadStartedWith ? artifacts.filter(artifact =>
           !(inventoryReadStartedWith[artifact.id] && !state.artifacts[artifact.id])) : artifacts;
-        const merged = reconcileArtifacts(state.artifacts, admitted);
+        // First inventory discovery hydrates existing storage; the mounted meter already reads its total.
+        // Later membership changes and live creates still invalidate it, as do changed known revisions.
+        const merged = reconcileArtifacts(state.artifacts, admitted,
+          inventoryReadStartedWith === undefined || isArtifactInventoryLoaded(state, inventorySelection));
         let reconciled = merged.artifacts;
         let removed = false;
         const retiredIds: string[] = [];

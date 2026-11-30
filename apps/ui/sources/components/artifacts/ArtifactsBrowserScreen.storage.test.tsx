@@ -178,6 +178,27 @@ describe('Artifacts browser storage numbers (owner 11-19, audit 42a/42b)', () =>
           textOf(screen.findHostByTestId(`artifacts:row:${UNKNOWN}:size`)),
         ).toBe('—');
         expect(rowOrder(screen)).toEqual([UNKNOWN, SMALL, LARGE]);
+        // Cold inventory hydration is not a storage mutation: opening the list reads totals once.
+        const usageReads = () => served.requests.filter(request => request.path === '/v1/artifacts/storage/usage').length;
+        expect(usageReads()).toBe(1);
+        inventory.totalBytes += 100_000_000;
+        await act(async () => {
+          const artifact = getStorage().getState().artifacts[LARGE]!;
+          getStorage().getState().updateArtifact({ ...artifact, bodyVersion: artifact.bodyVersion! + 1 });
+        });
+        await vi.waitFor(() => expect(textOf(screen.findHostByTestId('artifacts:storageTotal')))
+          .toContain(`artifacts.browser.storage.total(size=${storage(inventory.totalBytes)})`));
+        expect(usageReads()).toBe(2);
+        // A later census can discover storage added while disconnected; that is still a refresh.
+        inventory.totalBytes += 100_000_000;
+        await act(async () => {
+          const before = getStorage().getState().artifacts;
+          getStorage().getState().applyArtifacts([...Object.values(before), { ...before[LARGE]!, id: 'later-document' }],
+            before, 'browserListed');
+        });
+        await vi.waitFor(() => expect(textOf(screen.findHostByTestId('artifacts:storageTotal')))
+          .toContain(`artifacts.browser.storage.total(size=${storage(inventory.totalBytes)})`));
+        expect(usageReads()).toBe(3);
 
         const sort = screen
           .findAll((node) => node.props.filter?.testID === 'artifacts:sort')
@@ -188,7 +209,7 @@ describe('Artifacts browser storage numbers (owner 11-19, audit 42a/42b)', () =>
         await act(async () => {
           sort!.props.filter.onChange('size_desc');
         });
-        expect(rowOrder(screen)).toEqual([LARGE, SMALL, UNKNOWN]);
+        expect(rowOrder(screen)).toEqual([LARGE, 'later-document', SMALL, UNKNOWN]);
       } finally {
         await screen.unmount();
       }
