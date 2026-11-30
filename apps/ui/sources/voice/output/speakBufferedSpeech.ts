@@ -12,6 +12,11 @@ export async function speakBufferedSpeech(opts: {
   fetchAudio: (input: string, signal: AbortSignal) => Promise<ArrayBuffer>;
 }): Promise<void> {
   const speech = createStoppableSpeech(opts.registerPlaybackStopper);
+  // Requests are cancelled by a stop and also when this call ends early (for example playback
+  // fails), so an unused request does not keep a single-listener server busy.
+  const requests = new AbortController();
+  const cancelRequests = () => requests.abort();
+  speech.signal.addEventListener('abort', cancelRequests);
   try {
     const batches = batchSpeechForSynthesis(opts.input, {
       maxInputUtf8Bytes: opts.maxInputUtf8Bytes,
@@ -23,7 +28,7 @@ export async function speakBufferedSpeech(opts: {
     // the listener wait. Request piece N+1 as soon as piece N's audio has arrived and let it render
     // while piece N plays; at most one request is ahead of playback.
     const request = (input: string) => {
-      const pending = opts.fetchAudio(input, speech.signal);
+      const pending = opts.fetchAudio(input, requests.signal);
       // A failure is reported when playback reaches this piece, not as an unhandled rejection.
       pending.catch(() => {});
       return pending;
@@ -44,6 +49,8 @@ export async function speakBufferedSpeech(opts: {
   } catch (error) {
     if (!speech.signal.aborted) throw error;
   } finally {
+    speech.signal.removeEventListener('abort', cancelRequests);
+    requests.abort();
     speech.dispose();
   }
 }

@@ -59,8 +59,21 @@ describe('speakBufferedSpeech', () => {
     expect(inputs.join(' ')).toBe(text);
   });
 
-  it('stops without playing or failing when stopped while the next piece is being fetched', async () => {
-    const { fetchAudio, signals } = createFetchAudio();
+  // The first request resolves; every later one stays pending until its signal aborts.
+  function createFetchAudioWithPendingRest() {
+    const signals: AbortSignal[] = [];
+    const fetchAudio = vi.fn((input: string, signal: AbortSignal) => {
+      signals.push(signal);
+      if (signals.length === 1) return Promise.resolve(new TextEncoder().encode(input).buffer as ArrayBuffer);
+      return new Promise<ArrayBuffer>((_resolve, reject) => {
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
+    });
+    return { fetchAudio, signals };
+  }
+
+  it('stops without failing, and cancels the next piece, when stopped while it is still being fetched', async () => {
+    const { fetchAudio, signals } = createFetchAudioWithPendingRest();
     let stop: (() => void) | null = null;
     const { speakBufferedSpeech } = await import('./speakBufferedSpeech');
 
@@ -72,11 +85,28 @@ describe('speakBufferedSpeech', () => {
       fetchAudio,
     });
     await settle();
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.aborted).toBe(false);
     stop!();
 
     await expect(done).resolves.toBeUndefined();
-    expect(signals.every((signal) => signal.aborted)).toBe(true);
+    expect(signals[1]!.aborted).toBe(true);
     expect(audio.sources).toHaveLength(1);
+  });
+
+  it('cancels the next piece when playback of the current one fails, and reports the playback error', async () => {
+    const { fetchAudio, signals } = createFetchAudioWithPendingRest();
+    class FailingDecodeAudioContext extends audio.AudioContext {
+      override async decodeAudioData(): Promise<never> { throw new Error('decode_failed'); }
+    }
+    vi.stubGlobal('AudioContext', FailingDecodeAudioContext);
+    const { speakBufferedSpeech } = await import('./speakBufferedSpeech');
+
+    await expect(
+      speakBufferedSpeech({ input: text, format: 'mp3', readAloudChunkChars: chunkChars, registerPlaybackStopper: () => () => {}, fetchAudio }),
+    ).rejects.toThrow('decode_failed');
+    expect(signals).toHaveLength(2);
+    expect(signals[1]!.aborted).toBe(true);
   });
 
   it('reports a failed next piece only after the current one has played', async () => {
