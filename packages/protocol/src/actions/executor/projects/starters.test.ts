@@ -43,16 +43,14 @@ function startFromUi(executor: ReturnType<typeof createActionExecutor>, request:
 }
 
 describe('starter creation public Action', () => {
-  it.each([1, 2])('refuses a native checkout from ordinary starter attachment %s without handing off its guest path', async nativeAt => {
+  it('refuses a native checkout from ordinary starter attachment without handing off its guest path', async () => {
     const source = { id: 'source', revision: 1, name: 'bakery', repository: starterSelector,
       defaultRef: 'main', audience: [], createdByAccountId: 'alice' };
-    let opens = 0;
     const executor = createActionExecutor({
       projectSourcesRead: async () => ({ ok: true, canManage: true, source }),
       projectsOpen: async () => ({ kind: 'opened', directory: '/projects/bakery', setup: 'notRequired',
-        workspace: ++opens === nativeAt ? { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'native',
-          managedId: 'guest', controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/guest/bakery' }
-          : { serverId: 'home', machineId: 'machine', workspaceId: 'workspace', rootPath: '/projects/bakery' },
+        workspace: { v: 2, kind: 'managed', serverId: 'home', workspaceId: 'native',
+          managedId: 'guest', controller: { machineId: 'machine', installationId: 'installation' }, rootPath: '/guest/bakery' },
         facts: { projectKey: 'project' } }),
     });
     const result = await startFromUi(executor, { ...input, resume: {
@@ -238,7 +236,13 @@ it.each([{ surface: 'ui', sourceFailure: false, publishFailure: false }, { surfa
     // validation and Production are later effects, never part of create.
     expect(calls.filter(call => call.actionId === 'scm.hostingRepository.publish')).toHaveLength(1);
     expect(calls.filter(call => call.actionId === 'projects.sources.create')).toHaveLength(1);
-    expect(calls.filter(call => call.actionId === 'projects.open')).toHaveLength(2);
+    const opens = calls.filter(call => call.actionId === 'projects.open');
+    expect(opens).toHaveLength(1);
+    expect(opens[0]?.input).toMatchObject({ source: { kind: 'source', id: 'source', checkoutPath: '/projects/bakery' },
+      materialization: { kind: 'attach' } });
+    expect(calls.slice(0, 2).map(call => call.actionId)).toEqual([
+      'scm.hostingRepository.describePublishTargets', 'scm.hostingRepository.resolveAddress',
+    ]);
     expect(calls.some(call => call.actionId.startsWith('deployments.'))).toBe(false);
   }
   expect(calls.find(call => call.actionId === 'scm.repository.clone')?.input).toMatchObject({ ...starterSelector, initialCheckout: { branch: 'main', revision: 'latest-stable' } });

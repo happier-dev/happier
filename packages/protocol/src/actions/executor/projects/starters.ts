@@ -21,16 +21,15 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
   let resume = input.resume;
   let checkoutCreated = Boolean(resume);
   let directory = resume?.directory;
-  let workspace: Extract<ProjectStarterCreateOutputV1, { kind: 'created' }>['workspace'] | undefined;
   let repositoryUrl = resume?.repositoryUrl;
   let sourceId = resume?.sourceId;
   const failed = (code: string, remediation?: Extract<ProjectStarterCreateOutputV1, { kind: 'failed' | 'partial' }>['remediation']): ActionExecuteResult => ({ ok: true, result: {
     kind: checkoutCreated ? 'partial' : 'failed', phase, code,
-    ...(directory ? { directory } : {}), ...(repositoryUrl ? { repositoryUrl } : {}), ...(sourceId ? { sourceId } : {}), ...(workspace ? { workspace } : {}), ...(resume ? { resume } : {}), ...(remediation ? { remediation } : {}),
+    ...(directory ? { directory } : {}), ...(repositoryUrl ? { repositoryUrl } : {}), ...(sourceId ? { sourceId } : {}), ...(resume ? { resume } : {}), ...(remediation ? { remediation } : {}),
   } satisfies ProjectStarterCreateOutputV1 });
   if (!resume) {
-    let starterSelector: ProjectSourceRepositorySelectorV1 | undefined;
-    if (!scratch) {
+    const resolveStarter = async (): Promise<ProjectSourceRepositorySelectorV1 | ActionExecuteResult | undefined> => {
+      if (scratch) return undefined;
       const listed = await executeReviewed(CHILD.listStarters, { kind: 'starter', query: starterId,
         ...(starterSourceId ? { sourceIds: [starterSourceId] } : {}) });
       if (!listed.ok) return listed;
@@ -47,11 +46,15 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
       if (!resolved.ok) return resolved;
       const address = ScmHostingRepositoryResolveAddressResponseV1Schema.parse(resolved.result);
       if (address.kind !== 'resolved' || address.selector.provider.kind !== 'github' || address.selector.provider.baseUrl !== 'https://github.com') return failed('starter_unavailable');
-      starterSelector = address.selector;
-    }
+      return address.selector;
+    };
+    const [starterSelector, described] = await Promise.all([
+      resolveStarter(),
+      executeReviewed(CHILD.describePublishTargets, { cwd: input.destinationParentPath, providerKind: input.repository.providerKind,
+        ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}) }),
+    ]);
+    if (starterSelector && 'ok' in starterSelector) return starterSelector;
     phase = 'account';
-    const described = await executeReviewed(CHILD.describePublishTargets, { cwd: input.destinationParentPath, providerKind: input.repository.providerKind,
-      ...(input.repository.providerId ? { providerId: input.repository.providerId } : {}) });
     if (!described.ok) return described;
     const targets = ScmHostingRepositoryDescribePublishTargetsResponseSchema.parse(described.result);
     if (!targets.success) return failed(targets.errorCode ?? 'scm_account_required', targets.remediation);
@@ -129,15 +132,8 @@ export async function createProjectFromStarter(input: ProjectStarterCreateInputV
   resume = { ...resume, sourceId };
   phase = 'project';
   // Register the newly published checkout, never the upstream starter's identity.
-  const attached = await executeReviewed(CHILD.openProject, { serverId: input.serverId, machineId: input.machineId,
-    source: { kind: 'folder', path: directory }, materialization: { kind: 'attach' } });
-  if (!attached.ok) return failed(attached.errorCode);
-  const accepted = OpenProjectResultV1Schema.parse(attached.result);
-  if (accepted.kind !== 'opened') return failed(accepted.kind === 'refused' ? accepted.code : accepted.kind);
-  if (isManagedWorkspaceRefV2(accepted.workspace)) return failed('invalid_action_output');
-  workspace = accepted.workspace;
   const opened = await executeReviewed(CHILD.openProject, { serverId: input.serverId, machineId: input.machineId,
-    source: { kind: 'source', id: sourceId, revision: source.source.revision, selector, defaultRef: 'main', checkout: workspace },
+    source: { kind: 'source', id: sourceId, revision: source.source.revision, selector, defaultRef: 'main', checkoutPath: directory },
     materialization: { kind: 'attach' } });
   if (!opened.ok) return failed(opened.errorCode);
   const project = OpenProjectResultV1Schema.parse(opened.result);
