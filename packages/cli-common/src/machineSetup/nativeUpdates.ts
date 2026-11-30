@@ -65,7 +65,15 @@ function observed(value: NativeUpdatesCandidates, rebootNeeded: boolean): Native
         candidates: { ...value, all, security, ...(configurationPending ? { configurationPending } : {}) } };
 }
 async function apt(run: NativeRun): Promise<NativeUpdatesObservation> {
-    const result = await run('python3', ['-c', aptInspector], locale);
+    // Independent read-only probes share one wave. Join all native commands before
+    // returning a result or propagating a cancellation to the containing operation.
+    const [inspection, installedPackages, rebootMarker] = await Promise.allSettled([
+        run('python3', ['-c', aptInspector], locale),
+        run('dpkg-query', ['--show', '--showformat=${binary:Package}\t${Status}\t${Version}\t${Architecture}\n'], locale),
+        run('test', ['-e', '/var/run/reboot-required'], locale),
+    ]);
+    if (inspection.status === 'rejected') throw inspection.reason;
+    const result = inspection.value;
     if (result.code !== 0) return unavailable('apt', result);
     let value: unknown;
     try { value = JSON.parse(result.stdout); } catch { return unavailable('apt'); }
@@ -78,7 +86,8 @@ async function apt(run: NativeRun): Promise<NativeUpdatesObservation> {
     const all = candidates('apt', value.packages);
     const security = candidates('apt', value.packages.filter(pkg => object(pkg) && pkg.security === true));
     if (!all || !security) return unavailable('apt');
-    const installed = await run('dpkg-query', ['--show', '--showformat=${binary:Package}\t${Status}\t${Version}\t${Architecture}\n'], locale);
+    if (installedPackages.status === 'rejected') throw installedPackages.reason;
+    const installed = installedPackages.value;
     if (installed.code !== 0) return unavailable('apt', installed);
     const states = readNativeAptPackages(installed.stdout);
     if (!states) return unavailable('apt');
@@ -87,7 +96,8 @@ async function apt(run: NativeRun): Promise<NativeUpdatesObservation> {
     const configurationPending = candidates('apt', pending);
     if (!configurationPending) return unavailable('apt');
     const held = [...new Set(states.filter(pkg => pkg.held).map(pkg => pkg.name))].sort();
-    const reboot = await run('test', ['-e', '/var/run/reboot-required'], locale);
+    if (rebootMarker.status === 'rejected') throw rebootMarker.reason;
+    const reboot = rebootMarker.value;
     if ((reboot.code !== 0 && reboot.code !== 1) || reboot.errorCode) return unavailable('apt', reboot);
     return observed({ manager: 'apt', all, security, configurationPending, held }, reboot.code === 0);
 }

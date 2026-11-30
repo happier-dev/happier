@@ -48,6 +48,32 @@ function dnf5Run(mode: 'updates' | 'empty' | 'security-failure' | 'reboot-failur
 }
 
 describe('native OS updates', () => {
+    it('starts all three apt observation probes before candidate inspection returns', async () => {
+        let releaseCandidates!: () => void;
+        const pendingCandidates = new Promise<void>(resolve => { releaseCandidates = resolve; });
+        let signalCandidateStart!: () => void;
+        const candidateStarted = new Promise<void>(resolve => { signalCandidateStart = resolve; });
+        const probes: string[] = [];
+        const native = aptRun([security]);
+        const observation = observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) => {
+            if (executable !== 'apt-get') probes.push(executable);
+            if (executable === 'python3') {
+                signalCandidateStart();
+                await pendingCandidates;
+            }
+            return native(executable, args, env);
+        } });
+
+        try {
+            await candidateStarted;
+            expect([...probes].sort()).toEqual(['dpkg-query', 'python3', 'test']);
+        } finally {
+            releaseCandidates();
+            await observation;
+        }
+        expect((await observation).observation).toMatchObject({ pendingAll: 1, pendingSecurity: 1, rebootNeeded: false });
+    });
+
     it('reports held packages and leaves them out of both upgrade scopes', async () => {
         const result = await observeNativeUpdates({ platform: 'linux', run: async (executable, args, env) =>
             executable === 'dpkg-query'
