@@ -5,7 +5,7 @@ import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as workers from 'node:worker_threads';
 
-async function registerTsxWorkerTransforms(overrides) {
+function registerTsxWorkerTransforms(overrides) {
   // Repository source runtimes select synchronous Node hooks. Keep the
   // existing registration path on Node versions without those hooks.
   if (!nodeModule.registerHooks || !workers.postMessageToThread) return;
@@ -33,7 +33,6 @@ async function registerTsxWorkerTransforms(overrides) {
           reply.close();
         }
       });
-      port.postMessage('ready');
       port.unref();
     });
     return;
@@ -48,13 +47,18 @@ async function registerTsxWorkerTransforms(overrides) {
 
   const transformKey = Symbol.for(service);
   if (globalThis[transformKey]) return;
-  const { port1: port, port2: owner } = new workers.MessageChannel();
-  try {
-    const ready = once(port, 'message');
-    await workers.postMessageToThread(0, { service, port: owner }, [owner]);
-    await ready;
-  } finally {
-    port.unref();
+  let connection;
+  function connect() {
+    if (!connection) {
+      const { port1: port, port2: owner } = new workers.MessageChannel();
+      // tsx's own esbuild Worker inherits this preload while its parent is
+      // blocked in transformSync. Connect only when a Worker needs a source
+      // transform. Messages sent before the parent attaches are queued.
+      const registered = workers.postMessageToThread(0, { service, port: owner }, [owner]);
+      port.unref();
+      connection = { port, registered };
+    }
+    return connection;
   }
   function unwrapTransform({ result, error, errors, warnings }) {
     if (error) throw Object.assign(error, { errors, warnings });
@@ -63,6 +67,7 @@ async function registerTsxWorkerTransforms(overrides) {
   globalThis[transformKey] = {
     version: tsxRequire(esbuildPath).version,
     transformSync(source, options) {
+      const { port } = connect();
       const { port1: result, port2: reply } = new workers.MessageChannel();
       try {
         const completion = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
@@ -76,6 +81,8 @@ async function registerTsxWorkerTransforms(overrides) {
       }
     },
     async transform(source, options) {
+      const { port, registered } = connect();
+      await registered;
       const { port1: result, port2: reply } = new workers.MessageChannel();
       try {
         const response = once(result, 'message');
@@ -165,7 +172,7 @@ if (scopedCacheRoot) {
   // Reuse disk transforms without retaining completed payloads in the host.
   overrides.set('HAPPIER_TSX_FILE_CACHE_RELEASE_TRANSFORMS', '1');
 }
-await registerTsxWorkerTransforms(overrides);
+registerTsxWorkerTransforms(overrides);
 const inheritedEnvironment = new Map();
 try {
   for (const [key, value] of overrides) {

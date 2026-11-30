@@ -15,6 +15,31 @@ import { CLI_RUNTIME_SIDECAR_ENTRIES } from '../cliRuntimeSidecars.mjs';
 import { initialize, resolve as resolveSourceImport } from '../sourceRuntimeEntries.mjs';
 
 describe('CLI source entry ownership', () => {
+  it.each([
+    ['the tsx CLI', createRequire(import.meta.url).resolve('tsx/cli')],
+    ['the Server tsx launcher', fileURLToPath(new URL('../../../apps/server/scripts/runTsx.mjs', import.meta.url))],
+  ])('lets %s exit when it inherits the source runtime preload', async (_, launcher) => {
+    const fixture = await mkdtemp(join(tmpdir(), 'happier-source-tsx-cli-'));
+    try {
+      const entry = join(fixture, 'entry.mts');
+      await writeFile(entry, 'enum FixtureValue { Ready = 42 }\nconsole.log(FixtureValue.Ready);\n');
+      const preload = new URL('../registerSourceRuntime.mjs', import.meta.url).href;
+      const env = { ...process.env, HAPPIER_STACK_TOOLING_PACKAGES: 'live' };
+      delete env.NODE_OPTIONS;
+      const run = promisify(execFile);
+      const args = [launcher, entry];
+      const control = await run(process.execPath, args, { env, timeout: 12_000 });
+      expect(control.stdout.trim()).toBe('42');
+      const inherited = await run(process.execPath, args, {
+        env: { ...env, NODE_OPTIONS: `--import=${preload}` },
+        timeout: 12_000,
+      });
+      expect(inherited.stdout.trim()).toBe(control.stdout.trim());
+    } finally {
+      await rm(fixture, { recursive: true, force: true });
+    }
+  }, 30_000);
+
   it.skipIf(process.platform !== 'linux')('reaps source transform helpers after Workers close', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'happier-source-worker-reaping-'));
     const esmWorker = join(fixture, 'worker.mts');
