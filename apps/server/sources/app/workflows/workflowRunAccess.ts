@@ -5,8 +5,9 @@ import { projectAutomationAccountCurrentnessWitnessV1 } from '@happier-dev/proto
 import { resolveWorkflowRunVisibleTeamV1, type WorkflowRunConsentForV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowRunRecipientCensusInputV1, WorkflowRunRecipientCensusResponseV1, WorkflowRunRecipientKeyEnvelopeV1, WorkflowRunRecipientKeyEnvelopeCommitInputV1, WorkflowRunRecipientKeyEnvelopeCommitResponseV1 } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import type { Tx } from "@/storage/inTx";
+import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { automationConsentReferenceSelect, readAutomationDefinitionConsentFor } from '@/app/automations/automationActionTriggerConfiguration';
-import { resolveArtifactAccessInTx, resolveArtifactAudienceInTx } from "@/app/artifacts/artifactAccessService";
+import { resolveArtifactAccessInTx, resolveArtifactAudienceInTx, resolveArtifactAudiencesInTx } from "@/app/artifacts/artifactAccessService";
 import { readAccessibleArtifactIdsInTx } from '@/app/artifacts/artifactGrantStorageAdapter';
 import { resolveTeamMembershipContextsInTx } from "@/app/teams/memberships/effectiveMembership";
 import { qualifyTeamProjectionReadAuthenticationsInTx, resolveTeamActorContextsInTx,
@@ -178,6 +179,89 @@ export async function resolveReadableWorkflowRunIdsInTx(tx: Tx, actorAccountId: 
         if (teamsBySource.get(row.sourceArtifactId)?.has(row.teamId)) readable.add(row.id);
     }
     return readable;
+}
+
+/** Authorize already-loaded Runs against their watching Accounts in one audience batch. */
+export async function resolveReadableWorkflowRunAccountsInTx(
+    tx: Tx,
+    rows: readonly (RunAudienceFacts & Readonly<{ id: string }>)[],
+    watcherAccountIdsByRunId: ReadonlyMap<string, ReadonlySet<string>>,
+): Promise<ReadonlyMap<string, ReadonlySet<string>>> {
+    const readableByRunId = new Map<string, Set<string>>();
+    const sharedRows: Array<Readonly<{
+        id: string;
+        sourceArtifactId: string;
+        visibleTeamId: string;
+        foreignAccountIds: readonly string[];
+    }>> = [];
+    for (const row of rows) {
+        const watchers = watcherAccountIdsByRunId.get(row.id);
+        if (!watchers || watchers.size === 0) continue;
+        const readable = new Set<string>();
+        if (watchers.has(row.accountId)) readable.add(row.accountId);
+        readableByRunId.set(row.id, readable);
+        const audience = readFrozenRunAudience(row);
+        if (!audience) continue;
+        const foreignAccountIds = [...watchers].filter(accountId => accountId !== row.accountId);
+        if (foreignAccountIds.length > 0) {
+            sharedRows.push({
+                id: row.id,
+                sourceArtifactId: audience.sourceArtifactId,
+                visibleTeamId: audience.teamId,
+                foreignAccountIds,
+            });
+        }
+    }
+    if (sharedRows.length === 0) return readableByRunId;
+
+    const artifactIds = [...new Set(sharedRows.map(row => row.sourceArtifactId))];
+    const grantedPairs = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: artifactIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const grants = await tx.artifactGrant.findMany({
+            where: { principalKind: 'team', artifactId: { in: [...chunk] } },
+            select: { artifactId: true, teamId: true },
+        });
+        for (const grant of grants) {
+            if (grant.teamId) grantedPairs.add(JSON.stringify([grant.artifactId, grant.teamId]));
+        }
+    }
+    const grantedSharedRows = sharedRows.filter(row => grantedPairs.has(JSON.stringify([row.sourceArtifactId, row.visibleTeamId])));
+    if (grantedSharedRows.length === 0) return readableByRunId;
+
+    const grantedTeamIds = [...new Set(grantedSharedRows.map(row => row.visibleTeamId))];
+    const foreignAccounts = [...new Set(grantedSharedRows.flatMap(row => row.foreignAccountIds))];
+    const liveMembersByTeam = new Map<string, Set<string>>();
+    for (const teamChunk of portableQueryChunks({ values: grantedTeamIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const fixedForAccounts = teamChunk.length + 2;
+        for (const accountChunk of portableQueryChunks({ values: foreignAccounts, bindingsPerValue: 1, fixedBindings: fixedForAccounts })) {
+            const memberships = await resolveTeamMembershipContextsInTx(tx, {
+                where: { teamId: { in: [...teamChunk] }, accountId: { in: [...accountChunk] } },
+            });
+            for (const membership of memberships) {
+                if (!membership.effective) continue;
+                const members = liveMembersByTeam.get(membership.teamId);
+                if (members) members.add(membership.accountId);
+                else liveMembersByTeam.set(membership.teamId, new Set([membership.accountId]));
+            }
+        }
+    }
+
+    const grantedArtifactIds = [...new Set(grantedSharedRows.map(row => row.sourceArtifactId))];
+    const audiencesByArtifact = await resolveArtifactAudiencesInTx(tx, grantedArtifactIds);
+    const audienceSetsByArtifact = new Map([...audiencesByArtifact].map(([id, ids]) => [id, new Set(ids)]));
+
+    for (const row of grantedSharedRows) {
+        const liveMembers = liveMembersByTeam.get(row.visibleTeamId);
+        const artifactAudience = audienceSetsByArtifact.get(row.sourceArtifactId);
+        if (!liveMembers || !artifactAudience) continue;
+        const readable = readableByRunId.get(row.id)!;
+        for (const accountId of row.foreignAccountIds) {
+            if (liveMembers.has(accountId) && artifactAudience.has(accountId)) {
+                readable.add(accountId);
+            }
+        }
+    }
+    return readableByRunId;
 }
 
 async function accessFromFactsInTx(tx: Tx, row: Omit<RunFacts, "workflowAcceptedSnapshotEnvelope">, actorAccountId: string): Promise<WorkflowRunAccess | null> {

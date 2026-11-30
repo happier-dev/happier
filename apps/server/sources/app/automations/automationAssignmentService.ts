@@ -23,7 +23,8 @@ import { admitAutomationDeploymentAssignmentsInTx } from './automationDeployment
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { readAutomationRunClaimEligibilityWhereInTx } from './automationRunClaimEligibility';
 import { resolveAutomationRecipeFeaturePolicy, type AutomationRecipeFeaturePolicy } from './automationRecipeFeaturePolicy';
-import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
+import { buildMachineAdmissionFactsSelect, resolveMachineAdmissionsFromFactsInTx } from '@/app/machines/machineAccess';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
 
 type AutomationAssignmentWakeRun = Readonly<{
     triggerId: string | null;
@@ -162,22 +163,38 @@ async function assertMachineAssignmentsCanBeWritten(params: {
             id: { in: params.machineIds }, ...persistentMachineWhere },
         select: withMachineContentSelect(buildMachineAdmissionFactsSelect(params.accountId)),
     }).then(decodeMachineStoredContent);
-    const [rows, existingAssignments] = await Promise.all([
-        readMachines(params.tx),
-        params.tx.automationAssignment.findMany({
-            where: {
-                automationId: params.automationId,
-                machineId: { in: params.machineIds },
-            },
-            select: { machineId: true, enabled: true },
-        }),
-    ]);
+    const rows = await readMachines(params.tx);
+    const existingAssignments = await params.tx.automationAssignment.findMany({
+        where: {
+            automationId: params.automationId,
+            machineId: { in: params.machineIds },
+        },
+        select: { machineId: true, enabled: true },
+    });
 
     const existingByMachineId = new Map(
         existingAssignments.map((assignment) => [assignment.machineId, assignment] as const),
     );
     const assertAvailable = async (machines: typeof rows) => {
         const machinesById = new Map(machines.map((row) => [row.id, row] as const));
+        const availableForAdmission: typeof rows = [];
+        const availableMachineIds: string[] = [];
+        if (recipe.kind === 'available') {
+            for (const machineId of params.machineIds) {
+                const machine = machinesById.get(machineId) ?? null;
+                if (machine && classifyMachineAvailabilityState(machine) === "available") {
+                    availableForAdmission.push(machine);
+                    availableMachineIds.push(machineId);
+                }
+            }
+        }
+        const admissions = availableMachineIds.length > 0
+            ? await resolveMachineAdmissionsFromFactsInTx(params.tx, availableForAdmission, {
+                actorAccountId: params.accountId,
+                machineIds: availableMachineIds,
+                purpose: 'workflow',
+            })
+            : null;
         const unknown: string[] = [];
         const unavailable: string[] = [];
         for (const machineId of params.machineIds) {
@@ -185,9 +202,7 @@ async function assertMachineAssignmentsCanBeWritten(params: {
             const availability = classifyMachineAvailabilityState(machine);
             if (availability === "available") {
                 if (recipe.kind !== 'available') continue;
-                const admission = await resolveMachineAdmissionFromFactsInTx(params.tx, machine,
-                    { actorAccountId: params.accountId, machineId, purpose: 'workflow' });
-                if (admission.kind === 'admitted') continue;
+                if (admissions?.get(machineId)?.kind === 'admitted') continue;
                 unknown.push(machineId);
                 continue;
             }
@@ -338,12 +353,22 @@ export async function replaceAutomationAssignmentsTx(params: {
                 enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0 })),
         });
     }
+    const updatesByPayload = new Map<string, { enabled: boolean; priority: number; machineIds: string[] }>();
     for (const assignment of normalizedAssignments) {
         const previous = existingByMachineId.get(assignment.machineId);
-        if (previous && !automationAssignmentMatches(previous, assignment)) {
+        if (!previous || automationAssignmentMatches(previous, assignment)) continue;
+        const enabled = assignment.enabled ?? true;
+        const priority = assignment.priority ?? 0;
+        const key = `${enabled ? 1 : 0}:${priority}`;
+        const group = updatesByPayload.get(key);
+        if (group) group.machineIds.push(assignment.machineId);
+        else updatesByPayload.set(key, { enabled, priority, machineIds: [assignment.machineId] });
+    }
+    for (const group of updatesByPayload.values()) {
+        for (const ids of portableQueryChunks({ values: group.machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
             await params.tx.automationAssignment.updateMany({
-                where: { automationId: params.automationId, machineId: assignment.machineId },
-                data: { enabled: assignment.enabled ?? true, priority: assignment.priority ?? 0 },
+                where: { automationId: params.automationId, machineId: { in: [...ids] } },
+                data: { enabled: group.enabled, priority: group.priority },
             });
         }
     }

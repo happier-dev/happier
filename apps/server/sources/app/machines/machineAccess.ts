@@ -699,6 +699,23 @@ export async function resolveMachineAdmissionsWithIrohEndpointsInTx(
     return result;
 }
 
+async function resolveMachineAdmissionsFromFactsByIdInTx(
+    tx: Tx,
+    byId: ReadonlyMap<string, MachineFacts>,
+    machineIds: readonly string[],
+    input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
+): Promise<Map<string, MachineAdmission | WorkflowMachineAdmission>> {
+    const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
+    const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== input.actorAccountId
+        && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
+    const material = foreignEncryptedIds.length > 0
+        ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
+    const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
+    for (const machineId of machineIds) admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
+        { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
+    return admissions;
+}
+
 async function resolveMachineAdmissionsCoreInTx(
     tx: Tx,
     input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>,
@@ -710,15 +727,17 @@ async function resolveMachineAdmissionsCoreInTx(
     if (machineIds.length === 0) return { admissions: new Map(), byId: new Map() };
     const stored = await readMachineFactsInTx(tx, input.actorAccountId, machineIds);
     const byId = new Map([...stored].map(([id, row]) => [id, { ...row, ...projectResourceGrantRows(row.grants) }]));
-    const roles = await machineRolesInTx(tx, [...byId.values()], [input.actorAccountId]);
-    const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== input.actorAccountId
-        && roles.get(row.id)?.get(input.actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
-    const material = foreignEncryptedIds.length > 0
-        ? await readRecipientAccessMaterialInTx(tx, input.actorAccountId, foreignEncryptedIds) : undefined;
-    const admissions = new Map<string, MachineAdmission | WorkflowMachineAdmission>();
-    for (const machineId of machineIds) admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(tx, byId.get(machineId) ?? null,
-        { ...input, machineId }, roles.get(machineId)?.get(input.actorAccountId) ?? null, material));
+    const admissions = await resolveMachineAdmissionsFromFactsByIdInTx(tx, byId, machineIds, input);
     return { admissions, byId };
+}
+
+export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose: 'workflow' }>): Promise<ReadonlyMap<string, WorkflowMachineAdmission>>;
+export function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput): Promise<ReadonlyMap<string, MachineAdmission>>;
+export async function resolveMachineAdmissionsFromFactsInTx(tx: Tx, rows: readonly MachineAdmissionFacts[], input: MachineAdmissionsInput & Readonly<{ purpose?: 'workflow' }>): Promise<ReadonlyMap<string, MachineAdmission | WorkflowMachineAdmission>> {
+    const machineIds = [...new Set(input.machineIds)];
+    if (machineIds.length === 0) return new Map();
+    const byId = new Map(rows.map(row => [row.id, { ...row, ...projectResourceGrantRows(row.grants) }] as const));
+    return resolveMachineAdmissionsFromFactsByIdInTx(tx, byId, machineIds, input);
 }
 
 export function resolveMachineAdmissionFromFactsInTx(tx: Tx, row: MachineAdmissionFacts | null, input: WorkflowMachineAdmissionInput): Promise<WorkflowMachineAdmission>;

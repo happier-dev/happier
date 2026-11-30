@@ -4182,11 +4182,7 @@ export async function readAutomationLiveCauseRunIdsTx(tx: Tx, accountId: string)
         const runId = parseStoredSessionTurnFacts(turn).workflowInvocation?.runId;
         if (runId !== undefined) roots.add(runId);
     }
-    const retainedRunIds = new Set<string>();
-    for (const root of roots) {
-        for (const runId of (await readAutomationRunCauseChainTx(tx, root)).runIds) retainedRunIds.add(runId);
-    }
-    return retainedRunIds;
+    return (await readAutomationRunCauseChainTx(tx, [...roots])).runIds;
 }
 
 export type ClearAutomationRunHistoryResult =
