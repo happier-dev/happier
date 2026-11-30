@@ -1,4 +1,11 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
+import { readRegisteredStorageState, subscribeRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';
+import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { hasAuthoritativeSessionRouteData, isHydratedSessionCurrentForListState } from '@/sync/domains/session/hasAuthoritativeSessionRouteData';
+import { readSessionListRowForServerId } from '@/sync/domains/session/listing/sessionListRowStateLookup';
+import { readSessionFullPublicationUpdatedAt } from '@/sync/domains/session/sessionRuntimeObservation';
+import { getAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { CREATED_SESSION_NOT_AVAILABLE_LOCALLY_ERROR } from '@/sync/runtime/sessionMessageDeliveryErrors';
 import { HappyError } from '@/utils/errors/errors';
 
@@ -6,10 +13,6 @@ import { HappyError } from '@/utils/errors/errors';
 // succeeded. Provider startup remains owned by the spawn action.
 const POST_SPAWN_SESSION_VISIBILITY_GRACE_MS = 10_000;
 const POST_SPAWN_SESSION_VISIBILITY_RETRY_MS = 250;
-
-function delay(ms: number): Promise<void> {
-    return new Promise((resolve) => setTimeout(resolve, ms));
-}
 
 export type EnsureSessionVisibleForMessageRoute = (
     sessionId: string,
@@ -74,6 +77,50 @@ export async function requireLocalSessionVisibleForRoute(params: Readonly<{
     return session;
 }
 
+function readSpawnedSessionPublication(sessionId: string, serverId: string) {
+    const state = readRegisteredStorageState();
+    const session = state?.sessions[sessionId];
+    return {
+        session: session && (!serverId || areServerProfileIdentifiersEquivalent(session.serverId, serverId)) ? session : undefined,
+        listRow: readSessionListRowForServerId(state?.sessionListRowsByServerId, serverId, sessionId),
+    };
+}
+
+async function waitForSpawnedSessionPublication(params: Readonly<{
+    sessionId: string;
+    serverId: string;
+    before: ReturnType<typeof readSpawnedSessionPublication>;
+    scope: ReturnType<typeof captureActiveServerAccountScopeCurrentness>;
+    waitMs: number;
+    retryAfterDelay: boolean;
+}>): Promise<boolean> {
+    let unsubscribe: (() => void) | undefined;
+    let retirement: ReturnType<typeof params.scope.onRetire> | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await new Promise<boolean>(resolve => {
+            const observe = () => {
+                if (!params.scope.isCurrent()) return resolve(false);
+                const { session, listRow } = readSpawnedSessionPublication(params.sessionId, params.serverId);
+                if (listRow && listRow !== params.before.listRow) return resolve(true);
+                if (session && session !== params.before.session && hasAuthoritativeSessionRouteData(session)
+                    && (!listRow || isHydratedSessionCurrentForListState(session, () => listRow, readSessionFullPublicationUpdatedAt(session)))) {
+                    resolve(true);
+                }
+            };
+            unsubscribe = subscribeRegisteredStorageState(observe, { sessions: [params.sessionId], sessionListRowsByServerId: true });
+            retirement = params.scope.onRetire(() => resolve(false));
+            timer = setTimeout(() => resolve(params.retryAfterDelay), params.waitMs);
+            // The exact row can arrive while the shared read is finishing.
+            observe();
+        });
+    } finally {
+        unsubscribe?.();
+        retirement?.dispose();
+        clearTimeout(timer);
+    }
+}
+
 export async function requireSpawnedSessionVisibleForRoute(params: Readonly<{
     sessionId: string;
     serverId?: string | null;
@@ -87,20 +134,29 @@ export async function requireSpawnedSessionVisibleForRoute(params: Readonly<{
         return await requireLocalSessionVisibleForRoute(readiness);
     }
 
+    const serverId = normalizeServerScopeId(params.serverId) || normalizeServerScopeId(getAppliedActiveServerSnapshot().serverId);
+    const scope = captureActiveServerAccountScopeCurrentness();
     const deadline = Date.now() + POST_SPAWN_SESSION_VISIBILITY_GRACE_MS;
     while (true) {
+        const before = readSpawnedSessionPublication(params.sessionId, serverId);
         try {
             return await requireLocalSessionVisibleForRoute(readiness);
         } catch (error) {
+            const awaitingPush = error instanceof HappyError && readRouteHydrationResultKind(error.details) === 'awaiting_push';
             if (!isCreatedSessionUnavailableLocally(error)
-                || (error instanceof HappyError && !error.canTryAgain)) {
+                || (error instanceof HappyError && !error.canTryAgain && !awaitingPush)) {
                 throw error;
             }
             const remainingMs = deadline - Date.now();
-            if (remainingMs <= 0) {
-                throw error;
-            }
-            await delay(Math.min(POST_SPAWN_SESSION_VISIBILITY_RETRY_MS, remainingMs));
+            if (remainingMs <= 0 || !scope.isCurrent()) throw error;
+            // A stale read has already handed off to push. Only propagation
+            // misses keep the existing bounded recovery if no hint is delivered.
+            const retry = await waitForSpawnedSessionPublication({
+                sessionId: params.sessionId, serverId, before, scope,
+                waitMs: awaitingPush ? remainingMs : Math.min(POST_SPAWN_SESSION_VISIBILITY_RETRY_MS, remainingMs),
+                retryAfterDelay: !awaitingPush,
+            });
+            if (!retry || !scope.isCurrent()) throw error;
         }
     }
 }

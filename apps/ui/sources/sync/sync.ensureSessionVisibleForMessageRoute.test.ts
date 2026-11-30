@@ -605,6 +605,52 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         expect(readSessionFullPublicationUpdatedAt({ id: sessionId, serverId: getActiveServerSnapshot().serverId })).toBe(20);
     });
 
+    it('opens a newly created Session when its compact publication supersedes the first detail read', async () => {
+        const { sync } = await import('./sync');
+        const { requireSpawnedSessionVisibleForRoute } = await import('./runtime/orchestration/serverScopedRpc/localSessionRouteReadiness');
+        const sessionId = 'created-route-during-read';
+        const serverId = getActiveServerSnapshot().serverId!;
+        const credentials = { token: tokenForSub('account-a') };
+        const currentness = createPlainAccountEncryptionCurrentnessFixture();
+        Reflect.set(sync, 'credentials', credentials);
+        const first = createPlainSessionCurrentProjectionRecordFixture({ id: sessionId, updatedAt: 20, metadataVersion: 1 });
+        const arrived = { ...first, updatedAt: 21, metadataVersion: 2 };
+        const requested = createDeferred<void>();
+        const response = createDeferred<void>();
+        let detailReads = 0;
+        requestMock.mockImplementation(async (path: string, init?: RequestInit) => {
+            if (path !== `/v2/sessions/${sessionId}` || (init?.method ?? 'GET') !== 'GET') return undefined;
+            detailReads++;
+            if (detailReads !== 1) return Response.json({ session: arrived });
+            requested.resolve();
+            await response.promise;
+            return Response.json({ session: first });
+        });
+        const firstRead = sync.ensureSessionVisibleForMessageRoute(sessionId, { serverId, hydrateMessages: false });
+        await requested.promise;
+        const readiness = requireSpawnedSessionVisibleForRoute({ sessionId, serverId,
+            getStoredSession: id => storage.getState().sessions[id] ?? null,
+            ensureSessionVisibleForMessageRoute: (id, options) => sync.ensureSessionVisibleForMessageRoute(id, { ...options, hydrateMessages: false }),
+        });
+        void readiness.catch(() => undefined);
+        expect(storage.getState().sessions[sessionId]).toBeUndefined();
+        const stopArrival = storage.subscribe((state) => {
+            if (!state.sessions[sessionId]) return;
+            stopArrival();
+            // This list publication is newer than the detail read that was just applied.
+            state.applyServerScopedSessionListRows(serverId,
+                [buildRenderableFromRowAndCache(createCompactSessionListRowFixture(arrived), credentials, currentness,
+                    undefined, undefined, undefined, resolveSessionListDocumentAdmissionScopes(serverId, credentials, currentness))],
+                { source: 'ordinary', mode: 'append' });
+        }, { sessions: [sessionId] });
+        try {
+            response.resolve();
+            await expect(firstRead).resolves.toMatchObject({ kind: 'awaiting_push', sessionId });
+            await expect(readiness).resolves.toMatchObject({ id: sessionId, serverId, metadataVersion: 2 });
+            expect(detailReads).toBe(2);
+        } finally { stopArrival(); }
+    });
+
     it('retains newer exact reads across an older omitted list snapshot without reading each Session again', async () => {
         const { sync } = await import('./sync');
         const rows = Array.from({ length: 16 }, (_, index) => createPlainSessionByIdResponseFixture(
@@ -991,15 +1037,19 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
             expect(countDetailReads()).toBe(reads);
             const { requireSpawnedSessionVisibleForRoute } = await import('./runtime/orchestration/serverScopedRpc/localSessionRouteReadiness');
+            let presentationSettled = false;
             const spawned = requireSpawnedSessionVisibleForRoute({ sessionId, serverId,
                 getStoredSession: id => storage.getState().sessions[id] ?? null,
                 ensureSessionVisibleForMessageRoute: sync.ensureSessionVisibleForMessageRoute,
-            }).catch((error: unknown) => error);
-            await act(async () => {
-                expect(await spawned).toMatchObject({ code: 'stale_response', canTryAgain: false });
-            });
+            }).finally(() => { presentationSettled = true; });
+            void spawned.catch(() => undefined);
+            await flushHookEffects();
             const settledReads = countDetailReads();
-            await act(async () => { await vi.advanceTimersByTimeAsync(120_000); });
+            await act(async () => {
+                storage.getState().applySessions([createSession({ sessionId: 'unrelated-session', serverId })]);
+                await vi.advanceTimersByTimeAsync(1_000);
+            });
+            expect(presentationSettled).toBe(false);
             expect(countDetailReads()).toBe(settledReads);
             await act(async () => {
                 if (cause === 'retired-reader') Reflect.set(sync, 'encryption', await Encryption.create(new Uint8Array(32).fill(7)));
@@ -1010,6 +1060,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             });
             await flushHookEffects();
             expect(hook.getCurrent()).toMatchObject({ kind: 'available' });
+            await expect(spawned).resolves.toMatchObject({ id: sessionId, serverId, metadataVersion: row.metadataVersion + 1 });
+            expect(countDetailReads()).toBe(settledReads + 1);
         } finally { await hook.unmount(); vi.useRealTimers(); }
     });
 
