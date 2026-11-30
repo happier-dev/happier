@@ -5,6 +5,7 @@ import { admitTargetActionApprovalTransition, settleTargetActionApprovalReplayIn
 import type { createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 
 type ArtifactStore = Pick<ReturnType<typeof createAccountArtifactStore>, 'read' | 'readForUpdate' | 'create' | 'list'>;
+type ArtifactUpdateBasis = NonNullable<Awaited<ReturnType<ArtifactStore['readForUpdate']>>>;
 
 function readTargetActionApprovalArtifact(header: Readonly<Record<string, unknown>>, body: unknown): TargetActionApprovalRequestV1 | null {
   if (typeof body !== 'string') return null;
@@ -20,17 +21,39 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
   prepareRequesterRecipient(artifactId: string, subject: TargetActionApprovalRequestV1['requesterConfirmation']): Promise<void>;
 }>) {
   const { accountArtifactStore } = input;
-  const targetActionApprovalsUpdate = async ({ artifactId, request }: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => {
-    const current = await accountArtifactStore.readForUpdate(artifactId);
+  const writeTransition = async (artifactId: string, request: TargetActionApprovalRequestV1, previous?: ArtifactUpdateBasis) => {
+    const current = previous ?? await accountArtifactStore.readForUpdate(artifactId);
     if (!current) return { ok: false as const, errorCode: 'not_found', error: 'artifact_not_found' };
     const existing = readTargetActionApprovalArtifact(current.artifact.header, current.artifact.body);
     if (!existing) return { ok: false as const, errorCode: 'subject_mismatch', error: 'target_action_approval_subject_mismatch' };
     const transition = admitTargetActionApprovalTransition(existing, request);
     if (!transition.ok) return transition;
-    if (transition.unchanged) return { ok: true as const };
+    if (transition.unchanged) return { ok: true as const, next: null };
     const receipt = settleTargetActionApprovalReplayInputs(request);
-    const updated = await current.update({ header: buildTargetActionApprovalArtifactHeaderV1(receipt), body: JSON.stringify(receipt) });
+    return await current.update({ header: buildTargetActionApprovalArtifactHeaderV1(receipt), body: JSON.stringify(receipt) });
+  };
+  const targetActionApprovalsUpdate = async ({ artifactId, request }: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>) => {
+    const updated = await writeTransition(artifactId, request);
     return updated.ok ? { ok: true as const } : updated;
+  };
+
+  const createTargetActionExecutionUpdater = (artifactId: string) => {
+    let claim: ArtifactUpdateBasis | undefined;
+    return async (request: TargetActionApprovalRequestV1) => {
+      const previous = claim;
+      claim = undefined;
+      const updated = await writeTransition(artifactId, request, previous);
+      if (updated.ok) {
+        // Only the acknowledged execution claim survives into the same invocation's receipt write.
+        if (request.status === 'executing') claim = updated.next ?? undefined;
+        return { ok: true as const };
+      }
+      if (previous && updated.errorCode === 'version_mismatch' && 'writeCommitted' in updated && updated.writeCommitted === false) {
+        // Another writer advanced the Artifact. Re-admit the transition against the new revision.
+        return await targetActionApprovalsUpdate({ artifactId, request });
+      }
+      return updated;
+    };
   };
   return {
     targetActionApprovalsCreate: async ({ request, onReady }: Readonly<{ request: TargetActionApprovalRequestV1;
@@ -52,5 +75,6 @@ export function createTargetActionApprovalLifecycle(input: Readonly<{
       return artifact ? readTargetActionApprovalArtifact(artifact.header, artifact.body) : null;
     },
     targetActionApprovalsUpdate,
+    createTargetActionExecutionUpdater,
   };
 }

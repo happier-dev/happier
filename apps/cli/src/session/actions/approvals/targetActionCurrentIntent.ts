@@ -101,6 +101,7 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
   ) => Promise<Readonly<{ artifactId: string; request?: TargetActionApprovalRequestV1 }>>;
   read: (artifactId: string) => Promise<TargetActionApprovalRequestV1 | null>;
   update?: ReturnType<typeof createCliApprovalsArtifactStore>['targetActionApprovalsUpdate'];
+  createExecutionUpdater?: ReturnType<typeof createCliApprovalsArtifactStore>['createTargetActionExecutionUpdater'];
   subscribeChanges?: (
     artifactId: string,
     onChange: () => void,
@@ -204,15 +205,16 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     const executionClaim = TargetActionApprovalRequestV1Schema.parse({ ...decidedRequest.data,
       status: 'executing', updatedAtMs: Math.max((deps.now ?? Date.now)(), decidedRequest.data.updatedAtMs),
     });
-    const claimed = await update({ artifactId, request: executionClaim });
+    const writeExecution = deps.createExecutionUpdater?.(artifactId) ?? (request => update({ artifactId, request }));
+    const claimed = await writeExecution(executionClaim);
     if (!claimed.ok) return { status: 'unavailable', code: 'plugin_action_current_intent_unavailable' };
     return { status: 'approved', fingerprint, artifactId,
       ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}),
       settleExecution: async ({ artifactId: admittedArtifactId, execution }) => {
-        if (admittedArtifactId !== artifactId || !update) throw new Error('approval_stale');
+        if (admittedArtifactId !== artifactId) throw new Error('approval_stale');
         const executedAtMs = Math.max((deps.now ?? Date.now)(), executionClaim.updatedAtMs);
         const settled = await persistTargetActionReceipt({ request: executionClaim, execution, executedAtMs,
-          write: async request => (await update({ artifactId, request: TargetActionApprovalRequestV1Schema.parse(request) })).ok });
+          write: async request => (await writeExecution(TargetActionApprovalRequestV1Schema.parse(request))).ok });
         if (!settled) throw new Error('approval_execution_outcome_unknown');
       },
     };

@@ -1,4 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 
 import { createCredentialedAccountArtifactStore } from '../../../../apps/cli/src/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '../../../../apps/cli/src/api/client/serverHttpBaseUrl';
@@ -21,9 +23,14 @@ import {
 import { DatabaseDescriptorV1Schema as DatabaseTargetsConnectResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchAgent, startDatabaseWorkbenchInsightsFixture } from '../../src/testkit/databaseWorkbench';
 import { createRunDirs } from '../../src/testkit/runDir';
+import { startDatabaseWorkbenchDecryptCensus } from '../../src/testkit/process/databaseWorkbenchDecryptCensus.mjs';
+import { withWorkspaceSourceRuntime } from '../../src/testkit/process/tsxImportHook';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+const VERIFY_ROUTE = '/v1/actions/action.invoke/execution-authorization/verify';
+const CURRENTNESS_ROUTE = '/v1/account/encryption/currentness';
+const ENCRYPTION_ROUTE = '/v1/account/encryption';
 
 async function settleDatabaseAction(
   fixture: Awaited<ReturnType<typeof startDatabaseWorkbenchInsightsFixture>>,
@@ -46,9 +53,18 @@ async function settleDatabaseAction(
 
 async function prepare() {
   const testDir = run.testDir('dbw-agent-f10');
-  const fixture = await startDatabaseWorkbenchInsightsFixture({ testDir });
+  const decryptCensusPath = join(testDir, 'decrypt-census');
+  await writeFile(decryptCensusPath, '');
+  const decryptPreload = new URL('../../src/testkit/process/databaseWorkbenchDecryptCensus.mjs', import.meta.url).href;
+  const censusEnv = { HAPPIER_E2E_DBW_DECRYPT_CENSUS_PATH: decryptCensusPath };
+  const fixture = await startDatabaseWorkbenchInsightsFixture({
+    testDir, advertiseRequestObservationEndpoint: true,
+    serverPreloadModules: [decryptPreload], serverEnv: censusEnv,
+    daemonEnv: { ...censusEnv, NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${decryptPreload}` },
+  });
   let agent: Awaited<ReturnType<typeof startDatabaseWorkbenchAgent>> | undefined;
   try {
+    await fixture.postgres.sql('happier', 'CREATE EXTENSION IF NOT EXISTS pg_stat_statements');
     agent = await startDatabaseWorkbenchAgent(fixture, testDir);
     const saved = await fixture.owner.execute('secrets.create', {
       name: 'F10 native target', kind: 'other', value: fixture.postgres.selectedDatabaseUrl,
@@ -71,7 +87,36 @@ async function prepare() {
     expect(DatabaseOperationResultV1Schema.parse(agentControl.result)).toMatchObject({ ok: true, operation: 'rows.read',
       result: { rows: [{ cells: [{ type: 'integer', value: '1' }, { type: 'text', value: 'dbw_selected' }] }] } });
     console.info('F10-known-good-agent-read-and-Agent-turn passed', fixture.runtime);
-    return { fixture, input, agent, target: descriptor.target };
+    let clientDecrypts = 0;
+    const stopCensus = startDatabaseWorkbenchDecryptCensus(() => { clientDecrypts++; });
+    const snapshot = async () => {
+      // The proxy fronts the authenticated Home address. The SQL counter
+      // includes every normalized statement on Home, including transactions.
+      const homeSql = Number(await fixture.postgres.sql('happier', `
+        SELECT COALESCE(SUM(calls), 0) FROM pg_stat_statements
+        WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+          AND query NOT LIKE '%pg_stat_statements%'
+      `));
+      return { homeSql, decrypts: clientDecrypts + (await readFile(decryptCensusPath)).byteLength };
+    };
+    const measure = async <T>(phase: string, operation: () => Promise<T>, approvalArtifactId?: string) => {
+      const before = await snapshot();
+      fixture.takeRequestObservations();
+      const result = await operation();
+      const requests = fixture.takeRequestObservations();
+      const after = await snapshot();
+      const count = (path: string, method?: string) => requests.filter(request =>
+        request.path.split('?')[0] === path && (method === undefined || request.method === method)).length;
+      const work = {
+        homeHttp: requests.length, homeSql: after.homeSql - before.homeSql, decrypts: after.decrypts - before.decrypts,
+        signedActionVerifies: requests.filter(request => /^\/v1\/actions\/[^/]+\/execution-authorization\/verify$/.test(request.path)).length,
+        actionInvokeVerifies: count(VERIFY_ROUTE), currentness: count(CURRENTNESS_ROUTE), encryption: count(ENCRYPTION_ROUTE),
+        ...(approvalArtifactId ? { approvalArtifactReads: count(`/v1/artifacts/${approvalArtifactId}`, 'GET') } : {}),
+      };
+      console.info('F10 Workbench machine-bound admission', phase, JSON.stringify(work));
+      return { result, work };
+    };
+    return { fixture, input, agent, target: descriptor.target, measure, stopCensus };
   } catch (error) {
     try { await agent?.stop(); } finally { await fixture.stop(); }
     throw error;
@@ -91,6 +136,7 @@ describe.sequential('F10 real agent database access', () => {
   let prepared: Awaited<ReturnType<typeof prepare>>;
   beforeAll(async () => { prepared = await prepare(); }, 0);
   afterAll(async () => {
+    prepared?.stopCensus();
     try { await prepared?.agent.stop(); } finally { await prepared?.fixture.stop(); }
   }, 0);
 
@@ -172,8 +218,10 @@ describe.sequential('F10 real agent database access', () => {
   }, 0);
 
   it('the worktree asks-first level requires one person approval over an agent Allow before native Apply', async () => {
-    const { fixture, agent } = prepared;
+    const { fixture, agent, measure } = prepared;
     const target = fixture.targets.selected;
+    const query = await measure('rows.read', () => fixture.executeDatabaseAsPerson(DATABASE_ROWS_READ_ACTION_ID_V1, prepared.input));
+    expect(query.result).toMatchObject({ ok: true, result: { ok: true, operation: 'rows.read' } });
     expect(await fixture.executeDatabase(DATABASE_ACCESS_READ_ACTION_ID_V1, { target }))
       .toMatchObject({ ok: true, result: { setBy: 'machine', agentAccess: 'readWriteAsk' } });
     const relation = { schema: 'public', name: 'dbw_f10_approval' };
@@ -205,15 +253,19 @@ describe.sequential('F10 real agent database access', () => {
       .toMatchObject({ ok: true, result: { ok: true, agentAccess: 'readWriteAsk' } });
     // Ruling B (2026-11-20): the Agent gets the operation receipt at once; the live-only
     // Ask waits inside that operation until the person decides in the Inbox.
-    const askReceipt = await agent.execute(DATABASE_EDITS_APPLY_ACTION_ID_V1, input);
+    const ask = await measure('approval Ask', async () => {
+      const receipt = await agent.execute(DATABASE_EDITS_APPLY_ACTION_ID_V1, input);
+      if (!receipt.ok) throw new Error(`F10 asks-first Apply refused (${receipt.errorCode})`);
+      let artifactId = '';
+      await waitFor(async () => {
+        artifactId = (await approvals()).find(item => item.status === 'open')?.artifactId ?? '';
+        return artifactId.length > 0;
+      }, { context: 'F10 asks-first Ask in the Inbox' });
+      return { receipt, artifactId };
+    });
+    const { receipt: askReceipt, artifactId } = ask.result;
     if (!askReceipt.ok) throw new Error(`F10 asks-first Apply refused (${askReceipt.errorCode})`);
     const held = ActionOperationAcceptedResultSchema.parse(askReceipt.result);
-    let artifactId = '';
-    await waitFor(async () => {
-      const open = (await approvals()).find(item => item.status === 'open');
-      artifactId = open?.artifactId ?? '';
-      return artifactId.length > 0;
-    }, { context: 'F10 asks-first Ask in the Inbox' });
     const waiting = await fixture.owner.execute(ACTION_OPERATION_GET_ACTION_ID_V1, {
       ...fixture.machine.target, machineId: held.machineId, operationId: held.operationId,
     });
@@ -222,9 +274,12 @@ describe.sequential('F10 real agent database access', () => {
       progress: { phase: 'waiting_for_approval' } } });
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_f10_approval WHERE id = 1')).toBe('before');
     expect(await approvals()).toMatchObject([{ artifactId, status: 'open' }]);
-    const decided = await fixture.owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
-    expect(decided).toMatchObject({ ok: true });
-    const applied = await settleDatabaseAction(fixture, askReceipt);
+    const replay = await measure('approval Decide and Replay', async () => {
+      const decided = await fixture.owner.executeAsPerson('approval.request.decide', { artifactId, decision: 'approve' });
+      expect(decided).toMatchObject({ ok: true });
+      return await settleDatabaseAction(fixture, askReceipt);
+    }, artifactId);
+    const applied = replay.result;
     expect(applied.ok, JSON.stringify(applied)).toBe(true);
     if (applied.ok) expect(DatabaseOperationResultV1Schema.parse(applied.result))
       .toMatchObject({ ok: true, operation: 'edits.apply', status: 'committed', updated: '1' });
@@ -238,6 +293,14 @@ describe.sequential('F10 real agent database access', () => {
       .toMatchObject({ ok: false, errorCode: 'database_agent_access_none' });
     expect((await approvals()).filter(item => item.status === 'open')).toHaveLength(0);
     expect(await fixture.postgres.sql('dbw_selected', 'SELECT note FROM dbw_f10_approval WHERE id = 1')).toBe('before');
+    expect(query.work.actionInvokeVerifies).toBe(1);
+    expect(ask.work.actionInvokeVerifies).toBe(1);
+    expect(replay.work.actionInvokeVerifies).toBe(0);
+    for (const { work } of [query, ask, replay]) {
+      expect(work.homeHttp).toBeGreaterThan(0);
+      expect(work.homeSql).toBeGreaterThan(0);
+      expect(work.decrypts).toBeGreaterThan(0);
+    }
   }, 0);
 
   it('returns exact cells and a usable continuation to the admitted Agent tool', async () => {

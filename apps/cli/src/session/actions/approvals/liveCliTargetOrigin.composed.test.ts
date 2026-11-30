@@ -12,7 +12,9 @@ import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider
 import { createCliApprovalsArtifactStore } from './artifactStore';
 import { createCredentialedTargetActionCurrentIntent } from './credentialedTargetActionCurrentIntent';
 
-it.each(['unchanged', 'changed-input', 'local-reject', 'presentation-failure'] as const)('resumes the original CLI target approval through its published origin (%s)', async mode => {
+it.each(['unchanged', 'advanced-revision', 'account-mode-changed', 'bearer-revoked',
+  'changed-input', 'local-reject', 'presentation-failure'] as const
+)('resumes the original CLI target approval through its published origin (%s)', async mode => {
   const token = `fixture.${Buffer.from(JSON.stringify({ sub: 'alice', session: 'terminal', tokenEpoch: 1,
     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
   const credentials = { token, encryption: null, credentialProvenance: 'stored_session' } as const;
@@ -20,17 +22,34 @@ it.each(['unchanged', 'changed-input', 'local-reject', 'presentation-failure'] a
   const sockets = new Server(app.server, { path: '/v1/updates' });
   const registrations = new Map<string, Socket>();
   const calls: string[] = [];
+  const artifactTraffic: string[] = [];
   const rows = new Map<string, Record<string, unknown>>();
+  let accountMode: 'plain' | 'e2ee' = 'plain';
+  let revokeAfterModeRead = false;
+  let bearerRevoked = false;
   let created!: (id: string) => void;
   const published = new Promise<string>(resolve => { created = resolve; });
   const features = FeaturesResponseSchema.parse({ features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_tunnel' } } });
   app.get('/v1/features', async () => features);
   app.get('/v1/features/authenticated', async () => features);
-  app.get('/v1/account/encryption', async () => ({ mode: 'plain', updatedAt: 1 }));
+  app.get('/v1/account/encryption', async (_, reply) => {
+    if (bearerRevoked) return reply.code(401).send({ error: 'Unauthorized' });
+    if (revokeAfterModeRead) {
+      // The receipt's mode read was authorized. Its write still needs Home
+      // authorization, which can retire before the receipt reaches Home.
+      revokeAfterModeRead = false;
+      bearerRevoked = true;
+    }
+    return { mode: accountMode, updatedAt: accountMode === 'plain' ? 1 : 2 };
+  });
   app.get('/v1/account/profile', async () => ({ id: 'alice' }));
   app.get('/v1/machines/context-machine', async () => ({ machine: { id: 'context-machine', active: true,
     kind: 'persistent', storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null } }));
-  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => rows.get(request.params.id) ?? reply.code(404).send());
+  app.get<{ Params: { id: string } }>('/v1/artifacts/:id', async (request, reply) => {
+    artifactTraffic.push('read');
+    if (bearerRevoked) return reply.code(401).send({ error: 'Unauthorized' });
+    return rows.get(request.params.id) ?? reply.code(404).send();
+  });
   app.post<{ Body: { id: string; header: string; body: string; dataEncryptionKey: string } }>('/v1/artifacts', async request => {
     const row = { ...request.body, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain',
       headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
@@ -39,10 +58,19 @@ it.each(['unchanged', 'changed-input', 'local-reject', 'presentation-failure'] a
     return row;
   });
   app.post<{ Params: { id: string }; Body: { header: string; body: string; expectedHeaderVersion: number;
-    expectedBodyVersion: number } }>('/v1/artifacts/:id', async request => {
+    expectedBodyVersion: number } }>('/v1/artifacts/:id', async (request, reply) => {
     const previous = rows.get(request.params.id)!;
-    expect(request.body.expectedHeaderVersion).toBe(previous.headerVersion);
-    expect(request.body.expectedBodyVersion).toBe(previous.bodyVersion);
+    artifactTraffic.push(`write:${request.body.expectedBodyVersion}`);
+    if (bearerRevoked || request.headers.authorization !== `Bearer ${token}`) {
+      artifactTraffic.push('write:unauthorized');
+      return reply.code(401).send({ error: 'Unauthorized' });
+    }
+    if (accountMode !== previous.encryptionMode) {
+      return reply.code(409).send({ error: 'account_mode_mismatch' });
+    }
+    if (request.body.expectedHeaderVersion !== previous.headerVersion || request.body.expectedBodyVersion !== previous.bodyVersion) {
+      return { success: false, error: 'version-mismatch', currentHeaderVersion: previous.headerVersion, currentBodyVersion: previous.bodyVersion };
+    }
     const row = { ...previous, header: request.body.header, body: request.body.body,
       headerVersion: request.body.expectedHeaderVersion + 1, bodyVersion: request.body.expectedBodyVersion + 1 };
     rows.set(request.params.id, row);
@@ -111,7 +139,19 @@ it.each(['unchanged', 'changed-input', 'local-reject', 'presentation-failure'] a
     });
     if (admitted.status === 'approved' && admitted.settleExecution) {
       effects++;
-      await admitted.settleExecution({ artifactId: admitted.artifactId!, execution: { ok: true, effectAttempted: true } });
+      const artifactId = admitted.artifactId!;
+      const claimed = rows.get(artifactId)!;
+      expect(claimed).toMatchObject({ headerVersion: 3, bodyVersion: 3 });
+      if (mode === 'advanced-revision') rows.set(artifactId, { ...claimed, headerVersion: 4, bodyVersion: 4 });
+      if (mode === 'account-mode-changed') accountMode = 'e2ee';
+      if (mode === 'bearer-revoked') revokeAfterModeRead = true;
+      const settlement = admitted.settleExecution({ artifactId, execution: { ok: true, effectAttempted: true } });
+      if (mode === 'account-mode-changed' || mode === 'bearer-revoked') {
+        await expect(settlement).rejects.toThrow('approval_execution_outcome_unknown');
+        expect(rows.get(artifactId)).toBe(claimed);
+      } else {
+        await settlement;
+      }
     }
     return admitted;
   });
@@ -155,6 +195,21 @@ it.each(['unchanged', 'changed-input', 'local-reject', 'presentation-failure'] a
       expect(decided, JSON.stringify({ decided, calls })).toMatchObject({ ok: true });
       expect(await pending).toMatchObject({ status: 'approved' });
       expect(notificationSignal?.aborted).toBe(true);
+      const executionClaim = artifactTraffic.indexOf('write:2');
+      expect(executionClaim).toBeGreaterThanOrEqual(0);
+      expect(effects).toBe(1);
+      if (mode === 'account-mode-changed') {
+        expect(artifactTraffic.slice(executionClaim + 1)).toEqual(['read']);
+        return;
+      }
+      if (mode === 'bearer-revoked') {
+        expect(artifactTraffic.slice(executionClaim + 1)).toEqual(['write:3', 'write:unauthorized', 'read']);
+        return;
+      }
+      const terminalReceipt = artifactTraffic.indexOf(mode === 'advanced-revision' ? 'write:4' : 'write:3');
+      expect(terminalReceipt).toBeGreaterThan(executionClaim);
+      expect(artifactTraffic.slice(executionClaim + 1, terminalReceipt)).toEqual(
+        mode === 'advanced-revision' ? ['write:3', 'read'] : []);
       expect(await runWithServerHttpBaseUrl(serverUrl, () => store.targetActionApprovalsGet({ artifactId }))).toMatchObject({ status: 'executed', execution: { ok: true } });
       expect(effects).toBe(1);
       expect(await runWithServerHttpBaseUrl(serverUrl, () => standalone.execute('approval.request.decide',

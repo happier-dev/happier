@@ -140,6 +140,8 @@ export async function startDatabaseWorkbenchInsightsFixture(params: Readonly<{
   serverEnv?: EnvOverrides;
   daemonEnv?: EnvOverrides;
   guestReachableHome?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['guestReachableHome'];
+  serverPreloadModules?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['serverPreloadModules'];
+  advertiseRequestObservationEndpoint?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['advertiseRequestObservationEndpoint'];
   captureRequestBody?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['captureRequestBody'];
   beforeForwardResponse?: Parameters<typeof startDatabaseWorkbenchFixture>[0]['beforeForwardResponse'];
 }>) {

@@ -89,6 +89,7 @@ export function createCliApprovalsArtifactStore(params: Readonly<{
   }>): Promise<Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>>;
   targetActionApprovalsGet(args: Readonly<{ artifactId: string }>): Promise<TargetActionApprovalRequestV1 | null>;
   targetActionApprovalsUpdate(args: Readonly<{ artifactId: string; request: TargetActionApprovalRequestV1 }>): Promise<Readonly<{ ok: true } | { ok: false; errorCode: string; error: string }>>;
+  createTargetActionExecutionUpdater: ReturnType<typeof createTargetActionApprovalLifecycle>['createTargetActionExecutionUpdater'];
   approvalsRecoverExecuting(args: Readonly<{ machineId: string }>): ReturnType<typeof recoverExecutingApprovals>;
   executionRunHostActionApprovalsCreate(args: Readonly<{ request: ExecutionRunHostActionApprovalRequestV1;
     onReady?: (created: Readonly<{ artifactId: string; request: ExecutionRunHostActionApprovalRequestV1 }>) => void;

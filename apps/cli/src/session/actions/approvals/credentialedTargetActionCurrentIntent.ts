@@ -67,6 +67,10 @@ export function createCredentialedTargetActionCurrentIntent(
       },
       read,
       update,
+      createExecutionUpdater: artifactId => {
+        const updateExecution = store.createTargetActionExecutionUpdater(artifactId);
+        return request => runWithServerHttpBaseUrl(serverUrl, () => updateExecution(request));
+      },
       subscribeChanges: (artifactId, onChange, onError) => observeAccountChanges({
         token: credentials.token,
         serverUrl,
