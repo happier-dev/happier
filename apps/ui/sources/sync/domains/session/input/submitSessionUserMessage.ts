@@ -417,8 +417,12 @@ async function switchRemoteAfterPendingEnqueueIfNeeded(
     }
 }
 
-function requestedActionRequiresRuntimeActivation(action: PendingRequestedActionV1): boolean {
-    return action.kind === 'send_now' || action.kind === 'steer_now';
+function requestedActionRequiresRuntimeActivation(
+    action: PendingRequestedActionV1,
+    opts: SubmitSessionUserMessageOptions,
+): boolean {
+    return (action.kind === 'send_now' || action.kind === 'steer_now')
+        && (!isSessionRuntimeRunning(opts.session) || isSendCrossingStopHold(opts));
 }
 
 function selectInactiveSessionResumePolicy(
@@ -571,7 +575,7 @@ async function enqueuePending(
     const inactiveResumePolicy = !isExecutionRun && decision !== undefined
         ? selectInactiveSessionResumePolicy(opts, decision, requestedAction)
         : null;
-    const wakeRequested = !isExecutionRun && (requestedActionRequiresRuntimeActivation(requestedAction) || inactiveResumePolicy !== null);
+    const wakeRequested = !isExecutionRun && (requestedActionRequiresRuntimeActivation(requestedAction, opts) || inactiveResumePolicy !== null);
     const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
         sessionId: opts.sessionId,
         session: opts.session,
@@ -673,9 +677,12 @@ async function enqueuePending(
     }
     if (!wakeOpts) {
         if (!reportHandoffIfCurrent()) return accountScopeRetiredResult('send_failed', 'pending', localId);
-        if (wakeRequested && !isSessionRuntimeRunning(opts.session)) return pendingInputWakeUnavailable(localId);
+        const running = isSessionRuntimeRunning(opts.session);
+        if (wakeRequested && !running) return pendingInputWakeUnavailable(localId);
         return {
-            type: 'wake_pending',
+            type: !wakeRequested && running && (requestedAction.kind === 'send_now' || requestedAction.kind === 'steer_now')
+                ? 'success'
+                : 'wake_pending',
             persistence: 'pending',
             wake: { attempted: false, state: 'not_needed' },
             localId,
@@ -908,7 +915,7 @@ export async function submitSessionUserMessage(
                 localId,
             };
         }
-        const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction);
+        const wakeRequested = requestedActionRequiresRuntimeActivation(requestedAction, effectiveOpts);
         const wakeOpts = wakeRequested ? getPendingQueueWakeResumeOptions({
             sessionId: effectiveOpts.sessionId,
             session: effectiveOpts.session,

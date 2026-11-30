@@ -1218,6 +1218,29 @@ describe('submitSessionUserMessage Pending action ownership', () => {
         expect(enqueuePendingMessage).not.toHaveBeenCalled();
     });
 
+    it.each([
+        { kind: 'send_now', existing: false },
+        { kind: 'steer_now', existing: false },
+        { kind: 'send_now', existing: true },
+        { kind: 'steer_now', existing: true },
+    ] as const)('persists $kind without waking a running Session (durable row=$existing)', async ({ kind, existing }) => {
+        const session = createSession({ metadata: { ...createSession().metadata!, flavor: 'claude' } });
+        const { port, enqueuePendingMessage, updatePendingRequestedAction, ensureSessionRuntimeForPendingInput,
+            shouldDelegatePendingActivationToDaemon } = createPort();
+
+        await expect(submitSessionUserMessage(port, {
+            ...submitOptions(session),
+            ...(existing ? { localId: 'durable-running', existingDurablePendingMessage: true } : {}),
+            configuredMode: 'server_pending',
+            requestedAction: { v: 1, kind },
+            resumeTargetOverride: { machineId: 'm1', directory: '/tmp/project' },
+        })).resolves.toMatchObject({ type: 'success', persistence: 'pending', wake: { attempted: false, state: 'not_needed' } });
+
+        expect(existing ? updatePendingRequestedAction : enqueuePendingMessage).toHaveBeenCalledTimes(1);
+        expect(shouldDelegatePendingActivationToDaemon).not.toHaveBeenCalled();
+        expect(ensureSessionRuntimeForPendingInput).not.toHaveBeenCalled();
+    });
+
     it('wakes an inactive durable row with request identity only', async () => {
         const session = createSession({
             active: false,
