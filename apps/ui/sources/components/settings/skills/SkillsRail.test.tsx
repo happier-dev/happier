@@ -9,6 +9,14 @@ import { act, createMachineFixture, renderHook, renderScreen, standardCleanup } 
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createSkillsSurfaceHarness, createSkillsSurfaceItem as skill, createSkillsSurfaceLibrary as library } from '@/dev/testkit/harness/skillsSurfaceHarness';
 import type { SettingsCollectionRowFacts } from '@/components/settings/shell/settingsCollectionAdapter';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+
+/**
+ * Reads of the Skills data. An Action's first execution loads the Account's automation index once (the executor's
+ * own trigger check since 77155ffccaf, whatever the Action does), so it is not a read the filter made.
+ */
+const dataReads = (requests: readonly Readonly<{ path: string }>[]) =>
+    requests.filter((request) => request.path !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1);
 
 const navigation = vi.hoisted(() => ({ params: {} as { machine?: string }, push: vi.fn(), replace: vi.fn() }));
 vi.mock('expo-router', async () => {
@@ -300,7 +308,7 @@ it('composes Made by with Source, Machine and search through the existing filter
     const context = { surface: 'agent' as const, serverId: home.scope.serverId, runtimeAccountId: home.scope.accountId };
     try {
         await vi.waitFor(() => expect(screen.findByTestId('skills.rail.row.review-local')).not.toBeNull());
-        const before = home.requests.length;
+        const before = dataReads(home.requests).length;
         await act(async () => {
             expect(await executor.execute('settings.column.filter.set', { ...target, searchQuery: 'review', filters: {
                 maker: { include: ['anyone'], exclude: [] }, source: { include: ['you'], exclude: [] },
@@ -310,7 +318,7 @@ it('composes Made by with Source, Machine and search through the existing filter
         expect(screen.findByTestId('skills.rail.row.review-local')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.notes')).toBeNull();
         expect(screen.findByTestId('skills.rail-filter-token:maker')).not.toBeNull();
-        expect(home.requests).toHaveLength(before);
+        expect(dataReads(home.requests)).toHaveLength(before);
         await act(async () => {
             expect(await executor.execute('settings.column.filter.set', { ...target, filters: {
                 maker: { include: ['you'], exclude: [] },
@@ -318,7 +326,7 @@ it('composes Made by with Source, Machine and search through the existing filter
         });
         // Legacy written provenance is origin, never evidence that the person created the skill.
         expect(screen.findByTestId('skills.rail.row.review-local')).toBeNull();
-        expect(home.requests).toHaveLength(before);
+        expect(dataReads(home.requests)).toHaveLength(before);
     } finally { await screen.unmount(); await home.dispose(); }
 });
 
@@ -342,7 +350,7 @@ it('keeps maker tokens bound to creator ids across Session rename and loss, with
         } }, context)).toMatchObject({ ok: true });
     });
     try {
-        const before = home.requests.length;
+        const before = dataReads(home.requests).length;
         await filter('you');
         expect(screen.findByTestId('skills.rail.row.mine')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.legacy')).toBeNull();
@@ -364,7 +372,7 @@ it('keeps maker tokens bound to creator ids across Session rename and loss, with
         await filter('anyone');
         expect(screen.findByTestId('skills.rail.row.from-bot')).not.toBeNull();
         expect(screen.findByTestId('skills.rail.row.legacy')).not.toBeNull();
-        expect(home.requests).toHaveLength(before);
+        expect(dataReads(home.requests)).toHaveLength(before);
     } finally { await screen.unmount(); await home.dispose(); }
 });
 
