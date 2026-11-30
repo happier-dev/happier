@@ -302,6 +302,7 @@ import { readAccountChangesCursor, writeAccountChangesCursor } from '@/persisten
 import {
     publishPluginAccountCollectionWatchInvalidation,
     publishPluginAccountAvailabilityChanges,
+    publishPluginAccountKvChanges,
     publishPluginAccountSettingsWatchInvalidation,
     notePluginAccountSettingsChangeFeedRunning,
     readPluginAccountCollectionWatchInvalidations,
@@ -4327,12 +4328,15 @@ export class ApiMachineClient {
         });
     }
 
-    /** A retained inventory requires the live, supported changes reader and its consumer. */
-    hasCurrentAccountChangesObserver(): boolean {
+    /** Read reuse requires a live, supported AccountChange feed on the current transport. */
+    hasCurrentAccountChangesFeed(): boolean {
         return !this.projectionSchedulingClosed
-            && this.connectedServicesProjectionListener !== null
             && this.socket?.connected === true
             && this.accountChangesObserverTransportGeneration === this.activeTransportGeneration;
+    }
+
+    hasCurrentAccountChangesObserver(): boolean {
+        return this.connectedServicesProjectionListener !== null && this.hasCurrentAccountChangesFeed();
     }
 
     onConnectedServicesProjection(
@@ -7563,6 +7567,7 @@ export class ApiMachineClient {
                 if (pageFull && nextCursor <= after) {
                     throw new Error('account_changes_cursor_not_advanced');
                 }
+                publishPluginAccountKvChanges(accountScopeKey, changes);
                 const followSourcesFull = reason !== 'live' || changes.some(change => change.kind === 'account'
                     && asRecord(change.hint)?.sessionFollows === true);
                 const workflowRunIds = changes.flatMap(change => change.kind === 'account' && change.entityId.startsWith('workflow-run:')

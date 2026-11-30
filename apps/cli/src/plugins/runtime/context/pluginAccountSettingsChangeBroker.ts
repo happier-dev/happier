@@ -122,6 +122,7 @@ type PluginAccountCollectionWatchState = {
     latestFullInvalidations: Map<string, PluginAccountCollectionWatchFullInvalidation>;
     latestResetCursor: number | null;
     latestAvailabilityCursors: Map<string, number>;
+    latestKvCursors: Map<string, number>;
 };
 
 const collectionWatchStateByAccountScopeKey = new Map<string, PluginAccountCollectionWatchState>();
@@ -134,6 +135,7 @@ function collectionWatchState(accountScopeKey: string): PluginAccountCollectionW
             latestFullInvalidations: new Map(),
             latestResetCursor: null,
             latestAvailabilityCursors: new Map(),
+            latestKvCursors: new Map(),
         };
         collectionWatchStateByAccountScopeKey.set(accountScopeKey, state);
     }
@@ -286,6 +288,7 @@ export function publishPluginAccountCollectionWatchInvalidation(
         state.latestInvalidations.clear();
         state.latestFullInvalidations.clear();
         state.latestAvailabilityCursors.clear();
+        state.latestKvCursors.clear();
         for (const listener of availabilityListeners) listener(invalidation.accountScopeKey, null);
         for (const registration of collectionListeners) {
             if (registration.subscription.accountScopeKey === invalidation.accountScopeKey) {
@@ -488,6 +491,23 @@ export function publishPluginAccountAvailabilityChanges(
 export function readPluginAccountAvailabilityChangeKey(accountScopeKey: string, pluginId: string): string {
     const state = collectionWatchStateByAccountScopeKey.get(accountScopeKey);
     return `${state?.latestResetCursor ?? ''}\u0000${state?.latestAvailabilityCursors.get(pluginId) ?? ''}`;
+}
+
+export function publishPluginAccountKvChanges(accountScopeKey: string, changes: readonly ChangeEntry[]): void {
+    for (const change of changes) {
+        const parsed = PluginDomainChangeEntrySchema.safeParse(change);
+        if (!parsed.success || parsed.data.hint.pluginDomain !== 'dataKv') continue;
+        const { cursor, hint } = parsed.data;
+        const state = collectionWatchState(accountScopeKey);
+        if (state.latestResetCursor !== null && cursor <= state.latestResetCursor) continue;
+        const previous = state.latestKvCursors.get(hint.pluginId);
+        if (previous === undefined || cursor > previous) state.latestKvCursors.set(hint.pluginId, cursor);
+    }
+}
+
+export function readPluginAccountKvChangeKey(accountScopeKey: string, pluginId: string): string {
+    const state = collectionWatchStateByAccountScopeKey.get(accountScopeKey);
+    return `${state?.latestResetCursor ?? ''}\u0000${state?.latestKvCursors.get(pluginId) ?? ''}`;
 }
 
 /** Parse only the strict Data Collection AccountChange arm for local wake-ups. */

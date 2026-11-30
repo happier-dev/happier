@@ -1092,6 +1092,18 @@ describe('mounted Collection contract acquisition through real Home authority', 
             expect(await Promise.all(readers)).toEqual(readers.map(() => null));
             expect(kvGetCount() - beforeKvBurst).toBe(1);
 
+            const { buildPluginDomainAccountChangeEntityId } = await import('@happier-dev/protocol/changes');
+            const notifyKvChange = (owner: string, cursor: number) => {
+                const hint = { pluginDomain: 'dataKv' as const, pluginId: owner, keys: ['other'] };
+                publishActivePluginCollectionChanges([{ kind: 'pluginDomain', hint, cursor, changedAt: 1,
+                    entityId: buildPluginDomainAccountChangeEntityId(hint) }]);
+            };
+            notifyKvChange('example.unrelated', 38);
+            await expect(storage.kv.get('other')).resolves.toBeNull();
+            await expect(storage.kv.list()).resolves.toEqual({ items: [] });
+            expect(kvGetCount() - beforeKvBurst).toBe(1);
+
+            notifyKvChange(pluginId, 39);
             holdKvRead = true;
             const first = new AbortController();
             const second = new AbortController();
@@ -1123,7 +1135,11 @@ describe('mounted Collection contract acquisition through real Home authority', 
                 heldKvResponse?.(Response.json({ status: 'absent' }));
                 await pending;
             }
+            const beforeWrite = kvGetCount();
             await expect(storage.kv.set('selected', 'link', { expectedVersion: 'absent' })).resolves.toEqual({ version: 0 });
+            expect(kvGetCount()).toBe(beforeWrite);
+            await expect(storage.kv.get('selected')).resolves.toBeNull();
+            expect(kvGetCount()).toBe(beforeWrite + 1);
             disableOnRead = true;
             await expect(collection.get('link')).rejects.toMatchObject({ code: 'plugin_collection_undeclared' });
             enabled = true;

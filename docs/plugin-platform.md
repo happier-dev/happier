@@ -3048,12 +3048,13 @@ Structural notifications retain ordinary refresh recovery. This matching 0.3
 host/guest contract adds no polling or second subscription system; it changes no
 persisted format and is absent from the released 0.2 predecessor.
 
-Matching 0.3 UI and daemon hosts share concurrent identical Account KV reads.
-Each caller keeps its own cancellation, and the final cancelling caller ends
-the physical read. Explicit retries use `kv.get(key, { fresh: true })` or
-`kv.list({ fresh: true })` to start a new request for that selection. Later
-demand uses the current transport after reconnect or reset. Reads acquire new
-server data once the pending request settles.
+Matching 0.3 UI and daemon hosts that observe AccountChange share one admitted
+Account KV row across keys, lists, and mutations for the same Account and plugin.
+A plugin KV change, local write, AccountChange reset, or change of Account,
+transport, encryption, or availability invalidates reuse. Each caller keeps its
+own cancellation, and the final cancelling caller ends the physical read.
+Use `kv.get(key, { fresh: true })` or `kv.list({ fresh: true })` to start a new
+request for the row. Hosts without the AccountChange transport read directly.
 
 In 0.3 development source, ordinary Collection mutations also publish the
 changed rows' old and new encoded index keys. An index watch narrows wake-ups

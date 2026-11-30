@@ -1191,7 +1191,8 @@ describe('Plugin UI Data client', () => {
         await expect(collection.query({ index: 'by-status', prefix: ['open'], order: 'asc' }))
             .rejects.toMatchObject({ code, retryable: false });
         expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/get')).toHaveLength(1);
-        expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query')).toHaveLength(1);
+        expect(transport.mock.calls.filter(([path]) => path === '/v1/plugins/data/query'))
+            .toHaveLength(code === 'collection_update_required' ? 0 : 1);
     });
 
     it('keeps the exact compiled reader refusal visible to a bundled plugin UI', async () => {

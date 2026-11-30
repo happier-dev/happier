@@ -2148,6 +2148,7 @@ export async function startDaemon(
       accountStorageDependencies: {
         resolveBaseUrl: readDaemonHomeServerHttpBaseUrl,
         readTransportIdentity: () => apiMachine?.readServerTransportIdentity() ?? null,
+        isAccountChangesCurrent: () => apiMachine?.hasCurrentAccountChangesFeed() === true,
       },
       onInitialRegistryPublished: resolveInitialPluginRegistryPublished,
       awaitInitialRuntimeActivation: async () => {

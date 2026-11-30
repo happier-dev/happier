@@ -3,6 +3,7 @@ import axios from 'axios';
 import { PLUGIN_COLLECTION_LIMITS_V1 } from '@happier-dev/protocol/plugins/data/collectionLimitsV1';
 import tweetnacl from 'tweetnacl';
 import * as collectionCodec from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { buildPluginDomainAccountChangeEntityId } from '@happier-dev/protocol/changes';
 import { computePluginManifestDigestV2 } from '@happier-dev/protocol/plugins/manifest/digest';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import {
@@ -42,7 +43,7 @@ import {
     type AccountPluginDataStorageHostDependencies,
     type PluginAccountCollectionWatchInvalidation,
 } from './accountPluginDataStorage';
-import { publishPluginAccountAvailabilityChanges, publishPluginAccountCollectionWatchInvalidation, readPluginAccountCollectionWatchInvalidations, retirePluginAccountCollectionWatchScope } from './pluginAccountSettingsChangeBroker';
+import { publishPluginAccountAvailabilityChanges, publishPluginAccountCollectionWatchInvalidation, publishPluginAccountKvChanges, readPluginAccountCollectionWatchInvalidations, retirePluginAccountCollectionWatchScope } from './pluginAccountSettingsChangeBroker';
 
 const PLUGIN_ID = 'example.tasks';
 const COLLECTION_ID = 'tasks';
@@ -186,6 +187,7 @@ function bindHost(params: Readonly<{
     currentness?: (credentials: StoredCredentials) => AccountEncryptionCurrentnessResponse;
     isCurrentAccount?: () => boolean;
     readTransportIdentity?: () => object | null;
+    isAccountChangesCurrent?: () => boolean;
     subscribeChanges?: (
         subscription: Readonly<{
             accountScopeKey: string;
@@ -214,6 +216,7 @@ function bindHost(params: Readonly<{
         resolveAccountScopeKey: () => ACCOUNT_SCOPE_KEY,
         resolveBaseUrl: () => 'https://data.example.test',
         readTransportIdentity: params.readTransportIdentity,
+        isAccountChangesCurrent: params.isAccountChangesCurrent,
         resolveAccountEncryptionCurrentness: async (credentials) => (
             params.currentness?.(credentials) ?? currentnessFor(credentials)
         ),
@@ -1077,6 +1080,47 @@ describe('Account plugin Data storage host', () => {
         expect(post).not.toHaveBeenCalled();
     });
 
+
+    it('reuses a decrypted Account KV row across logical reads within one authority', async () => {
+        const transport = {};
+        let revision = 1;
+        const get = vi.fn(async () => ({ status: 200, data: { status: 'present', revision,
+            content: { t: 'plain', v: { v: 1, values: { a: { version: revision, value: 'a' }, b: { version: revision, value: 'b' } } } },
+        } }));
+        let observingChanges = true;
+        const account = bindHost({ get, post: async () => ({ status: 200, data: { status: 'updated', revision: 2 } }),
+            readTransportIdentity: () => transport, isAccountChangesCurrent: () => observingChanges });
+        const change = (pluginId: string, cursor: number) => {
+            const hint = { pluginDomain: 'dataKv' as const, pluginId, keys: ['a'] };
+            publishPluginAccountKvChanges(ACCOUNT_SCOPE_KEY, [{ kind: 'pluginDomain', hint, cursor, changedAt: 1,
+                entityId: buildPluginDomainAccountChangeEntityId(hint) }]);
+        };
+        try {
+            await expect(Promise.all([account.kv.get('a'), account.kv.get('b')])).resolves.toEqual([
+                { version: 1, value: 'a' }, { version: 1, value: 'b' },
+            ]);
+            change('example.unrelated', 2);
+            await account.kv.list();
+            expect(get).toHaveBeenCalledTimes(1);
+            revision = 2;
+            change(PLUGIN_ID, 3);
+            await expect(account.kv.get('a')).resolves.toEqual({ version: 2, value: 'a' });
+            expect(get).toHaveBeenCalledTimes(2);
+            await account.kv.set('a', 'changed', { expectedVersion: 2 });
+            expect(get).toHaveBeenCalledTimes(2);
+            await account.kv.get('a');
+            expect(get).toHaveBeenCalledTimes(3);
+            publishPluginAccountCollectionWatchInvalidation({ kind: 'reset', accountScopeKey: ACCOUNT_SCOPE_KEY, changeCursor: 4 });
+            await account.kv.get('b');
+            expect(get).toHaveBeenCalledTimes(4);
+            observingChanges = false;
+            await account.kv.get('a');
+            await account.kv.get('a');
+            expect(get).toHaveBeenCalledTimes(6);
+        } finally {
+            retirePluginAccountCollectionWatchScope(ACCOUNT_SCOPE_KEY);
+        }
+    });
     it('coalesces identical pending KV reads and lets fresh demand leave a stalled attempt behind', async () => {
         const complete = { status: 200, data: { status: 'absent' } };
         let shouldWait = false;
@@ -1098,6 +1142,7 @@ describe('Account plugin Data storage host', () => {
         expect(get).toHaveBeenCalledTimes(1);
 
         shouldWait = true;
+        transport = {};
         const first = new AbortController();
         const second = new AbortController();
         const results = Promise.allSettled([
@@ -1125,6 +1170,7 @@ describe('Account plugin Data storage host', () => {
         }
 
         shouldWait = true;
+        transport = {};
         const previousTransport = new AbortController();
         const oldRead = Promise.allSettled([account.kv.get('same', { signal: previousTransport.signal })]);
         try {

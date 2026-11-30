@@ -1277,6 +1277,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
             : module);
     };
     const accountStorageHost = createAccountPluginDataStorageHost({
+        retirementSignal: consumerAssembly.allRetirementSignal,
         contracts: scopedActionRuntime
             ? Object.freeze([])
             : (authoritativeContributes.accountCollections ?? Object.freeze([]))

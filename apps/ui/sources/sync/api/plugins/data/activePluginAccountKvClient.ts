@@ -32,15 +32,18 @@ import type {
 import { getRandomBytes } from '@/platform/cryptoRandom';
 import type { PluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';
 import type { ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createScopedResolutionSingleFlight } from '@/sync/runtime/orchestration/serverScopedRpc/scopedResolutionSingleFlight';
 
 import {
     getPreparedCollectionOperationCurrentness,
     prepareCollectionOperation,
+    readPluginCollectionHttpResponse,
     requestCollectionOperation,
     type ActivePluginCollectionOperationOptionsV1,
     type ActivePluginCollectionUnavailableReasonV1,
     type PreparedCollectionOperation,
 } from './activePluginCollectionClient';
+import { registerActivePluginCollectionChangeWatch } from './pluginCollectionChangeWatch';
 
 const ACCOUNT_STORAGE_UNAVAILABLE_CODE = 'plugin_account_storage_unavailable';
 const ACCOUNT_KV_INVALID_CODE = 'plugin_account_kv_invalid';
@@ -110,6 +113,38 @@ type AccountKvSnapshot = Readonly<{
     expectedRevision: number | 'absent';
 }>;
 
+type AccountKvObservation = { key: string; snapshot?: AccountKvSnapshot };
+type AccountKvReadState = { observation?: AccountKvObservation };
+const accountKvReads = createScopedResolutionSingleFlight<AccountKvSnapshot>();
+const accountKvStates = new WeakMap<ActiveServerAccountScopeLifetime, Map<string, AccountKvReadState>>();
+
+function invalidateKvSnapshot(state?: AccountKvReadState): void {
+    if (!state) return;
+    state.observation = undefined;
+    accountKvReads.invalidate(state);
+}
+
+function readKvState(lifetime: ActiveServerAccountScopeLifetime, pluginId: string): AccountKvReadState {
+    let byPlugin = accountKvStates.get(lifetime);
+    if (!byPlugin) {
+        byPlugin = new Map();
+        accountKvStates.set(lifetime, byPlugin);
+    }
+    let state = byPlugin.get(pluginId);
+    if (!state) {
+        const active: AccountKvReadState = {};
+        byPlugin.set(pluginId, active);
+        registerActivePluginCollectionChangeWatch({ pluginId, kvPrefix: '', lifetime,
+            onInvalidated: () => invalidateKvSnapshot(active) });
+        lifetime.onRetire(() => {
+            invalidateKvSnapshot(active);
+            accountKvStates.get(lifetime)?.delete(pluginId);
+        });
+        state = active;
+    }
+    return state;
+}
+
 async function prepare(
     accountLifetime: ActiveServerAccountScopeLifetime,
     options?: ActivePluginCollectionOperationOptionsV1,
@@ -133,16 +168,30 @@ async function readSnapshot(input: Readonly<{
     pluginId: string;
     operation: PreparedCollectionOperation;
     options?: ActivePluginCollectionOperationOptionsV1;
-    kvRead?: Readonly<{ selection: readonly (string | number | null)[]; replace?: boolean }>;
+    physicalSignal?: AbortSignal;
 }>): Promise<AccountKvSnapshot> {
-    const response = await requestCollectionOperation({
-        operation: input.operation,
-        path: accountKvPath(input.pluginId),
-        method: 'GET',
-        ...(input.kvRead ? { kind: 'read' as const, kvRead: input.kvRead } : {}),
-        ...(input.options ? { options: input.options } : {}),
-    });
-    if (response.status !== 'response') throw unavailableError(response.reason);
+    let response: Readonly<{ ok: boolean; body: unknown }>;
+    if (input.physicalSignal) {
+        try {
+            response = await readPluginCollectionHttpResponse({
+                authority: input.operation.authority,
+                path: accountKvPath(input.pluginId),
+                init: { method: 'GET', headers: input.operation.headers, signal: input.physicalSignal },
+                encryptionMode: input.operation.encryptionMode,
+                // Joining and content admission are owned by the KV row above this boundary.
+                fresh: true,
+            });
+        } catch {
+            throw unavailableError('transport-unavailable');
+        }
+    } else {
+        const observed = await requestCollectionOperation({
+            operation: input.operation, path: accountKvPath(input.pluginId), method: 'GET',
+            ...(input.options ? { options: input.options } : {}),
+        });
+        if (observed.status !== 'response') throw unavailableError(observed.reason);
+        response = observed;
+    }
     if (!response.ok) {
         throw PluginAccountStorageUnavailableV1Schema.safeParse(response.body).success
             ? kvError(ACCOUNT_STORAGE_UNAVAILABLE_CODE, 'Account KV is unavailable on this server')
@@ -233,7 +282,7 @@ async function writeSnapshot(input: Readonly<{
         body: body.data,
         kind: 'mutation',
         ...(input.options ? { options: input.options } : {}),
-    });
+    }).finally(() => invalidateKvSnapshot(accountKvStates.get(input.operation.lifetime)?.get(input.pluginId)));
     if (response.status !== 'response') throw unavailableError(response.reason);
     if (!response.ok) {
         throw PluginAccountStorageUnavailableV1Schema.safeParse(response.body).success
@@ -282,6 +331,36 @@ export function createActivePluginAccountKvClient(input: Readonly<{
         return admission.availabilityCursor;
     };
 
+    const acquireSnapshot = async (
+        operation: PreparedCollectionOperation,
+        options?: ActivePluginCollectionOperationOptionsV1 & Readonly<{ fresh?: boolean }>,
+    ): Promise<AccountKvSnapshot> => {
+        const availabilityRevision = assertAccountKvAdmitted();
+        assertStillCurrent(operation);
+        const transport = operation.authority.readTransport;
+        if (!transport) return await readSnapshot({ pluginId: input.pluginId, operation, options });
+
+        const state = readKvState(operation.lifetime, input.pluginId);
+        const key = JSON.stringify([transport.key, operation.encryptionIdentity, availabilityRevision]);
+        if (options?.fresh || state.observation?.key !== key) invalidateKvSnapshot(state);
+        const observation = state.observation ?? { key };
+        state.observation = observation;
+        try {
+            const snapshot = observation.snapshot ?? await accountKvReads.run(key, async physicalSignal => {
+                const loaded = await readSnapshot({ pluginId: input.pluginId, operation, physicalSignal });
+                if (!physicalSignal.aborted && state.observation === observation && operation.lifetime.isCurrent()) {
+                    observation.snapshot = loaded;
+                }
+                return loaded;
+            }, { scope: state, signal: operation.signal });
+            assertStillCurrent(operation);
+            return snapshot;
+        } catch (error) {
+            assertStillCurrent(operation);
+            throw error;
+        }
+    };
+
     // transaction() itself is non-reentrant. Service set/delete calls remain
     // separate logical mutations while a callback is pending, so they advance
     // the same physical row: a transaction that loses its one CAS reports a
@@ -295,11 +374,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
         assertAccountKvAdmitted();
         const prepared = await prepare(input.accountLifetime, options, input.signal);
         try {
-            const snapshot = await readSnapshot({
-                pluginId: input.pluginId,
-                operation: prepared,
-                ...(options ? { options } : {}),
-            });
+            const snapshot = await acquireSnapshot(prepared, options);
             assertStillCurrent(prepared);
             assertAccountKvAdmitted();
             const row = clonePluginAccountKvRowV1(snapshot.row);
@@ -440,12 +515,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
             assertAccountKvAdmitted();
             const prepared = await prepare(input.accountLifetime, options, input.signal);
             try {
-                const snapshot = await readSnapshot({
-                    pluginId: input.pluginId,
-                    operation: prepared,
-                    kvRead: { selection: ['get', normalized, assertAccountKvAdmitted()], replace: options?.fresh },
-                    ...(options ? { options } : {}),
-                });
+                const snapshot = await acquireSnapshot(prepared, options);
                 assertAccountKvAdmitted();
                 const entry = readPluginAccountKvEntryV1(snapshot.row, normalized);
                 return entry
@@ -492,13 +562,7 @@ export function createActivePluginAccountKvClient(input: Readonly<{
             assertAccountKvAdmitted();
             const prepared = await prepare(input.accountLifetime, options, input.signal);
             try {
-                const snapshot = await readSnapshot({
-                    pluginId: input.pluginId,
-                    operation: prepared,
-                    kvRead: { selection: ['list', options.prefix ?? null, options.limit ?? null,
-                        options.cursor ?? null, assertAccountKvAdmitted()], replace: options.fresh },
-                    options,
-                });
+                const snapshot = await acquireSnapshot(prepared, options);
                 assertAccountKvAdmitted();
                 return inRowAlgebra(() => listPluginAccountKvEntriesV1({
                     row: snapshot.row,
