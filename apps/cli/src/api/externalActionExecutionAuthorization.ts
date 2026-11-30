@@ -1783,6 +1783,8 @@ async function prepareOriginalAccountAction(
 export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   authorization: ExternalActionExecutionAuthorizationV1;
   envelope: ExternalActionRequestEnvelope;
+  /** Decoded Action input so requester content demand uses the spec's canonical predicate. */
+  actionInput?: unknown;
   credentials: StoredCredentials;
   serverHttpBaseUrl: string;
   signal?: AbortSignal;
@@ -1791,6 +1793,10 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
   const fail = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode, effectAttempted: false });
   const root = input.authorization.binding;
   if (!('authentication' in root)) return fail('admission_unavailable');
+  if (root.sessionActionOrigin && root.custodianAccountId !== root.accountId) {
+    return fail('target_unavailable');
+  }
+  const homeUrl = normalizeServerHttpBaseUrl(input.serverHttpBaseUrl);
   let material: Extract<AccountScopedCryptoMaterial, { type: 'dataKey' }> | undefined;
   if (input.envelope.v === 2) {
     try {
@@ -1798,10 +1804,68 @@ export async function deliverAdmittedExternalActionRoot(input: Readonly<{
       material = { type: 'dataKey', machineKey: resolveAccountContentSecretKey(keyed) };
     } catch { return fail('content_unavailable'); }
   }
+  const actionInput = input.actionInput !== undefined
+    ? input.actionInput : input.envelope.v === 1 ? input.envelope.input : undefined;
+  const consumesRequesterAccountContent = doesExternalActionConsumeRequesterAccountContentV1({
+    actionId: root.actionId, input: actionInput, target: root.target,
+  });
+  const existingRequesterAccountContext = consumesRequesterAccountContent
+    ? input.authorization.requesterAccountContext : undefined;
+  if (existingRequesterAccountContext && existingRequesterAccountContext.installationId !== root.installationId) {
+    return fail('target_unavailable');
+  }
+  let authorization: ExternalActionExecutionAuthorizationV1 = {
+    v: 1,
+    token: input.authorization.token,
+    binding: root,
+    ...(existingRequesterAccountContext ? { requesterAccountContext: existingRequesterAccountContext } : {}),
+  };
+  if (consumesRequesterAccountContent && !existingRequesterAccountContext) {
+    const seal = input.authorization.requesterAccountProjection?.sealRequesterAccountContext;
+    if (!seal) return fail('requester_account_material_unavailable');
+    const installed = await readExternalActionInstalledMachineResult({
+      serverHttpBaseUrl: homeUrl,
+      machineId: root.machineId,
+      headers: { Authorization: `Bearer ${input.credentials.token}` },
+      ...(input.signal ? { signal: input.signal } : {}),
+    });
+    if (!installed.ok || installed.machine.installationId !== root.installationId
+      || !installed.machine.installationPublicKey
+      || installed.machine.access?.custodian?.accountId && installed.machine.access.custodian.accountId !== root.custodianAccountId) {
+      return fail('target_unavailable');
+    }
+    if (!await input.isCurrent()) return fail('target_unavailable');
+    try {
+      const foreign = root.custodianAccountId !== root.accountId;
+      const accountMode = root.accountEncryptionMode
+        ?? input.authorization.requesterAccountProjection?.accountEncryptionMode
+        ?? (input.credentials.encryption ? 'e2ee' : 'plain');
+      const executorKeyPin = foreign ? undefined
+        : readOwnInstalledExecutorKeyPin(installed.machine, input.credentials, accountMode);
+      const sealed = await seal({
+        authorization,
+        purpose: { kind: 'external_action' },
+        installationPublicKey: decodeBase64(installed.machine.installationPublicKey),
+        ...(executorKeyPin !== undefined ? { executorKeyPin } : {}),
+      });
+      if (!sealed?.requesterAccountContext || sealed.token !== input.authorization.token) {
+        return fail('admission_unavailable');
+      }
+      if (!await input.isCurrent()) return fail('target_unavailable');
+      authorization = {
+        v: 1,
+        token: sealed.token,
+        binding: sealed.binding,
+        requesterAccountContext: sealed.requesterAccountContext,
+      };
+    } catch (error) {
+      return parseActionExecuteFailure(error) ?? fail('content_unavailable');
+    }
+  }
   const body = ExternalActionExecutionAuthorizationRequestV1Schema.parse({ v: 1, machineId: root.machineId,
-    envelope: input.envelope, executionAuthorization: { v: 1, token: input.authorization.token, binding: root } });
+    envelope: input.envelope, executionAuthorization: authorization });
   return await deliverExternalActionRequest({ actionId: root.actionId,
-    serverHttpBaseUrl: normalizeServerHttpBaseUrl(input.serverHttpBaseUrl), body, envelope: input.envelope,
+    serverHttpBaseUrl: homeUrl, body, envelope: input.envelope,
     headers: { Authorization: `Bearer ${input.credentials.token}`, 'Content-Type': 'application/json',
       [AUTHORITY_CEILING_HEADER_V1]: 'account_automation' },
     ...(material ? { material, binding: { serverIdentityId: root.serverIdentityId, accountId: root.accountId,

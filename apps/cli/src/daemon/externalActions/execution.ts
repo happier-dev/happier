@@ -356,7 +356,7 @@ resolveServerFeaturesSnapshot?: () =>
                 return actionStartTargetUnavailableV1(context, 'credentialed_factory', 'target_binding_mismatch');
               }
               return await deliverAdmittedExternalActionRoot({ authorization: context.externalActionExecutionAuthorization,
-                envelope: context.originalActionEnvelope, credentials, serverHttpBaseUrl: serverUrl,
+                envelope: context.originalActionEnvelope, actionInput: input, credentials, serverHttpBaseUrl: serverUrl,
                 isCurrent: isSessionActionCallerCurrent, ...(context.signal ? { signal: context.signal } : {}) });
             }
             let result: unknown;

@@ -96,7 +96,7 @@ import { retainLocalDeploymentChildContext } from '@/api/deploymentChildExecutio
 import { readRetainedVerifiedExternalActionRequester } from '@/daemon/agentIsolation/verifiedExternalActionRequester';
 import { projectDeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { buildActionExecutorContextForRpc } from '@/rpc/handlers/_actionDispatchAdapter';
-import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequesterAccountActionTransportContext, rebindRequesterAccountActionContext, requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { captureRequesterCurrentnessRefusal } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type ArtifactRequestAuthorizationHeaders } from '@/api/artifacts/accountArtifactStore';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -318,7 +318,12 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 ...(context.signal ? { signal: context.signal } : {}) }));
             if (!signed.value) return refuseDeploymentAuthorization(signed.branch
                 ? `home_request_headers_refused:${signed.branch}` : 'home_request_headers_refused');
-            return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), ...signed.value };
+            const mode = context.externalActionExecutionAuthorization?.requesterAccountProjection?.accountEncryptionMode
+                ?? projection.accountEncryptionMode
+                ?? context.externalActionExecutionAuthorization?.binding.accountEncryptionMode;
+            return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
+                ...(mode === undefined ? {} : { [requesterAccountEncryptionMode]: mode }),
+                ...signed.value };
         }
         return { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${host.credentials.token}` };
     };
