@@ -11,7 +11,19 @@
  * Bundlers inline the same file, and Node resolves it identically (undici has no
  * `exports` map).
  */
-export async function loadUndici() {
+async function importUndici() {
   const namespace = await import('undici/index.js');
   return { ...namespace.default, ...namespace };
+}
+
+// Share one in-flight/resolved import per module instance so concurrent requests
+// never re-enter dynamic import (which also avoids Vitest's shared-callstack mock
+// bypass on concurrent `import()` calls) and don't re-spread the module per request.
+let loadedUndici: Promise<Awaited<ReturnType<typeof importUndici>>> | undefined;
+
+export function loadUndici(): Promise<Awaited<ReturnType<typeof importUndici>>> {
+  return loadedUndici ??= importUndici().catch((error) => {
+    loadedUndici = undefined;
+    throw error;
+  });
 }
