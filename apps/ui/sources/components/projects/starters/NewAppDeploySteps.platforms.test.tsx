@@ -1,10 +1,13 @@
 import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  act,
   createMachineFixture,
+  flushHookEffects,
   renderScreen,
   standardCleanup,
 } from '@/dev/testkit';
+import type { DeploymentDraftFrame } from '@/components/projects/deployments/DeploymentEnvironmentDraft';
 import {
   createHomeGovernanceHarness,
   installHomeGovernanceBoundaries,
@@ -49,6 +52,48 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
   });
   afterEach(() => {
     standardCleanup();
+  });
+
+  it('starts project and Team choice reads at Setup for a new Compose app', async () => {
+    const serverId = await homes.addHome({
+      name: 'Deploy',
+      serverUrl: 'https://deploy-steps-project-choices.test',
+      accountId: 'alice',
+      serverIdentityId: `srv_${'e'.repeat(32)}`,
+      currentAccount: true,
+      teamsEnabled: true,
+    });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', {
+        body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } },
+      });
+      homes.answer(serverId, '/v1/teams/list', { body: { items: [], nextCursor: null } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope, [
+        createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() }),
+      ]);
+      let frame: DeploymentDraftFrame | null = null;
+      function Wizard() {
+        const [current, setFrame] = React.useState<DeploymentDraftFrame | null>(null);
+        frame = current;
+        return <NewAppDeploySteps setupActive={current?.step === 'configure'} serverId={serverId} source={{ kind: 'definition', definitionKind: 'compose' }}
+          machineId="runtime" phone={false} steps={{ onFrame: setFrame, onExit: () => {} }} onLeave={() => {}} />;
+      }
+      const screen = await renderScreen(<Wizard />);
+      try {
+        await waitForHomeGovernance(() => expect(frame?.step).toBe('where'));
+        const readsFor = (path: string) => homes.requests.filter(request => request.path.split('?')[0] === path).length;
+        const selectorReads = () => [readsFor('/v1/projects/sources'), readsFor('/v1/teams/list')];
+        await flushHookEffects({ cycles: 8 });
+        expect(selectorReads(), 'Where selector requests').toEqual([0, 0]);
+        await screen.pressByTestIdAsync('project-deployments.draft.target:own-server');
+        await waitForHomeGovernance(() => expect(frame?.primary.disabled).toBe(false));
+        await act(async () => frame?.press());
+        await waitForHomeGovernance(() => expect(frame?.step).toBe('configure'));
+        await waitForHomeGovernance(() => expect(selectorReads()).toEqual([1, 1]));
+      } finally { await screen.unmount(); }
+    } finally { account.dispose(); storage.setState(previous); }
   });
 
   it('explains the declared repository requirement for stored Compose without treating an unknown declaration as a refusal', async () => {
@@ -98,6 +143,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       const steps = { onFrame: () => {}, onExit: () => {} };
       const screen = await renderScreen(
         <NewAppDeploySteps
+          setupActive={false}
           serverId={serverId}
           source={{ kind: 'definition', definitionKind: 'compose' }}
           machineId={null}
@@ -154,7 +200,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
       let latestFrame: import('@/components/projects/deployments/DeploymentEnvironmentDraft').DeploymentDraftFrame | null = null;
-      const screen = await renderScreen(<NewAppDeploySteps serverId={serverId}
+      const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
         machineId={null} phone={false} steps={{ onFrame: (frame) => { latestFrame = frame; }, onExit: () => {} }} onLeave={() => {}} />);
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
@@ -206,7 +252,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
       homes.answer(serverId, 'GET /v1/projects/sources/source-app', { body: { ok: true, canManage: true, source: {
         id: 'source-app', revision: 3, name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [],
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
-      const screen = await renderScreen(<NewAppDeploySteps serverId={serverId}
+      const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
         machineId={null} phone={false} steps={{ onFrame: () => {}, onExit: () => {} }} onLeave={() => {}} />);
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;
@@ -250,7 +296,7 @@ describe('Deploy an app reads the platforms for every source (journey-deploy whe
         createdByAccountId: 'alice', repository, defaultRef: 'main' } } });
       await publishMachineInventoryForTest(account.accountLifetime.scope,
         [createMachineFixture({ id: 'away', installationId: 'away-installation', active: false })]);
-      const screen = await renderScreen(<NewAppDeploySteps serverId={serverId}
+      const screen = await renderScreen(<NewAppDeploySteps setupActive={false} serverId={serverId}
         source={{ kind: 'repository', projectSourceId: 'source-app' }}
         machineId={null} phone={false} steps={{ onFrame: () => {}, onExit: () => {} }} onLeave={() => {}} />);
       const alpha = `project-deployments.draft.target:${pluginId}/alpha`;

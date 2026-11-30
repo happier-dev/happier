@@ -969,7 +969,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         </> : header(deployStep === 'deploying' ? bandTitle : title, deployStep === 'deploying' ? '' : heroDescription)}
         <React.Suspense fallback={<SurfaceStateCard kind="loading" layout="inline" title={t('common.loading')} />}>
           <NewAppDeploySteps serverId={scope.serverId} source={deploySource} machineId={props.machine?.machineId ?? null}
-            projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} onLeave={stepAside} />
+            projectSourceId={props.projectSourceId ?? null} phone={phone} steps={deploySteps} setupActive={deployStep === 'configure'} onLeave={stepAside} />
         </React.Suspense>
       </View>
     );

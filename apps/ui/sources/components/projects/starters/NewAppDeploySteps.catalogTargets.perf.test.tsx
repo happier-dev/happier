@@ -136,6 +136,7 @@ describe('NewAppDeploySteps catalog app platform declarations overlap (F1)', () 
       const steps = { onFrame: () => {}, onExit: () => {} };
       const screen = await renderScreen(
         <NewAppDeploySteps
+          setupActive={false}
           serverId={serverId}
           source={{ kind: 'catalogApp', app: { sourceId: 'store', itemId: 'team-wiki' } }}
           machineId={null}
@@ -185,6 +186,7 @@ describe('NewAppDeploySteps catalog app platform declarations overlap (F1)', () 
 
       await screen.update(
         <NewAppDeploySteps
+          setupActive={false}
           serverId={serverId}
           source={{ kind: 'catalogApp', app: { sourceId: 'store', itemId: 'team-wiki' } }}
           machineId={null}
@@ -247,6 +249,7 @@ describe('NewAppDeploySteps catalog app platform declarations overlap (F1)', () 
       const steps = { onFrame: () => {}, onExit: () => {} };
       const screen = await renderScreen(
         <NewAppDeploySteps
+          setupActive={false}
           serverId={serverId}
           source={{ kind: 'catalogApp', app: { sourceId: 'store', itemId: 'review-app' } }}
           machineId={null}
@@ -281,6 +284,7 @@ describe('NewAppDeploySteps catalog app platform declarations overlap (F1)', () 
 
       await screen.update(
         <NewAppDeploySteps
+          setupActive={false}
           serverId={serverId}
           source={{ kind: 'catalogApp', app: { sourceId: 'store', itemId: 'bad-app' } }}
           machineId={null}

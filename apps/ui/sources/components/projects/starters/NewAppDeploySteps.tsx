@@ -61,6 +61,7 @@ export function NewAppDeploySteps(
     projectSourceId?: string | null;
     phone: boolean;
     steps: DeploymentDraftStepsHost;
+    setupActive: boolean;
     /** Closes the flow before it navigates (a dialog steps aside; a page has nothing to close). */
     onLeave: () => void;
   }>,
@@ -110,6 +111,7 @@ type BoundProps = Readonly<{
   machineId: string | null;
   phone: boolean;
   steps: DeploymentDraftStepsHost;
+  setupActive: boolean;
   onLeave: () => void;
   projectSourceId?: string | null;
 }>;
@@ -169,6 +171,7 @@ function DefinitionDeploy(
   const projectChoice = useDeploymentProjectChoice({
     lifetime,
     initiallyNew: true,
+    selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}),
   });
   const actions = React.useMemo(
@@ -244,6 +247,7 @@ function CatalogAppDraft(props: BoundProps & Readonly<{ platforms: ReturnType<ty
   title: string; template: CatalogTemplate['app']; targetId: string | null }>) {
   const { lifetime } = props;
   const projectChoice = useDeploymentProjectChoice({ lifetime, initiallyNew: true, initialNewProjectName: props.title,
+    selectorsVisible: props.setupActive,
     ...(props.projectSourceId ? { initialProjectSourceId: props.projectSourceId } : {}) });
   const actions = React.useMemo(() => createDeploymentActions(lifetime), [lifetime]);
   const catalogApp = React.useMemo(() => ({ templateRef: props.templateRef, title: props.title, template: props.template }),
