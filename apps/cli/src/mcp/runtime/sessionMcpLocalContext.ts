@@ -3,6 +3,12 @@ import { isAbsolute } from 'node:path';
 import { z } from 'zod/mini';
 
 export const SESSION_MCP_CONTEXT_FILE_ENV = 'HAPPIER_SESSION_MCP_CONTEXT_FILE';
+
+/** Detection selects transport only. The Session MCP owner decides authority. */
+export function hasSessionMcpContext(): boolean {
+  return Boolean(process.env[SESSION_MCP_CONTEXT_FILE_ENV]);
+}
+
 /** The relay's registration bearer, carried in its MCP client config env, never the Agent env. */
 export const SESSION_MCP_BEARER_ENV = 'HAPPIER_SESSION_MCP_BEARER';
 /** Routing identity only: the target holder still admits the relay by its Agent-tree proof. */

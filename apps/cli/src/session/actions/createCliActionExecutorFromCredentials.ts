@@ -112,11 +112,11 @@ import type {
   SessionActionRpcTransport,
   SessionSpawnDirectTargetTransport,
 } from './createCliActionDeps';
-import { createCliActionExecutor } from './createCliActionExecutor';
+import type { createCliActionExecutor as CreateCliActionExecutor } from './createCliActionExecutor';
 import { createCliTeamCredentialUsageExportAction } from './teamCredentialUsageExportAction';
 import { isControllerDeploymentMutationAction } from './createCliActionDeps';
-import { consumeDeferredCliApprovalResult, isUnpreservableOriginalCliApproval, type RecordedApprovalExecutionObservationArgs } from './createCliActionExecutorHarness';
-import { executeLiveCliApprovalRequest } from './approvals/deferredResult';
+import type { RecordedApprovalExecutionObservationArgs } from './createCliActionExecutorHarness';
+import { consumeDeferredCliApprovalResult, executeLiveCliApprovalRequest } from './approvals/deferredResult';
 import { executeOriginalAccountCliApprovalRequest } from './approvals/originalAccountRequest';
 import { createScopedAccountEncryptionModeCache, runWithScopedAccountEncryptionModeCache } from '@/api/client/accountEncryptionMode';
 import { readControllerDeploymentDispatch } from './controllerDeploymentDispatch';
@@ -190,7 +190,7 @@ import { createHostApprovalOriginCurrentness } from './approvals/hostOriginCurre
 import { runTracedExternalActionStage, runTracedExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { rethrowRequesterHomeReadFailure } from "@/daemon/sessionEncryption/requesterCurrentness";
 
-type CliActionExecutor = ReturnType<typeof createCliActionExecutor>;
+type CliActionExecutor = ReturnType<typeof CreateCliActionExecutor>;
 
 type PatActionTransportPlan =
   | Readonly<{ kind: 'ready'; input: unknown; target?: ActionTarget }>
@@ -892,11 +892,11 @@ function createCredentialSelectionReader(params: Readonly<{
 
 function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   credentials: StoredCredentials;
-  happyHomeDir?: Parameters<typeof createCliActionExecutor>[0]['happyHomeDir'];
+  happyHomeDir?: Parameters<typeof CreateCliActionExecutor>[0]['happyHomeDir'];
   admittedAccountEncryptionMode?: Parameters<typeof createCliActionDeps>[0]['admittedAccountEncryptionMode'];
   decisionApprovalStore?: Parameters<typeof createCliActionDeps>[0]['decisionApprovalStore'];
   connectedAccountAuthenticationHost?: Parameters<typeof createCliActionDeps>[0]['connectedAccountAuthenticationHost'];
-  executeTeamCredentialBrokerAction?: Parameters<typeof createCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
+  executeTeamCredentialBrokerAction?: Parameters<typeof CreateCliActionExecutor>[0]['executeTeamCredentialBrokerAction'];
   requesterSessionBootstrap?: Parameters<typeof createCliActionDeps>[0]['requesterSessionBootstrap'];
   savedSecretOperationContext?: Parameters<typeof createCliActionDeps>[0]['savedSecretOperationContext'];
   resolveTransitionConnectedServiceAdmission?: Parameters<typeof createCliActionDeps>[0]['resolveTransitionConnectedServiceAdmission'];
@@ -911,8 +911,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   readScmAgentIsolation?: import('./cliActionDeps/types').CliActionDepsParams['readScmAgentIsolation'];
   /** Receives the exact dispatch boundary for Home-owned HTTP Actions. */
   onAccountServerRequestIssued?: () => void;
-  onApprovalRequested?: Parameters<typeof createCliActionExecutor>[0]['onApprovalRequested'];
-  managedAcquireSignInCustody?: Parameters<typeof createCliActionExecutor>[0]['managedAcquireSignInCustody'];
+  onApprovalRequested?: Parameters<typeof CreateCliActionExecutor>[0]['onApprovalRequested'];
+  managedAcquireSignInCustody?: Parameters<typeof CreateCliActionExecutor>[0]['managedAcquireSignInCustody'];
   /**
    * Stored-content material this composition already holds for one exact
    * Session, for a host whose credentials carry no Account encryption material.
@@ -921,15 +921,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   /** Credential-scoped canonical policy shared with pre-execution discovery. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   /** Exact admitted-turn depth supplied by the authenticated Session host. */
-  getCurrentTurnWorkDepth?: Parameters<typeof createCliActionExecutor>[0]['getCurrentTurnWorkDepth'];
-  resolvePluginNotifications?: Parameters<typeof createCliActionExecutor>[0]['resolvePluginNotifications'];
-  readPluginVoiceProviders?: Parameters<typeof createCliActionExecutor>[0]['readPluginVoiceProviders'];
+  getCurrentTurnWorkDepth?: Parameters<typeof CreateCliActionExecutor>[0]['getCurrentTurnWorkDepth'];
+  resolvePluginNotifications?: Parameters<typeof CreateCliActionExecutor>[0]['resolvePluginNotifications'];
+  readPluginVoiceProviders?: Parameters<typeof CreateCliActionExecutor>[0]['readPluginVoiceProviders'];
   /** Explicit CLI machine selector for public Action transport. */
   machineId?: string;
   readCredentials?: () => Promise<StoredCredentials | null>;
   resolveAutomationEventAdoptedDefinitionSet?: ResolveAutomationEventAdoptedDefinitionSetV1;
   resolveAuthenticatedAccountId?: (signal?: AbortSignal) => Promise<string>;
-  acquireAutomationEventObservationRegistry?: Parameters<typeof createCliActionExecutor>[0]['acquireAutomationEventObservationRegistry'];
+  acquireAutomationEventObservationRegistry?: Parameters<typeof CreateCliActionExecutor>[0]['acquireAutomationEventObservationRegistry'];
   revalidatePluginActionCallerMaterialization?: RevalidatePluginActionCallerMaterialization;
   revalidatePluginActionCallerOccurrence?: RevalidatePluginActionCallerOccurrence;
   runtimeActionExecute?: RuntimeActionExecute;
@@ -975,7 +975,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   languageIntelligenceApply?: ActionExecutorDeps['languageIntelligenceApply'];
   skillMachineActionExecute?: ActionExecutorDeps['skillMachineActionExecute'];
   restoreManagedWorkflowWorkspaceSource?: Parameters<typeof createCliActionDeps>[0]['restoreManagedWorkflowWorkspaceSource'];
-  workflowAcceptedAuthorizationCurrentness?: Parameters<typeof createCliActionExecutor>[0]['workflowAcceptedAuthorizationCurrentness'];
+  workflowAcceptedAuthorizationCurrentness?: Parameters<typeof CreateCliActionExecutor>[0]['workflowAcceptedAuthorizationCurrentness'];
   sessionActionConfirmation?: ActionExecutorDeps['sessionActionConfirmation'];
   /** Current committed contributed Action declarations for catalog discovery. */
   listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
@@ -1044,8 +1044,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
    * hosts (daemons, MCP servers, agent runners) keep per-invocation scopes.
    */
   shareAccountEncryptionModeCache?: boolean;
-}> & CliActionFixedServerTarget): ReturnType<typeof createCliActionExecutor> & Readonly<{
-  bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): ReturnType<typeof createCliActionExecutor>;
+}> & CliActionFixedServerTarget): ReturnType<typeof CreateCliActionExecutor> & Readonly<{
+  bindInvocation(signal: AbortSignal, approvalLifetime?: ActionExecutorDeps['hostActionApprovalLifetime']): ReturnType<typeof CreateCliActionExecutor>;
   resolveSessionTarget(idOrPrefix: string): Promise<CliActionSessionTarget>;
   resolveMachineTarget(): Promise<CliActionMachineTarget>;
 }> {
@@ -1131,6 +1131,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
   const readApprovalReplayCredentials = async (expectedAccountId?: string) => selectApprovalReplayCredentials(
     params.credentials, await readCurrentCredentials(), expectedAccountId);
   const createExecutor = (
+    createCliActionExecutor: typeof CreateCliActionExecutor,
     credentials: StoredCredentials,
     invocationSignal: AbortSignal | undefined,
     transcriptFollowLeaseRegistry: ReturnType<typeof createFollowLeaseRegistry>,
@@ -1144,7 +1145,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       managedMachineAction: NonNullable<ActionExecutorDeps['managedMachineAction']>;
       onApprovalRequested?: typeof params.onApprovalRequested;
     }>,
-  ): ReturnType<typeof createCliActionExecutor> => {
+  ): CliActionExecutor => {
     const managedMachineAction = requesterManagedExec?.managedMachineAction ?? params.managedMachineAction;
     const onApprovalRequested = requesterManagedExec ? requesterManagedExec.onApprovalRequested : params.onApprovalRequested;
     const resolveServerFeaturesSnapshot = params.resolveServerFeaturesSnapshot
@@ -1774,14 +1775,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const result = await prepared.invocation.run();
         return result.ok ? result.result : result;
       };
-    // Default policy readers capture the Account lifetime at construction.
-    // Bind them only after the first invocation has bootstrapped that Account;
-    // an explicitly admitted runtime provider already owns its lifetime.
-    let fixedExecutor = params.readCredentials || !params.actionsSettingsProvider
-      ? null
-      : shouldUsePatPublicActionTransport(params.credentials, undefined)
-        ? null
-        : createExecutor(params.credentials, invocationSignal, transcriptFollowLeaseRegistry, undefined, params.serverIdentityId, readInputTypeOptions(params.credentials), approvalLifetime, routeHostChildAction(params.credentials));
+    // Policy readers capture the Account lifetime once an authorized local
+    // invocation actually needs an executor.
+    let fixedExecutor: CliActionExecutor | null = null;
     let fixedExecutorServerIdentityId = params.serverIdentityId;
     const resolveExecutor = async (credentials: StoredCredentials, sessionMemoryEnabled?: boolean,
       routing?: Pick<ActionExecutorContext, 'serverIdentityId'> & Pick<ActionExecutorDeps, 'prepareApprovalExecutionOriginContext'>) => {
@@ -1789,14 +1785,15 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       // Caller context never supplies dependency Home authority.
       const serverIdentityId = routing ? routing.serverIdentityId : params.serverIdentityId
         ?? (await enrichApprovalRoutingContext(undefined, credentials)).serverIdentityId;
+      const { createCliActionExecutor } = await import('./createCliActionExecutor');
       if (routing?.prepareApprovalExecutionOriginContext) {
         // The deferred or unavailable Home fact belongs to this invocation,
         // not an executor reused by another Action.
-        return createExecutor(credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
+        return createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId,
           readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials), routing.prepareApprovalExecutionOriginContext);
       }
       if (!fixedExecutor || sessionMemoryEnabled !== undefined) {
-        const executor = createExecutor(credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
+        const executor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, sessionMemoryEnabled, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
         if (!params.readCredentials && sessionMemoryEnabled === undefined) {
           fixedExecutor = executor;
           fixedExecutorServerIdentityId = serverIdentityId;
@@ -1804,7 +1801,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         return executor;
       }
       if (fixedExecutorServerIdentityId !== serverIdentityId) {
-        fixedExecutor = createExecutor(credentials, invocationSignal, transcriptFollowLeaseRegistry, undefined, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
+        fixedExecutor = createExecutor(createCliActionExecutor, credentials, invocationSignal, transcriptFollowLeaseRegistry, undefined, serverIdentityId, readInputTypeOptions(credentials), approvalLifetime, routeHostChildAction(credentials));
         fixedExecutorServerIdentityId = serverIdentityId;
       }
       return fixedExecutor;
@@ -2389,7 +2386,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         if (!parsedActionId.success) return { context: originalContext,
           invocation: createOneShotPatInvocation(async () => actionFailure('unsupported')) };
         const signal = combineInvocationSignals(invocationSignal, context?.signal);
-        const executeApprovalAction = async (...args: Parameters<ReturnType<typeof createCliActionExecutor>['execute']>) => {
+        const executeApprovalAction = async (...args: Parameters<ReturnType<typeof CreateCliActionExecutor>['execute']>) => {
           // A fresh deciding-person invocation owns its Account custody. Bootstrap
           // before the lazy executor captures it, as ordinary CLI execution does.
           if (!params.actionsSettingsProvider && !args[2]?.externalActionExecutionAuthorization) {
@@ -2465,6 +2462,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                   if (!isActionEnabledByActionsSettings(parsedActionId.data, settings, { surface: 'cli', placement: context.placement ?? null })) {
                     return actionFailure('action_disabled');
                   }
+                  const { isUnpreservableOriginalCliApproval } = await import('./createCliActionExecutorHarness');
                   if (isUnpreservableOriginalCliApproval(parsedActionId.data, admittedInput, originalContext, settings, policy)) {
                     return actionFailure('approval_context_unavailable');
                   }
@@ -2502,7 +2500,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                     reviewManagedExecOnRequester: async deliver => {
                       if (!params.actionsSettingsProvider) await ensureCliActionPolicySettings(credentials, resolveActionServerApiUrl());
                       const signal = requestSignal ?? new AbortController().signal;
-                      const executor = createExecutor(credentials, signal, transcriptFollowLeaseRegistry, undefined, context.serverIdentityId,
+                      const { createCliActionExecutor } = await import('./createCliActionExecutor');
+                      const executor = createExecutor(createCliActionExecutor, credentials, signal, transcriptFollowLeaseRegistry, undefined, context.serverIdentityId,
                         readInputTypeOptions(credentials), { actionId: MANAGED_EXEC_ACTION_ID_V1, signal }, undefined, undefined,
                         { onApprovalRequested: observesRequesterApproval ? undefined : requesterPresenter,
                           managedMachineAction: async request => {
@@ -2593,7 +2592,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const routing = await resolveInvocationRoutingContext(rawContext, credentials);
         const signal = combineInvocationSignals(invocationSignal, routing.context?.signal);
         const executor = requester
-          ? createExecutor(credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
+          ? createExecutor((await import('./createCliActionExecutor')).createCliActionExecutor,
+            credentials, signal, transcriptFollowLeaseRegistry, undefined, routing.serverIdentityId)
           : await resolveExecutor(credentials, undefined, routing);
         return executor.admitContributedSessionReadSet(declaration, input, { ...routing.context, signal });
       },
@@ -2632,6 +2632,9 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
           };
         }
         const [actionId, input, rawContext, options] = args;
+        if (rawContext?.signal?.aborted || invocationSignal?.aborted) {
+          return { kind: 'settled' as const, result: actionFailure('cancelled') };
+        }
         if (params.providerPreparedSavedSecret && shouldUsePatPublicActionTransport(credentials, rawContext)) {
           // The public relay admits serialized operands, not this invocation's
           // private prompted material. Never turn its reference into a detached write.
@@ -2692,6 +2695,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         const listAccessFailure = resolveActionSessionListAccessFailure(args[0], args[2]);
         if (listAccessFailure) return listAccessFailure;
         const [actionId, input, rawContext] = args;
+        if (rawContext?.signal?.aborted || invocationSignal?.aborted) return actionFailure('cancelled');
         const trace = <T>(stage: string, operation: () => T | Promise<T>) => rawContext?.actionRequestId
           ? runTracedExternalActionStage(actionId, rawContext.actionRequestId, stage, operation)
           : runTracedExternalActionInnerStage(stage, operation);

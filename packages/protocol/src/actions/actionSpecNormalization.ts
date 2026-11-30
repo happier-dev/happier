@@ -12,6 +12,7 @@ import {
   isRuntimeActionIdV1,
   type ActionId,
 } from './actionIds.js';
+import type { SignedRootActionId } from './actionSpecs.js';
 import { retainClientActionInput, withClientActionInput } from './clientActionInput.js';
 import {
   TOKEN_CONVERSATIONAL_INPUT_ACTION_IDS,
@@ -183,6 +184,14 @@ export function requiresRequesterAppReview(
   if (surface !== 'agent' && surface !== 'mcp' && !(surface === 'cli' && spec.cli)) return false;
   const review = spec.approvalPolicy?.requesterAppReview;
   return review === true || review?.(input, caller) === true;
+}
+
+export function isSignedRootActionSpec<TSpec extends Pick<NormalizedActionSpec, 'id' | 'outputSchema'>>(
+  spec: TSpec,
+): spec is TSpec & Readonly<{ id: SignedRootActionId; outputSchema: z.ZodMiniType }> {
+  return !isInternalActionId(spec.id)
+    && !isHumanSecretApiExcludedActionId(spec.id)
+    && spec.outputSchema !== undefined;
 }
 
 export function normalizeActionPublicExposure(spec: PreNormalizedActionSpec): NormalizedActionSpec {

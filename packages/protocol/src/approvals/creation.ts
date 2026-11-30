@@ -11,10 +11,13 @@ import { settleApprovalRequestReplayInputs } from './approvalRequestTransition.j
 import { TargetActionApprovalRequestV1Schema, type TargetActionApprovalRequestV1 } from './targetActionApprovalRequestV1.js';
 import { targetActionApprovalSubjectsEqual, settleTargetActionApprovalReplayInputs } from './targetActionApprovalRequestTransition.js';
 
+import { ApprovalRequestConflict, ApprovalRequestInvalid } from './creationErrors.js';
+
+export { ApprovalRequestConflict, ApprovalRequestInvalid } from './creationErrors.js';
+
 type StoredArtifact = Readonly<{ header: Readonly<Record<string, unknown>>; body: unknown; access?: string }>;
 type CreationRequest = CurrentApprovalRequest | TargetActionApprovalRequestV1;
 type CapturedRequest = ApprovalRequestV2 | TargetActionApprovalRequestV1;
-type ApprovalCreationIssue = Readonly<{ code: string; path: readonly PropertyKey[]; message: string }>;
 
 function isTargetActionRequest(request: ApprovalRequest | TargetActionApprovalRequestV1): request is TargetActionApprovalRequestV1 {
   return 'kind' in request && request.kind === 'plugin_target_action';
@@ -50,25 +53,6 @@ export function readManagedStartApprovalSuccessorSourceIdV1(artifactId: string,
   return request.status === 'rejected' || request.status === 'canceled'
     || (request.status === 'failed' && request.execution?.effectAttempted === false)
     ? derivePrivateArtifactSourceIdV1(`managed-start-after:${artifactId}`, null) : null;
-}
-
-export class ApprovalRequestConflict extends Error {
-  readonly code = 'approval_request_conflict';
-  readonly details?: Readonly<{ mismatches: readonly ApprovalRequestConflictFieldV1[] }>;
-  constructor(mismatches?: readonly ApprovalRequestConflictFieldV1[]) {
-    super('approval_request_conflict');
-    if (mismatches) this.details = { mismatches };
-  }
-}
-
-export class ApprovalRequestInvalid extends Error {
-  readonly code = 'approval_invalid';
-  readonly details: Readonly<{ issues: readonly ApprovalCreationIssue[] }>;
-  constructor(issues: readonly ApprovalCreationIssue[]) {
-    super('approval_invalid');
-    // Never include Zod's input, native error objects or the approval payload.
-    this.details = { issues: issues.map(({ code, path, message }) => ({ code, path, message })) };
-  }
 }
 
 type PluginPublicationApprovalSubject = Readonly<{

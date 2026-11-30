@@ -1,4 +1,4 @@
-import type { ActionId } from './actionIds.js';
+import { ActionIdSchema, type ActionId } from './actionIds.js';
 import {
   ACTION_SPEC_FAMILY_ASYNC_IDS,
   ACTION_SPEC_FAMILY_LOADERS,
@@ -7,6 +7,7 @@ import {
 import {
   cacheActionSpecDeclarations,
   getCachedActionSpecDeclaration,
+  isSignedRootActionSpec,
   materializeActionSpec,
   readCachedActionSpec,
   resolveActionExecutionPlacementForInput,
@@ -60,4 +61,19 @@ export async function loadActionSpecAsync(actionId: string): Promise<ActionSpec 
   }
   const declaration = getCachedActionSpecDeclaration(actionId);
   return declaration ? materializeActionSpec(declaration) : undefined;
+}
+
+/** Resolves the same signed-root admission as the synchronous catalog, one family at a time. */
+export async function loadSignedRootActionSpecAsync(actionId: string) {
+  const spec = await loadActionSpecAsync(actionId);
+  if (spec) return isSignedRootActionSpec(spec) ? spec : undefined;
+  if (!ActionIdSchema.safeParse(actionId).success) return undefined;
+  // Preserve the registered Action during a source update that has yet to
+  // regenerate the async index. Use the same admission as the sync caller.
+  const { getActionSpec, SignedRootActionIdSchema } = await import('./actionSpecs.js');
+  const signedRootId = SignedRootActionIdSchema.safeParse(actionId);
+  if (!signedRootId.success) return undefined;
+  const fallback = getActionSpec(signedRootId.data);
+  console.error(`actionSpecFamiliesAsync.generated.ts does not route ${actionId}: run node packages/protocol/scripts/generateActionSpecFamilies.mjs`);
+  return isSignedRootActionSpec(fallback) ? fallback : undefined;
 }

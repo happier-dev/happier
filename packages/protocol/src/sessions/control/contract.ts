@@ -1,3 +1,5 @@
+import { SessionControlErrorCodeSchema } from './errorCode.js';
+export { SessionControlErrorCodeSchema, type SessionControlErrorCode } from './errorCode.js';
 import { SessionBotPausedAtV1Schema } from '../identity/sessionBotV1.js';
 import { MachineDeletedSessionLifecycleReasonSchema } from '../metadata/sessionDisplaySchemasV1.js';
 import { createSessionSystemSessionV1Schema } from '../metadata/systemSessionV1.js';
@@ -191,33 +193,6 @@ export {
   type SessionRuntimeIssueSignInRecovery,
   type TurnTerminalStatusV1,
 } from './runtimeIssueV1.js';
-
-export const SessionControlErrorCodeSchema = lazyZodSchema(() => z.enum([
-  'not_authenticated',
-  'server_unreachable',
-  'session_not_found',
-  'not_found',
-  'session_id_ambiguous',
-  'session_active',
-  'execution_run_not_found',
-  'execution_run_action_not_supported',
-  'execution_run_invalid_action_input',
-  'execution_run_stream_not_found',
-  'execution_run_not_allowed',
-  'subagent_write_forbidden',
-  'subagent_not_found',
-  'subagent_parent_session_required',
-  'subagent_capacity_exceeded',
-  'subagent_watch_capacity_exceeded',
-  'subagent_session_scope_forbidden',
-  'conflict',
-  'timeout',
-  'invalid_arguments',
-  'unsupported',
-  'unknown_error',
-  'already_exists',
-]));
-export type SessionControlErrorCode = z.infer<typeof SessionControlErrorCodeSchema>;
 
 export const SessionControlErrorSchema = lazyZodSchema(() => z.looseObject({
   code: SessionControlErrorCodeSchema,

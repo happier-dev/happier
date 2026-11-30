@@ -9,8 +9,9 @@ import {
   ACTION_SPEC_FAMILY_LOADERS,
   getActionSpecFamilyById,
 } from './actionSpecFamiliesAsync.generated.js';
-import { getActionSpec } from './actionSpecs.js';
-import { loadActionSpecAsync } from './actionSpecsAsync.js';
+import { getActionSpec, SignedRootActionIdSchema } from './actionSpecs.js';
+import { loadActionSpecAsync, loadSignedRootActionSpecAsync } from './actionSpecsAsync.js';
+import { HUMAN_SECRET_API_EXCLUSION_ACTION_IDS, INTERNAL_ACTION_IDS } from './pluginActionSurface.js';
 
 describe('Family-lazy async Action spec loader', () => {
   it('generates actionSpecFamiliesAsync.generated.ts with zero static value imports', () => {
@@ -98,4 +99,13 @@ describe('Family-lazy async Action spec loader', () => {
       loadedTargetFamily: true,
     });
   }, 60_000);
+
+  it('uses the same signed-root admission as the synchronous catalog', async () => {
+    for (const id of ['session.list', 'unknown.action.id', ...INTERNAL_ACTION_IDS, ...HUMAN_SECRET_API_EXCLUSION_ACTION_IDS]) {
+      const signedRootId = SignedRootActionIdSchema.safeParse(id);
+      expect(await loadSignedRootActionSpecAsync(id), id).toBe(
+        signedRootId.success ? getActionSpec(signedRootId.data) : undefined,
+      );
+    }
+  });
 });

@@ -34,20 +34,12 @@ import { readActionSecretInputPaths } from './actionInputHintsRuntime.js';
 import type { InputHintsDescriptor } from '../inputs/inputFields.js';
 import type { WorkflowMaterializedLeafV1 } from '../workflows/workflowDefinitionV1.js';
 import { readDatabaseActionAutomationMetadataV1 } from './databaseActionMetadata.js';
-import { readActionFailureCauseV1 } from './actionExecutionResult.js';
+export { ActionCatalogUnavailableError } from './actionCatalogFailure.js';
 import { rankToolCatalogSearchV1 } from '../tools/toolCatalogSearchV1.js';
 
 export { readCompleteActionSpecV1 } from './actionSpecSections.js';
 
 export type SerializedActionSpec = ActionDefinitionSummaryV1;
-
-/** A failed optional catalog is not an authoritative empty inventory. */
-export class ActionCatalogUnavailableError extends Error {
-  readonly code = 'catalog_unavailable';
-  readonly failureCause = readActionFailureCauseV1({ phase: 'dispatch', errorClass: 'Error',
-    errorCode: this.code, httpStatus: null });
-  constructor() { super('catalog_unavailable'); }
-}
 
 export type ResolvedActionOption = Readonly<{
   value: ActionInputOptionValue;

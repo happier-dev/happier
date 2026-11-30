@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
 
 describe('Action command loading', () => {
-  it('does not load the Protocol root barrel while invoking inbox.get', async () => {
+  it('does not load the Protocol root or execution kernel for a cancelled inbox.get', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');
     const script = `
@@ -25,6 +25,7 @@ describe('Action command loading', () => {
       process.exitCode = 0;
       console.log(JSON.stringify({
         protocolRootLoads: loaded.filter(url => /\\/packages\\/protocol\\/(?:src|dist)\\/index\\.(?:ts|js)$/.test(url)).length,
+        executionKernelLoads: loaded.filter(url => url.endsWith('/createCliActionExecutor.ts')).length,
         credentialExecutorLoads: loaded.filter(url => url.endsWith('/createCliActionExecutorFromCredentials.ts')).length,
       }));
     `;
@@ -36,28 +37,32 @@ describe('Action command loading', () => {
       ok: false, kind: 'actions_invoke', error: { code: 'cancelled' },
     });
     expect(JSON.parse(lines.at(-1)!)).toMatchObject({
-      protocolRootLoads: 0, credentialExecutorLoads: 1,
+      protocolRootLoads: 0, credentialExecutorLoads: 1, executionKernelLoads: 0,
     });
   }, 120_000);
 
-  it('does not load deployment CI, filesystem transfer or Session MCP clients for a generic Action', async () => {
+  it('does not load deployment CI, filesystem transfer or Session MCP clients or the full Action catalog for a signed-out built-in Action', async () => {
     const repo = resolve(import.meta.dirname, '../../../../..');
     const entry = resolve(import.meta.dirname, 'actions.ts');
     const script = `
       import { registerHooks } from 'node:module';
       import { pathToFileURL } from 'node:url';
-      const names = ['deploymentCiStep.ts', 'accountArtifactStore.ts', 'readEnvironmentForHost.ts', 'createCredentialedFilesystemTransferClient.ts', 'sessionMcpLocalClient.ts'];
+      const names = ['deploymentCiStep.ts', 'accountArtifactStore.ts', 'readEnvironmentForHost.ts', 'createCredentialedFilesystemTransferClient.ts', 'sessionMcpLocalClient.ts', 'actionSpecs.ts', 'actionSpecFamilies.generated.ts', 'compiledCommands.ts'];
       const loaded = [];
       registerHooks({ load(url, context, next) {
         if (names.some(name => url.endsWith('/' + name))) loaded.push(url);
         return next(url, context);
       }});
-      await import(pathToFileURL(${JSON.stringify(entry)}).href);
-      console.log(JSON.stringify({ count: loaded.length }));
+      const { handleActionsCommand } = await import(pathToFileURL(${JSON.stringify(entry)}).href);
+      await handleActionsCommand(['invoke', 'session.list', '--json'], { readCredentialsFn: async () => null });
+      process.exitCode = 0;
+      console.log(JSON.stringify({ loaded }));
     `;
     const { stdout } = await promisify(execFile)(process.execPath, [
       '--import', resolve(repo, 'packages/cli-common/registerSourceRuntime.mjs'), '--input-type=module', '-e', script,
     ], { env: { ...process.env, TSX_TSCONFIG_PATH: resolve(repo, 'apps/cli/tsconfig.json') } });
-    expect(JSON.parse(stdout.trim())).toEqual({ count: 0 });
+    const [envelope, census] = stdout.trim().split('\n');
+    expect(JSON.parse(envelope!)).toMatchObject({ ok: false, error: { code: 'not_authenticated' } });
+    expect(JSON.parse(census!)).toEqual({ loaded: [] });
   }, 120_000);
 });

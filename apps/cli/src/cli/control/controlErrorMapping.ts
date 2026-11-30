@@ -1,5 +1,5 @@
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { SessionControlErrorCodeSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { SessionControlErrorCodeSchema } from '@happier-dev/protocol/sessions/control/errorCode';
 import { TailscaleCommandError } from '@happier-dev/cli-common/tailscale';
 import { HttpStatusError, readHttpStatus } from '@/api/client/httpStatusError';
 

@@ -8,7 +8,7 @@ import type { ToolsCommandDeps, AccountToolCallResult, listAccountTools } from '
 import { fail } from '@happier-dev/cli-common/output';
 import { resolveShellBridgeActionSurfaceV1 as resolveToolsCommandSurface } from '@/cli/actions/shellBridgeActionSurface';
 import type { callSessionMcpToolByTarget } from './toolsSessionMcp';
-import { SESSION_MCP_CONTEXT_FILE_ENV, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
+import { hasSessionMcpContext, supportsSessionMcpLocalTransport } from '@/mcp/runtime/sessionMcpLocalContext';
 import { logger } from '@/ui/logger';
 import { projectActionFailureForAgentV1, readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
@@ -18,10 +18,6 @@ export type { ToolsCommandDeps } from './toolsAccount';
 type AccountToolsListing = Awaited<ReturnType<typeof listAccountTools>>;
 type CustomToolEntry = AccountToolsListing['customTools'][number];
 type ToolCallResult = AccountToolCallResult | Awaited<ReturnType<typeof callSessionMcpToolByTarget>>;
-
-function hasSessionMcpContext(): boolean {
-  return Boolean(process.env[SESSION_MCP_CONTEXT_FILE_ENV]);
-}
 
 function getFlagValue(args: readonly string[], flag: string): string | null {
   const index = args.indexOf(flag);

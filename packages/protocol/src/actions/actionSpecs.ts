@@ -173,8 +173,6 @@ import {
   PLUGIN_SURFACE_EXCLUSION_ACTION_IDS,
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
-  isHumanSecretApiExcludedActionId,
-  isInternalActionId,
   isPluginSurfaceExcludedActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
@@ -191,14 +189,13 @@ export {
   PLUGIN_SURFACE_EXCLUSION_ACTION_IDS,
   PLUGIN_SURFACE_EXCLUSION_REASONS,
   PluginInvocableActionIdSchema,
-  isHumanSecretApiExcludedActionId,
-  isInternalActionId,
   isPluginSurfaceExcludedActionId,
   type HumanSecretApiExcludedActionId,
   type InternalActionId,
   type PluginInvocableActionId,
   type PluginSurfaceExcludedActionId,
 };
+export { isHumanSecretApiExcludedActionId, isInternalActionId } from './pluginActionSurface.js';
 import { type ActionUiPlacement } from './actionUiPlacements.js';
 import {
   REVIEW_COMMENT_ACTION_IDS_V1,
@@ -960,6 +957,7 @@ import {
   cacheActionSpecDeclarations,
   getCachedActionSpecDeclaration,
   isPluginProvenanceOnlyActionId,
+  isSignedRootActionSpec,
   materializeActionSpec,
   readActionSpecWithPublicExposure,
   readCachedActionSpec,
@@ -1911,14 +1909,6 @@ type PublicActionOutputSchemaById = Readonly<{
       ? TOutputSchema
       : PublicActionSpecForId<TActionId>['outputSchema'];
 }>;
-
-function isSignedRootActionSpec(
-  spec: NormalizedActionSpec,
-): spec is NormalizedActionSpec & Readonly<{ outputSchema: z.ZodMiniType }> {
-  return !isInternalActionId(spec.id)
-    && !isHumanSecretApiExcludedActionId(spec.id)
-    && spec.outputSchema !== undefined;
-}
 
 function createSignedRootActionSpecs() {
   return ACTION_SPECS_WITH_PUBLIC_EXPOSURE.filter(isSignedRootActionSpec);

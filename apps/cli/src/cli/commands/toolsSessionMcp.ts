@@ -9,7 +9,7 @@ import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/action
 import { callMcpToolWithResolvedTimeout } from '@/mcp/mcpToolCallRequestOptions';
 import { logger } from '@/ui/logger';
 import type { connectSessionMcpClient } from '@/mcp/runtime/sessionMcpLocalClient';
-import { SESSION_MCP_CONTEXT_FILE_ENV, sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
+import { sessionActionTransportUnavailable, SessionMcpUnavailableError, type SessionMcpAgentContext,
   SESSION_MCP_ACTION_REQUEST_ID_META_KEY, SESSION_MCP_TOOL_SOURCES_META_KEY,
   SESSION_MCP_CODE_MODE_CAPABILITY, SESSION_MCP_TOOL_SOURCE_META_KEY, SESSION_MCP_TOOL_WARNINGS_META_KEY } from '@/mcp/runtime/sessionMcpLocalContext';
 import type { ScriptToolOperation } from './toolsRun';
@@ -36,10 +36,7 @@ export function unwrapSessionToolCall(outcome: ToolResult): ToolResult {
     ...(result.refusalCause ? { failureCause: result.refusalCause } : {}) };
 }
 
-/** Detection selects transport only; the Session MCP owner decides authority. */
-export function hasSessionMcpContext(): boolean {
-  return Boolean(process.env[SESSION_MCP_CONTEXT_FILE_ENV]);
-}
+export { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 
 export function executeSessionMcpAction(
   actionId: string,

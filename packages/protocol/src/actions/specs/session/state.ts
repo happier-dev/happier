@@ -19,7 +19,6 @@ import { SESSION_TASKS_SET_ACTION_ID_V1 } from '../../actionIds.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionSpaceMembershipSetInputV1Schema, SessionSpaceMembershipSetResultV1Schema } from '../../sessionSpaceMembership.js';
 import { SetSessionTagAssignmentsRequestSchema, PatchSessionTagAssignmentsRequestSchema, SetSessionTagAssignmentsResponseSchema } from '../../../sessions/organization/mutations.js';
-import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
 import { ActionIdSchema } from '../../actionIds.js';
 import { type ActionInputOption } from '../../actionInputHints.js';
 import { ProviderConnectionIdSchema } from '../../../providers/ids.js';
@@ -115,16 +114,6 @@ export const SessionGoalSetInputSchema = lazyZodSchema(() => z.looseObject({
   || Object.prototype.hasOwnProperty.call(value, 'tokenBudget')
 ), { message: 'At least one goal mutation field is required' })));
 
-export const SESSION_VIEW_INPUT_OPTION_LABELS: Readonly<Record<SessionListViewV1, string>> = {
-  [SESSION_LIST_SUMMARY_VIEW_V1]: 'Summary',
-  [SESSION_LIST_AWARENESS_VIEW_V1]: 'Awareness',
-};
-
-/**
- * Every Session read that offers the representation selector offers the same values, derived from
- * the awareness contract that owns them. A spec listing its own literals would drift the moment
- * that enum changes.
- */
 /** A goal's status in words, keyed by the work-state owner's statuses so a new status cannot go unnamed. */
 const SESSION_GOAL_STATUS_OPTION_LABELS: Readonly<Record<SessionWorkStateStatusV1, string>> = {
   pending: 'Pending',
@@ -140,11 +129,6 @@ const SESSION_GOAL_STATUS_OPTION_LABELS: Readonly<Record<SessionWorkStateStatusV
 const SESSION_GOAL_STATUS_INPUT_OPTIONS: ActionInputOption[] = lazyActionSpecArray(() => SessionWorkStateStatusV1Schema.options
   .filter((status) => status !== 'unknown')
   .map((status) => ({ value: status, label: SESSION_GOAL_STATUS_OPTION_LABELS[status] })));
-
-export const SESSION_VIEW_INPUT_OPTIONS: ActionInputOption[] = lazyActionSpecArray(() => SessionListViewV1Schema.options.map((view) => ({
-  value: view,
-  label: SESSION_VIEW_INPUT_OPTION_LABELS[view],
-})));
 
 function createSessionStateActionSpecs() {
   return Object.freeze([

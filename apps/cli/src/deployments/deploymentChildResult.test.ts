@@ -24,9 +24,9 @@ it('refuses pending storage acceptance as a native child receipt while preservin
     expect(readDeploymentChildResult(projected)).toEqual(projected);
 });
 
-it('keeps pending admission out of finite CLI success without inventing a receipt', () => {
+it('keeps pending admission out of finite CLI success without inventing a receipt', async () => {
     try {
-        readFiniteActionOutcome({ actionId: 'deployments.deploy', input: {}, result: pending });
+        await readFiniteActionOutcome({ actionId: 'deployments.deploy', input: {}, result: pending });
         throw new Error('Pending cannot be a finite success');
     } catch (error) {
         expect(normalizeCliActionThrownError(error)).toMatchObject({ unexpected: false,

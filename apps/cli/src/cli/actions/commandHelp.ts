@@ -5,7 +5,6 @@ import {
   type CompiledActionCliCommand,
 } from './compiledCommands';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS } from './executionTarget';
-import { supportsFiniteActionOutcome } from './finiteOutcome';
 import {
   ACTION_CLI_HELP_FLAGS,
   ACTION_CLI_JSON_OUTPUT_FLAG,
@@ -39,6 +38,7 @@ export type { ActionCliHelpModel, ActionCliHelpRow };
 type ActionCliInvokeHelpOptions = Readonly<{
   actionId: string;
   definition?: ActionDefinitionV1;
+  supportsWait?: boolean;
   fields: readonly ActionCliField[];
 }>;
 
@@ -73,7 +73,7 @@ export function buildActionCliInvokeHelpModel(options: ActionCliInvokeHelpOption
       { label: `${ACTION_CLI_MACHINE_ID_FLAG} <machineId>`, description: 'Route this invocation to an exact machine' },
       ...buildProjectTargetOptionRows(ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS),
       { label: '--yes', description: 'Approve requested Action confirmations without prompting' },
-      ...(supportsFiniteActionOutcome(options.actionId) ? [{ label: '--wait', description: 'Require settlement: exits 0 success, 1 failed/cancelled, 2 unexpected, 3 approval held, 4 Machine offline, 5 uncertain. Never resubmits.' }] : []),
+      ...(options.supportsWait ? [{ label: '--wait', description: 'Require settlement: exits 0 success, 1 failed/cancelled, 2 unexpected, 3 approval held, 4 Machine offline, 5 uncertain. Never resubmits.' }] : []),
       { label: ACTION_CLI_JSON_OUTPUT_FLAG, description: 'Stable JSON envelope on stdout' },
       { label: ACTION_CLI_HELP_FLAGS.join(', '), description: 'Show this help' },
     ].map((row) => Object.freeze(row))),

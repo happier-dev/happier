@@ -1,5 +1,5 @@
 import { lazyActionSpecArray } from '../../lazyActionSpecValue.js';
-import { SESSION_VIEW_INPUT_OPTIONS } from './state.js';
+import type { ActionInputOption } from '../../actionInputHints.js';
 import type { ActionSpecSurfaceBindings, PreNormalizedActionSpec } from '../definition.js';
 import { SessionStoredTranscriptRoleSchema, SessionTranscriptGetPublicInputSchema, SessionTranscriptGetExternalShareableInputV1Schema, SessionTranscriptGetInputSchema, SessionTranscriptGetExternalShareableResultV1Schema, SessionTranscriptGetResultSchema } from './transcript.js';
 import { lazyZodSchema } from '../../../lazyZodSchema.js';
@@ -7,7 +7,7 @@ import { SessionTargetV1Schema } from '../../sessionTargetV1.js';
 import { z } from '../../../zodRuntimePolicy.js';
 import { SessionListQueryV1Schema } from '../../../sessions/listing/query.js';
 import { QualifiedProjectKeyV1Schema } from '../../../workspaces/workspaceRefV1.js';
-import { SESSION_LIST_AWARENESS_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionResultV1Schema, SessionListViewV1Schema } from '../../../sessions/awareness/action.js';
+import { SESSION_LIST_AWARENESS_VIEW_V1, SESSION_LIST_SUMMARY_VIEW_V1, SessionActivityActionResultV1Schema, SessionActivityViewV1Schema, SessionListActionResultV1Schema, SessionListViewV1Schema, type SessionListViewV1 } from '../../../sessions/awareness/action.js';
 import { type ConversationTurnOriginV1 } from '../../../messages/structured/conversationTurnOriginV1.js';
 import { SessionInputResultGetInputV1Schema, SessionInputResultGetResultV1Schema } from '../../../sessions/messages/sessionInputResultV1.js';
 import { SkillCatalogItemV1Schema, SkillCatalogV1Schema } from '../../../runtime/catalog/skills.js';
@@ -16,6 +16,20 @@ import { SESSION_WAIT_IDLE_CLI_PROJECTION } from '../sessionCommandCli.js';
 import { SESSION_LIST_CLI_PROJECTION } from './listCli.js';
 import { StrictJsonValueSchema } from '../../../json/strictJsonValue.js';
 
+const SESSION_VIEW_INPUT_OPTION_LABELS: Readonly<Record<SessionListViewV1, string>> = {
+  [SESSION_LIST_SUMMARY_VIEW_V1]: 'Summary',
+  [SESSION_LIST_AWARENESS_VIEW_V1]: 'Awareness',
+};
+
+/**
+ * Every Session read that offers the representation selector offers the same values, derived from
+ * the awareness contract that owns them. A spec listing its own literals would drift the moment
+ * that enum changes.
+ */
+const SESSION_VIEW_INPUT_OPTIONS: ActionInputOption[] = lazyActionSpecArray(() => SessionListViewV1Schema.options.map((view) => ({
+  value: view,
+  label: SESSION_VIEW_INPUT_OPTION_LABELS[view],
+})));
 
 export const SessionHistoryGetInputSchema = lazyZodSchema(() => z.looseObject({
   sessionId: z.string().check(z.minLength(1)),

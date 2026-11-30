@@ -1,48 +1,32 @@
 import { showHelp } from '../actions/discoveryHelp';
 import { isDeploymentCiStepCommand } from '../actions/discoveryRouting';
 import { randomUUID } from 'node:crypto';
-import { createCliActionApprovalPresenter } from '@/cli/actions/approvalPrompt';
-import { describeWorkflowApprovalReadText } from '@happier-dev/protocol/actions';
 import { stripVTControlCharacters } from 'node:util';
 import { definitionList, fail, renderHelpPage, sectionTitle } from '@happier-dev/cli-common/output';
-import { actionSpecToActionDefinitionV1, readCompleteActionSpecV1 } from '@happier-dev/protocol/actions/actionCatalog';
 import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ExternalActionRequestIdV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { compilePluginJsonSchema } from '@happier-dev/protocol/plugins/actions/json-schema-validation';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
-import { getActionSpec, resolveActionExecutionPlacementForInput, SignedRootActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
+import { loadSignedRootActionSpecAsync, resolveActionExecutionPlacementForInput } from '@happier-dev/protocol/actions/actionSpecsAsync';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { readPluginActionExecutionReference } from '@/session/actions/createDaemonPluginActionExecutor';
-import type { ActionDefinitionV1, ActionExecuteResult, SignedRootActionId } from '@happier-dev/protocol';
+import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatCliActionFailureText, normalizeCliActionThrownError, projectCliActionFailure, throwCliActionFailure as throwActionFailure } from './session/shared/normalizeActionExecuteResult';
 import { FilesystemUploadInputSchema, FilesystemDownloadInputSchema } from '@happier-dev/protocol/actions/filesystemActionFamily';
-import { tryHandleApprovalRequestCreated } from '@/cli/commands/session/shared/tryHandleApprovalRequestCreated';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import { ACTION_CLI_PROJECT_TARGET_VALUE_FLAGS, readActionCliExecutionTarget } from '@/cli/actions/executionTarget';
 import { finiteActionExitCode, supportsFiniteActionOutcome, readFiniteActionOutcome, readFiniteActionOperationAddress } from '@/cli/actions/finiteOutcome';
 import { DeploymentEnvironmentGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { createConnectedServiceCredentialApi } from '@/api/client/connectedServiceCredentialApi';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { executeSessionMcpAction, hasSessionMcpContext } from './toolsSessionMcp';
+import { hasSessionMcpContext } from '@/mcp/runtime/sessionMcpLocalContext';
 import {
   secretCliArgumentError, needsSavedSecretsInputPreparation, prepareSavedSecretsCliInput,
   SavedSecretsInputFailure, SavedSecretsInputReadApproval,
 } from '@/cli/actions/adapters/savedSecretsInput';
 
-import {
-  compileActionCliFields,
-  compileActionCliFieldsFromJsonSchema,
-  findCompiledActionCliCommand,
-  listCompiledActionCliCommands,
-} from '@/cli/actions/compiledCommands';
-import {
-  buildActionCliCommandUsageLine,
-  buildActionCliInvokeHelpModel,
-  renderActionCliHelpModel,
-} from '@/cli/actions/commandHelp';
+import { compileActionCliFields, compileActionCliFieldsFromJsonSchema } from '@/cli/actions/compileSingleCommand';
 import {
   runCompiledActionCliCommand,
   type ActionCliExecutionDeps,
@@ -58,7 +42,7 @@ import {
   parseActionCliInput,
   stripCliOwnedFlags,
 } from '@/cli/actions/parseCommandInput';
-import type { CommandContext } from '@/cli/commandRegistry';
+import { resolveAdmittedActionCliCommand, type CommandContext } from '@/cli/commandRegistry';
 import { assertCommandArguments, argvBeforeOptionTerminator, readFlagValue, readRawFlagValue } from '@/cli/commands/shared/argvFlags';
 import { printJsonEnvelope, wantsJson, writeJsonStdout } from '@/cli/output/jsonEnvelope';
 import { readStoredCredentials, readStoredCredentialsForServerId } from '@/persistence';
@@ -72,8 +56,8 @@ import {
 
 const ACTION_CLI_SOURCE_PATH_FLAG = '--source-path' as const;
 const ACTION_CLI_DESTINATION_PATH_FLAG = '--destination-path' as const;
-function invokeUsage(actionId?: string): string {
-  const wait = actionId && supportsFiniteActionOutcome(actionId) ? ' [--wait]' : '';
+function invokeUsage(supportsWait = false): string {
+  const wait = supportsWait ? ' [--wait]' : '';
   return `Usage: happier actions invoke <action-id> [--<field> <value>...] [--input-json <json>] [--request-id <id>] [--server-id <id>] [--machine-id <id>] [--project-directory <path>] [--workspace-ref-id <id>] [--yes]${wait} [--json]`;
 }
 const INVOKE_WAIT_FLAG = '--wait' as const;
@@ -106,8 +90,8 @@ const DEFAULT_DEPS: ActionsDeps = {
 };
 
 
-function invalidInvokeArguments(message: string, actionId?: string, code = 'invalid_arguments'): never {
-  throw Object.assign(new Error(`${message}\n${invokeUsage(actionId)}`), { code });
+function invalidInvokeArguments(message: string, supportsWait = false): never {
+  throw Object.assign(new Error(`${message}\n${invokeUsage(supportsWait)}`), { code: 'invalid_arguments' });
 }
 
 function hasInvokeOption(args: readonly string[], ...flags: readonly string[]): boolean {
@@ -123,7 +107,7 @@ type InvokeCompiledFields =
       kind: 'local';
       fields: ReturnType<typeof compileActionCliFieldsFromJsonSchema>;
       actionId: SignedRootActionId;
-      spec: ReturnType<typeof getActionSpec>;
+      spec: ActionSpec;
       callerSchema: ReturnType<typeof compileActionCliFields>['callerSchema'];
       wholeInputSchema: ReturnType<typeof compileActionCliFields>['wholeInputSchema'];
       bindInput?: ReturnType<typeof compileActionCliFields>['bindInput'];
@@ -147,15 +131,16 @@ export function resolveInvokeActionInput(
 ): unknown {
   const target = { fields: compiled.fields, positionals: [] as const };
   const flags = describeActionCliCommandFlags(target);
-  const finiteFlags = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.actionId) ? [INVOKE_WAIT_FLAG] : [];
+  const supportsWait = compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec);
+  const finiteFlags = supportsWait ? [INVOKE_WAIT_FLAG] : [];
   const stripped = stripCliOwnedFlags(args.slice(1), { booleanFlags: [INVOKE_YES_FLAG, ...finiteFlags], valueFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS] });
   const tokens = stripped.slice(1);
   const secretError = compiled.kind === 'local' ? secretCliArgumentError(compiled.spec, target, tokens) : null;
-  if (secretError) invalidInvokeArguments(secretError, args[1]);
+  if (secretError) invalidInvokeArguments(secretError, supportsWait);
   // Unknown flags, missing values and surplus positionals fail here, before any
   // credential read or executor construction.
   assertCommandArguments(args, {
-    usage: invokeUsage(args[1]),
+    usage: invokeUsage(supportsWait),
     startIndex: 1,
     booleanFlags: [ACTION_CLI_JSON_OUTPUT_FLAG, INVOKE_YES_FLAG, ...finiteFlags, ...flags.booleanFlags],
     valueFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, ACTION_CLI_WHOLE_INPUT_FLAG, ...flags.valueFlags],
@@ -166,7 +151,7 @@ export function resolveInvokeActionInput(
   // exact slot, rather than searching by value, preserves a field value that
   // happens to equal the Action id.
   const parsed = parseActionCliInput(target, tokens);
-  if (!parsed.ok) invalidInvokeArguments(parsed.message, args[1]);
+  if (!parsed.ok) invalidInvokeArguments(parsed.message, supportsWait);
   if (compiled.kind === 'local') {
     const composed = composeActionCliInput({
       parsed,
@@ -182,7 +167,7 @@ export function resolveInvokeActionInput(
       },
     });
     if (!composed.ok) throwActionFailure({ ok: false, errorCode: composed.code,
-      error: `${composed.message}\n${invokeUsage(args[1])}`, ...(composed.details === undefined ? {} : { details: composed.details }) });
+      error: `${composed.message}\n${invokeUsage(supportsWait)}`, ...(composed.details === undefined ? {} : { details: composed.details }) });
     return composed.input;
   }
   // A discovered definition publishes canonical top-level data fields only and
@@ -212,9 +197,10 @@ export async function resolveActionDefinitionForCliCompletion(
 ): Promise<ActionDefinitionV1 | null> {
   try {
     const deps = { ...DEFAULT_DEPS, ...overrides };
-    const builtIn = SignedRootActionIdSchema.safeParse(actionId);
-    if (builtIn.success) {
-      return actionSpecToActionDefinitionV1(getActionSpec(builtIn.data), { surface: 'cli' });
+    const builtIn = await loadSignedRootActionSpecAsync(actionId);
+    if (builtIn) {
+      const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+      return actionSpecToActionDefinitionV1(builtIn, { surface: 'cli' });
     }
     if (!parseQualifiedPluginActionId(actionId)) return null;
     const requestedServerId = readActionCliServerId(argv, true);
@@ -225,6 +211,7 @@ export async function resolveActionDefinitionForCliCompletion(
     const executor = await deps.createExecutorFn(fixedServer
       ? { ...executorOptions, ...fixedServer }
       : executorOptions);
+    const { readCompleteActionSpecV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
     return await readCompleteActionSpecV1({ actionId,
       read: async input => unwrapOuterActionResult(await executor.execute(
         'action.spec.get',
@@ -248,19 +235,22 @@ function validateDiscoveredActionInput(definition: ActionDefinitionV1, input: un
     });
   }
   if (!isValidPluginJsonSchemaValue(validate, input)) {
-    invalidInvokeArguments(`Invalid input for ${definition.id}.`, definition.id);
+    invalidInvokeArguments(`Invalid input for ${definition.id}.`);
   }
 }
 
-function renderInvokeDefinitionHelp(definition: ActionDefinitionV1, compiled: InvokeCompiledFields): void {
+async function renderInvokeDefinitionHelp(definition: ActionDefinitionV1, compiled: InvokeCompiledFields): Promise<void> {
+  const { buildActionCliInvokeHelpModel, renderActionCliHelpModel } = await import('@/cli/actions/commandHelp');
   console.log(renderActionCliHelpModel(buildActionCliInvokeHelpModel({
     actionId: definition.id,
     definition,
     fields: compiled.fields,
+    supportsWait: compiled.kind === 'local' && supportsFiniteActionOutcome(compiled.spec),
   })));
 }
 
-function renderMissingInvokeDefinitionHelp(actionId: string): void {
+async function renderMissingInvokeDefinitionHelp(actionId: string): Promise<void> {
+  const { buildActionCliInvokeHelpModel, renderActionCliHelpModel } = await import('@/cli/actions/commandHelp');
   console.log(renderActionCliHelpModel(buildActionCliInvokeHelpModel({
     actionId,
     fields: Object.freeze([]),
@@ -310,6 +300,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       code: 'server_identity_unavailable',
     });
     if (!credentials) throwActionFailure({ ok: false, errorCode: 'not_authenticated', error: 'Sign in before generating a deployment step.' });
+    const { createConnectedServiceCredentialApi } = await import('@/api/client/connectedServiceCredentialApi');
     const mode = await runWithServerHttpBaseUrl(fixedServer.serverApiUrl, () =>
       createConnectedServiceCredentialApi(credentials).getAccountEncryptionMode({ usage: 'fresh-authority', signal }));
     // The emitted step runs this binary's in-process SDK, which seals an
@@ -351,7 +342,6 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   if (subcommand !== 'invoke') throw Object.assign(new Error(`Unknown actions subcommand: ${subcommand}\n${invokeUsage()}`), { code: 'unknown_subcommand' });
   const requested = args[1];
   if (!requested || requested.startsWith('-')) throw Object.assign(new Error(invokeUsage()), { code: 'invalid_arguments' });
-  const wait = supportsFiniteActionOutcome(requested) && hasInvokeOption(args, INVOKE_WAIT_FLAG);
 
   // The invoked Action, its request identity and its input are resolved before
   // authentication so an argument defect never constructs an executor.
@@ -359,46 +349,41 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     throw Object.assign(new Error('Invalid --request-id.'), { code: 'invalid_arguments' });
   }
   const contributed = parseQualifiedPluginActionId(requested);
-  const localInvocation = contributed
-    ? null
-    : (() => {
-        const signedRootActionId = SignedRootActionIdSchema.safeParse(requested);
-        if (!signedRootActionId.success) throw Object.assign(new Error(`Unknown Action id: ${requested}`), { code: 'invalid_arguments' });
-        const spec = getActionSpec(signedRootActionId.data);
-        const compiled = compileActionCliFields(spec, {
-          reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, INVOKE_YES_FLAG, ...(supportsFiniteActionOutcome(signedRootActionId.data) ? [INVOKE_WAIT_FLAG] : [])],
-        });
-        const invokeFields: InvokeCompiledFields = {
-          kind: 'local',
-          fields: compiled.fields,
-          actionId: signedRootActionId.data,
-          spec,
-          callerSchema: compiled.callerSchema,
-          wholeInputSchema: compiled.wholeInputSchema,
-          bindInput: compiled.bindInput,
-        };
-        if (hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
-          renderInvokeDefinitionHelp(
-            actionSpecToActionDefinitionV1(spec, { surface: 'cli' }),
-            invokeFields,
-          );
-          return null;
-        }
-        const input = resolveInvokeActionInput(args, invokeFields);
-        return {
-          actionId: signedRootActionId.data,
-          input: wait && signedRootActionId.data === 'action.operations.get'
-            ? { ...(input as Readonly<Record<string, unknown>>), waitForTerminal: true } : input,
-          requestId,
-          requiresServerId: spec.cli?.requiresServerId === true,
-        };
-      })();
-  if (!contributed && localInvocation === null) return;
+  const spec = contributed ? undefined : await loadSignedRootActionSpecAsync(requested);
+  if (!contributed && !spec) throw Object.assign(new Error(`Unknown Action id: ${requested}`), { code: 'invalid_arguments' });
+  const supportsWait = supportsFiniteActionOutcome(spec);
+  const wait = supportsWait && hasInvokeOption(args, INVOKE_WAIT_FLAG);
+  const localInvocation = !spec ? null : (() => {
+    const compiled = compileActionCliFields(spec, {
+      reservedFlags: [...INVOKE_TRANSPORT_VALUE_FLAGS, INVOKE_YES_FLAG, ...(supportsWait ? [INVOKE_WAIT_FLAG] : [])],
+    });
+    const invokeFields: InvokeCompiledFields = {
+      kind: 'local',
+      fields: compiled.fields,
+      actionId: spec.id,
+      spec,
+      callerSchema: compiled.callerSchema,
+      wholeInputSchema: compiled.wholeInputSchema,
+      bindInput: compiled.bindInput,
+    };
+    return {
+      spec,
+      invokeFields,
+      actionId: spec.id,
+      requiresServerId: spec.cli?.requiresServerId === true,
+    };
+  })();
+  if (localInvocation && hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
+    const { actionSpecToActionDefinitionV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
+    await renderInvokeDefinitionHelp(actionSpecToActionDefinitionV1(localInvocation.spec, { surface: 'cli' }), localInvocation.invokeFields);
+    return;
+  }
+  const localInput = localInvocation ? resolveInvokeActionInput(args, localInvocation.invokeFields) : undefined;
 
   const localPath = (flag: string) => {
     const options = argvBeforeOptionTerminator(args);
     const occurrences = options.filter(value => value === flag || value.startsWith(`${flag}=`));
-    if (occurrences.length > 1) invalidInvokeArguments(`Provide ${flag} once.`, requested);
+    if (occurrences.length > 1) invalidInvokeArguments(`Provide ${flag} once.`, supportsWait);
     const value = readRawFlagValue(options, flag);
     return value === null ? null : expandHomeDirPath(value);
   };
@@ -406,18 +391,18 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const destinationPath = localPath(ACTION_CLI_DESTINATION_PATH_FLAG);
   const isUpload = localInvocation?.actionId === 'daemon.filesystem.upload';
   const isDownload = localInvocation?.actionId === 'daemon.filesystem.download';
-  if (sourcePath !== null && !isUpload) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is only valid for filesystem upload.`, requested);
-  if (destinationPath !== null && !isDownload) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is only valid for filesystem download.`, requested);
-  if (isUpload && !sourcePath) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is required for filesystem upload.`, requested);
-  if (isDownload && !destinationPath) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is required for filesystem download.`, requested);
-  if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, requested);
+  if (sourcePath !== null && !isUpload) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is only valid for filesystem upload.`, supportsWait);
+  if (destinationPath !== null && !isDownload) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is only valid for filesystem download.`, supportsWait);
+  if (isUpload && !sourcePath) invalidInvokeArguments(`${ACTION_CLI_SOURCE_PATH_FLAG} is required for filesystem upload.`, supportsWait);
+  if (isDownload && !destinationPath) invalidInvokeArguments(`${ACTION_CLI_DESTINATION_PATH_FLAG} is required for filesystem download.`, supportsWait);
+  if ((isUpload || isDownload) && !readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG)) invalidInvokeArguments(`${ACTION_CLI_MACHINE_ID_FLAG} is required for filesystem transfer.`, supportsWait);
 
   const requestedServerId = readActionCliServerId(args, true);
   if (sessionMcp && (requestedServerId !== null || INVOKE_TRANSPORT_VALUE_FLAGS.some(flag =>
     flag !== ACTION_CLI_REQUEST_ID_FLAG && readRawFlagValue(args, flag) !== null))) {
     invalidInvokeArguments('Session MCP selects the Home and execution context. Supply resource targets in the Action input.');
   }
-  if ((isUpload || isDownload) && requestedServerId === null) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, requested);
+  if ((isUpload || isDownload) && requestedServerId === null) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && localInvocation?.requiresServerId && requestedServerId === null) {
     throw Object.assign(
       new Error(`Option ${ACTION_CLI_SERVER_ID_FLAG} is required for this Home-scoped Action.`),
@@ -431,11 +416,13 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     requireServerIdentityId: localInvocation?.requiresServerId === true,
     deps,
   });
-  if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, requested);
+  if ((isUpload || isDownload) && !fixedServer) invalidInvokeArguments(`${ACTION_CLI_SERVER_ID_FLAG} is required for filesystem transfer.`, supportsWait);
   if (!sessionMcp && !credentials) throw Object.assign(new Error('Not authenticated. Run "happier auth login" first.'), { code: 'not_authenticated' });
   const machineId = readFlagValue(args, ACTION_CLI_MACHINE_ID_FLAG) ?? undefined;
   const executionTarget = readActionCliExecutionTarget(args, machineId);
-  let approvalInput: unknown = localInvocation?.input;
+  const invocationInput = wait && localInvocation?.actionId === 'action.operations.get'
+    ? { ...(localInput as Readonly<Record<string, unknown>>), waitForTerminal: true } : localInput;
+  let approvalInput: unknown = invocationInput;
   const executorOptions = credentials ? {
     credentials,
     ...(serverIdentityId ? { serverIdentityId } : {}),
@@ -443,7 +430,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       ? () => deps.readCredentialsForServerIdFn(fixedServer.serverId)
       : deps.readCredentialsFn,
     externalActionClient: true as const,
-    onApprovalRequested: createCliActionApprovalPresenter({
+    onApprovalRequested: (await import('@/cli/actions/approvalPrompt')).createCliActionApprovalPresenter({
       actionId: requested, json, envelopeKind: 'actions_invoke', approve: hasInvokeOption(args, INVOKE_YES_FLAG),
       getInput: () => approvalInput,
     }),
@@ -452,7 +439,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
   const executor = executorOptions ? await deps.createExecutorFn(fixedServer
     ? { ...executorOptions, ...fixedServer }
     : executorOptions) : null;
-  const executeAction = executor ? executor.execute : executeSessionMcpAction;
+  const executeAction = executor ? executor.execute : (await import('./toolsSessionMcp')).executeSessionMcpAction;
   const context = { ...actionContext(signal),
     ...(fixedServer ? { serverId: fixedServer.serverId } : {}),
     ...(serverIdentityId ? { serverIdentityId } : {}) };
@@ -470,12 +457,13 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     if (!discovery.ok && discovery.errorCode === 'unsupported_action') {
       emitLegacyJsonOnlyDiagnostic(requested);
       if (hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
-        renderMissingInvokeDefinitionHelp(requested);
+        await renderMissingInvokeDefinitionHelp(requested);
         return;
       }
       compiled = Object.freeze({ kind: 'definition', fields: Object.freeze([]) });
       input = resolveInvokeActionInput(args, compiled);
     } else {
+      const { readCompleteActionSpecV1 } = await import('@happier-dev/protocol/actions/actionCatalog');
       const definition = await readCompleteActionSpecV1({ actionId: requested, ...(signal ? { signal } : {}),
         read: async input => unwrapOuterActionResult(input.schemaPath === undefined
           ? discovery
@@ -484,11 +472,11 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       contributedExecutionPlacement = definition.executionPlacement;
       compiled = compileDiscoveredActionFields(definition);
       if (hasInvokeOption(args, ...ACTION_CLI_HELP_FLAGS)) {
-        renderInvokeDefinitionHelp(definition, compiled);
+        await renderInvokeDefinitionHelp(definition, compiled);
         return;
       }
       input = resolveInvokeActionInput(args, compiled);
-      if (!input || typeof input !== 'object' || Array.isArray(input)) invalidInvokeArguments('Action input must be an object.', requested);
+      if (!input || typeof input !== 'object' || Array.isArray(input)) invalidInvokeArguments('Action input must be an object.', supportsWait);
       input = await prepareSavedSecretsCliInput({ actionId: requested,
         input: input as Readonly<Record<string, unknown>>, secretInput: definition, signal,
         execute: (actionId, readInput) => executeAction(actionId, readInput, { ...context, actionRequestId: randomUUID() }),
@@ -501,27 +489,28 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
       requestId,
     };
   } else {
-    invocation = localInvocation!;
+    invocation = { actionId: localInvocation!.actionId, input: invocationInput, requestId };
   }
   let resolvedInput = invocation.input;
-  if (!contributed && (needsSavedSecretsInputPreparation(invocation.actionId)
-    || readMissingActionSecretInputPaths(getActionSpec(invocation.actionId), resolvedInput).length > 0)) {
-    if (!resolvedInput || typeof resolvedInput !== 'object' || Array.isArray(resolvedInput)) invalidInvokeArguments('Action input must be an object.', requested);
+  if (localInvocation && (needsSavedSecretsInputPreparation(invocation.actionId)
+    || readMissingActionSecretInputPaths(localInvocation.spec, resolvedInput).length > 0)) {
+    if (!resolvedInput || typeof resolvedInput !== 'object' || Array.isArray(resolvedInput)) invalidInvokeArguments('Action input must be an object.', supportsWait);
     try {
       resolvedInput = await prepareSavedSecretsCliInput({ actionId: invocation.actionId,
         input: resolvedInput as Readonly<Record<string, unknown>>, signal,
-        secretInput: getActionSpec(invocation.actionId),
+        secretInput: localInvocation.spec,
         execute: (actionId, input) => executeAction(actionId, input, { ...context, actionRequestId: randomUUID() }),
       });
     } catch (error) {
       if (error instanceof SavedSecretsInputReadApproval) {
+        const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
         await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: error.result, executionPlacement: 'account' });
         return;
       }
       throw error;
     }
-    const validated = getActionSpec(invocation.actionId).inputSchema.safeParse(resolvedInput);
-    if (!validated.success) invalidInvokeArguments('Invalid prepared Action input.', requested);
+    const validated = localInvocation.spec.inputSchema.safeParse(resolvedInput);
+    if (!validated.success) invalidInvokeArguments('Invalid prepared Action input.', supportsWait);
     resolvedInput = validated.data;
   }
   let defaultSessionId: string | null = null;
@@ -578,12 +567,13 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     });
   }
   const operationAction = json && invocation.actionId === ACTION_INVOKE_ACTION_ID_V1
-    ? contributed ?? readPluginActionExecutionReference(invocation.actionId, resolvedInput)
+    ? contributed ?? (await import('@/session/actions/createDaemonPluginActionExecutor')).readPluginActionExecutionReference(invocation.actionId, resolvedInput)
     : null;
   const operationReceipt = operationAction ? { operationRequestIdentity: {
     actionId: buildQualifiedPluginContributionKey(operationAction),
     requestId: invocation.requestId,
   } } : {};
+  const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');
   if (sessionMcp && await tryHandleApprovalRequestCreated({
     envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
   })) return;
@@ -601,19 +591,20 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
         { ...invocationOptions, actionRequestId: randomUUID() }), automationNotices);
       automationNotices = observation.automationNotices;
       const observed = unwrapOuterActionResult(observation);
-      data = readFiniteActionOutcome({ actionId: 'action.operations.get', input: observationInput, result: observed });
-    } else data = readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
+      data = await readFiniteActionOutcome({ actionId: 'action.operations.get', input: observationInput, result: observed });
+    } else data = await readFiniteActionOutcome({ actionId: invocation.actionId, input: resolvedInput, result: data });
   }
   if (await tryHandleApprovalRequestCreated({ envelopeKind: 'actions_invoke', json, result: data, automationNotices, ...operationReceipt,
     executionPlacement: localInvocation ? resolveActionExecutionPlacementForInput(
-      getActionSpec(localInvocation.actionId), resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
+      localInvocation.spec, resolvedInput, undefined, sessionMcp ? 'agent' : 'cli') : contributedExecutionPlacement,
   })) return;
   if (json) {
     await printJsonEnvelope({ ok: true, kind: 'actions_invoke', data, ...operationReceipt,
       ...(automationNotices ? { automationNotices } : {}) });
     return;
   }
-  const reviewText = invocation.actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1 ? describeWorkflowApprovalReadText(data) : null;
+  const reviewText = invocation.actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1
+    ? (await import('@happier-dev/protocol/actions/actionApprovalPresentation')).describeWorkflowApprovalReadText(data) : null;
   if (reviewText === null) await writeJsonStdout(data, { pretty: true });
   else console.log(stripVTControlCharacters(reviewText).replace(/[\p{Cc}&&[^\n]]/gv, ' '));
 }
@@ -625,10 +616,7 @@ export async function handleActionsCommand(
 ): Promise<void> {
   const subcommand = args[0];
   if (subcommand === 'search' || subcommand === 'get' && !isDeploymentCiStepCommand(['actions', ...args])) {
-    const command = findCompiledActionCliCommand(
-      ['actions', subcommand],
-      listCompiledActionCliCommands(),
-    );
+    const command = await resolveAdmittedActionCliCommand(['actions', subcommand]);
     if (!command) throw new Error(`Missing compiled actions ${subcommand} command.`);
     await runCompiledActionCliCommand({
       command,
@@ -649,7 +637,7 @@ export async function handleActionsCommand(
       : candidate?.expectedFailure ? { failure: { errorCode: String(candidate.code ?? 'action_failed'), errorMessage: candidate.message,
         ...(Array.isArray(candidate.candidates) ? { candidates: candidate.candidates.filter((value): value is string => typeof value === 'string') } : {}) }, unexpected: false }
       : normalizeCliActionThrownError(error);
-    const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(args[1] ?? '')
+    const exitCode = hasInvokeOption(args, INVOKE_WAIT_FLAG) && supportsFiniteActionOutcome(await loadSignedRootActionSpecAsync(args[1] ?? ''))
       ? finiteActionExitCode(mapped.failure.errorCode, mapped.unexpected) : mapped.unexpected ? 2 : 1;
     if (wantsJson(args)) await printJsonEnvelope({ ok: false, kind: `actions_${args[0] ?? 'help'}`, error: projectCliActionFailure(mapped.failure, requestId),
       ...('automationNotices' in mapped.failure && mapped.failure.automationNotices
