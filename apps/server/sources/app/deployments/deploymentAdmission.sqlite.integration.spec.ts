@@ -284,7 +284,8 @@ describe('current Source deployment authority', () => {
                     installationId: root.binding.installationId, requestId: root.binding.requestId,
                     method, path, privateKey: collectorSigning.secretKey });
                 return verifyExternalActionDomainExecutionRequest({ authorizationToken: root.token, effectActionId,
-                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signature, method, path });
+                    encodedTarget: encodeExternalActionResolvedTargetV1(target), machineSignature: signature, method, path,
+                    body: undefined });
             };
             const admittedReceipt = await receiptContent(environment.id);
             const otherEnvironmentReceipt = await receiptContent(preview.id);
