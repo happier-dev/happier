@@ -69,6 +69,7 @@ import { captureRetainedCheckoutTeardown } from '@/workspaces/projectSetup/captu
 import { isManagedWorkspaceRefV2, type ManagedWorkspaceRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import type { ManagedWorkspaceSyncTarget } from '@/machines/managed/acquire';
+import { buildManagedWorkspaceEffectArgv } from '@/machines/managed/workspaceEffectArgv';
 import type { startPrivateProjectSyncChannel } from '@/workspaces/activation/privateProjectCheckoutProcess';
 import { prepareAdmittedScmEffect } from '@/workspaces/activation/workspaceEffect';
 import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
@@ -1122,13 +1123,11 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const admitted = await prepareAdmittedScmEffect({ registry: lease.registry, managedGuest: true });
       const installed = await request.target.ensureWorkspaceRuntime();
       const root = dirname(request.workspace.rootPath);
-      // The admitted managed platform is POSIX. Paths remain argv operands.
-      const launch = request.createParent ? 'mkdir -p -- "$1" && cd "$1" && exec "$2" workspace-effect'
-        : 'cd "$1" && exec "$2" workspace-effect';
       const startManagedSyncChannel = factories.startManagedSyncChannel
         ?? (await import('@/workspaces/activation/privateProjectCheckoutProcess')).startPrivateProjectSyncChannel;
       request.signal.throwIfAborted();
-      const channel = request.target.openChannel(['sh', '-c', launch, 'workspace-sync', root, installed.binaryPath], request.signal);
+      const channel = request.target.openChannel(buildManagedWorkspaceEffectArgv({ root,
+        binaryPath: installed.binaryPath, createParent: request.createParent }), request.signal);
       return await startManagedSyncChannel({ channel, signal: request.signal, memberHome: request.target.home,
         effect: { request: { serverId: semanticServerId, machineId: input.localMachineId,
           source: { kind: 'workspace', workspaceId: request.counterpartWorkspaceRefId },
@@ -4023,8 +4022,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         const workspaceRoot = dirname(workspace.rootPath);
         const { runWorkspaceEffectChannel } = await import('@/workspaces/activation/workspaceEffectProcess');
         signal.throwIfAborted();
-        const channel = target.openChannel(['sh', '-c', 'cd "$1" && exec "$2" workspace-effect', 'workspace-sync',
-          workspaceRoot, installed.binaryPath], signal);
+        const channel = target.openChannel(buildManagedWorkspaceEffectArgv({ root: workspaceRoot,
+          binaryPath: installed.binaryPath }), signal);
         const effect: WorkspaceNativeCopyBaselineEffect = { kind: 'native_copy_baseline', workspaceRoot,
           memberHome: target.home, owner: { accountId, target: workspace },
           policyDigest: request.contentPolicyDigest ?? createDefaultWorkspaceContentPolicyV1().policyDigest };
