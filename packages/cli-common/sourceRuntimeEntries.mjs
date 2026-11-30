@@ -1,7 +1,7 @@
 import { isAscii } from 'node:buffer';
 import { existsSync } from 'node:fs';
 import { chmod, cp, mkdir, readFile, readdir, stat, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { isBuiltin } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { CLI_RUNTIME_SIDECAR_ENTRIES } from './cliRuntimeSidecars.mjs';
@@ -305,6 +305,31 @@ export function readCliPrivateSourceEntries({ projectDir, manifest, publicPrefix
   }));
 }
 
+// Keep private entry imports pointed at their physical output so the module
+// resolves its own package imports and assets, even in a shared CLI graph.
+function createPrivatePluginEntryResolver(privateEntries) {
+  const filenames = [...new Set([...privateEntries.keys()].map(path => basename(path)))];
+  const escaped = filenames.map(name => name.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&'));
+  const filter = new RegExp('^\\.{1,2}/(?:.*/)?(?:' + escaped.join('|') + ')$');
+  return {
+    name: 'cli-source-private-plugin-entries',
+    setup(builder) {
+      if (privateEntries.size === 0) return;
+      const namespace = 'cli-source-private-plugin-entry';
+      builder.onResolve({ filter }, ({ path, resolveDir }) => {
+        const output = privateEntries.get(resolve(resolveDir, path));
+        if (output) return { path: `${output}.mjs`, namespace };
+      });
+      // The copy loader rebases imports from each emitted chunk to this
+      // output-root module. Plain external imports are relative to outdir.
+      builder.onLoad({ filter: /.*/, namespace }, ({ path }) => {
+        const specifier = `./${path.slice(0, -'.mjs'.length)}`;
+        return { contents: `export * from ${JSON.stringify(specifier)};\n`, loader: 'copy' };
+      });
+    },
+  };
+}
+
 /** CLI exports/imports and the generated semantic projection are the entry
  * authority for both retained source QA and native artifact construction. */
 // readText/exists default to the checkout; the commit gate passes Git-revision readers so a candidate's
@@ -324,6 +349,7 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
   }
   Object.assign(entries, readCliPrivateSourceEntries({ projectDir, manifest, publicPrefix }));
   const pluginMetadata = [];
+  const privateEntries = new Map();
   const locatorPath = join(projectionDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
   if (exists(locatorPath)) {
     const { decodeBundledDeclarationManifest } = await import('../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs');
@@ -350,7 +376,11 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
         if (typeof runtimeTarget !== 'string' || !runtimeTarget.startsWith('./')) {
           throw new Error(`Source runner import target is missing: ${packageName}:${importKey}`);
         }
-        entries[`${prefix}/${runtimeTarget.slice(2).replace(/\.[^.]+$/, '')}`] = resolve(pluginDir, source);
+        const output = `${prefix}/${runtimeTarget.slice(2)}`;
+        const sourcePath = resolve(pluginDir, source);
+        entries[output.replace(/\.[^.]+$/, '')] = sourcePath;
+        privateEntries.set(sourcePath, output);
+        privateEntries.set(sourcePath.replace(/\.([cm]?)tsx?$/, '.$1js'), output);
       }
       for (const factory of pluginManifestDocument.runtime.agentFactories ?? []) {
         const stem = factory.locator.module.replace(/^\.\//, '').replace(/\.js$/, '');
@@ -362,7 +392,7 @@ export async function readCliSourceEntries({ repoDir, manifest, transform,
       pluginMetadata.push({ prefix, sourceDir: pluginDir, manifest: pluginManifestDocument, package: pluginManifest });
     }
   }
-  return { entries, pluginMetadata };
+  return { entries, pluginMetadata, privatePluginEntryResolver: createPrivatePluginEntryResolver(privateEntries) };
 }
 
 /** Source builders consume the same private locator for entry discovery and

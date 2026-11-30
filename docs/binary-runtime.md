@@ -2585,6 +2585,12 @@ an embedded host copy plus physical plugin copies. The payload carries that ESM
 graph and its target support; execution does not require system Node or a package
 manager.
 
+The retained source daemon and native guest emit private plugin worker entries
+inside the owning plugin package. When a shared chunk imports one of those
+modules, the common source build projects a relative ESM forwarder to the
+physical entry. Database Workbench uses that entry's module URL to resolve
+and start its SQLite Worker.
+
 ### Package names Bun substitutes (0.3 development)
 
 Bun 1.4.4 resolves these bare specifiers to its own builtins even when the

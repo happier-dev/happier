@@ -634,7 +634,7 @@ export async function buildCliBinaryArtifactCodePayload({
       await ensureFileExists(join(daemonProjectionRoot,
         'apps/cli/src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts'));
     }
-    const { entries, pluginMetadata } = await readCliSourceEntries({
+    const { entries, pluginMetadata, privatePluginEntryResolver } = await readCliSourceEntries({
       repoDir: repoRoot,
       projectionRoot: daemonProjectionRoot ?? repoRoot,
       manifest,
@@ -672,6 +672,7 @@ export async function buildCliBinaryArtifactCodePayload({
       define: SOURCE_RUNTIME_COMMONJS_DEFINE,
       plugins: [
         ...(daemonProjectionRoot ? [createCliSourceProjectionResolver({ projectionRoot: daemonProjectionRoot })] : []),
+        privatePluginEntryResolver,
         createWorkspaceSourceResolver({
           workspacePackages,
           requireFromProject,
@@ -764,6 +765,7 @@ export async function buildCliBinaryArtifactCodePayload({
           ...item.package,
           type: 'module',
           exports: runtimePackageExports(item.package.exports),
+          imports: runtimePackageExports(item.package.imports),
         }),
       );
       for (const path of (item.package.files as string[] | undefined) ?? []) {

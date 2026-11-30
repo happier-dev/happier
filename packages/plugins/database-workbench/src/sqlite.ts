@@ -1,5 +1,6 @@
 import { statSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { pathToFileURL } from 'node:url';
 import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
 import { openSqliteDatabaseSync } from '@happier-dev/plugin-sdk/fs';
 import type {
@@ -28,9 +29,10 @@ function connectionUnavailable(): DatabaseOperationResultV1 {
 }
 
 export async function openSqliteConnection(filePath: string, options: { readOnly: boolean }): Promise<SqliteConnection> {
-    // Resolve the shipped SQLite module from the package even when this caller is bundled into daemon.js.
+    // Source and packaged entries resolve this specifier in Workbench's package.
     const packageRequire = createRequire(import.meta.url);
-    const worker = new Worker(packageRequire.resolve('#database-workbench-sqlite-worker'), {
+    const workerUrl = pathToFileURL(packageRequire.resolve('#database-workbench-sqlite-worker'));
+    const worker = new Worker(workerUrl, {
         workerData: { kind: 'happier.database-workbench.sqlite', filePath, readOnly: options.readOnly } satisfies SqliteWorkerData,
     });
     let closed = false; let exited = false; let failure: Error | undefined;

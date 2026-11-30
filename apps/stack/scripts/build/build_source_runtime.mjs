@@ -1638,6 +1638,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   const daemonProjectionRoot = join(repoDir, '.source-daemon-projections');
   let derivesDaemonProjections = false;
   const outputPrefix = component === 'daemon' ? 'apps/cli' : 'apps/server';
+  let privatePluginEntryResolver;
   if (component === 'daemon') {
     const generatorPath = join(projectDir, 'scripts/build-owned/generateBundledPluginEntries.ts');
     derivesDaemonProjections = existsSync(generatorPath) || existsSync(join(repoDir, 'packages/plugins'));
@@ -1652,6 +1653,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
     }
     const cli = await readCliSourceEntries({repoDir, manifest, transform,
       projectionRoot: derivesDaemonProjections ? daemonProjectionRoot : repoDir});
+    privatePluginEntryResolver = cli.privatePluginEntryResolver;
     Object.assign(entries, cli.entries);
     pluginMetadata.push(...cli.pluginMetadata.map(item => ({...item, dir:join(outputDir,item.prefix)})));
   } else {
@@ -1730,6 +1732,7 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
         __HAPPIER_DEV_GUEST_CLI_EXPORT_AVAILABLE__: JSON.stringify((env.HAPPIER_BUILD_GUEST_CLI_SOURCE ?? 'home-payload') === 'home-payload') } : {}) },
     metafile: true, logLevel: 'silent', plugins: [
       ...(derivesDaemonProjections ? [createCliSourceProjectionResolver({projectionRoot: daemonProjectionRoot})] : []),
+      ...(privatePluginEntryResolver ? [privatePluginEntryResolver] : []),
       plugin, createWorkspaceSourceResolver({workspacePackages, requireFromProject}),
     ],
   });
@@ -1750,7 +1753,8 @@ async function emitSourceRuntimeBundle({ repoDir, sourceRepoDir, dependencyRootD
   const retainedCodeFiles = Object.keys(result.metafile.outputs).map((file) => resolve(repoDir, file));
   for (const item of pluginMetadata) {
     await mkdir(join(item.dir, '.happier-plugin'), { recursive: true });
-    await writeFile(join(item.dir, 'package.json'), JSON.stringify({...item.package,exports:runtimePackageExports(item.package.exports)}));
+    await writeFile(join(item.dir, 'package.json'), JSON.stringify({ ...item.package,
+      exports: runtimePackageExports(item.package.exports), imports: runtimePackageExports(item.package.imports) }));
     await writeFile(join(item.dir, '.happier-plugin/plugin.json'), JSON.stringify(item.manifest));
     // Use the same manifest-path owner as packaged workspaces. Resources are
     // retained code inputs, not links back to the moving checkout.

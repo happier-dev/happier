@@ -70,7 +70,7 @@ export function readCliSourceEntries(options: Readonly<{
   mainOutput?: string;
   publicPrefix?: string;
   pluginPrefix?: (name: string) => string;
-}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[] }>;
+}>): Promise<{ entries: Record<string, string>; pluginMetadata: CliSourcePluginMetadata[]; privatePluginEntryResolver: Plugin }>;
 export function createCliSourceProjectionResolver(options: Readonly<{ projectionRoot: string }>): Plugin;
 export function createWorkspaceSourceResolver(options: Readonly<{
   workspacePackages: Map<string, WorkspaceSourcePackage>;
