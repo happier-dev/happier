@@ -1,19 +1,22 @@
 import { randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginReleaseFactsV1Schema } from "@happier-dev/protocol";
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, PluginAvailabilityActionHttpPathsV1, PluginReleaseFactsV1Schema } from "@happier-dev/protocol";
 import { createPackageAssetArchiveV1, encodePackageAssetArchiveBodyV1 } from "@happier-dev/protocol/plugins/availability";
 import { encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import type { PluginAvailabilityIntentSetActionInputV1, PluginAvailabilityReleasePublishActionInputV1 } from "@happier-dev/protocol/plugins/availability/actions";
 import { decodeBase64 } from "privacy-kit";
 
+import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { initEncrypt } from "@/modules/encrypt";
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { createDbMaintenanceClient } from "@/storage/prismaClientConstruction";
 import { recordDriverStatements } from "@/testkit/driverStatements";
 import type { Tx } from "@/storage/inTx";
 
+import cut62TriageSessionLinks from "./cut62TriageSessionLinks.fixture.json";
 import { createPluginAvailabilityOperations } from "./operations";
+import { registerPluginAvailabilityRoutes } from "./routes";
 
 function resolveContractProvider(): "postgres" | "mysql" {
     const raw = (process.env.HAPPIER_DB_PROVIDER ?? process.env.HAPPY_DB_PROVIDER ?? "postgres")
@@ -63,6 +66,69 @@ describe("plugin Availability report transaction contract", () => {
 
     afterAll(async () => {
         await db.$disconnect();
+    });
+
+    it("identifies the retained Triage session-links contract when Cut 64c widens its query at v2", async () => {
+        const accountId = `${accountIdPrefix}${randomUUID()}`;
+        activeAccountId = accountId;
+        await db.account.create({ data: { id: accountId, encryptionMode: "plain" } });
+        const pluginId = "happier.triage";
+        // Cut 62 bundled manifest (58f3bad1683). The Cut 64c source change
+        // e31a0aafc0a widened these two bounds while still declaring v2.
+        const incumbent = cut62TriageSessionLinks;
+        const widened = {
+            ...incumbent,
+            schema: {
+                ...incumbent.schema,
+                properties: {
+                    ...incumbent.schema.properties,
+                    sessionId: { ...incumbent.schema.properties.sessionId, maxLength: 191 },
+                },
+            },
+            uiQueries: incumbent.uiQueries.map(query => ({
+                ...query,
+                parameters: { sessionId: { ...query.parameters.sessionId, maxUtf8Bytes: 191 } },
+            })),
+        };
+        const claimPath = PluginAvailabilityActionHttpPathsV1["account.plugins.availability.collectionWriters.claim"];
+
+        await withAuthenticatedTestApp(registerPluginAvailabilityRoutes, async (app) => {
+            const claim = (collection: typeof incumbent) => app.inject({
+                method: "POST",
+                url: claimPath,
+                headers: { "x-test-user-id": accountId },
+                payload: { manifest: {
+                    schemaVersion: 2, id: pluginId, version: "1.0.0", displayName: "Triage",
+                    engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 },
+                    contributes: { accountCollections: [collection] },
+                } },
+            });
+            const original = await claim(incumbent);
+            expect(original.statusCode, original.body).toBe(200);
+            const originalRefs = original.json().intent.writableCollections;
+
+            const conflicting = await claim(widened);
+            expect(conflicting.statusCode, conflicting.body).toBe(409);
+            expect(conflicting.json()).toEqual({
+                error: "plugin_collection_contract_conflict",
+                collectionId: "session-links",
+            });
+            expect(await db.accountPluginIntent.findUniqueOrThrow({
+                where: { accountId_pluginId: { accountId, pluginId } },
+            })).toMatchObject({ writableCollections: originalRefs, revision: 0n });
+
+            const migrated = await claim({
+                ...widened,
+                schemaVersion: 3,
+                readableSchemaVersions: [1, 2, 3],
+                migrations: [...incumbent.migrations, { id: "session-links-v2-to-v3", fromSchemaVersion: 2, toSchemaVersion: 3 }],
+            });
+            expect(migrated.statusCode, migrated.body).toBe(200);
+            expect(migrated.json().intent).toMatchObject({
+                revision: "1",
+                writableCollections: [{ pluginId, collectionId: "session-links", schemaVersion: 3 }],
+            });
+        });
     });
 
     it("persists changed writer claims and clears declarations on release selection", async () => {

@@ -7508,9 +7508,12 @@ dependencies. This describes unreleased 0.3 source.
 
 The CLI Account Data claim owner retains a typed
 `plugin_collection_contract_conflict` for the exact admitted manifest digest,
-Account lifetime, plugin occurrence and Availability change cursor. Repeated
-Collection mutations return that refusal with a schema-version/migration remedy,
-without resending the manifest. Reads still ask the server to admit the caller's
+Account lifetime, plugin occurrence and Availability change cursor.
+Home identifies the conflicting `collectionId` in its 409 response. The CLI
+passes it through in the error details and names the Collection in the remedy.
+An older Home response without the ID still carries the same error code.
+Repeated Collection mutations return the retained refusal without resending the
+manifest. Reads still ask the server to admit the caller's
 exact retained contract; compatible callers can read without reclaiming the writer.
 If reader admission fails, the typed claim refusal remains visible rather than
 presenting the Collection as empty. A changed

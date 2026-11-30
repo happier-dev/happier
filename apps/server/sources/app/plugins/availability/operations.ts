@@ -122,10 +122,11 @@ export class PluginAvailabilityOperationError extends Error {
     readonly code: PluginAvailabilityOperationErrorCode;
     readonly dimension: PluginCollectionQuotaDimensionV1 | undefined;
     readonly effectiveMaximum: number | undefined;
+    readonly collectionId: string | undefined;
 
     constructor(
         code: PluginAvailabilityOperationErrorCode,
-        quota?: Readonly<{
+        details?: Readonly<{ collectionId: string }> | Readonly<{
             dimension: PluginCollectionQuotaDimensionV1;
             effectiveMaximum: number;
         }>,
@@ -134,6 +135,8 @@ export class PluginAvailabilityOperationError extends Error {
         super(code);
         this.name = "PluginAvailabilityOperationError";
         this.code = code;
+        const quota = details && "dimension" in details ? details : undefined;
+        this.collectionId = details && "collectionId" in details ? details.collectionId : undefined;
         this.dimension = quota?.dimension;
         this.effectiveMaximum = quota?.effectiveMaximum;
         this.resources = resources;
@@ -2505,7 +2508,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                             })) {
                                 // A compatible schema change needs no version ceremony.
                                 // A narrowing never replaces the current writer or declaration.
-                                throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict");
+                                throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: ref.collectionId });
                             }
                             writers.set(ref.collectionId, ref);
                         }
@@ -2568,7 +2571,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                         const source = currentIntent.writableCollections.find((ref) => ref.collectionId === target.collectionId);
                         if (!source || source.schemaVersion >= target.schemaVersion) continue;
                         if (releaseLessDeclaration.manifestDigestSha256 !== claimedDeclaration.manifestDigestSha256) {
-                            throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict");
+                            throw new PluginAvailabilityOperationError("plugin_collection_contract_conflict", { collectionId: target.collectionId });
                         }
                         const stored = await tx.pluginCollectionContract.findFirst({
                             where: { pluginId, collectionId: source.collectionId, schemaVersion: source.schemaVersion, contractDigest: source.contractDigest },

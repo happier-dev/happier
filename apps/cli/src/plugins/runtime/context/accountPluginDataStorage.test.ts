@@ -1778,7 +1778,7 @@ describe('Account plugin Data storage host', () => {
             const bind = claimingHost({
                 resolveReleaseLessDeclaration: () => declaredManifest,
                 scopeKey: () => 'gu-refused-account',
-                post: recordingPost(calls, { status: 409, data: { error: 'plugin_collection_contract_conflict' } }, declaredManifest,
+                post: recordingPost(calls, { status: 409, data: { error: 'plugin_collection_contract_conflict', collectionId: 'session-links' } }, declaredManifest,
                     { status: 404, data: { error: 'collection_unavailable' } }),
             });
             const collection = bind().collection(collectionDefinition);
@@ -1790,7 +1790,8 @@ describe('Account plugin Data storage host', () => {
             expect(calls.filter(url => url === CLAIM_URL)).toEqual([CLAIM_URL]);
             expect(first[0]).toMatchObject({ status: 'rejected', reason: {
                 code: 'plugin_collection_contract_conflict',
-                message: expect.stringMatching(/schemaVersion.*migration/i),
+                message: expect.stringMatching(/session-links.*schemaVersion.*migration/i),
+                details: { collectionId: 'session-links' },
             } });
             expect(operations.every((result) => result.status === 'rejected'
                 && result.reason instanceof PluginError

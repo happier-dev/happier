@@ -67,7 +67,10 @@ async function sendOperationError(
                     dimension: error.dimension,
                     effectiveMaximum: error.effectiveMaximum,
                 }
-                : { error: error.code },
+                : {
+                    error: error.code,
+                    ...(error.collectionId === undefined ? {} : { collectionId: error.collectionId }),
+                },
         );
         return;
     }

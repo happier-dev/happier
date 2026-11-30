@@ -1,0 +1,226 @@
+{
+    "id": "session-links",
+    "identityFields": [
+        "linkTag",
+        "entryTag"
+    ],
+    "indexes": [
+        {
+            "fields": [
+                {
+                    "direction": "asc",
+                    "field": "entryTag"
+                }
+            ],
+            "id": "by-entry"
+        },
+        {
+            "fields": [
+                {
+                    "direction": "asc",
+                    "field": "sessionId"
+                }
+            ],
+            "id": "by-session"
+        }
+    ],
+    "migrationArtifact": {
+        "artifactId": "triage-collection-migrations",
+        "exportName": "collectionMigrations"
+    },
+    "migrations": [
+        {
+            "fromSchemaVersion": 1,
+            "id": "session-links-v1-to-v2",
+            "toSchemaVersion": 2
+        }
+    ],
+    "readableSchemaVersions": [
+        1,
+        2
+    ],
+    "relations": [
+        {
+            "field": "sessionId",
+            "hostKind": "session",
+            "id": "session",
+            "kind": "host"
+        }
+    ],
+    "rowIdField": "linkTag",
+    "schema": {
+        "additionalProperties": false,
+        "properties": {
+            "displayPathAtLink": {
+                "minLength": 1,
+                "type": "string"
+            },
+            "entryRef": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "additionalProperties": false,
+                "properties": {
+                    "collisionScope": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+(?:\\u001f[^\\u0000-\\u001f\\u007f]+)?$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 192
+                    },
+                    "entryId": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 128
+                    },
+                    "kindId": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 128
+                    },
+                    "source": {
+                        "additionalProperties": false,
+                        "properties": {
+                            "localId": {
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "pattern": "^[a-z0-9]+(?:[-/][a-z0-9]+)*$(?![\\s\\S])",
+                                "type": "string"
+                            },
+                            "pluginId": {
+                                "maxLength": 256,
+                                "minLength": 3,
+                                "pattern": "^(?!.*(?:^|\\.)(?:__proto__|constructor|prototype)(?:\\.|$))[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$(?![\\s\\S])",
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "pluginId",
+                            "localId"
+                        ],
+                        "type": "object"
+                    }
+                },
+                "required": [
+                    "source",
+                    "kindId",
+                    "collisionScope",
+                    "entryId"
+                ],
+                "type": "object"
+            },
+            "entryTag": {
+                "maxLength": 43,
+                "minLength": 43,
+                "pattern": "^[A-Za-z0-9_-]{43}$",
+                "type": "string"
+            },
+            "identityEntryRef": {
+                "$schema": "http://json-schema.org/draft-07/schema#",
+                "additionalProperties": false,
+                "properties": {
+                    "collisionScope": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+(?:\\u001f[^\\u0000-\\u001f\\u007f]+)?$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 192
+                    },
+                    "entryId": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 128
+                    },
+                    "kindId": {
+                        "minLength": 1,
+                        "pattern": "^[^\\u0000-\\u001f\\u007f]+$",
+                        "type": "string",
+                        "x-happier-max-utf8-bytes": 128
+                    },
+                    "source": {
+                        "additionalProperties": false,
+                        "properties": {
+                            "localId": {
+                                "maxLength": 256,
+                                "minLength": 1,
+                                "pattern": "^[a-z0-9]+(?:[-/][a-z0-9]+)*$(?![\\s\\S])",
+                                "type": "string"
+                            },
+                            "pluginId": {
+                                "maxLength": 256,
+                                "minLength": 3,
+                                "pattern": "^(?!.*(?:^|\\.)(?:__proto__|constructor|prototype)(?:\\.|$))[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$(?![\\s\\S])",
+                                "type": "string"
+                            }
+                        },
+                        "required": [
+                            "pluginId",
+                            "localId"
+                        ],
+                        "type": "object"
+                    }
+                },
+                "required": [
+                    "source",
+                    "kindId",
+                    "collisionScope",
+                    "entryId"
+                ],
+                "type": "object"
+            },
+            "linkedAtMs": {
+                "minimum": 0,
+                "type": "integer"
+            },
+            "linkTag": {
+                "maxLength": 43,
+                "minLength": 43,
+                "pattern": "^[A-Za-z0-9_-]{43}$",
+                "type": "string"
+            },
+            "sessionId": {
+                "maxLength": 128,
+                "minLength": 1,
+                "type": "string"
+            }
+        },
+        "required": [
+            "linkTag",
+            "entryTag",
+            "sessionId",
+            "linkedAtMs",
+            "entryRef",
+            "identityEntryRef",
+            "displayPathAtLink"
+        ],
+        "type": "object"
+    },
+    "schemaVersion": 2,
+    "serverReadable": [
+        "entryTag",
+        "sessionId",
+        "linkedAtMs"
+    ],
+    "uiQueries": [
+        {
+            "id": "linked-for-session",
+            "indexId": "by-session",
+            "order": "asc",
+            "pageSize": 50,
+            "parameters": {
+                "sessionId": {
+                    "kind": "string",
+                    "maxUtf8Bytes": 128
+                }
+            },
+            "prefix": [
+                {
+                    "kind": "parameter",
+                    "parameterId": "sessionId"
+                }
+            ],
+            "projectedFields": [
+                "linkedAtMs"
+            ]
+        }
+    ]
+}

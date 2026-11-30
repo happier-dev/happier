@@ -990,13 +990,20 @@ export function createAccountPluginDataStorageHost(params: Readonly<{
                         credentials,
                         ...(operationSignal ? { operationSignal } : {}),
                         parseError: (value, status) => {
-                            const code = asJsonObject(value as JsonValue)?.error;
-                            if (code === 'plugin_collection_contract_conflict' && status !== 409) return null;
-                            return typeof code === 'string'
-                                ? dataError(code, code === 'plugin_collection_contract_conflict'
-                                    ? 'Account Collection contract changed without a schemaVersion bump. Update the plugin schemaVersion and migration, then reload the corrected plugin.'
-                                    : 'Account Collection writer claim was refused')
-                                : null;
+                            const refusal = asJsonObject(value as JsonValue);
+                            if (!refusal || typeof refusal.error !== 'string') return null;
+                            const code = refusal.error;
+                            if (code !== 'plugin_collection_contract_conflict') {
+                                return dataError(code, 'Account Collection writer claim was refused');
+                            }
+                            if (status !== 409) return null;
+                            const collection = typeof refusal.collectionId === 'string'
+                                ? { collectionId: refusal.collectionId }
+                                : undefined;
+                            const subject = collection ? `Account Collection "${collection.collectionId}"` : 'Account Collection';
+                            return dataError(code,
+                                `${subject} contract changed without a schemaVersion bump. Update the plugin schemaVersion and migration, then reload the corrected plugin.`,
+                                false, collection);
                         },
                         unavailableMessage: 'Account Collection writer claim',
                         ...(diagnosticClaimAttemptId ? { diagnosticClaimAttemptId } : {}),

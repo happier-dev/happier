@@ -148,7 +148,8 @@ A few rules keep that claim predictable:
   decision also applies to JSON Schemas imported from another package.
   The daemon retains the typed
   `plugin_collection_contract_conflict` for unchanged claim inputs, so repeated
-  mutations do not resend the manifest. Reads still ask the server to admit the
+  mutations do not resend the manifest. The refusal names the conflicting
+  Collection when Home supplies its ID. Reads still ask the server to admit the
   exact retained contract: compatible readers can read without reclaiming the
   writer; refused reads retain the typed conflict instead of looking empty.
   For incompatible changes, update the plugin's `schemaVersion` and migration,
