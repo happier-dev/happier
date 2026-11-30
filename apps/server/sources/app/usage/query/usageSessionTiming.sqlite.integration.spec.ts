@@ -1,3 +1,4 @@
+import { assertColdUsageSessionEvidenceReadCost } from './usageReadCost.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -68,6 +69,8 @@ describe('persisted Usage timing demand', () => {
             } finally { stop(); }
         });
     });
+
+    it('keeps cold window reads proportional to the selected Sessions', assertColdUsageSessionEvidenceReadCost);
 
     it('keeps retained message corrections whose old parent activity did not advance', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });

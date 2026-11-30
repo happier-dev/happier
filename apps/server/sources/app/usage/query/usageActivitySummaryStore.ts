@@ -15,7 +15,8 @@ export interface UsageActivitySourceChange {
     fingerprint: string | null;
 }
 
-export const USAGE_ACTIVITY_SUMMARY_VERSION = 15;
+// Version 16 heads own ordinal as the publication revision. Prior writers keep their own keys.
+export const USAGE_ACTIVITY_SUMMARY_VERSION = 16;
 
 const compressChunk = promisify(brotliCompress);
 const decompressChunk = promisify(brotliDecompress);
@@ -39,13 +40,12 @@ function quoted(name: string): string {
 }
 
 /** Warm readers receive the compact projection without decoding retained chunks. */
-export async function readUsageActivitySummaryHead(tx: Tx, accountId: string): Promise<string | null> {
-    const rows = await tx.$queryRaw<Array<{ value: string | null }>>(prismaRuntime.sql`
-        SELECT ${prismaRuntime.raw(quoted('payload'))} AS ${prismaRuntime.raw(quoted('value'))}
-        FROM ${prismaRuntime.raw(quoted('UsageAccountingProjection'))}
-        WHERE ${prismaRuntime.raw(quoted('recordKey'))} = ${recordKey(accountId, summaryKind)}
-            AND ${prismaRuntime.raw(quoted('accountId'))} = ${accountId}`);
-    return rows[0]?.value ?? null;
+export async function readUsageActivitySummaryHead(tx: Tx, accountId: string): Promise<{ payload: string; revision: number } | null> {
+    const row = await tx.usageAccountingProjection.findFirst({
+        where: { recordKey: recordKey(accountId, summaryKind), accountId },
+        select: { payload: true, ordinal: true },
+    });
+    return row ? { payload: row.payload, revision: row.ordinal! } : null;
 }
 
 /** Only requested read-owned chunks cross the database and codec boundaries. */
@@ -129,7 +129,7 @@ export async function readUsageActivitySourceChanges(tx: Tx, accountId: string,
 }
 
 /** Publish a replay result and its captured witnesses together after releasing the read snapshot. */
-export async function saveUsageActivitySummary(accountId: string, expectedHead: string | null,
+export async function saveUsageActivitySummary(accountId: string, expectedRevision: number | null,
     head: string, updates: ReadonlyMap<string, string | null>,
     changes: readonly UsageActivitySourceChange[]): Promise<boolean> {
     const key = recordKey(accountId, summaryKind);
@@ -142,18 +142,15 @@ export async function saveUsageActivitySummary(accountId: string, expectedHead: 
     })));
     try {
         return await inTx(async tx => {
-            if (expectedHead === null) {
+            if (expectedRevision === null) {
                 await tx.usageAccountingProjection.create({ data: { recordKey: key, accountId, kind: summaryKind,
-                    observedAtMs: 0n, validFromMs: 0n, payload: head } });
+                    observedAtMs: 0n, validFromMs: 0n, ordinal: 1, payload: head } });
             } else {
-                const equal = sqlDialect() === 'mysql'
-                    ? prismaRuntime.sql`CAST(${prismaRuntime.raw(quoted('payload'))} AS BINARY) = CAST(${expectedHead} AS BINARY)`
-                    : prismaRuntime.sql`${prismaRuntime.raw(quoted('payload'))} = ${expectedHead}`;
-                const updated = await tx.$executeRaw(prismaRuntime.sql`UPDATE ${prismaRuntime.raw(quoted('UsageAccountingProjection'))}
-                    SET ${prismaRuntime.raw(quoted('payload'))} = ${head}
-                    WHERE ${prismaRuntime.raw(quoted('recordKey'))} = ${key}
-                        AND ${prismaRuntime.raw(quoted('accountId'))} = ${accountId} AND ${equal}`);
-                if (updated === 0) return false;
+                const updated = await tx.usageAccountingProjection.updateMany({
+                    where: { recordKey: key, accountId, ordinal: expectedRevision },
+                    data: { payload: head, ordinal: { increment: 1 } },
+                });
+                if (updated.count === 0) return false;
             }
             const replacements = [...chunkRows, ...changes.map(change => ({
                 recordKey: recordKey(accountId, sourceKinds[change.kind], change.dayStartMs), accountId,

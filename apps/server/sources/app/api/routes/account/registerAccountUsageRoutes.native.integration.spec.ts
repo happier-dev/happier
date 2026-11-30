@@ -53,9 +53,13 @@ describe('native usage HTTP admission', () => {
                 const [name, duration] = metric.split(';dur=');
                 return [name, Number(duration)];
             }));
-            expect(Object.keys(phases)).toEqual(['auth', 'read', 'fold', 'price', 'project', 'serialize']);
+            const expectedPhases = ['auth', 'read', 'fold', 'price', 'project'];
+            if (!format.endsWith('ndjson')) expectedPhases.push('serialize');
+            expect(Object.keys(phases)).toEqual(expectedPhases);
             for (const duration of Object.values(phases)) expect(duration).toBeGreaterThanOrEqual(0);
-            for (const phase of ['read', 'fold', 'price', 'serialize']) expect(phases[phase]).toBeGreaterThan(0);
+            for (const phase of expectedPhases.filter(phase => phase !== 'auth' && phase !== 'project')) {
+                expect(phases[phase]).toBeGreaterThan(0);
+            }
         });
     });
 

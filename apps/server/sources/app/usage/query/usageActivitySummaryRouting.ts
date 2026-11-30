@@ -136,9 +136,13 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
             previousRoutes.set(day, values);
         }
     };
-    if (head) await loadRoutes([...changedDays]);
-    const loaded = await loadUsageEventsForQuery(tx, accountId, query, undefined,
-        head ? changes.filter(change => change.kind === 'event' && change.fingerprint !== null).map(change => change.dayStartMs) : undefined);
+    const reportChanges = !head || changes.some(change => change.kind === 'report');
+    const [loaded, legacyReports] = await Promise.all([
+        loadUsageEventsForQuery(tx, accountId, query, undefined,
+            head ? changes.filter(change => change.kind === 'event' && change.fingerprint !== null).map(change => change.dayStartMs) : undefined),
+        head && !reportChanges ? head.legacyReports : loadRetainedLegacyUsageReports(tx, accountId, query),
+        head ? loadRoutes([...changedDays]) : undefined,
+    ]);
     const loadedByDay = new Map<number, UsageQueryEvent[]>();
     for (const row of loaded) {
         const day = usageActivityUtcDay(row.observedAt.getTime());
@@ -166,10 +170,8 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
         if (next.length > 0) { sourceDays.add(day); sourceCoverage.set(day, coverage); }
         else { sourceDays.delete(day); sourceCoverage.delete(day); }
     }
-    const legacyReports = !head || changes.some(change => change.kind === 'report')
-        ? await loadRetainedLegacyUsageReports(tx, accountId, query) : head.legacyReports;
     const affectedSessions = new Set([...removed, ...added].map(route => route.fact.sessionId));
-    if (!head || changes.some(change => change.kind === 'report')) {
+    if (reportChanges) {
         for (const report of [...(head?.legacyReports ?? []), ...legacyReports]) affectedSessions.add(report.sessionId);
     }
     const reportSessions = new Set(legacyReports.map(report => report.sessionId));
@@ -233,7 +235,7 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
     const reportOrder = new Map(legacyReports.map((report, index) => [`legacy-report:${report.id}`, index]));
     reportSources.sort((left, right) => reportOrder.get(left.fact.id)! - reportOrder.get(right.fact.id)!);
     const dirty = new Set<string>();
-    const linkedModern = new Map<string, UsageQueryEvent[]>();
+    const linkedCutoffs = new Map<string, number>();
     const byReportSession = groupBySession(newReportSources);
     const removedReportSessions = new Set(removedReports.map(route => route.fact.sessionId));
     const addedReportSessions = new Set(addedReports.map(route => route.fact.sessionId));
@@ -267,17 +269,29 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
             const changedPrefix = addedToSession.some(inPrefix)
                 || removedFromSession.some(route => inPrefix(route) && previousSubjects.has(route.fact.subjectKey));
             if (!head || changedPrefix || changedBoundary) {
-                const history = head ? await loadLinkedModernUsageHistory(tx, accountId, key, throughMs)
-                    : (sourceRowsBySession.get(key) ?? []).filter(row => row.observedAt.getTime() <= throughMs);
-                linkedModern.set(key, history);
-                const counts = new Map<string, number>();
-                for (const row of history) {
-                    const key = usageAccountingSubjectKey(toScopedUsageEvidenceRow(row));
-                    counts.set(key, (counts.get(key) ?? 0) + 1);
-                }
-                session.modernSubjects = [...counts];
+                linkedCutoffs.set(key, throughMs);
                 for (const fact of legacy) dirty.add(fact.subjectKey);
             }
+        }
+    }
+    const replayDays = new Set([...changedDays,
+        ...[...replacedReportSources, ...newReportSources].map(route => usageActivityUtcDay(route.fact.observedAtMs))]);
+    const [linkedModern] = await Promise.all([
+        head ? loadLinkedModernUsageHistory(tx, accountId, linkedCutoffs)
+            : new Map([...linkedCutoffs].map(([key, cutoff]) =>
+                [key, (sourceRowsBySession.get(key) ?? []).filter(row => row.observedAt.getTime() <= cutoff)])),
+        loadRoutes([...replayDays]),
+    ]);
+    for (const [key, session] of sessions) {
+        if (!sessionKeys.has(key)) continue;
+        const history = key ? linkedModern.get(key) : undefined;
+        if (history) {
+            const counts = new Map<string, number>();
+            for (const row of history) {
+                const subjectKey = usageAccountingSubjectKey(toScopedUsageEvidenceRow(row));
+                counts.set(subjectKey, (counts.get(subjectKey) ?? 0) + 1);
+            }
+            session.modernSubjects = [...counts];
         }
         chunks.set(sessionKey(key), JSON.stringify(session));
     }
@@ -299,9 +313,6 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
             if (retainedBefore.some((id, index) => id !== retainedAfter[index])) orderChangedProjectionDays.add(day);
         }
     };
-    const replayDays = new Set([...changedDays,
-        ...[...replacedReportSources, ...newReportSources].map(route => usageActivityUtcDay(route.fact.observedAtMs))]);
-    await loadRoutes([...replayDays]);
     for (const day of replayDays) compareInputs([
         ...(previousRoutes.get(day) ?? []), ...oldReportSources.filter(route => usageActivityUtcDay(route.fact.observedAtMs) === day),
     ], [
@@ -358,15 +369,19 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
             }
         }
     }
-    // Complete equal-instant peer slots for every touched local day, including its UTC neighbour.
-    await loadRoutes([...projectionDays].flatMap(day => [usageActivityUtcDay(day), usageActivityUtcDay(day + 86_400_000 - 1)]));
+    const oldProjectionDays = new Set(head?.projectionDays);
+    const missing = dirtySubjects.flatMap(subject => subject.eventIds).filter(id => !reportIds.has(id) && !loadedById.has(id));
+    const [dayChunks, historical] = await Promise.all([
+        head ? readUsageActivitySummaryChunks(tx, accountId,
+            [...projectionDays].filter(day => oldProjectionDays.has(day)).map(usageActivityProjectionDayKey)) : new Map<string, string>(),
+        loadUsageEventsForQuery(tx, accountId, query, missing),
+        // Complete equal-instant peer slots for every touched local day, including its UTC neighbour.
+        loadRoutes([...projectionDays].flatMap(day => [usageActivityUtcDay(day), usageActivityUtcDay(day + 86_400_000 - 1)])),
+    ]);
     allRoutes = [...routes.values()].flat().concat(reportSources);
     const ordered = orderRuntimeObservations(allRoutes.map(route => route.fact));
     const ranks = new Map(ordered.map((fact, index) => [fact.id, index]));
     for (const subject of dirtySubjects) subject.eventIds.sort((left, right) => ranks.get(left)! - ranks.get(right)! || left.localeCompare(right));
-    const oldProjectionDays = new Set(head?.projectionDays);
-    const dayChunks = head ? await readUsageActivitySummaryChunks(tx, accountId,
-        [...projectionDays].filter(day => oldProjectionDays.has(day)).map(usageActivityProjectionDayKey)) : new Map<string, string>();
     const operandChunks = new Map<number, string>();
     for (const day of projectionDays) {
         const raw = dayChunks.get(usageActivityProjectionDayKey(day));
@@ -374,8 +389,6 @@ export async function captureUsageActivityRoutingInTx(tx: Tx, accountId: string,
         if (raw !== undefined) operandChunks.set(day, raw);
     }
     const neededIds = dirtySubjects.flatMap(subject => subject.eventIds).filter(id => !reportIds.has(id));
-    const missing = neededIds.filter(id => !loadedById.has(id));
-    const historical = await loadUsageEventsForQuery(tx, accountId, query, missing);
     for (const row of historical) loadedById.set(row.id, row);
     // Unchanged synthetic report bodies are reconstructed only for a dirty subject that needs them.
     const missingReports = new Set(dirtySubjects.flatMap(subject => subject.eventIds).filter(id => reportIds.has(id) && !reportRows.has(id)));

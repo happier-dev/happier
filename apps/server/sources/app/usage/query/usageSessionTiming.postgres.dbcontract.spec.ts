@@ -1,3 +1,4 @@
+import { assertColdUsageSessionEvidenceReadCost } from './usageReadCost.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -15,6 +16,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('p
     });
     afterAll(async () => { await shutdownDbClient(); });
 
+    it('keeps cold window reads proportional to the selected Sessions', assertColdUsageSessionEvidenceReadCost);
     it('bounds authorized candidate header rows to the named wake on PostgreSQL', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });

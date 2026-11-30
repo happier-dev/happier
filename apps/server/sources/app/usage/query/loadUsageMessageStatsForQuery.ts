@@ -18,7 +18,36 @@ export function hasUsageMessageCountDemand(request: UsageAnalyticsQueryRequest):
         && (request.includeMessageStats === true || request.includeInsights === true);
 }
 
-function toObservedAtFilter(request: UsageAnalyticsQueryRequest) {
+export function getUsageMessageCountRangeKey(request: UsageAnalyticsQueryRequest): string {
+    return JSON.stringify(request.dateRange ?? {});
+}
+
+/** One broad demand makes its range broad. Other ranges keep their own Session scope. */
+export async function loadUsageBatchMessageCountsInTx(
+    tx: Tx,
+    accountId: string,
+    queries: readonly UsageAnalyticsQueryRequest[],
+): Promise<Map<string, ReadonlyMap<string, number>>> {
+    const ranges = new Map<string, { dateRange: UsageAnalyticsQueryRequest['dateRange']; sessionIds: Set<string> | undefined }>();
+    for (const query of queries) {
+        if (!hasUsageMessageCountDemand(query)) continue;
+        const key = getUsageMessageCountRangeKey(query);
+        const ids = query.filters?.sessionIds;
+        const range = ranges.get(key);
+        if (!range) ranges.set(key, { dateRange: query.dateRange, sessionIds: ids?.length ? new Set(ids) : undefined });
+        else if (!ids?.length) range.sessionIds = undefined;
+        else if (range.sessionIds) for (const id of ids) range.sessionIds.add(id);
+    }
+
+    const counts = new Map<string, ReadonlyMap<string, number>>();
+    for (const [key, { dateRange, sessionIds }] of ranges) {
+        counts.set(key, await loadUsageMessageCountsBySessionInTx(tx, accountId,
+            { dateRange }, sessionIds && [...sessionIds]));
+    }
+    return counts;
+}
+
+function toObservedAtFilter(request: Pick<UsageAnalyticsQueryRequest, 'dateRange'>) {
     if (!request.dateRange) {
         return undefined;
     }
@@ -42,7 +71,7 @@ export async function loadUsageMessageStatsForQuery(
 export async function loadUsageMessageCountsBySessionInTx(
     tx: Tx,
     accountId: string,
-    request: UsageAnalyticsQueryRequest,
+    request: Pick<UsageAnalyticsQueryRequest, 'dateRange'>,
     sessionIds?: string[],
 ): Promise<ReadonlyMap<string, number>> {
     if (sessionIds?.length === 0) {

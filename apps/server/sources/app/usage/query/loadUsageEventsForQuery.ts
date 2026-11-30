@@ -154,13 +154,20 @@ export async function loadUsageEventsForQuery(tx: Tx, accountId: string,
     return reads < 2 ? rows : rows.sort((left, right) => left.observedAt.getTime() - right.observedAt.getTime());
 }
 
-/** One Account-owned Session history read for a changed released report dependency. */
-export async function loadLinkedModernUsageHistory(tx: Tx, accountId: string, sessionId: string,
-    throughMs: number): Promise<UsageQueryEvent[]> {
-    return tx.usageEvent.findMany({
-        where: { accountId, sessionId, observedAt: { lte: new Date(throughMs) },
-            source: { notIn: [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES, 'legacy_usage_report'] } },
-        select: usageEventSelect,
-        orderBy: { observedAt: 'asc' },
-    });
+/** Read each linked Session's required history through its own released report cutoff. */
+export async function loadLinkedModernUsageHistory(tx: Tx, accountId: string,
+    cutoffs: ReadonlyMap<string, number>): Promise<Map<string, UsageQueryEvent[]>> {
+    const history = new Map<string, UsageQueryEvent[]>([...cutoffs.keys()].map(id => [id, []]));
+    const excludedSources = [...TEAM_CREDENTIAL_ONLY_USAGE_SOURCES, 'legacy_usage_report'];
+    for (const chunk of portableQueryChunks({ values: [...cutoffs], bindingsPerValue: 2,
+        fixedBindings: excludedSources.length + 3 })) {
+        const rows = await tx.usageEvent.findMany({
+            where: { accountId, source: { notIn: excludedSources },
+                OR: chunk.map(([sessionId, cutoff]) => ({ sessionId, observedAt: { lte: new Date(cutoff) } })) },
+            select: usageEventSelect,
+            orderBy: { observedAt: 'asc' },
+        });
+        for (const row of rows) history.get(row.sessionId!)!.push(row);
+    }
+    return history;
 }

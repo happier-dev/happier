@@ -181,12 +181,14 @@ export function registerAccountUsageRoutes(app: Fastify): void {
             return reply.header('Server-Timing', timing.header()).type('application/json').send(serialized);
         };
         const sendLines = (chunks: Iterable<typeof batch>) => {
-            // All facts are already projected. Encode each line once before sending
-            // headers so Server-Timing includes serialization rather than a zero placeholder.
             const dictionary = readUsageContributionEncoding(request.headers.accept);
-            const lines = timing.measure('serialize', () => Array.from(chunks, chunk =>
-                JSON.stringify(dictionary ? encodeUsageAnalyticsBatchDelivery(chunk) : chunk) + '\n'));
-            return reply.header('Server-Timing', timing.header()).type('application/x-ndjson').send(Readable.from(lines));
+            const lines = (function* () {
+                for (const chunk of chunks) {
+                    yield JSON.stringify(dictionary ? encodeUsageAnalyticsBatchDelivery(chunk) : chunk) + '\n';
+                }
+            })();
+            return reply.header('Server-Timing', timing.header({ streaming: true }))
+                .type('application/x-ndjson').send(Readable.from(lines));
         };
         if (request.body.contributionQueries !== undefined) {
             const streaming = request.headers.accept?.includes('application/x-ndjson') === true;

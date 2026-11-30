@@ -2,38 +2,65 @@ import type { UsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
 import { resolveUsageQueryPeriod } from '@happier-dev/protocol/inputs/usageQuery';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import { resolveSessionAccessDecisionsForSessionsInTx } from '@/app/session/access/sessionAccess';
-import { buildSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
+import { resolveEffectiveSessionAccessWhere } from '@/app/session/access/sessionAccessWhere';
 import type { Tx } from '@/storage/inTx';
 import { prismaRuntime } from '@/storage/prisma';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { sessionEvidenceSql } from './sessionEvidenceSql';
 
-/** Header-only authority scope. Explicit/historical membership never enters this census. */
+/** Named wakes admit only their exact candidate headers. */
 export async function readSessionEvidenceCandidateIdsInTx(tx: Tx, input: Readonly<{
-    accountId: string; authentication: SessionAccessAuthentication; candidateIds?: readonly string[];
+    accountId: string; authentication: SessionAccessAuthentication; candidateIds: readonly string[];
 }>): Promise<string[]> {
-    if (input.candidateIds !== undefined) {
-        // Named wakes already carry exact targets. The Session access owner reads
-        // those headers in its bounded batches and handles recipient admission.
-        const decisions = await resolveSessionAccessDecisionsForSessionsInTx(tx, {
-            accountId: input.accountId, authentication: input.authentication,
-            capability: 'readTranscript', sessionIds: input.candidateIds,
-        });
-        return [...decisions].flatMap(([id, decision]) => decision.status === 'allowed' ? [id] : []);
-    }
-    const where = await buildSessionAccessWhere({ tx, accountId: input.accountId,
-        authentication: input.authentication, capability: 'readTranscript', mode: 'effective_access_v1' });
-    return (await tx.session.findMany({
-        where,
-        select: { id: true },
-    })).map(row => row.id);
+    const decisions = await resolveSessionAccessDecisionsForSessionsInTx(tx, {
+        accountId: input.accountId, authentication: input.authentication,
+        capability: 'readTranscript', sessionIds: input.candidateIds,
+    });
+    return [...decisions].flatMap(([id, decision]) => decision.status === 'allowed' ? [id] : []);
+}
+
+/** Keep the access snapshot shared by cold demands in this read transaction. */
+export function createSessionEvidenceWindowSelectorInTx(tx: Tx, input: Readonly<{
+    accountId: string; authentication: SessionAccessAuthentication; nowMs: number;
+}>): (query: UsageQuery) => Promise<string[]> {
+    const readScope = async () => {
+        const access = await resolveEffectiveSessionAccessWhere({ tx, accountId: input.accountId,
+            authentication: input.authentication, capability: 'readTranscript', mode: 'effective_access_v1' });
+        if (!access.ownedScope) return undefined;
+        // Recipient time is intentionally conservative. Keep the publication and grant
+        // predicates with Session access, and give the window selector just their IDs.
+        const recipients = access.recipientWhere
+            ? await tx.session.findMany({ where: access.recipientWhere, select: { id: true } }) : [];
+        return { owned: access.ownedScope, recipientIds: recipients.map(row => row.id) };
+    };
+    let scope: ReturnType<typeof readScope> | undefined;
+    return async query => {
+        const accessScope = await (scope ??= readScope());
+        return accessScope ? selectSessionEvidenceSubjectsInTx(tx, {
+            accountId: input.accountId, nowMs: input.nowMs, query, accessScope,
+        }) : [];
+    };
+}
+
+type EvidenceSubjectScope =
+    | Readonly<{ candidateIds: readonly string[] }>
+    | Readonly<{ accessScope: {
+        owned: Readonly<{ accountId: string; sessionId?: string }>;
+        recipientIds: readonly string[];
+    } }>;
+
+function recipientIdSubquery(dialect: ReturnType<typeof sessionEvidenceSql>['dialect'], ids: readonly string[]) {
+    const input = JSON.stringify(ids);
+    if (dialect === 'postgres') return prismaRuntime.sql`SELECT jsonb_array_elements_text(${input}::jsonb)`;
+    if (dialect === 'mysql') return prismaRuntime.sql`SELECT recipient.id COLLATE utf8mb4_unicode_ci
+        FROM JSON_TABLE(${input}, '$[*]' COLUMNS (id VARCHAR(191) PATH '$')) AS recipient`;
+    return prismaRuntime.sql`SELECT value FROM json_each(${input})`;
 }
 
 /** Window predicates use producer timing; unrelated protected bodies stay in storage. */
 export async function selectSessionEvidenceSubjectsInTx(tx: Tx, input: Readonly<{
-    accountId: string; candidateIds: readonly string[]; query: UsageQuery; nowMs: number;
-}>): Promise<string[]> {
-    if (!input.candidateIds.length) return [];
+    accountId: string; query: UsageQuery; nowMs: number;
+}> & EvidenceSubjectScope): Promise<string[]> {
     const j = sessionEvidenceSql();
     const c = (alias: string, key: string) => alias + '.' + j.column(key);
     const period = resolveUsageQueryPeriod(input.query, input.nowMs);
@@ -44,8 +71,8 @@ export async function selectSessionEvidenceSubjectsInTx(tx: Tx, input: Readonly<
     const dateMs = (value: string) => j.dialect === 'postgres' ? `(EXTRACT(EPOCH FROM ${value})*1000)`
         : j.dialect === 'mysql' ? `(UNIX_TIMESTAMP(${value})*1000)` : value;
     // Identity filters still consume the canonical physical metadata paths.
-    const metadata = c('s', 'metadata');
-    const ownerEnvelope = c('s', 'ownerMetadata');
+    const metadata = j.parseText(c('s', 'metadata'));
+    const ownerEnvelope = j.parseText(c('s', 'ownerMetadata'));
     const timing = j.nativeJson(c('s', 'usageTimingV1'));
     const activityWindow = prismaRuntime.sql`(${prismaRuntime.raw(dateMs(c('s', 'updatedAt')))}>=${start}
         OR ${prismaRuntime.raw(dateMs(c('s', 'lastActiveAt')))}>=${start})`;
@@ -90,21 +117,35 @@ export async function selectSessionEvidenceSubjectsInTx(tx: Tx, input: Readonly<
         ${opaqueFacts}
         OR (${prismaRuntime.raw(j.machineId(metadata, ownerEnvelope, c('s', 'metadataLayoutVersion')))}) IN (${prismaRuntime.join(input.query.machines)}))` : prismaRuntime.empty;
     const filters = prismaRuntime.sql`${agentFilter} ${machineFilter}`;
-    const selected: string[] = [];
     // Known bounds retain exact handling in both modes; only unknowns use activity.
     const predicate = prismaRuntime.join([privateDocumentsWindow, turnWindow, messageWindow, createdOrigin, managerReport], ' OR ');
+    const idColumn = prismaRuntime.raw(j.column('id'));
+    const id = prismaRuntime.raw(c('s', 'id'));
+    const select = (scope: ReturnType<typeof prismaRuntime.sql>) => prismaRuntime.sql`
+        SELECT ${id} AS ${idColumn}
+        FROM ${prismaRuntime.raw(j.column('Session'))} s
+        WHERE ${scope} AND (${predicate}) ${filters}`;
+    const read = async (scopes: readonly ReturnType<typeof prismaRuntime.sql>[]) => {
+        const rows = await tx.$queryRaw<{ id: string }[]>(prismaRuntime.sql`
+            ${prismaRuntime.join(scopes.map(select), ' UNION ALL ')} ORDER BY ${idColumn}`);
+        return rows.map(row => row.id);
+    };
+    if ('accessScope' in input) {
+        const { owned, recipientIds } = input.accessScope;
+        const exact = owned.sessionId === undefined ? prismaRuntime.empty : prismaRuntime.sql`AND ${id}=${owned.sessionId}`;
+        const owner = prismaRuntime.sql`${prismaRuntime.raw(c('s', 'accountId'))}=${owned.accountId} ${exact}`;
+        // Disjoint owner and recipient arms can use their own indexes. Passing
+        // the admitted recipient IDs as one set avoids per-chunk window reads.
+        return read(recipientIds.length === 0 ? [owner]
+            : [owner, prismaRuntime.sql`${id} IN (${recipientIdSubquery(j.dialect, recipientIds)})`]);
+    }
+
+    const selected: string[] = [];
     // The fixed binds are period predicates, not a product subject cap.
     for (const chunk of portableQueryChunks({ values: input.candidateIds, bindingsPerValue: 1,
         fixedBindings: predicate.values.length + filters.values.length })) {
-        const rows = await tx.$queryRaw<{ id: string }[]>(prismaRuntime.sql`WITH usage_subjects AS ${prismaRuntime.raw(j.dialect === 'mysql' ? '' : 'MATERIALIZED')} (
-            SELECT ${prismaRuntime.raw(['id', 'accountId', 'createdAt', 'updatedAt', 'lastActiveAt', 'originKind', 'encryptionMode', 'metadataLayoutVersion', 'usageTimingV1'].map(j.column).join(', '))},
-                ${prismaRuntime.raw(input.query.machines.length ? j.parseText(j.column('metadata')) : j.emptyObject)} AS ${prismaRuntime.raw(j.column('metadata'))},
-                ${prismaRuntime.raw(input.query.machines.length || input.query.agents.length ? j.parseText(j.column('ownerMetadata')) : j.emptyObject)} AS ${prismaRuntime.raw(j.column('ownerMetadata'))}
-            FROM ${prismaRuntime.raw(j.column('Session'))} WHERE ${prismaRuntime.raw(j.column('id'))} IN (${prismaRuntime.join(chunk)}))
-            SELECT ${prismaRuntime.raw(c('s', 'id'))} AS ${prismaRuntime.raw(j.column('id'))}
-            FROM usage_subjects s WHERE (${predicate}) ${filters}
-            ORDER BY ${prismaRuntime.raw(c('s', 'id'))}`);
-        selected.push(...rows.map(row => row.id));
+        const ids = await read([prismaRuntime.sql`${id} IN (${prismaRuntime.join(chunk)})`]);
+        for (const selectedId of ids) selected.push(selectedId);
     }
     return selected;
 }

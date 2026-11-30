@@ -38,7 +38,6 @@ interface SummaryHead extends UsageActivityRoutingHead {
     format: 'selective-day-facts';
     queryKey: string;
     query: UsageAnalyticsQueryRequest;
-    sourceDigest: string;
     response: UsageAnalyticsQueryResponse;
     pricingReuse?: UsagePricingReuseCheckpoint;
     days: Array<[number, ProjectionDay]>;
@@ -48,9 +47,9 @@ interface SummaryHead extends UsageActivityRoutingHead {
 export interface CapturedUsageActivitySummary {
     accountId: string;
     query: UsageAnalyticsQueryRequest;
-    expectedHead: string | null;
+    expectedRevision: number | null;
+    compactHead?: SummaryHead;
     changes: readonly UsageActivitySourceChange[];
-    sourceDigest: string;
     snapshot: UsageAnalyticsSnapshot;
     compact?: UsageAnalyticsQueryResponse;
     pricingReuse?: UsagePricingReuseCheckpoint;
@@ -103,21 +102,24 @@ function projectionShape(query: UsageAnalyticsQueryRequest): string {
 /** Witness and selective dependency hydration share the caller's read-only snapshot. */
 export async function captureUsageActivitySummaryInTx(tx: Tx, accountId: string,
     query: UsageAnalyticsQueryRequest, priceCapture: Promise<CapturedUsageModelPriceCatalog>): Promise<CapturedUsageActivitySummary> {
-    const [expectedHead, changes, priceCatalog] = await Promise.all([
+    const [storedHead, changes, priceCatalog] = await Promise.all([
         readUsageActivitySummaryHead(tx, accountId),
         readUsageActivitySourceChanges(tx, accountId, query.dateRange?.endMs),
         priceCapture,
     ]);
-    let head = readHead(expectedHead);
+    let head = readHead(storedHead?.payload ?? null);
     const stats: CapturedUsageActivitySummary['stats'] = { eventsRead: 0, discoveryEventsRead: 0, historyEventsRead: 0,
         projectedRows: 0, tariffCalculations: 0, tariffReuses: 0, calendarTargetCalculations: 0, calendarTargetReuses: 0, subjectCount: head?.subjectCount ?? 0, replayedSubjects: 0, replayedEvents: 0 };
     const snapshot: UsageAnalyticsSnapshot = { rows: [], legacyReports: [], priceCatalog, messageCountsBySession: undefined };
-    const state: CapturedUsageActivitySummary = { accountId, query, expectedHead, changes, snapshot,
-        sourceDigest: head?.sourceDigest ?? '', pricingReuse: head?.pricingReuse, days: new Map(), stats };
+    const state: CapturedUsageActivitySummary = { accountId, query, expectedRevision: storedHead?.revision ?? null, changes, snapshot,
+        pricingReuse: head?.pricingReuse, days: new Map(), stats };
     if (head && changes.length === 0) {
         state.compact = head.queryKey === getUsageAnalyticsQueryRequestKey(query) ? head.response
             : rebaseUsageAnalyticsSummaryEnd(head.response, head.query, query);
-        if (state.compact) return state;
+        if (state.compact) {
+            state.compactHead = head;
+            return state;
+        }
     }
     // A different coordinate/selection shape is rebuilt by the same canonical owners.
     if (head && projectionShape(head.query) !== projectionShape(query)) head = undefined;
@@ -136,8 +138,6 @@ export async function captureUsageActivitySummaryInTx(tx: Tx, accountId: string,
     stats.discoveryEventsRead = routing.discoveryEventsRead;
     stats.historyEventsRead = routing.historyEventsRead;
     stats.eventsRead = routing.discoveryEventsRead + routing.historyEventsRead;
-    // Changes the conditional head payload even when a source edit leaves the visible response unchanged.
-    state.sourceDigest = usageActivityFingerprint(JSON.stringify([state.sourceDigest, query.dateRange?.endMs, changes]));
     return state;
 }
 
@@ -245,21 +245,21 @@ export async function publishUsageActivitySummary(state: CapturedUsageActivitySu
     if (!result || 'error' in result) throw new Error('Usage activity summary projection failed');
     // A catalog/mode refresh updates only the priced head; source witnesses and
     // retained operands still describe the same admitted read snapshot.
-    const previous = state.compact ? readHead(state.expectedHead) : undefined;
+    const previous = state.compactHead;
     if (previous) {
         const head: SummaryHead = { ...previous, queryKey: getUsageAnalyticsQueryRequestKey(query), query,
             response: result.value, pricingReuse: state.updatedPricingReuse };
-        state.stats.published = await saveUsageActivitySummary(state.accountId, state.expectedHead,
+        state.stats.published = await saveUsageActivitySummary(state.accountId, state.expectedRevision,
             JSON.stringify(head), new Map(), []);
         return;
     }
     const routing = state.routing!;
     const head: SummaryHead = { version: USAGE_ACTIVITY_SUMMARY_VERSION, format: 'selective-day-facts',
-        queryKey: getUsageAnalyticsQueryRequestKey(query), query, sourceDigest: state.sourceDigest,
+        queryKey: getUsageAnalyticsQueryRequestKey(query), query,
         subjectCount: state.stats.subjectCount, response: result.value, pricingReuse: state.updatedPricingReuse,
         sourceDays: [...routing.sourceDays].sort((left, right) => left - right),
         subjectKeys: [...routing.subjectKeys], sessionKeys: [...routing.sessionKeys],
         sourceCoverage: [...routing.sourceCoverage], reportSources: routing.reportSources,
         legacyReports: routing.legacyReports, projectionDays: [...state.days.keys()], days: [...state.days] };
-    state.stats.published = await saveUsageActivitySummary(state.accountId, state.expectedHead, JSON.stringify(head), routing.chunks, state.changes);
+    state.stats.published = await saveUsageActivitySummary(state.accountId, state.expectedRevision, JSON.stringify(head), routing.chunks, state.changes);
 }

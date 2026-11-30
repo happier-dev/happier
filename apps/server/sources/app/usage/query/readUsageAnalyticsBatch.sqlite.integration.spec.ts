@@ -1,3 +1,4 @@
+import { assertUsageMessageCountReadCost } from './usageReadCost.testkit';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
@@ -16,6 +17,8 @@ describe('SQLite usage accounting batch capture', () => {
     afterAll(async () => {
         if (harness) await harness.close();
     });
+
+    it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('sqlite'));
 
     it('reads all admitted bodies by the account-time index and retains ID selection for a narrower cohort', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' }, select: { id: true } });

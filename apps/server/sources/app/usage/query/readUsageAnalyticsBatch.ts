@@ -2,7 +2,7 @@ import { getUsageAnalyticsQueryRequestKey, type UsageAnalyticsQueryBatchRequest,
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { prepareUsageAnalyticsProjectionSteps, type UsageAnalyticsProjectionContext, type UsageAnalyticsSnapshot } from '../usageQueryService';
 import { captureUsageModelPriceCatalog, resolveCapturedUsageModelPriceCatalog } from '../usageModelPriceCatalog';
-import { hasUsageMessageCountDemand, loadUsageMessageCountsBySessionInTx } from './loadUsageMessageStatsForQuery';
+import { getUsageMessageCountRangeKey, hasUsageMessageCountDemand, loadUsageBatchMessageCountsInTx } from './loadUsageMessageStatsForQuery';
 import { createUsageAnalyticsReplayPreparation, prepareUsageAnalyticsSnapshot, projectUsageAnalyticsPopulationSteps,
     type UsageAnalyticsPopulation, type UsageAnalyticsReplayPreparation } from './projectUsageAnalyticsPopulation';
 import { assertUsageReaderOpen, completeUsageAnalyticsProjection, projectUsageAnalyticsDemands } from './projectUsageAnalyticsDemands';
@@ -107,19 +107,10 @@ function selectUsageActivitySummaryQuery(queries: readonly UsageAnalyticsQueryRe
             || getUsageAnalyticsPopulationKey(other) !== getUsageAnalyticsPopulationKey(query))) : undefined;
 }
 
-async function captureUsageBatchMessageCountsInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[]) {
-    const ranges = new Map(queries.filter(hasUsageMessageCountDemand)
-        .map(query => [JSON.stringify(query.dateRange ?? {}), query]));
-    const counts = new Map<string, NonNullable<UsageAnalyticsSnapshot['messageCountsBySession']>>();
-    for (const [rangeKey, query] of ranges) counts.set(rangeKey,
-        await loadUsageMessageCountsBySessionInTx(tx, accountId, query));
-    return counts;
-}
-
 async function captureUsageBatchSupportInTx(tx: Tx, accountId: string, queries: readonly UsageAnalyticsQueryRequest[],
     priceCapture: Promise<CapturedUsageModelPriceCatalog>) {
     const [priceCatalog, counts] = await Promise.all([
-        priceCapture, captureUsageBatchMessageCountsInTx(tx, accountId, queries),
+        priceCapture, loadUsageBatchMessageCountsInTx(tx, accountId, queries),
     ]);
     return { priceCatalog, counts };
 }
@@ -143,7 +134,7 @@ function assemblePostgresUsageBatch(captured: readonly CapturedUsageAccountingRo
     for (const query of queries) snapshots.set(getUsageAnalyticsQueryRequestKey(query), {
         rows, rawEvidenceRows, legacyReports, priceCatalog: support.priceCatalog,
         messageCountsBySession: hasUsageMessageCountDemand(query)
-            ? support.counts.get(JSON.stringify(query.dateRange ?? {})) : undefined,
+            ? support.counts.get(getUsageMessageCountRangeKey(query)) : undefined,
     });
     return { snapshots, priceCatalog: support.priceCatalog };
 }
@@ -183,7 +174,7 @@ async function capturePostgresUsageBatch(accountId: string, queries: readonly Us
         priceCapture,
         // Only publication/count demand needs a composing read snapshot.
         queries.some(hasUsageMessageCountDemand)
-            ? inReadSnapshot(tx => captureUsageBatchMessageCountsInTx(tx, accountId, queries))
+            ? inReadSnapshot(tx => loadUsageBatchMessageCountsInTx(tx, accountId, queries))
             : new Map<string, NonNullable<UsageAnalyticsSnapshot['messageCountsBySession']>>(),
     ]);
     // The statement and supporting snapshots have returned before any decode
@@ -275,7 +266,7 @@ async function captureUsageBatchRowsInTx(tx: Tx, accountId: string, queries: rea
     for (const query of queries) {
         const prepared = preparedPopulations.get(getUsageAnalyticsPopulationKey(query));
         const messageCountsBySession = hasUsageMessageCountDemand(query)
-            ? counts.get(JSON.stringify(query.dateRange ?? {})) : undefined;
+            ? counts.get(getUsageMessageCountRangeKey(query)) : undefined;
         snapshots.set(getUsageAnalyticsQueryRequestKey(query), {
             ...(prepared ?? { evidenceRows, legacyReports }),
             rows: prepared?.rows ?? rows,

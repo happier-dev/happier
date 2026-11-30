@@ -43,7 +43,7 @@ describe('Usage activity summary storage', () => {
         // A warm head lookup must not load or parse the retained body payload.
         expect((await db.usageAccountingProjection.findFirst({ where: { accountId: account.id,
             kind: `actSummary${USAGE_ACTIVITY_SUMMARY_VERSION}` }, select: { payload: true } }))?.payload).toBe('first');
-        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toBe('first');
+        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toEqual({ payload: 'first', revision: 1 });
         expect((await inReadSnapshot(tx => readUsageActivitySummaryChunks(tx, account.id, ['facts']))).get('facts')).toBe('retained body');
         expect(await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id))).toEqual([]);
         expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, unrelated.id))).toBeNull();
@@ -54,17 +54,17 @@ describe('Usage activity summary storage', () => {
         const edited = await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id));
         expect(edited.map(({ kind, dayStartMs }) => ({ kind, dayStartMs }))).toEqual([{ kind: 'event', dayStartMs: firstDay }]);
         expect(edited[0]!.fingerprint).not.toBe(changes[0]!.fingerprint);
-        expect(await saveUsageActivitySummary(account.id, 'first', 'second', new Map([['facts', 'edited body']]), edited)).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, 1, 'second', new Map([['facts', 'edited body']]), edited)).toBe(true);
         await db.session.delete({ where: { id: session.id } });
         const unlinked = await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id));
         expect(unlinked.map(({ kind, dayStartMs }) => ({ kind, dayStartMs }))).toEqual([{ kind: 'event', dayStartMs: firstDay }]);
         expect(unlinked[0]!.fingerprint).not.toBe(edited[0]!.fingerprint);
-        expect(await saveUsageActivitySummary(account.id, 'second', 'unlinked', new Map([['facts', 'unlinked body']]), unlinked)).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, 2, 'unlinked', new Map([['facts', 'unlinked body']]), unlinked)).toBe(true);
         await db.usageReport.update({ where: { id: report.id }, data: {
             data: { tokens: { total: 8 }, cost: { total: 0 } }, updatedAt: report.updatedAt } });
         const reportChanges = await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id));
         expect(reportChanges.map(({ kind, dayStartMs }) => ({ kind, dayStartMs }))).toEqual([{ kind: 'report', dayStartMs: firstDay }]);
-        expect(await saveUsageActivitySummary(account.id, 'unlinked', 'report changed', new Map([['facts', 'report body']]), reportChanges)).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, 3, 'report changed', new Map([['facts', 'report body']]), reportChanges)).toBe(true);
         await db.usageReport.delete({ where: { id: report.id } });
         expect(await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id)))
             .toEqual([{ kind: 'report', dayStartMs: firstDay, fingerprint: null }]);
@@ -81,16 +81,29 @@ describe('Usage activity summary storage', () => {
         expect(await saveUsageActivitySummary(account.id, null, 'stale initial', new Map([['facts', 'stale']]), changes)).toBe(false);
         const bounded = await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id, nextDay));
         expect(bounded).toEqual([{ kind: 'event', dayStartMs: nextDay, fingerprint: null }]);
-        expect(await saveUsageActivitySummary(account.id, 'incorrect head', 'stale update', new Map([['facts', 'stale']]), bounded)).toBe(false);
+        expect(await saveUsageActivitySummary(account.id, 0, 'stale update', new Map([['facts', 'stale']]), bounded)).toBe(false);
         expect(await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id))).toEqual([]);
-        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toBe('first');
+        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toEqual({ payload: 'first', revision: 1 });
         expect((await inReadSnapshot(tx => readUsageActivitySummaryChunks(tx, account.id, ['facts']))).get('facts')).toBe('both days');
-        expect(await saveUsageActivitySummary(account.id, 'first', 'bounded', new Map([['facts', 'first day']]), bounded)).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, 1, 'bounded', new Map([['facts', 'first day']]), bounded)).toBe(true);
         expect((await inReadSnapshot(tx => readUsageActivitySourceChanges(tx, account.id))).map(({ kind, dayStartMs }) =>
             ({ kind, dayStartMs }))).toEqual([{ kind: 'event', dayStartMs: nextDay }]);
         expect((await inReadSnapshot(tx => readUsageActivitySummaryChunks(tx, account.id, ['facts']))).get('facts')).toBe('first day');
         await db.account.delete({ where: { id: account.id } });
         expect(await db.usageAccountingProjection.count({ where: { accountId: account.id } })).toBe(0);
+    });
+
+    it('rejects an earlier publisher even when the selected head payload has the same bytes', async () => {
+        const account = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const payload = 'same summary';
+        expect(await saveUsageActivitySummary(account.id, null, payload, new Map([['facts', 'first']]), [])).toBe(true);
+        const first = await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id));
+        expect(first).toEqual({ payload, revision: 1 });
+        expect(await saveUsageActivitySummary(account.id, first!.revision, payload, new Map([['facts', 'second']]), [])).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, first!.revision, 'stale', new Map([['facts', 'stale']]), [])).toBe(false);
+        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toEqual({ payload, revision: 2 });
+        expect(await inReadSnapshot(tx => readUsageActivitySummaryChunks(tx, account.id, ['facts'])))
+            .toEqual(new Map([['facts', 'second']]));
     });
 
     it('stores keyed chunks independently across portable batches and atomically replaces only changed chunks', async () => {
@@ -114,10 +127,10 @@ describe('Usage activity summary storage', () => {
         expect(Buffer.byteLength(compressed!.payload)).toBeLessThan(Buffer.byteLength(retained) / 4);
 
         const partial = new Map<string, string | null>([['index:0', 'changed'], ['subjects:removed', null]]);
-        expect(await saveUsageActivitySummary(account.id, 'stale', 'rejected', partial, [])).toBe(false);
-        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toBe('initial');
+        expect(await saveUsageActivitySummary(account.id, 0, 'rejected', partial, [])).toBe(false);
+        expect(await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id))).toEqual({ payload: 'initial', revision: 1 });
         expect(await inReadSnapshot(tx => readUsageActivitySummaryChunks(tx, account.id, [...initial.keys()]))).toEqual(initial);
-        expect(await saveUsageActivitySummary(account.id, 'initial', 'advanced', partial, [])).toBe(true);
+        expect(await saveUsageActivitySummary(account.id, 1, 'advanced', partial, [])).toBe(true);
         const expected = new Map(initial);
         expected.set('index:0', 'changed');
         expected.delete('subjects:removed');

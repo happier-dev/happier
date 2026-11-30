@@ -38,7 +38,7 @@ describe('Usage evidence component admission', () => {
         const stop = observeSqliteRequests({ before(request) {
             if (request.action !== 'queryRaw') return;
             const args = JSON.stringify(request.args);
-            if (args.includes('usage_subjects')) timingQueries.push(args);
+            if (args.includes('managerSourceSessionId')) timingQueries.push(args);
         } });
         try { await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
             const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
@@ -59,34 +59,49 @@ describe('Usage evidence component admission', () => {
         }); } finally { stop(); }
     });
 
-    it('keeps transcript denial unknown after detail admission instead of inventing empty opened evidence', async () => {
-        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
-        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
-            encryptionMode: 'plain', metadata: '{}' } });
-        // Genuine persistence boundary: the later transcript row is absent
-        // (as after deletion/revocation), while detail admission remains real.
-        let unavailableReads = 0;
-        const restore = observeSqliteRequests({ after(request, result) {
-            if (request.model !== 'Session' || !Array.isArray(result)) return;
-            const row: unknown = result[0];
-            if (!row || typeof row !== 'object' || !('latestTurnId' in row) || 'metadataVersion' in row) return;
-            result.splice(0); unavailableReads++;
+    it('reads the Session access headers once for plain and opaque evidence', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });
+        const sessions = await Promise.all(['plain', 'e2ee'].map(encryptionMode => db.session.create({
+            data: { accountId: owner.id, tag: randomUUID(), encryptionMode, metadata: '{}' },
+        })));
+        let headerReads = 0;
+        const stop = observeSqliteRequests({ after(request, rows) {
+            if (request.model === 'Session' && Array.isArray(rows) && rows.some(row =>
+                row && typeof row === 'object' && 'latestTurnId' in row && 'currentStorageState' in row)) headerReads++;
         } });
         try {
             await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
                 const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
                     headers: { 'x-test-user-id': owner.id, ...currentAccountStoredContentCompatibilityHeaders },
-                    payload: { nowMs: 400, requests: [{ query: normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
-                        includeWorkEvidence: false }), sessionIds: [session.id] }] } });
-                expect(response.statusCode).toBe(200);
-                const row = response.json().results[0];
-                expect(row.detail.status).toBe(200);
-                expect(row.messages.status).toBe(404);
-                expect(row.messagesComplete).toBe(false);
-                expect(row).not.toHaveProperty('messageEvidence');
-                expect(unavailableReads).toBeGreaterThan(0);
+                    payload: { nowMs: 400, requests: [{ query: normalizeUsageQuery({
+                        period: { startMs: 200, endMs: 400 }, includeWorkEvidence: false,
+                    }), sessionIds: sessions.map(row => row.id) }] } });
+                expect(response.statusCode, response.body).toBe(200);
+                const [plain, opaque] = response.json().results;
+                expect(plain).toMatchObject({ sessionId: sessions[0].id, detail: { status: 200 }, turns: { status: 200 }, messagesComplete: true });
+                expect(opaque).toMatchObject({ sessionId: sessions[1].id, detail: { status: 200 }, turns: { status: 200 },
+                    messages: { status: 200 }, messagesComplete: true });
+                expect(headerReads).toBe(1);
             });
-        } finally { restore(); }
+        } finally { stop(); }
+    });
+
+    it('keeps an explicit foreign Session denied without projecting transcript evidence', async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const requester = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(),
+            encryptionMode: 'plain', metadata: '{}' } });
+        await withAuthenticatedTestApp(registerAccountUsageRoutes, async app => {
+            const response = await app.inject({ method: 'POST', url: '/v2/usage/session-evidence',
+                headers: { 'x-test-user-id': requester.id, ...currentAccountStoredContentCompatibilityHeaders },
+                payload: { nowMs: 400, requests: [{ query: normalizeUsageQuery({ period: { startMs: 200, endMs: 400 },
+                    includeWorkEvidence: false }), sessionIds: [session.id] }] } });
+            expect(response.statusCode).toBe(200);
+            const row = response.json().results[0];
+            expect(row.detail.status).toBe(404);
+            expect(row).not.toHaveProperty('messages');
+            expect(row).not.toHaveProperty('messageEvidence');
+        });
     });
     it('retains opaque subjects whose hidden state may contain in-window permission or relationship facts', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'e2ee' } });

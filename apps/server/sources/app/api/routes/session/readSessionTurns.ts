@@ -1,8 +1,8 @@
 import type { z } from 'zod/mini';
 import type { SessionTurnsProjectionV1Schema } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
-import { readSessionTranscriptRowsInTx } from '@/app/session/access/readSessionTranscriptRows';
+import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
+import { readSessionTranscriptRowsInTx, type SessionTranscriptAccessWitness, type SessionTranscriptHeader } from '@/app/session/access/readSessionTranscriptRows';
 import { isExternalShareableSessionTurnVisible, isSessionTranscriptShareable, resolveSessionTranscriptNonOwnerRecencyMs } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { parseStoredSessionTurns } from '@/app/session/turns/parseSessionTurnState';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -21,8 +21,8 @@ type TurnsResponse = {
         error: 'Session not found';
     };
 };
-type TranscriptRows = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['rows'];
-type TranscriptRow = TranscriptRows extends ReadonlyMap<string, infer Row> ? Row : never;
+type TranscriptRows = ReadonlyMap<string, SessionTranscriptHeader>;
+type TranscriptRow = Awaited<ReturnType<typeof readSessionTranscriptRowsInTx>>['rows'] extends ReadonlyMap<string, infer Row> ? Row : never;
 
 /**
  * Turns for Sessions whose rows the caller already read in this snapshot. The caller's
@@ -80,7 +80,7 @@ async function readTurnRowsInTx(tx: Tx, input: Readonly<{
 }
 
 function projectTurns(sessionIds: readonly string[], access: Readonly<{
-    rows: ReadonlyMap<string, TranscriptRow>; decisions: ReadonlyMap<string, { status: string }>;
+    rows: TranscriptRows; decisions: ReadonlyMap<string, { status: string }>;
 }>, bySession: Awaited<ReturnType<typeof readTurnRowsInTx>>, recentCommittedTurns?: number) {
     const results = new Map<string, PromiseSettledResult<TurnsResponse>>();
     for (const sessionId of sessionIds) {
@@ -109,8 +109,8 @@ function projectTurns(sessionIds: readonly string[], access: Readonly<{
 
 /** Scalar and batch reads share admission, publication and turn parsing. */
 export async function readSessionTurnsBatch(input: TurnsInput & (
-    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined }>
-    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number }>
+    Readonly<{ sessionIds: readonly string[]; recentCommittedTurns?: undefined; transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness> }>
+    | Readonly<{ sessionIds: readonly [string]; recentCommittedTurns: number; transcriptAccess?: undefined }>
 )): Promise<ReadonlyMap<string, PromiseSettledResult<TurnsResponse>>> {
     const ids = [...new Set(input.sessionIds)];
     const results = new Map<string, PromiseSettledResult<TurnsResponse>>();
@@ -120,7 +120,23 @@ export async function readSessionTurnsBatch(input: TurnsInput & (
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {
             const { access, bySession } = await inReadSnapshot(async (tx) => {
-                const access = await readSessionTranscriptRowsInTx(tx, { accountId: input.userId, sessionIds: batch, authentication: input.authentication });
+                let access: { rows: TranscriptRows; decisions: ReadonlyMap<string, SessionAccessOperationDecision> };
+                if (input.transcriptAccess) {
+                    const rows = new Map<string, SessionTranscriptHeader>();
+                    const decisions = new Map<string, SessionAccessOperationDecision>();
+                    for (const id of batch) {
+                        const witness = input.transcriptAccess.get(id);
+                        if (witness) {
+                            rows.set(id, witness.row);
+                            decisions.set(id, witness.decision);
+                        }
+                    }
+                    access = { rows, decisions };
+                } else {
+                    access = await readSessionTranscriptRowsInTx(tx, {
+                        accountId: input.userId, sessionIds: batch, authentication: input.authentication,
+                    });
+                }
                 return { access, bySession: await readTurnRowsInTx(tx, { access, sessionIds: batch, recentCommittedTurns: input.recentCommittedTurns }) };
             });
             for (const [id, result] of projectTurns(batch, access, bySession, input.recentCommittedTurns)) results.set(id, result);

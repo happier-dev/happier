@@ -98,7 +98,9 @@ async function readWithChunkReads(accountId: string, query: UsageAnalyticsQueryR
         const observedEvents = new Proxy(tx.usageEvent, { get(target, key) {
             if (key !== 'findMany') return Reflect.get(target, key);
             return async (args: Prisma.UsageEventFindManyArgs) => {
-                if (typeof args.where?.sessionId === 'string') linkedHistoryReads++;
+                if (args.where?.source && (args.where.sessionId || args.where.OR?.some(branch => typeof branch.sessionId === 'string'))) {
+                    linkedHistoryReads++;
+                }
                 return target.findMany(args);
             };
         } });
@@ -124,7 +126,7 @@ async function readSummaryChunks(accountId: string) {
     return inReadSnapshot(async tx => {
         const rawHead = await readUsageActivitySummaryHead(tx, accountId);
         if (rawHead === null) throw new Error('Expected retained Usage activity manifest');
-        const head = JSON.parse(rawHead) as UsageActivityRoutingHead & { format: string };
+        const head = JSON.parse(rawHead.payload) as UsageActivityRoutingHead & { format: string };
         expect(head.format).toBe('selective-day-facts');
         const keys = [...head.sourceDays.map(usageActivityRoutingKey), ...head.subjectKeys.map(usageActivitySubjectKey),
             ...head.sessionKeys.map(key => `session:${JSON.stringify(key)}`), ...head.projectionDays.map(usageActivityProjectionDayKey)];
@@ -259,7 +261,7 @@ describe('compact Usage activity summary read cache', () => {
         const raw = await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id));
         if (raw === null) throw new Error('Expected a stored activity head');
         const head: { version: number; response: UsageAnalyticsQueryResponse;
-            days: Array<[number, { facts: UsageActivityProjectionDayFacts }]> } = JSON.parse(raw);
+            days: Array<[number, { facts: UsageActivityProjectionDayFacts }]> } = JSON.parse(raw.payload);
         const interimVersion = 14;
         const key = (version: number, kind: string, item: number | string) =>
             usageAccountingProjectionKey([`usage-activity-summary-v${version}`, account.id, kind, item]);
@@ -290,7 +292,7 @@ describe('compact Usage activity summary read cache', () => {
         UsageAnalyticsQueryBatchResponseSchema.parse(JSON.parse(rebuilt.serialized));
         expect(total(rebuilt)).toBe(laterDayChanged ? 10 : 8);
         expectSameWire(rebuilt.serialized, (await read(account.id, query, false)).serialized);
-        expect(rebuilt.capture.activitySummary?.expectedHead).toBeNull();
+        expect(rebuilt.capture.activitySummary?.expectedRevision).toBeNull();
         expect(rebuilt.capture.activitySummary?.stats).toMatchObject({ replayedEvents: 2, projectedRows: 2, published: true });
         expect(rebuilt.chunkReads.rows).toBe(0);
 
@@ -345,6 +347,22 @@ describe('compact Usage activity summary read cache', () => {
         expect(warmAgain.capture.activitySummary?.stats.replayedSubjects).toBe(0);
     });
 
+    it('reloads released history for two dirty Sessions in one read', async () => {
+        const { account, sessions } = await seed();
+        const query = compactQuery();
+        const cutoff = new Date(startMs + 4 * day);
+        await db.usageReport.createMany({ data: sessions.slice(0, 2).map(session => ({
+            accountId: account.id, sessionId: session.id, key: 'released',
+            data: { tokens: { total: 120, input: 120 }, cost: { total: 3 } }, createdAt: cutoff, updatedAt: cutoff,
+        })) });
+        await read(account.id, query);
+        for (const session of sessions.slice(0, 2)) await writeRuntime(account.id, session.id, startMs + 2 * day, 23);
+        const changed = await readWithChunkReads(account.id, query);
+        expectSameWire(changed.serialized, (await read(account.id, query, false)).serialized);
+        expect(changed.linkedHistoryReads).toBe(1);
+        expect((await readWithChunkReads(account.id, query)).linkedHistoryReads).toBe(0);
+    });
+
     it('preserves unknown-only and mixed measurement totals across cold and warm compact reads', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         const session = await db.session.create({ data: { accountId: account.id, tag: randomUUID(), encryptionMode: 'plain', metadata: '{}' } });
@@ -378,7 +396,7 @@ describe('compact Usage activity summary read cache', () => {
         expect(total(empty)).toBe(0);
         expect((await readSummaryChunks(account.id)).size).toBe(0);
         const head = await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id));
-        expect(JSON.parse(head!).sessionKeys).toEqual([]);
+        expect(JSON.parse(head!.payload).sessionKeys).toEqual([]);
         expect(await db.usageAccountingProjection.count({ where: { accountId: account.id,
             kind: { startsWith: 'actChunk' } } })).toBe(0);
     });
@@ -1045,9 +1063,9 @@ describe('compact Usage activity summary read cache', () => {
         // Existing v5 heads predate this optional private pricing checkpoint.
         const saved = await inReadSnapshot(tx => readUsageActivitySummaryHead(tx, account.id));
         if (!saved) throw new Error('Expected persisted activity summary');
-        const legacyHead: Record<string, unknown> = JSON.parse(saved);
+        const legacyHead: Record<string, unknown> = JSON.parse(saved.payload);
         delete legacyHead.pricingReuse;
-        await db.usageAccountingProjection.updateMany({ where: { accountId: account.id, payload: saved },
+        await db.usageAccountingProjection.updateMany({ where: { accountId: account.id, payload: saved.payload },
             data: { payload: JSON.stringify(legacyHead) } });
         const upgradedTiming = new UsageQueryTiming();
         const upgraded = await read(account.id, query, true, upgradedTiming);

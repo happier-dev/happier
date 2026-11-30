@@ -5,7 +5,7 @@ import { inTx } from '@/storage/inTx';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { writeLegacySessionTupleInTx } from './writeLegacySessionTuple';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
-import { readSessionEvidenceCandidateIdsInTx, selectSessionEvidenceSubjectsInTx } from '@/app/usage/query/selectSessionEvidenceSubjects';
+import { createSessionEvidenceWindowSelectorInTx, selectSessionEvidenceSubjectsInTx } from '@/app/usage/query/selectSessionEvidenceSubjects';
 import type { UsageSessionTimingV1 } from '@happier-dev/protocol/usage/usageWorkEvidence';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { createPlainSessionOwnerMetadataEnvelopeV1, encodeSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
@@ -74,12 +74,9 @@ describe('Session timing grants the content CAS', () => {
             sessions.push(session);
         }
         const query = normalizeUsageQuery({ period: { startMs: 200, endMs: 400 } });
-        const select = (accountId: string) => inTx(async tx => {
-            const candidateIds = await readSessionEvidenceCandidateIdsInTx(tx, {
-                accountId, authentication: createPresentUserSessionAccessAuthentication(),
-            });
-            return selectSessionEvidenceSubjectsInTx(tx, { accountId, candidateIds, query, nowMs: 400 });
-        });
+        const select = (accountId: string) => inTx(tx => createSessionEvidenceWindowSelectorInTx(tx, {
+            accountId, authentication: createPresentUserSessionAccessAuthentication(), nowMs: 400,
+        })(query));
         expect((await select(owner.id)).sort()).toEqual([sessions[2].id]);
         expect((await select(recipient.id)).sort()).toEqual(sessions.map(session => session.id).sort());
     });

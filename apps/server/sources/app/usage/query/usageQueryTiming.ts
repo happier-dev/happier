@@ -9,7 +9,7 @@ export class UsageQueryTiming {
         finally { this.durations[phase] += performance.now() - start; }
     }
 
-    header(): string {
-        return Object.entries(this.durations).map(([phase, duration]) => `${phase};dur=${duration.toFixed(3)}`).join(', ');
+    header(options?: Readonly<{ streaming: true }>): string {
+        return Object.entries(this.durations).filter(([phase]) => !options?.streaming || phase !== 'serialize').map(([phase, duration]) => `${phase};dur=${duration.toFixed(3)}`).join(', ');
     }
 }

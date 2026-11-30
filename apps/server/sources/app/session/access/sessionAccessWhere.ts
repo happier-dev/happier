@@ -88,26 +88,24 @@ function directShareWhere(input: AccessWhereInput, activeAccountResolved: boolea
  * primary key. Row-bounded callers keep the EXISTS form.
  */
 function composeAccessWhereBranches(input: AccessWhereInput, collective: Prisma.SessionWhereInput[] = [], activeAccountResolved = false,
-    directShareSessionIds?: readonly string[]): Prisma.SessionWhereInput[] {
+    directShareSessionIds?: readonly string[]) {
     const rule = SESSION_CAPABILITY_RULES[input.capability];
-    const owner: Prisma.SessionWhereInput = { accountId: input.accountId,
-        ...(activeAccountResolved ? {} : { account: { status: "active" as const } }) };
-    if (rule.level === "owner") return [owner];
-    return [
-        owner,
-        { accountId: { not: input.accountId }, AND: [createSessionTranscriptShareableWhere(), { OR: [
+    const owner = { accountId: input.accountId,
+        ...(activeAccountResolved ? {} : { account: { status: "active" as const } }) } satisfies Prisma.SessionWhereInput;
+    const recipient: Prisma.SessionWhereInput | undefined = rule.level === "owner" ? undefined
+        : { accountId: { not: input.accountId }, AND: [createSessionTranscriptShareableWhere(), { OR: [
             directShareSessionIds
                 ? { id: { in: [...new Set(directShareSessionIds)] } }
                 : { grants: { some: directShareWhere(input, activeAccountResolved) } },
             ...collective,
-        ] }] },
-    ];
+        ] }] };
+    return { owner, recipient };
 }
 
 function composeAccessWhere(input: AccessWhereInput, collective: Prisma.SessionWhereInput[] = [], activeAccountResolved = false,
     directShareSessionIds?: readonly string[]): Prisma.SessionWhereInput {
-    const branches = composeAccessWhereBranches(input, collective, activeAccountResolved, directShareSessionIds);
-    return branches.length === 1 ? branches[0]! : { OR: branches };
+    const { owner, recipient } = composeAccessWhereBranches(input, collective, activeAccountResolved, directShareSessionIds);
+    return recipient ? { OR: [owner, recipient] } : owner;
 }
 
 /**
@@ -127,10 +125,13 @@ export async function resolveLegacySessionPageAccessQueryInTx(tx: Tx, input: Acc
     const account = await tx.account.findUnique({ where: { id: input.accountId }, select: { status: true } });
     const shares = account?.status === "active" && SESSION_CAPABILITY_RULES[input.capability].level !== "owner"
         ? await readDirectShareFactsInTx(tx, [input.accountId]) : [];
-    const queryBranches: Prisma.SessionWhereInput[] = account?.status === "active"
-        ? composeAccessWhereBranches(input, [], true, directShareSessionIdsFor(input.capability, shares))
-        : [{ id: { in: [] } }];
-    return { where: queryBranches.length === 1 ? queryBranches[0]! : { OR: queryBranches }, queryBranches };
+    if (account?.status !== "active") {
+        const where = { id: { in: [] } };
+        return { where, queryBranches: [where] };
+    }
+    const { owner, recipient } = composeAccessWhereBranches(input, [], true, directShareSessionIdsFor(input.capability, shares));
+    const queryBranches = recipient ? [owner, recipient] : [owner];
+    return { where: recipient ? { OR: queryBranches } : owner, queryBranches };
 }
 
 /** Compose with domain filters through AND so a caller cannot overwrite access. */
@@ -151,12 +152,17 @@ async function buildEffectiveSessionAccessWhere(input: EffectiveAccessWhereInput
     return (await resolveEffectiveSessionAccessWhere(input)).where;
 }
 
+type OwnedSessionScope = Readonly<{ accountId: string; sessionId?: string }>;
+
 export async function resolveEffectiveSessionAccessWhere(
     input: EffectiveAccessWhereInput,
 ): Promise<Readonly<{
     where: Prisma.SessionWhereInput;
     /** Disjoint arms of the same admitted relation for ordered keyset reads. */
     queryBranches: readonly Prisma.SessionWhereInput[];
+    /** The admitted owner arm, including an exact Session for a runtime principal. */
+    ownedScope?: OwnedSessionScope;
+    recipientWhere?: Prisma.SessionWhereInput;
     qualifiedTeamIds: ReadonlySet<string>;
     collectiveAccessSnapshot: SessionCollectiveAccessSnapshot;
 }>> {
@@ -180,15 +186,15 @@ export async function resolveEffectiveSessionAccessWhere(
         const allowed = runtimePrincipal.accountId === input.accountId
             && await verifyCurrentMaterializedRunnerPrincipalInTx(input.tx, runtimePrincipal) !== null
             && capabilities[input.capability];
-        const where: Prisma.SessionWhereInput = allowed
-                ? {
-                    id: runtimePrincipal.sessionId,
-                    accountId: runtimePrincipal.accountId,
-                }
-                : { id: { in: [] } };
+        const owner = allowed ? { id: runtimePrincipal.sessionId, accountId: runtimePrincipal.accountId } : undefined;
+        const where: Prisma.SessionWhereInput = owner ?? { id: { in: [] } };
         return {
             where,
             queryBranches: [where],
+            ownedScope: owner && ({
+                accountId: owner.accountId,
+                sessionId: owner.id,
+            } satisfies Record<Exclude<keyof typeof owner, "accountId" | "id">, never>),
             qualifiedTeamIds: new Set(),
             collectiveAccessSnapshot: {
                 accountId: input.accountId,
@@ -207,11 +213,17 @@ export async function resolveEffectiveSessionAccessWhere(
         {},
     );
     const directShares = collectiveAccessSnapshot.directShares;
-    const queryBranches = composeAccessWhereBranches(input, collective, true,
+    const { owner, recipient } = composeAccessWhereBranches(input, collective, true,
         directShares && directShareSessionIdsFor(input.capability, directShares));
+    const queryBranches = recipient ? [owner, recipient] : [owner];
     return {
-        where: queryBranches.length === 1 ? queryBranches[0]! : { OR: queryBranches },
+        where: recipient ? { OR: queryBranches } : owner,
         queryBranches,
+        // Account status was established above, so the account relation clause is absent.
+        ownedScope: {
+            accountId: owner.accountId,
+        } satisfies Record<Exclude<keyof typeof owner, "accountId" | "account">, never>,
+        recipientWhere: recipient,
         qualifiedTeamIds: collectiveAccessSnapshot.qualifiedTeamIds,
         collectiveAccessSnapshot,
     };

@@ -1,3 +1,4 @@
+import { assertUsageMessageCountReadCost } from './usageReadCost.testkit';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -16,6 +17,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('U
     });
     afterAll(shutdownDbClient);
 
+    it('keeps narrow publication reads scoped per range and preserves broad results', () => assertUsageMessageCountReadCost('postgres'));
     it('reads covered history once and retains selective hydration when the window changes', async () => {
         const account = await db.account.create({ data: { encryptionMode: 'plain' } });
         // The diagnosed Account's 90D query returned this many rows in both evidence and body reads.

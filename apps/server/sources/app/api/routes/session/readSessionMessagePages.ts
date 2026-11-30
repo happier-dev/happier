@@ -1,8 +1,8 @@
 import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
-import { SESSION_ACCESS_SESSION_BATCH_SIZE, type SessionAccessOperationDecision } from '@/app/session/access/sessionAccess';
-import { readSessionTranscriptRowsInTx } from '@/app/session/access/readSessionTranscriptRows';
-import { resolveSessionTranscriptPublicationCeiling, type SessionTranscriptPublicationFields } from '@/app/session/sessionTranscriptPublicationPolicy';
+import { SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
+import { readSessionTranscriptRowsInTx, sessionTranscriptReadDenial, type SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
+import { resolveSessionTranscriptPublicationCeiling } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { projectSessionMessageAccountActors } from '@/app/session/messages/projectSessionMessageAccountActors';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
@@ -11,10 +11,7 @@ import type { readSessionMessagePage } from './readSessionMessagePage';
 import { SESSION_BATCH_MESSAGE_ROLES, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT, SESSION_MESSAGE_PAGE_ROW_SELECT, buildRequestedMessageRoleWhere, isAdmittedSessionListPreviewRequest, findAvailableSessionToolOutputs, projectSessionMessagePage, type SessionMessagePageResponse, type SessionMessagePageRow, } from './sessionMessagePageProjection';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { PRESENT_USER_REQUIRED_ERROR } from '@/app/api/utils/apiTokenRouteAdmission';
-export type SessionTranscriptAccessWitness = Readonly<{
-    row: SessionTranscriptPublicationFields & Readonly<{ id: string }>;
-    decision: SessionAccessOperationDecision;
-}> | null;
+export type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 
 /** The read-batch contract is one first page of all transcript roles per admitted Session. */
 export async function readSessionMessagePages(input: Readonly<{
@@ -26,8 +23,8 @@ export async function readSessionMessagePages(input: Readonly<{
     latestMessageOnly?: true;
     previewRequest?: Parameters<typeof readSessionMessagePage>[0]['previewRequest'];
 }>, snapshot?: Readonly<{
-    tx: Tx;
-    /** Present entries carry this snapshot's transcript decision, including an absent Session. */
+    tx?: Tx;
+    /** Present entries carry the admitted transcript decision, including an absent Session. */
     transcriptAccess?: ReadonlyMap<string, SessionTranscriptAccessWitness>;
 }>): Promise<ReadonlyMap<string, PromiseSettledResult<SessionMessagePageResponse>>> {
     const ids = [...new Set(input.sessionIds)];
@@ -47,7 +44,7 @@ export async function readSessionMessagePages(input: Readonly<{
     });
     if (!admittedIds.length)
         return results;
-    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot ? read(snapshot.tx) : inReadSnapshot(read);
+    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot?.tx ? read(snapshot.tx) : inReadSnapshot(read);
     const transcriptAccess = snapshot?.transcriptAccess;
     for (let offset = 0; offset < admittedIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = admittedIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
@@ -74,11 +71,7 @@ export async function readSessionMessagePages(input: Readonly<{
                     const decision = witness === undefined ? access?.decisions.get(sessionId) : witness?.decision;
                     if (decision?.status === 'allowed')
                         return [witness?.row ?? access!.rows.get(sessionId)!];
-                    denials.set(sessionId, decision?.status === 'authentication_required'
-                        ? { status: 403, body: { error: 'team_authentication_required' } }
-                        : decision?.status === 'authentication_unavailable'
-                            ? { status: 503, body: { error: 'team_authentication_unavailable' } }
-                            : { status: 404, body: { error: 'Session not found' } });
+                    denials.set(sessionId, sessionTranscriptReadDenial(decision));
                     return [];
                 });
                 // Each indexed subquery reads at most the existing page + lookahead.

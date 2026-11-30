@@ -34,7 +34,7 @@ import { registerSessionFilteredListingRoute } from "./registerSessionFilteredLi
 import { assembleProjectedSessionRecord, parseProjectedSessionByIdResponse } from './sessionRecordResponse';
 import { readSessionTurnsForRowsInTx } from './readSessionTurns';
 import { readSessionMessagePage } from './readSessionMessagePage';
-import type { SessionTranscriptAccessWitness } from './readSessionMessagePages';
+import type { SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import {
     createSessionMetadataListRepresentabilityWhere,
     createSessionMetadataPrivacyUpgradeRequiredResponse,
@@ -186,7 +186,7 @@ function sessionDetailFailure(error: unknown): SessionDetailCapture {
 
 /** One canonical detail owner: fact families are loaded per transport batch, never per Session. */
 export async function readSessionDetails(input: SessionDetailInput & Readonly<{ sessionIds: readonly string[]; underSessionId?: string }>,
-    snapshot?: Readonly<{ tx: Tx; transcriptAccess?: Map<string, SessionTranscriptAccessWitness> }>,
+    snapshot?: Readonly<{ tx?: Tx; transcriptAccess?: Map<string, SessionTranscriptAccessWitness> }>,
 ): Promise<ReadonlyMap<string, PromiseSettledResult<SessionDetailResponse>>> {
     const results = new Map<string, PromiseSettledResult<SessionDetailResponse>>();
     const ids = [...new Set(input.sessionIds)];
@@ -207,7 +207,7 @@ export async function readSessionDetails(input: SessionDetailInput & Readonly<{ 
     const readManagedIds = async (tx: Tx, sessionIds: readonly string[]) => input.underSessionId === undefined ? null : new Set(
         await readSessionManagedSubtreeSessionIdsInTx(tx, { accountId: userId, rootSessionId: input.underSessionId,
             authentication, sessionIds, ...(runtimeManagedSubtree ? { allowSessionRuntimeManagedSubtreeRead: true as const } : {}) }));
-    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot ? read(snapshot.tx) : captureReadSnapshot(read);
+    const capture = <T>(read: (tx: Tx) => Promise<T>) => snapshot?.tx ? read(snapshot.tx) : captureReadSnapshot(read);
     for (let offset = 0; offset < ids.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
         const batch = ids.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
         try {

@@ -12,7 +12,7 @@ import { readAccountStoredContentCompatibilityForHttpRequest } from '@/app/clien
 import { readSessionDetails } from '@/app/api/routes/session/registerSessionListingRoutes';
 import { readSessionTurnsBatch } from '@/app/api/routes/session/readSessionTurns';
 import { readSessionMessagePages } from '@/app/api/routes/session/readSessionMessagePages';
-import { readSessionTranscriptRowsInTx } from '@/app/session/access/readSessionTranscriptRows';
+import { sessionTranscriptReadDenial, type SessionTranscriptAccessWitness } from '@/app/session/access/readSessionTranscriptRows';
 import { applySessionTranscriptPublicationCeiling, hasSessionTranscriptPublicationLiveFacts,
     resolveSessionTranscriptPublicationCeiling, resolveSessionTranscriptPublicationRecencyMs } from '@/app/session/sessionTranscriptPublicationPolicy';
 import { projectSessionEffectiveAccessV1, SESSION_ACCESS_SESSION_BATCH_SIZE } from '@/app/session/access/sessionAccess';
@@ -21,13 +21,13 @@ import { readActorSessionSystemRecordsV1 } from '@/app/session/systemRecords/ses
 import { sessionSystemRecordV1ErrorStatus } from '@/app/session/systemRecords/sessionSystemRecordSerialization';
 import { inReadSnapshot } from '@/storage/inTx';
 import { readDatabaseErrorCode } from '@/storage/transactionErrors';
-import { readSessionEvidenceCandidateIdsInTx, selectSessionEvidenceSubjectsInTx } from './selectSessionEvidenceSubjects';
+import { createSessionEvidenceWindowSelectorInTx, readSessionEvidenceCandidateIdsInTx, selectSessionEvidenceSubjectsInTx } from './selectSessionEvidenceSubjects';
 import { readSessionMessageEvidenceRowsInTx, type UsageMessageEvidenceStorageRow } from './readSessionMessageEvidenceRows';
 import { readUsageSessionMessageProjection } from './messageEvidenceProjection';
 import { readSessionStateEvidenceRowsInTx, type UsageStateEvidenceStorageRow } from './readSessionStateEvidenceRows';
 import { Readable } from 'node:stream';
 
-/** Query demand owns the selected subjects and content-free read; Session owners still admit each component. */
+/** Query demand owns the selected subjects and content-free read; Session owners admit the detail and transcript capabilities. */
 export function registerSessionEvidenceRoute(app: Fastify): void {
     app.post<{ Body: UsageSessionEvidenceRequest; Reply: UsageSessionEvidenceResponse | Readable }>(USAGE_SESSION_EVIDENCE_PATH, {
         preHandler: app.authenticate,
@@ -36,20 +36,21 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
         const authentication = readSessionAccessAuthenticationFromRequest(request);
         const compatibility = readAccountStoredContentCompatibilityForHttpRequest(request);
         const selected = await inReadSnapshot(async tx => {
-            let candidates: Promise<string[]> | undefined;
+            const selectWindowSubjects = createSessionEvidenceWindowSelectorInTx(tx, {
+                accountId: request.userId, authentication, nowMs: request.body.nowMs,
+            });
             const result: UsageSessionEvidenceResponse['requests'] = [];
             for (const demand of request.body.requests) {
                 if (reply.raw.destroyed) break;
                 const explicit = demand.sessionIds ?? (demand.query.session === null ? undefined
                     : typeof demand.query.session === 'string' ? [demand.query.session] : demand.query.session);
-                const accessible = () => candidates ??= readSessionEvidenceCandidateIdsInTx(tx, { accountId: request.userId, authentication });
                 // A named wake asks only whether those Sessions join the window.
                 const sessionIds = explicit !== undefined ? [...new Set(explicit)]
                     : !usageQueryNeedsSessionCandidates(demand.query) ? []
+                    : demand.candidateSessionIds === undefined ? await selectWindowSubjects(demand.query)
                     : await selectSessionEvidenceSubjectsInTx(tx, { accountId: request.userId, query: demand.query, nowMs: request.body.nowMs,
-                        candidateIds: demand.candidateSessionIds === undefined ? await accessible()
-                            : await readSessionEvidenceCandidateIdsInTx(tx, { accountId: request.userId, authentication,
-                                candidateIds: demand.candidateSessionIds }) });
+                        candidateIds: await readSessionEvidenceCandidateIdsInTx(tx, { accountId: request.userId, authentication,
+                            candidateIds: demand.candidateSessionIds }) });
                 result.push({ query: demand.query, sessionIds });
             }
             return result;
@@ -121,62 +122,66 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
             return sendEvidence(results);
         }
         const privateStateIds = new Set<string>();
+        const transcriptAccess = new Map<string, SessionTranscriptAccessWitness>();
         const details = await readSessionDetails({ userId: request.userId, authentication, sessionIds: ids,
             accessProjectionVersion: 1, storedContentCompatibility: compatibility, includePrivateRuleProjection: false,
-            usageProjection: true, onUsageStateAdmission: (id, admitted) => { if (admitted) privateStateIds.add(id); } });
+            usageProjection: true, onUsageStateAdmission: (id, admitted) => { if (admitted) privateStateIds.add(id); } }, { transcriptAccess });
         const evidenceIds = new Set(selected.flatMap(row => row.query.includeSessionEvidence ? row.sessionIds : []));
         const transcriptIds = new Set(selected.flatMap(row => row.query.includeSessionEvidence && row.query.includeTranscriptEvidence ? row.sessionIds : []));
         const readableIds = ids.filter(id => { const detail = details.get(id); return detail?.status === 'fulfilled' && detail.value.status === 200; });
-        const turns = await readSessionTurnsBatch({ userId: request.userId, authentication,
-            sessionIds: readableIds.filter(id => evidenceIds.has(id)) });
         const plainIds = readableIds.filter(id => { const result = details.get(id); return transcriptIds.has(id)
             && result?.status === 'fulfilled' && result.value.status === 200 && result.value.body.session.encryptionMode === 'plain'; });
         const plainIdSet = new Set(plainIds);
         const opaqueIds = readableIds.filter(id => transcriptIds.has(id) && !plainIdSet.has(id));
         const stateIds = readableIds.filter(id => { const detail = details.get(id); return evidenceIds.has(id)
             && detail?.status === 'fulfilled' && detail.value.status === 200 && detail.value.body.session.encryptionMode === 'plain'; });
-        const stateById = new Map<string, UsageStateEvidenceStorageRow>();
-        const stateFailures = new Map<string, ReturnType<typeof unavailable>>();
-        for (let offset = 0; offset < stateIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-            const batch = stateIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
-            try {
-                const rows = await inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx,
-                    batch.map(id => ({ id, privateState: privateStateIds.has(id) }))));
-                for (const row of rows) stateById.set(row.id, row);
-            } catch (reason) {
-                for (const id of batch) stateFailures.set(id, unavailable(reason));
-            }
-        }
         if (reply.raw.destroyed) { reply.hijack(); return; }
-        const opaque = await readSessionMessagePages({ userId: request.userId, authentication,
-            sessionIds: opaqueIds, previewRequest: request, includeAccountActors: false });
-        const plainCapture: { rows: UsageMessageEvidenceStorageRow[]; admitted: Set<string>;
-            denied: Map<string, { status: 403 | 404 | 503; body: { error: string } }> } = {
-                rows: [], admitted: new Set(), denied: new Map(),
-            };
-        for (let offset = 0; offset < plainIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
-            const batch = plainIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
-            try {
-                const captured = await inReadSnapshot(async tx => {
-                    const access = await readSessionTranscriptRowsInTx(tx, { accountId: request.userId, sessionIds: batch, authentication });
-                    const denied = new Map<string, { status: 403 | 404 | 503; body: { error: string } }>();
-                    const subjects = batch.flatMap(id => access.decisions.get(id)?.status === 'allowed'
-                        && access.rows.has(id) ? [{ id, maximumSeq: resolveSessionTranscriptPublicationCeiling(access.rows.get(id)!) }]
-                        : (denied.set(id, access.decisions.get(id)?.status === 'authentication_required'
-                            ? { status: 403, body: { error: 'team_authentication_required' } }
-                            : access.decisions.get(id)?.status === 'authentication_unavailable'
-                                ? { status: 503, body: { error: 'team_authentication_unavailable' } }
-                                : { status: 404, body: { error: 'Session not found' } }), []));
-                    return { rows: await readSessionMessageEvidenceRowsInTx(tx, subjects, USAGE_COLLABORATION_TOOL_LEAF_KEYS),
-                        admitted: subjects.map(subject => subject.id), denied };
-                });
-                for (const row of captured.rows) plainCapture.rows.push(row);
-                for (const id of captured.admitted) plainCapture.admitted.add(id);
-                for (const [id, denial] of captured.denied) plainCapture.denied.set(id, denial);
-            } catch (reason) {
-                for (const id of batch) plainCapture.denied.set(id, unavailable(reason));
+        const readState = async () => {
+            const rows = new Map<string, UsageStateEvidenceStorageRow>();
+            const failures = new Map<string, ReturnType<typeof unavailable>>();
+            for (let offset = 0; offset < stateIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                const batch = stateIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                try {
+                    const captured = await inReadSnapshot(tx => readSessionStateEvidenceRowsInTx(tx,
+                        batch.map(id => ({ id, privateState: privateStateIds.has(id) }))));
+                    for (const row of captured) rows.set(row.id, row);
+                } catch (reason) {
+                    for (const id of batch) failures.set(id, unavailable(reason));
+                }
             }
-        }
+            return { rows, failures };
+        };
+        const readPlain = async () => {
+            const denied = new Map<string, ReturnType<typeof sessionTranscriptReadDenial> | ReturnType<typeof unavailable>>();
+            const rows: UsageMessageEvidenceStorageRow[] = [];
+            const admitted = new Set<string>();
+            for (let offset = 0; offset < plainIds.length; offset += SESSION_ACCESS_SESSION_BATCH_SIZE) {
+                const batch = plainIds.slice(offset, offset + SESSION_ACCESS_SESSION_BATCH_SIZE);
+                const subjects = batch.flatMap(id => {
+                    const witness = transcriptAccess.get(id);
+                    if (witness?.decision.status === 'allowed') return [{ id, maximumSeq: resolveSessionTranscriptPublicationCeiling(witness.row) }];
+                    denied.set(id, sessionTranscriptReadDenial(witness?.decision));
+                    return [];
+                });
+                if (subjects.length === 0) continue;
+                try {
+                    const captured = await inReadSnapshot(tx => readSessionMessageEvidenceRowsInTx(tx, subjects, USAGE_COLLABORATION_TOOL_LEAF_KEYS));
+                    for (const row of captured) rows.push(row);
+                    for (const { id } of subjects) admitted.add(id);
+                } catch (reason) {
+                    for (const { id } of subjects) denied.set(id, unavailable(reason));
+                }
+            }
+            return { rows, admitted, denied };
+        };
+        const [turns, stateCapture, opaque, plainCapture] = await Promise.all([
+            readSessionTurnsBatch({ userId: request.userId, authentication, transcriptAccess,
+                sessionIds: readableIds.filter(id => evidenceIds.has(id)) }),
+            readState(),
+            readSessionMessagePages({ userId: request.userId, authentication,
+                sessionIds: opaqueIds, previewRequest: request, includeAccountActors: false }, { transcriptAccess }),
+            readPlain(),
+        ]);
         if (reply.raw.destroyed) { reply.hijack(); return; }
         const messages = new Map<string, UsageSessionMessageProjection[]>();
         const malformed = new Set<string>();
@@ -193,10 +198,10 @@ export function registerSessionEvidenceRoute(app: Fastify): void {
         for (const sessionId of ids) {
             const detail = details.get(sessionId);
             const result: UsageSessionEvidenceResponse['results'][number] = { sessionId,
-                detail: stateFailures.get(sessionId) ?? (!detail ? unavailable(undefined) : detail.status === 'rejected' ? unavailable(detail.reason) : detail.value) };
+                detail: stateCapture.failures.get(sessionId) ?? (!detail ? unavailable(undefined) : detail.status === 'rejected' ? unavailable(detail.reason) : detail.value) };
             const turn = turns.get(sessionId);
             if (turn) result.turns = turn.status === 'fulfilled' ? turn.value : unavailable(turn.reason);
-            const state = stateById.get(sessionId);
+            const state = stateCapture.rows.get(sessionId);
             if (state && Number(state.known) === 1 && Number(state.malformed) === 0 && result.turns?.status === 200) {
                 const readMap = <T>(value: unknown, parse: (entry: unknown) => { success: boolean; data?: T }): Record<string, T> | null => {
                     let opened: unknown = value;
