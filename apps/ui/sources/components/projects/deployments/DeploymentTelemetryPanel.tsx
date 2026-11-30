@@ -19,6 +19,7 @@ import {
   CapturedRequestSlowest,
   CapturedRequestWaterfall,
   captureSummaryFailed,
+  countCapturedQueryExecutions,
   requestLabelOf,
   type CaptureEndpointAction,
   type CaptureListDetail,
@@ -658,7 +659,7 @@ export function TelemetryMenu({ onOpenSettings = null, onAddTelemetry = null, op
 
 type RequestRead =
   | Readonly<{ kind: 'loading' }>
-  | Readonly<{ kind: 'ready'; trace: Awaited<ReturnType<TelemetryCaptureReads['trace']>> }>
+  | Readonly<{ kind: 'ready'; trace: Awaited<ReturnType<TelemetryCaptureReads['trace']>>; queryCount: number }>
   | Readonly<{ kind: 'unavailable'; code: string; reason?: string; failure?: ReturnType<typeof telemetryCaptureFailure> }>;
 
 /** A trace row's request (lab p7AddNow-trace): what it was, where its time went, its waterfall and its logs. */
@@ -692,7 +693,9 @@ export function TelemetryRequestDetail(props: Readonly<{
     const controller = new AbortController();
     setRead({ kind: 'loading' });
     reads.trace(traceId, controller.signal).then(
-      trace => { if (!controller.signal.aborted) setRead({ kind: 'ready', trace }); },
+      trace => {
+        if (!controller.signal.aborted) setRead({ kind: 'ready', trace, queryCount: countCapturedQueryExecutions(trace.summaries) });
+      },
       (error: unknown) => {
         if (controller.signal.aborted) return;
         const failure = telemetryCaptureFailure(error);
@@ -704,7 +707,7 @@ export function TelemetryRequestDetail(props: Readonly<{
     return () => controller.abort();
   }, [reads, active, traceId, attempt]);
   const readBody = React.useCallback((id: string) => active ? reads.logBody(id) : Promise.reject(new Error('telemetry_unavailable')), [active, reads]);
-  const queries = read.kind === 'ready' ? read.trace.summaries.filter(summary => summary.kind === 'query').length : null;
+  const queries = read.kind === 'ready' ? read.queryCount : null;
   const findings = active && read.kind === 'ready'
     ? read.trace.findings?.filter(candidate => candidate.verification.observationKey === request.id)
     : undefined;

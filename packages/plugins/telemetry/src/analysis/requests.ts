@@ -1,3 +1,5 @@
+import type { DatabaseCaptureSummaryV1 } from '@happier-dev/database-protocol';
+
 export interface RequestSpanEvidence {
     traceId: string;
     spanId: string;
@@ -40,6 +42,25 @@ export interface LogicalDatabaseExecution {
 
 export interface AttributedDatabaseExecution extends LogicalDatabaseExecution {
     request: RequestSpanEvidence | undefined;
+}
+
+export function captureDatabaseExecutionEvidence(summary: DatabaseCaptureSummaryV1): DatabaseExecutionEvidence | undefined {
+    if (summary.kind !== 'query' || summary.source === 'capture') return undefined;
+    return { observationId: summary.id, source: summary.source,
+        traceId: summary.traceId ?? undefined, spanId: summary.spanId ?? undefined,
+        parentSpanId: summary.parentSpanId ?? undefined, executionIdentity: summary.executionIdentity ?? undefined,
+        retryOf: summary.retryOf ?? undefined, shape: summary.shape ?? null, statementKind: summary.statementKind ?? 'unknown',
+        parameterIdentity: summary.parameterIdentity ?? undefined, durationMs: summary.durationMs ?? 0, callsite: summary.callsite ?? undefined,
+    };
+}
+
+export function countCapturedQueryExecutions(summaries: readonly DatabaseCaptureSummaryV1[]): number {
+    const queries: DatabaseExecutionEvidence[] = [];
+    for (const summary of summaries) {
+        const query = captureDatabaseExecutionEvidence(summary);
+        if (query) queries.push(query);
+    }
+    return correlateDatabaseExecutions(queries).length;
 }
 
 /** Only explicit trace/span plus execution identity can combine independent source observations. */

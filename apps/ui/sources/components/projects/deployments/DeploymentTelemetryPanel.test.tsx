@@ -633,6 +633,29 @@ describe('Environment Telemetry tabs', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('counts the executions in a trace once when Capture has both wire and SDK evidence', async () => {
+    const query = { worktree: request.worktree, kind: 'query', at: request.at, traceId: request.traceId,
+      shape: 'SELECT ?', durationMs: 2 } as const;
+    const { invoke } = collector(() => ({ ok: true, source, traceId: request.traceId,
+      repeatedQueries: [], slowChildSpans: [], logCorrelations: [], summaries: [
+        request,
+        { ...query, id: 'wire-a', source: 'wire', spanId: 'paired', executionIdentity: 'paired-execution' },
+        { ...query, id: 'sdk-a', source: 'otlp', spanId: 'paired', executionIdentity: 'paired-execution',
+          parentSpanId: request.spanId, spanKind: 3 },
+        { ...query, id: 'wire-b', source: 'wire' },
+        { ...query, id: 'sdk-c', source: 'otlp', spanId: 'unpaired', parentSpanId: request.spanId, spanKind: 3 },
+      ] }));
+    const reads = createTelemetryCaptureReads(invoke, { scope: lifetime.scope, collectorMachineId: 'collector',
+      environmentId: source.environmentId, serverIdentityId: source.serverId });
+    const screen = await renderScreen(<AppPresentationPlatformProvider><CoreCollectionScope>
+      <TelemetryRequestDetail reads={reads} lifetime={lifetime} active request={request} locale="en" />
+    </CoreCollectionScope></AppPresentationPlatformProvider>);
+    try {
+      await settle();
+      expect(screen.getTextContent()).toContain('3 queries');
+    } finally { await screen.unmount(); }
+  });
+
   it('opens a trace row as its request: one trace read by its id, then where its time went and its logs', async () => {
     const { invoke, calls } = collector(answers);
     const screen = await mount(invoke);

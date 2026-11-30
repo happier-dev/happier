@@ -1,7 +1,7 @@
 import type { DatabaseCaptureLogCorrelationV1 } from '@happier-dev/database-protocol';
 import { DatabaseWorktreeTargetV1Schema } from '@happier-dev/plugin-sdk/database';
 import type { createCaptureStore, CaptureListInput, CaptureSummary, CaptureEndpointListInput, CaptureEndpointSummary as StoredEndpointSummary } from './store/capture.js';
-import { analyzeRequestQueries, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
+import { analyzeRequestQueries, captureDatabaseExecutionEvidence, type DatabaseExecutionEvidence, type RequestSpanEvidence } from './analysis/requests.js';
 export type { CaptureEndpointCursor } from './store/capture.js';
 export type CaptureEndpointSummary = StoredEndpointSummary & Readonly<{ errorRate: number | null }>;
 
@@ -18,12 +18,8 @@ function evidence(summaries: readonly CaptureSummary[]): { spans: RequestSpanEvi
             traceId: summary.traceId, spanId: summary.spanId, kind: summary.spanKind,
             ...(summary.parentSpanId ? { parentSpanId: summary.parentSpanId } : {}),
         });
-        if (summary.kind === 'query' && summary.source !== 'capture') queries.push({ observationId: summary.id, source: summary.source,
-            traceId: summary.traceId ?? undefined, spanId: summary.spanId ?? undefined,
-            parentSpanId: summary.parentSpanId ?? undefined, executionIdentity: summary.executionIdentity ?? undefined,
-            retryOf: summary.retryOf ?? undefined, shape: summary.shape ?? null, statementKind: summary.statementKind ?? 'unknown',
-            parameterIdentity: summary.parameterIdentity ?? undefined, durationMs: summary.durationMs ?? 0, callsite: summary.callsite ?? undefined,
-        });
+        const query = captureDatabaseExecutionEvidence(summary);
+        if (query) queries.push(query);
     }
     return { spans, queries };
 }

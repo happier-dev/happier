@@ -12,6 +12,7 @@ export {
   type CapturedTraceV1,
 } from './CapturedRequest.js';
 export { captureSummaryFailed } from './model.js';
+export { countCapturedQueryExecutions } from '../../analysis/requests.js';
 export { projectWaterfall, slowestSteps } from '../traceWaterfall.js';
 /** The metric vocabulary the Telemetry widgets read, shared with the Environment's Metrics view. */
 export {
