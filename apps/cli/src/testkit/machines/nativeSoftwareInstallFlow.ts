@@ -1,6 +1,7 @@
 import { createNativeSoftwareInstallFixture, osStore, type NativeSoftwareScenario } from '@/testkit/machines/nativeSoftwareInstall';
 import { nativeTerminal } from '@/testkit/machines/nativeSoftwareOs';
 import axios, { AxiosHeaders } from 'axios';
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { randomBytes } from 'node:crypto';
 import { sealAccountSettingsV2RawContent } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { expect, onTestFailed, onTestFinished, vi } from 'vitest';
@@ -220,6 +221,14 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
     const features = FeaturesResponseSchema.parse({ features: { automations: { enabled: true }, workflows: { enabled: true } },
       capabilities: { serverIdentity: { serverIdentityId: 'srv_home' } } });
     const originalFetch = globalThis.fetch;
+    const requestHome = axios.request.bind(axios);
+    const homeRequest = vi.spyOn(axios, 'request').mockImplementation(async config => {
+      if (config.method === 'GET'
+        && config.url === `https://native-software.invalid${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`) {
+        return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+      }
+      return requestHome(config);
+    });
     const homeFetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async (request, init) => {
       const url = new URL(request instanceof Request ? request.url : String(request));
       if (url.origin === fixture.controlHttpOrigin()) {
@@ -420,7 +429,7 @@ export async function exercisePublicPackagePlanApply(scenario: NativeSoftwareSce
         throw error;
       }
     });
-    onTestFinished(() => { homeHttp.mockRestore(); homeFetch.mockRestore(); });
+    onTestFinished(() => { homeHttp.mockRestore(); homeFetch.mockRestore(); homeRequest.mockRestore(); });
     phase = 'start_installed_native_runtime';
     await fixture.startInstalledRuntime();
     if (exerciseInstalled) {

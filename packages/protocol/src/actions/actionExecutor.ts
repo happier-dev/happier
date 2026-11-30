@@ -92,7 +92,7 @@ export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApproval
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReview.js';
 import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
-import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, buildApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
+import { resolveApprovalOriginForRequest, projectActionApprovalOrigin, projectActionObservationContext, resolveApprovalRequestingSessionId, projectApprovalExecutionOriginCaller, resolveApprovalExecutionOriginV1, isApprovalActionId, isApprovalRequestActionReplayAdmitted, isBlockingApprovalRequest } from './executor/approvalOrigins.js';
 import { isPresentUserApprovalDecisionForOrigin, resolveMachineServiceLogsApprovalLifetime } from './executor/approvalOrigins.js';
 import { DEPLOYMENT_TEARDOWN_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PREPARE_ACTION_ID_V1, DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1, DEPLOYMENT_ENVIRONMENT_TELEMETRY_SET_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1, isDeploymentRolloutActionIdV1 } from '../deployments/deploymentActionIdsV1.js';
 import { projectDeploymentReviewedCandidateV1 } from '../deployments/deploymentCandidatePublicationV1.js';
@@ -452,7 +452,7 @@ import { SearchConversationsInputV1Schema } from './actionSpecs.js';
 import { resolveSubagentLaunchStructuredSend } from '../messages/structured/subagentLaunchV1.js';
 import { resolveSubagentCommandStructuredSend } from '../messages/structured/subagentCommandV1.js';
 import { ParticipantRecipientRoutingIdentityV1Schema } from '../messages/structured/participantMessageV1.js';
-import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
+import { ApprovalExecutionOriginV1Schema, StoredApprovalRequestSchema, isHistoricalPublishApprovalRequestV2, isSessionDiscussionApprovalPublicationV1, readApprovalRequesterDecisionV1, admitApprovalRequesterDecisionV1, resolveApprovalRequesterConfirmationV1, type ApprovalRequest, type ApprovalRequestV1, type ApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { projectApprovalExecutionFailureV2 } from '../approvals/approvalExecutionFailure.js';
 import { canReplayApprovalResultDeliveryV1, isApprovalResultRouteUnavailableV1, resolveApprovalRequestExecutionInput, settleApprovalRequestReplayInputs } from '../approvals/approvalRequestTransition.js';
 import { ProviderConnectionIdSchema } from '../providers/ids.js';
@@ -896,14 +896,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       cursor = page.nextCursor ?? null;
     } while (cursor);
   };
-  const prepareApprovalExecutionOrigin = async (params: Parameters<typeof buildApprovalExecutionOriginV1>[0]) => {
+  const prepareApprovalExecutionOrigin = async (params: Parameters<typeof resolveApprovalExecutionOriginV1>[0]) => {
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
     const prepared = await (params.context.prepareAdmittedExecutionOrigin?.() ?? deps.prepareApprovalExecutionOriginContext?.({
       targetSessionId: params.targetSessionId,
       ...(params.context.signal ? { signal: params.context.signal } : {}),
     }));
     if (params.context.signal?.aborted) throw createActionExecuteFailureError({ ok: false, errorCode: 'cancelled', error: 'cancelled' });
-    return buildApprovalExecutionOriginV1({
+    return resolveApprovalExecutionOriginV1({
       ...params,
       context: prepared ? { ...params.context, ...prepared } : params.context,
       ...(prepared?.defaultSessionMachineId !== undefined
@@ -1004,13 +1004,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       input: args.actionArgs, required: args.sharedRequesterRequest });
     if (!requesterAdmission.ok) return requesterAdmission;
     const { requesterConfirmation } = requesterAdmission;
-    const executionOriginV1 = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
+    const originAdmission = await prepareApprovalExecutionOrigin({ actionId, input: args.actionArgs,
       admittedInput: input, context: ctx, targetSessionId, hostChild: args.hostChild === true,
       ...(requesterConfirmation ? { requesterConfirmation } : {}) });
-    if (!executionOriginV1) {
-      const errorCode = requesterConfirmation ? 'approval_requester_unavailable' : 'approval_origin_unavailable';
-      return { ok: false, errorCode, error: requesterConfirmation ? APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 : errorCode };
-    }
+    if (!originAdmission.ok) return originAdmission;
+    const { origin: executionOriginV1 } = originAdmission;
     if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
     const now = Date.now();
     const requestedSurface = parseActionSurfaceKey(ctx.surface);
@@ -4239,11 +4237,12 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // The safe Action carrier cannot decide whether its contributed receiver
     // needs approval. Give a Workflow's exact stored consent to that receiver.
     const workflowContributedApproval = actionId === ACTION_INVOKE_ACTION_ID_V1 && workflowRunId !== undefined;
-    if ((baseApprovalRouting.required || workflowContributedApproval) && !baseApprovalRouting.deciderRequirement
-      && !childrenPreparation.requiredByPolicy && deps.readApprovedOperation && !canReuseWorkflowStepApprovedOperation) {
+    const workflowApprovalReader = !baseApprovalRouting.deciderRequirement && !childrenPreparation.requiredByPolicy
+      && !canReuseWorkflowStepApprovedOperation ? deps.readApprovedOperation : undefined;
+    if ((baseApprovalRouting.required || workflowContributedApproval) && workflowApprovalReader) {
       let approvedOperation: Awaited<ReturnType<NonNullable<ActionExecutorDeps['readApprovedOperation']>>> = null;
       try {
-        approvedOperation = await deps.readApprovedOperation({ ...(workflowRunId ? { runId: workflowRunId } : {}),
+        approvedOperation = await workflowApprovalReader({ ...(workflowRunId ? { runId: workflowRunId } : {}),
           actionId, input: admittedInput, semanticInput, context: ctx,
           phase: existingAdmission ? 'dispatch' : 'prepare' });
         if (!ctx.signal?.aborted) {
@@ -4424,6 +4423,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ...(legacyMetadataLabel ? { legacyMetadataLabel } : {}) },
       () => executeCoreTerminal(actionId, reviewInput, reviewContext, true, legacyMetadataLabel,
         undefined, false, undefined, false, undefined, hostInternal));
+    }
+
+    // The coordinator records the admitting invocation between prepare and run.
+    // Until then an absent row cannot distinguish missing consent from an exact reviewed step.
+    if (options?.prepareOnly && approvalRouting.required && !isApprovalAction
+      && workflowRunId && ctx.actionCaller?.kind === 'workflowRun' && ctx.executionRunWorkflowRunId === workflowRunId
+      && !workflowApprovedOperationResolved && workflowApprovalReader) {
+      return ready(retainPreparedAdmission(admittedInput, ctx));
     }
 
     try {
@@ -7145,7 +7152,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
             ...(invocation.clientId === undefined ? {} : { clientId: invocation.clientId }),
             ...(invocation.messageActionReference ? { messageActionReference: invocation.messageActionReference } : {}),
             context: executionContext,
-            ...(approvalExecutionOrigin ? { approvalExecutionOrigin } : {}),
+            ...(approvalExecutionOrigin.ok ? { approvalExecutionOrigin: approvalExecutionOrigin.origin } : {}),
             ...(ctx.requiredContributedActionDangerLevel ? { requiredDangerLevel: ctx.requiredContributedActionDangerLevel } : {}),
             ...(deps.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: deps.resolveEnvironmentApprovalScope } : {}),
             ...(executionContext.signal ? { signal: executionContext.signal } : {}),
@@ -7226,7 +7233,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
                 return unwrap(await deps.invokeContributedAction!({
                   ...invocation,
                   context: ctx,
-                  ...(approvalExecutionOrigin ? { approvalExecutionOrigin } : {}),
+                  ...(approvalExecutionOrigin.ok ? { approvalExecutionOrigin: approvalExecutionOrigin.origin } : {}),
                   ...(deps.resolveEnvironmentApprovalScope ? { resolveEnvironmentApprovalScope: deps.resolveEnvironmentApprovalScope } : {}),
                   ...(options.signal ? { signal: options.signal } : {}),
                 }));
@@ -8142,17 +8149,15 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           input: approvalActionArgs, required: sharedRequesterRequest });
         if (!requesterAdmission.ok) return requesterAdmission;
         const { requesterConfirmation } = requesterAdmission;
-        const executionOriginV1 = await prepareApprovalExecutionOrigin({
+        const originAdmission = await prepareApprovalExecutionOrigin({
           actionId: targetActionId,
           input: approvalActionArgs,
           context: ctx,
           targetSessionId,
           ...(requesterConfirmation ? { requesterConfirmation } : {}),
         });
-        if (!executionOriginV1) {
-          const errorCode = requesterConfirmation ? 'approval_requester_unavailable' : 'approval_origin_unavailable';
-          return { ok: false, errorCode, error: requesterConfirmation ? APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 : errorCode };
-        }
+        if (!originAdmission.ok) return originAdmission;
+        const { origin: executionOriginV1 } = originAdmission;
         if (ctx.signal?.aborted) {
           return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
         }

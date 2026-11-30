@@ -1,4 +1,5 @@
-import { ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1, ApprovalExecutionOriginV1Schema, ApprovalRequestOriginV1Schema, isApprovalRequesterConfirmationBoundToOriginV1, type ApprovalRequesterConfirmationV1, type ApprovalExecutionOriginCallerV1, type ApprovalExecutionOriginV1, type ApprovalRequest, type ApprovalRequestOriginV1 } from '../../approvals/approvalRequestV1.js';
+import type { ActionExecuteResult } from '../actionExecutionResult.js';
 import { ACTION_ID_FAMILIES_V1, isLocalServiceStopActionIdV1, isWorkspaceSyncRelationshipControlActionId, type ActionId } from '../actionIds.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
 import type { ActionCaller, ActionExecutorContext } from './types.js';
@@ -166,7 +167,7 @@ function refuseUnmappedApprovalCaller(_caller: never): null {
   return null;
 }
 
-export function buildApprovalExecutionOriginV1(params: Readonly<{
+type ApprovalExecutionOriginInput = Readonly<{
   actionId: ActionId;
   input: unknown;
   admittedInput?: unknown;
@@ -177,18 +178,37 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
   requesterConfirmation?: ApprovalRequesterConfirmationV1;
   /** The executor's private host-child dispatch admitted this invocation. */
   hostChild?: boolean;
-}>): ApprovalExecutionOriginV1 | null {
+}>;
+
+export function buildApprovalExecutionOriginV1(params: ApprovalExecutionOriginInput): ApprovalExecutionOriginV1 | null {
+  const resolved = resolveApprovalExecutionOriginV1(params);
+  return resolved.ok ? resolved.origin : null;
+}
+
+export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOriginInput):
+  | Readonly<{ ok: true; origin: ApprovalExecutionOriginV1 }>
+  | Extract<ActionExecuteResult, Readonly<{ ok: false }>> {
+  const refuse = (check: string, errorClass: 'Error' | '$ZodError' = 'Error') => {
+    const errorCode = params.requesterConfirmation ? 'approval_requester_unavailable' : 'approval_origin_unavailable';
+    return {
+      ok: false as const,
+      errorCode,
+      error: params.requesterConfirmation ? APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 : errorCode,
+      failureCause: { phase: `approval.origin.${check}`, errorClass, errorCode, httpStatus: null },
+    };
+  };
   const authority = params.context.authority ?? 'account_automation';
   const requestedSurface = parseActionSurfaceKey(params.context.surface);
   const inputRecord = readRecord(params.input);
   const inputExecutionTarget = readRecord(inputRecord.executionTarget);
   const serverId = normalizeId(params.context.serverId) || normalizeId(inputExecutionTarget.serverId);
-  if (!requestedSurface || !serverId) return null;
+  if (!requestedSurface) return refuse('surface');
+  if (!serverId) return refuse('server_id');
 
   const caller = projectApprovalExecutionOriginCaller(
     params.context.actionCaller ?? { kind: 'host' as const },
   );
-  if (!caller) return null;
+  if (!caller) return refuse('caller');
 
   const recipient = readRecord(inputRecord.recipient);
   const runId = normalizeId(params.context.runtimeRunId)
@@ -196,7 +216,7 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
     || normalizeId(inputRecord.runId);
   const externalCredential = params.context.externalActionCredential;
   const externalAuthorization = params.context.externalActionExecutionAuthorization;
-  if (externalCredential && !externalAuthorization) return null;
+  if (externalCredential && !externalAuthorization) return refuse('external_action_execution_authorization');
   // Preserve the Home-admitted principal family, rather than turning genuine
   // Account/UI or Session automation into descriptive PAT provenance.
   const accountBinding = externalAuthorization && 'authentication' in externalAuthorization.binding
@@ -208,7 +228,7 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
       ? normalizeId(sessionActionOrigin?.caller.sessionId === caller.sessionId ? accountBinding?.sessionActionSource?.machineId : undefined)
       : normalizeId(requesterSession.defaultSessionId) === caller.sessionId
         ? normalizeId(requesterSession.defaultSessionMachineId) : '';
-  if (sessionActionOrigin && params.context.workspaceWrites !== sessionActionOrigin.workspaceWrites) return null;
+  if (sessionActionOrigin && params.context.workspaceWrites !== sessionActionOrigin.workspaceWrites) return refuse('workspace_writes');
   const surface = externalAuthorization
     ? accountBinding
       ? sessionActionOrigin || accountBinding.workflowActionOrigin || caller.kind === 'workflowRun'
@@ -221,7 +241,7 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
     : requestedSurface;
   let externalActionInputSignature: string | undefined;
   if (externalAuthorization) {
-    if (!params.context.signExternalActionApprovalInput) return null;
+    if (!params.context.signExternalActionApprovalInput) return refuse('approval_input_signer');
     try {
       externalActionInputSignature = params.context.signExternalActionApprovalInput({
         actionId: params.actionId, input: projectNativeJsonValueForTransport(params.input), authorization: externalAuthorization,
@@ -229,7 +249,7 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
       });
-    } catch { return null; }
+    } catch { return refuse('approval_input_signature'); }
   }
   // Background plugin continuations live on their stamped daemon. Preserve
   // that destination before projecting away the live materialization context.
@@ -241,10 +261,10 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
     ?? (backgroundPluginMachineId ? { kind: 'machine' as const, machineId: backgroundPluginMachineId } : undefined);
   const publication = params.actionId === 'artifact.publish_from_file'
     ? ArtifactActionInputSchemasV1['artifact.publish_from_file'].safeParse(params.admittedInput ?? params.input) : null;
-  if (publication && !publication.success) return null;
+  if (publication && !publication.success) return refuse('publication_input', '$ZodError');
   const publicationMachineId = publication?.success ? publication.data.workspace?.machineId : undefined;
   if (publicationMachineId && ((externalTarget?.kind === 'machine' && externalTarget.machineId !== publicationMachineId)
-    || (externalAuthorization && externalAuthorization.binding.machineId !== publicationMachineId))) return null;
+    || (externalAuthorization && externalAuthorization.binding.machineId !== publicationMachineId))) return refuse('publication_machine_id');
   const targetSessionId = params.targetSessionId
     || (externalTarget?.kind === 'session' ? normalizeId(externalTarget.sessionId) : '')
     // Account-placed automatic returns still retain their exact original
@@ -255,31 +275,31 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
     externalAuthorization
     && observedServerIdentityId
     && observedServerIdentityId !== externalAuthorization.binding.serverIdentityId
-  ) return null;
+  ) return refuse('server_identity_id');
   const rawCallerPermissionMode = params.context.callerPermissionMode;
   const callerPermissionMode = typeof rawCallerPermissionMode === 'string'
     ? parseAgentPermissionIntentV1Alias(rawCallerPermissionMode)
     : rawCallerPermissionMode;
-  if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return null;
+  if (typeof rawCallerPermissionMode === 'string' && callerPermissionMode === null) return refuse('caller_permission_mode');
   const spawnPolicy = isAgentCaller(params.context)
     ? SessionAgentSpawnPolicyV1StrictSchema.safeParse(params.context.sessionAgentSpawnPolicyV1 ?? {})
     : null;
-  if (spawnPolicy && !spawnPolicy.success) return null;
+  if (spawnPolicy && !spawnPolicy.success) return refuse('session_agent_spawn_policy_v1', '$ZodError');
   const settingsActionId = PluginSettingsAdministrationActionIdV1Schema.safeParse(params.actionId);
   let settingsTarget: ReturnType<typeof resolvePluginSettingsAdministrationTargetV1> | null = null;
   if (settingsActionId.success) {
     try { settingsTarget = resolvePluginSettingsAdministrationTargetV1(settingsActionId.data, params.input); }
-    catch { return null; }
+    catch { return refuse('settings_target'); }
   }
   const npmProfileActionId = NpmRegistryProfileActionIdV1Schema.safeParse(params.actionId);
   if (npmProfileActionId.success) {
     const npmInput = NpmRegistryProfileActionInputSchemasV1[npmProfileActionId.data].safeParse(params.input);
-    if (!npmInput.success) return null;
+    if (!npmInput.success) return refuse('npm_registry_profile_input', '$ZodError');
     settingsTarget = { kind: 'daemon', ...npmInput.data.target };
   }
   const capturedServerIdentityId = externalAuthorization?.binding.serverIdentityId ?? observedServerIdentityId;
   if (settingsTarget?.kind === 'daemon' && capturedServerIdentityId
-    && settingsTarget.serverIdentityId !== capturedServerIdentityId) return null;
+    && settingsTarget.serverIdentityId !== capturedServerIdentityId) return refuse('server_identity_id');
   const serverIdentityId = capturedServerIdentityId || (settingsTarget?.kind === 'daemon' ? settingsTarget.serverIdentityId : '');
   // Account storage does not erase the originating invocation's replay custody.
   // An unsigned Account/UI edit still needs no Machine; explicit invocation
@@ -385,9 +405,16 @@ export function buildApprovalExecutionOriginV1(params: Readonly<{
     requestId: normalizeId(params.context.actionRequestId) || normalizeId(inputRecord.creationKey),
   };
   const parsed = ApprovalExecutionOriginV1Schema.safeParse(candidate);
-  if (!parsed.success || params.requesterConfirmation
-    && !isApprovalRequesterConfirmationBoundToOriginV1(params.requesterConfirmation, parsed.data)) return null;
-  return parsed.data;
+  if (!parsed.success) {
+    // Report schema-owned field names only. Nested keys and issue messages can contain input.
+    const field = parsed.error.issues[0]?.path[0];
+    const check = typeof field === 'string' && Object.hasOwn(ApprovalExecutionOriginV1Schema.shape, field)
+      ? field.replace(/[A-Z]/g, letter => `_${letter.toLowerCase()}`) : 'schema';
+    return refuse(check, '$ZodError');
+  }
+  if (params.requesterConfirmation
+    && !isApprovalRequesterConfirmationBoundToOriginV1(params.requesterConfirmation, parsed.data)) return refuse('requester_confirmation');
+  return { ok: true, origin: parsed.data };
 }
 
 /** Older approval Artifacts retain their original delivery route. */

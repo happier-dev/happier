@@ -27,7 +27,7 @@ import {
   verifyExternalActionApprovalInputV1,
 } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1, ApiTokenGrantV1Schema, buildBackendTargetKeyV2, type JsonValue } from '@happier-dev/protocol';
-import { createUnavailableActionTransportDeps as createUnavailableHostActionDeps } from '@/testkit/actionTransportDeps';
+import { createEmptyActionAutomationPort, createUnavailableActionTransportDeps as createUnavailableHostActionDeps } from '@/testkit/actionTransportDeps';
 
 import {
   executeExternalAction,
@@ -659,6 +659,57 @@ describe('executeExternalAction', () => {
         }
       }
     });
+
+  it('carries the refused approval-origin field out of encrypted signed Setup ingress', async () => {
+    const actionId = 'machines.setup.apply';
+    const target = { kind: 'machine' as const, machineId: 'setup-machine' };
+    const principal = { accountId: 'requester', authentication: { kind: 'account' as const, tokenEpoch: 1 },
+      authority: 'present_user' as const };
+    const binding = { accountId: principal.accountId, authentication: principal.authentication,
+      serverIdentityId: 'srv_setup', actionId, requestId: 'setup-ask', target };
+    const input = { homeId: binding.serverIdentityId, machineId: target.machineId, targets: [{
+      homeId: binding.serverIdentityId, machineId: target.machineId, desiredRevision: 0,
+      sources: [{ kind: 'direct', setup: {} }], recipePlans: [],
+    }] };
+    const material = { type: 'dataKey' as const, machineKey: new Uint8Array(32).fill(54) };
+    const keys = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(55));
+    const envelope = sealExternalActionRequestV2({ projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1,
+      binding, material, input, randomBytes: tweetnacl.randomBytes });
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'setup-root', binding: {
+      ...binding, machineId: target.machineId, custodianAccountId: principal.accountId, installationId: 'installation',
+      accountEncryptionMode: 'e2ee', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+      deploymentPreparationAdmission: envelope.deploymentPreparationAdmission,
+    } });
+    const run = async (prepared: Pick<ActionExecutorContext, 'serverIdentityId' | 'runtimeAccountId'>) => {
+      const executor = createActionExecutor({ ...createUnavailableHostActionDeps(),
+        actionAutomations: createEmptyActionAutomationPort(principal.accountId),
+        readActionsSettings: () => ActionsSettingsV1Schema.parse({ v: 1,
+          actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
+        approvalsCreate: async ({ request }) => {
+          ApprovalRequestV2Schema.parse(request);
+          return { artifactId: 'setup-approval' };
+        },
+        // Approval preparation observes the Home and Account at the host boundary.
+        prepareApprovalExecutionOriginContext: async () => prepared,
+      });
+      const result = await executeExternalAction({ actionId, envelope, principal, executionAuthorization: authorization,
+        surface: 'cli', currentMachineId: target.machineId, currentServerId: 'setup-profile', currentInstallationId: 'installation',
+        externalActionMachineRequestPrivateKey: keys.secretKey, verifyExecutionAuthorization: async () => true,
+        resolveEncryption: async () => ({ serverIdentityId: binding.serverIdentityId, material }),
+        resolveTarget: createDaemonExternalActionTargetResolver({ credentials: { token: 'fixture', encryption: null } }),
+        executor,
+      });
+      if (result.kind !== 'response') throw new Error(result.errorCode);
+      return openExternalActionResponseV2({ envelope: result.response, binding, request: envelope, material });
+    };
+    expect(await run({ serverIdentityId: binding.serverIdentityId })).toMatchObject({ ok: true,
+      result: { kind: 'approval_request_created', artifactId: 'setup-approval' } });
+    expect(await run({ serverIdentityId: 'srv_other_setup' })).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable',
+      failureCause: { phase: 'approval.origin.server_identity_id', errorCode: 'approval_origin_unavailable' } });
+    expect(await run({ runtimeAccountId: 'different-account' })).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable',
+      failureCause: { phase: 'approval.origin.account_id', errorCode: 'approval_origin_unavailable' } });
+  });
+
   it.each(['plain', 'e2ee'] as const)('binds signed backup operands to the opened %s invocation before native access', async mode => {
     const actionId = 'deployments.backups.verify';
     const requestPrincipal = { accountId: principal.accountId, authentication: { kind: 'account', tokenEpoch: 1 },

@@ -429,11 +429,14 @@ export const ApprovalExecutionOriginV1Schema = lazyZodSchema(() => z.strictObjec
               || value.authority === 'account_automation'))
       : value.surface === 'api' && value.authority === 'account_automation'
         && value.principalId === binding.principalId && value.credentialId === binding.credentialId;
-    if (!principalMatches || value.serverIdentityId !== binding.serverIdentityId
-      || value.accountId !== binding.accountId
-      || (!retainedWorkflowRoot && !hostChildOfRoot && value.requestId !== binding.requestId)
-      || value.machineId !== binding.machineId || !admittedTarget) {
-      ctx.addIssue({ code: "custom", path: ['externalActionExecutionAuthorization'],
+    const unboundField = !principalMatches ? 'externalActionExecutionAuthorization'
+      : value.serverIdentityId !== binding.serverIdentityId ? 'serverIdentityId'
+      : value.accountId !== binding.accountId ? 'accountId'
+      : !retainedWorkflowRoot && !hostChildOfRoot && value.requestId !== binding.requestId ? 'requestId'
+      : value.machineId !== binding.machineId ? 'machineId'
+      : !admittedTarget ? 'target' : null;
+    if (unboundField) {
+      ctx.addIssue({ code: "custom", path: [unboundField],
         message: 'Execution authorization must match the exact originating invocation' });
     }
   }

@@ -9,6 +9,7 @@ import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAda
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '@/daemon/workflows/workflowRunStorageClient';
 import { MachineSetupSourceV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { projectAutomationAccountCurrentnessWitnessV1, WorkflowActionOutputSchemasV1 } from '@happier-dev/protocol';
+import { WorkflowInvocationFactResultV1Schema, WorkflowRunInvocationIndexV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
 
 describe('Machine setup Apply settlement', () => {
   it.skipIf(process.platform === 'win32').each(['plain', 'e2ee'] as const)('settles a %s reviewed Apply through the installed daemon and native package effect', async mode => {
@@ -32,10 +33,16 @@ describe('Machine setup Apply settlement', () => {
           const response = await homePost(...args);
           const [url, body] = args;
           if (String(url).endsWith(WORKFLOW_RUN_STORAGE_HTTP_PATH)
-            && body && typeof body === 'object' && 'operation' in body && body.operation === 'invocations.fact'
-            && 'lifecycle' in body && 'invocationId' in body) {
-            if (body.lifecycle === 'admitting') setupInvocationId ??= body.invocationId;
-            if (body.invocationId === setupInvocationId) setupLifecycles.push(body.lifecycle);
+            && body && typeof body === 'object' && 'operation' in body) {
+            const data: unknown = response.data;
+            const indexes = body.operation === 'invocations.admit'
+              && data && typeof data === 'object' && 'invocations' in data && Array.isArray(data.invocations)
+              ? data.invocations.map(row => WorkflowRunInvocationIndexV1Schema.parse(row))
+              : body.operation === 'invocations.fact' ? [WorkflowInvocationFactResultV1Schema.parse(data)] : [];
+            for (const { id, lifecycle } of indexes) {
+              if (lifecycle === 'admitting') setupInvocationId ??= id;
+              if (id === setupInvocationId) setupLifecycles.push(lifecycle);
+            }
           }
           if (disconnectAfterWait && !disconnected && String(url).endsWith(WORKFLOW_RUN_STORAGE_HTTP_PATH)
             && body && typeof body === 'object' && 'operation' in body && body.operation === 'wait') {

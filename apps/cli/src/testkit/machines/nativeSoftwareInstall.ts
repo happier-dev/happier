@@ -20,7 +20,7 @@ import { verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/a
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema, WorkspaceSyncSourceExecutionV1Schema,
   type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
 import { isMachineSetupPlanRpcChildV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
-import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { SocketRpcMachineAdmissionContextV1Schema, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { SESSION_AGENT_TRANSITION_ACTION_IDS } from '@happier-dev/protocol/actions/sessionAgentTransitionActionIdsV1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
@@ -216,6 +216,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey, randomBytes })).toString('base64'),
   }), metadata: {
     host: 'worker', platform: 'linux', happyCliVersion: 'dev', homeDir: directory, happyHomeDir: configuration.happyHomeDir,
+    installationPublicKey: osStore.identity.publicKey,
     adminAccess: options.adminAccessMode === 'ask' ? { version: 1, mode: 'ask', administratorUsername: 'operator' }
       : { version: 1, mode: options.adminAccessMode ?? (scenario === 'apt' || firstPresence || excludedToSelected || nativeConfirmed ? 'preauthorized' : 'none') },
     ...(options.agentIsolation ? { agentIsolation: { enabled: true } } : {}),
@@ -615,9 +616,10 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
       const runtime = createProductionDaemonWorkflowRuntime({ credentials: selectedCredentials,
         accountId: attribution.accountId, serverId });
       const requesterTransport = nativeConfirmed ? createWorkflowRunMachineTransport({ runId: claim.runId,
-        machineAdmissionBoundary: { machineId, daemonToken: credentials.token,
-          isHomeCurrent: () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId,
-          readInstallation: () => osStore.identity, getObservedServerIdentityId: () => homeId },
+        machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({
+          actorAccountId: attribution.accountId, custodianAccountId: accountId, machineId,
+          installationId: installation.installationId, role: 'manage', encryptionMode,
+        }),
         credentials: selectedCredentials, requesterWorkAttributionV1: attribution,
         isCurrent: async () => !workflowLifetime.signal.aborted && configuration.activeServerId === serverId
           && osStore.identity?.installationId === installation.installationId
@@ -627,13 +629,19 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
         transport: { machineId, invoke: (method, input, options) => client.invokeLocalMachineAction(method, input, options) },
         runActionOperation: operations.runActionOperation,
       }) : undefined;
-      const run = runtime.createCoordinatorForMachine({ machineId,
-        ...(nativeConfirmed ? { requesterWorkAttributionV1: attribution } : {}),
-        machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options),
-        machineActionDirectTargetTransport: requesterTransport?.transport ?? directTransport,
-        ...(requesterTransport?.runActionOperation ? { runActionOperation: requesterTransport.runActionOperation } : {}),
-        installationIdentity: installation, serverIdentityId: homeId });
       try {
+        const savedSecretOperationContext = await requesterTransport?.resolveSavedSecretOperationContext();
+        if (requesterTransport && !savedSecretOperationContext) {
+          throw Object.assign(new Error('Native Workflow requester unavailable'), { code: 'source_unavailable' });
+        }
+        const run = runtime.createCoordinatorForMachine({ machineId,
+          ...(nativeConfirmed ? { requesterWorkAttributionV1: attribution } : {}),
+          ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
+          ...(requesterTransport ? { resolveActionRequesterContext: requesterTransport.resolveActionRequesterContext } : {}),
+          machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options),
+          machineActionDirectTargetTransport: requesterTransport?.transport ?? directTransport,
+          ...(requesterTransport?.runActionOperation ? { runActionOperation: requesterTransport.runActionOperation } : {}),
+          installationIdentity: installation, serverIdentityId: homeId });
         coordinatePhase = 'run_coordinator';
         recordFixturePhase('coordinator.begin');
         const result = await run({ ...claim, signal: workflowLifetime.signal });
