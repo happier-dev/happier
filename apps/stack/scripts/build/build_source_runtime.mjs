@@ -22,7 +22,7 @@ import { writeJsonAtomic } from '../utils/fs/json.mjs';
 import { withJsonOwnerFileLock } from '../utils/proc/jsonOwnerFileLock.mjs';
 import { redactFailureDiagnostic, run, runCapture } from '../utils/proc/proc.mjs';
 import { prepareSourceComponent } from '../utils/dev/devReloadCoordinator.mjs';
-import { assertBuildInputDependencies, captureBuildInputFiles, isTerminalBuildFailure, mountCapturedWorkspaceDependencies, mountInstalledNodeModules, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
+import { BuildInputDriftError, assertBuildInputDependencies, captureBuildInputFiles, isTerminalBuildFailure, mountCapturedWorkspaceDependencies, mountInstalledNodeModules, readBuildInputDependencies, readBuildInputIdentity, readTerminalBuildFailure, serializeTerminalBuildFailure, withBuildInputDependencies, withSingleTrailingBuildPass } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { assertSourceRuntimeDependenciesCurrent, sourceRuntimeDependencyIdentityMatches } from '../../../../packages/cli-common/sourceRuntimeDependencies.mjs';
 import { probeCliDistRuntimeImport } from '../utils/cli/cliDistIntegrity.mjs';
 import { pendingSourceSelectionAwaitsActivation, retainPendingSourcePreparation, updatePendingSourcePreparationPhase } from '../runtime/shared/pending_source_start.mjs';
@@ -1067,14 +1067,14 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
       && isRepoStackIdentityName(context.producerStackName)
       ? { ...context.env, HAPPIER_ADMISSION_PREPARES_CLASS: SOURCE_RELOAD_ADMISSION_CLASS }
       : context.env;
-    const response = await withSingleTrailingBuildPass({ run: async () => {
+    const response = await withSingleTrailingBuildPass({ run: async trailingPass => {
       const response = await withSourceRuntimeWorkerResult(async resultPath => {
         const result = await runWorkspaceBuildAdmission({ repoDir,
           launcherPath: fileURLToPath(new URL('../../bin/hstack-exec', import.meta.url)), command: process.execPath,
           args: sourceBuildNodeArgs({ repoDir, scriptPath: fileURLToPath(import.meta.url), args: [JSON.stringify({ repoDir,
             stackBaseDir: context.producerStackBaseDir, consumerStackBaseDir: stackBaseDir, pendingRequestId: pending?.requestId,
             producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource,
-            revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, resultPath })] }),
+            revision: revision && { ...revision, latest: false }, pinCheckout, select: select(), dependencyRootDir, trailingPass, resultPath })] }),
           locks: [{ path: sourceRuntimeProducerBuildLockPath(context.producerStackBaseDir), kind: 'workspace', timeoutMs: null,
             errorLabel: 'source runtime producer lock' }],
           cwd: repoDir, env: admissionEnv, signal, devStartup: true, admissionClass: 'source-bundle', stdio: ['ignore', 'pipe', 'pipe'],
@@ -1104,7 +1104,7 @@ export async function prepareSourceRuntimeProducer({ repoDir, stackBaseDir, comp
 }
 
 async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, consumerStackBaseDir, pendingRequestId,
-  producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource, revision, pinCheckout = false, select = true, revisionArchivePath, dependencyRootDir, env = process.env, signal }) {
+  producerComponents: components, sourceCapturedAfter, reuseSelected, requireCurrentSource, revision, pinCheckout = false, select = true, revisionArchivePath, dependencyRootDir, trailingPass, env = process.env, signal }) {
   if (pendingRequestId) await updatePendingSourcePreparationPhase({ stackBaseDir: consumerStackBaseDir,
     requestId: pendingRequestId, phase: 'building',
     ...(components.length === 1 ? { component: components[0].component } : {}), signal });
@@ -1183,7 +1183,14 @@ async function prepareSourceRuntimeProducerInProcess({ repoDir, stackBaseDir, co
       if (descriptorDir) removeOwnedDirectorySync(descriptorDir);
     }
   };
-  return pinCheckout ? await prepare() : await withSourceCaptureRetry({ repoDir, env, signal }, prepare);
+  if (pinCheckout || trailingPass === true) return await prepare();
+  return await withSourceCaptureRetry({ repoDir, env, signal,
+    // The parent must release admission before another capture. Requests already
+    // queued by an older parent retain the previous in-worker retry.
+    beforeRetry: trailingPass === false ? error => {
+      throw new BuildInputDriftError(error.message, { cause: error });
+    } : undefined,
+  }, prepare);
 }
 
 /** Build from the execution host's installed source. Stack consumers adopt the

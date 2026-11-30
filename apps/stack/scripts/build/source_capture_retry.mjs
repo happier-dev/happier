@@ -34,7 +34,7 @@ export async function withSourceCaptureRetry({ repoDir, env, signal, beforeRetry
     const info = await stat(resolve(repoDir, path)).catch(() => null);
     if (!info || !(info.mtimeMs > Date.parse(captured.capturedAt))) throw error;
     console.error(`[source-capture] retry file=${JSON.stringify(path)} capturedAt=${captured.capturedAt} fileMtime=${info.mtime.toISOString()}`);
-    await beforeRetry?.();
+    await beforeRetry?.(error);
     return await run();
   }
 }

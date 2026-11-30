@@ -448,13 +448,25 @@ for (const mode of ['fixed', 'old', 'still-broken']) {
     await writeFile(entry, 'this is invalid syntax !');
     const locator = join(cliDir, 'src/plugins/projection/registry/sources/generatedBundledPluginManifests.ts');
     const repair = mode === 'old' ? '' : `writeFileSync(${JSON.stringify(entry)}, ${JSON.stringify(mode === 'fixed' ? 'export const value = 42;' : 'this is invalid syntax !')});`;
-    await writeFile(locator, `import {appendFileSync, writeFileSync} from 'node:fs'; appendFileSync(${JSON.stringify(compilers)}, 'attempt\\n'); ${repair} export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
+    await writeFile(locator, `import {appendFileSync, existsSync, readFileSync, writeFileSync} from 'node:fs';
+      const attempts = ${JSON.stringify(compilers)};
+      const previous = existsSync(attempts) ? JSON.parse(readFileSync(attempts, 'utf8').trim()).slot : null;
+      const slot = Number(process.env.HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT);
+      const previousOwnerAlive = previous !== null && existsSync('/proc/' + previous);
+      appendFileSync(attempts, JSON.stringify({slot, previousOwnerAlive}) + '\\n');
+      ${repair} export const BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS=[];`);
     let diagnostics = '';
     const stderrStream = new Writable({ write(chunk, _encoding, done) { diagnostics += chunk; done(); } });
     const options = { repoDir, component: 'daemon', env, stackBaseDir: stacks[0], waitForSourceChanges: false, stderrStream };
     if (mode === 'fixed') {
       const built = await native.build(options);
       assert.equal((await import(pathToFileURL(built.entrypoint))).value, 42);
+      const attempts = (await readFile(compilers, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+      assert.equal(attempts.length, 2, 'the trailing capture must start a fresh admitted producer worker');
+      const [first, second] = attempts;
+      assert.ok(first.slot > 0 && second.slot > 0, 'both attempts must run under real native admission');
+      assert.notEqual(first.slot, second.slot, 'the trailing capture must obtain its own producer admission');
+      assert.equal(second.previousOwnerAlive, false, 'the original grant owner must exit before the second compile');
     } else {
       await assert.rejects(native.build(options), { code: 'source_runtime_producer_failed' });
     }
