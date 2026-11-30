@@ -920,6 +920,41 @@ describe('Plugin Account availability v1', () => {
       .toBe(false);
   });
 
+  it('avoids serializing repeated compact slot sets while preserving distinct slot facts', () => {
+    const slot = {
+      contributionId: 'panel', artifactId: 'panel-ui', tier: 'hostedWeb', platform: 'web',
+      artifactDigest: `sha256:${'a'.repeat(64)}`, hostUiApiRange: '^1.0.0',
+    } as const;
+    const changed = { ...slot, hostUiApiRange: '^2.0.0' };
+    const lists = [[], [], [slot], [{ ...slot }], [changed], [{ ...changed }], [{ ...slot }]];
+    const identity = { serverIdentityId: 'srv_availability_fixture', machineId: 'machine-1' };
+    const rows = lists.map((uiArtifacts, index) => ({ ...identity,
+      materializationId: `installation-${index}`, pluginId: 'com.acme.fixture', version: '1.2.3',
+      sourceClass: 'bundledFirstParty' as const, portableRelease: false, enabled: true,
+      trustState: 'trusted' as const, observedAt: 1, uiArtifacts,
+    }));
+    const snapshot = { ...identity, materializations: rows };
+    const originalDigest = availability.digestPluginMachineUiArtifactSetV1([slot]);
+    const changedDigest = availability.digestPluginMachineUiArtifactSetV1([changed]);
+    const serialize = vi.spyOn(JSON, 'stringify');
+    const compact = (() => {
+      try {
+        const encoded = availability.encodePluginAccountAvailabilityMaterializationsReadV1(
+          { availabilityCursor: 1, snapshots: [snapshot] }, { compactCensus: true });
+        expect(serialize.mock.calls.filter(([input]) => lists.includes(input))).toHaveLength(3);
+        return encoded;
+      } finally {
+        serialize.mockRestore();
+      }
+    })();
+    expect(compact.uiArtifactSets).toEqual([[], originalDigest, changedDigest]);
+    const materializations = availability.PluginAvailabilityMaterializationsReadActionOutputV1Schema
+      .parse(compact).snapshots[0]!.materializations;
+    expect(materializations.map(({ uiArtifactSetDigest }) => uiArtifactSetDigest)).toEqual([
+      undefined, undefined, originalDigest, originalDigest, changedDigest, changedDigest, originalDigest,
+    ]);
+  });
+
   it('does not publish a URL-bearing hosted-frame selection contract', () => {
     expect(availability).not.toHaveProperty('SelectedVerifiedHostedWebArtifactSourceV1Schema');
     expect(availability).not.toHaveProperty('SelectedVerifiedHostedWebArtifactHandleV1Schema');

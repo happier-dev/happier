@@ -84,12 +84,24 @@ function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
 export const PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE = 'application/vnd.happier.plugin-availability-census-v1+json';
 export const PLUGIN_AVAILABILITY_INCLUDE_INTENT_CENSUS_QUERY = 'includeIntentCensus';
 
+const artifactSlotIdentityFields = [
+  'contributionId', 'artifactId', 'tier', 'platform', 'artifactDigest', 'hostUiApiRange',
+] as const satisfies readonly (keyof PluginMachineUiArtifactV1)[];
+
 /** Set identity is independent of report ordering and JSON object field order. */
 export function digestPluginMachineUiArtifactSetV1(artifacts: readonly PluginMachineUiArtifactV1[]): PluginUiArtifactDigestV1 {
-  const slots = artifacts.map(slot => JSON.stringify([
-    slot.contributionId, slot.artifactId, slot.tier, slot.platform, slot.artifactDigest, slot.hostUiApiRange,
-  ])).sort();
+  const slots = artifacts.map(slot => JSON.stringify(artifactSlotIdentityFields.map(field => slot[field]))).sort();
   return `sha256:${bytesToHex(sha256(utf8ToBytes(JSON.stringify(slots))))}`;
+}
+
+function sameOrderedArtifactSlotIdentities(
+  left: readonly PluginMachineUiArtifactV1[],
+  right: readonly PluginMachineUiArtifactV1[],
+): boolean {
+  return left.length === right.length && left.every((slot, index) => {
+    const candidate = right[index]!;
+    return artifactSlotIdentityFields.every(field => slot[field] === candidate[field]);
+  });
 }
 
 /** Transport envelope: `uiArtifactSets` is admitted here; rows are admitted by the decoded schema. */
@@ -143,18 +155,32 @@ export function encodePluginAccountAvailabilityMaterializationsReadV1<T extends 
 }>>(response: T, options?: Readonly<{ compactCensus: boolean }>): Record<string, unknown> {
   const uiArtifactSets: (readonly PluginMachineUiArtifactV1[] | PluginUiArtifactDigestV1)[] = [];
   const indexByContent = new Map<string, number>();
+  const recentCompactSetByFirstDigest = new Map<PluginUiArtifactDigestV1, Readonly<{
+    slots: readonly PluginMachineUiArtifactV1[];
+    index: number;
+  }>>();
   const snapshots = response.snapshots.map(snapshot => ({ ...snapshot, materializations: snapshot.materializations.map(row => {
     const { serverIdentityId: _serverIdentityId, machineId: _machineId, uiArtifacts, ...materialization } = row;
     const defer = options?.compactCensus === true && row.sourceClass === 'bundledFirstParty'
       && row.portableRelease === false && uiArtifacts.length > 0;
-    const key = `${defer ? 'digest' : 'slots'}:${JSON.stringify(uiArtifacts)}`;
+    const firstDigest = defer ? uiArtifacts[0]!.artifactDigest : undefined;
+    if (firstDigest !== undefined) {
+      // A matching first digest locates one candidate. All slot identity fields
+      // must agree before reusing the wire index across Machine reports.
+      const recent = recentCompactSetByFirstDigest.get(firstDigest);
+      if (recent && sameOrderedArtifactSlotIdentities(uiArtifacts, recent.slots)) {
+        return Object.assign(materialization, { uiArtifactSet: recent.index });
+      }
+    }
+    const key = uiArtifacts.length === 0 ? 'slots:[]' : `${defer ? 'digest' : 'slots'}:${JSON.stringify(uiArtifacts)}`;
     let uiArtifactSet = indexByContent.get(key);
     if (uiArtifactSet === undefined) {
       uiArtifactSet = uiArtifactSets.length;
       uiArtifactSets.push(defer ? digestPluginMachineUiArtifactSetV1(uiArtifacts) : uiArtifacts);
       indexByContent.set(key, uiArtifactSet);
     }
-    return { ...materialization, uiArtifactSet };
+    if (firstDigest !== undefined) recentCompactSetByFirstDigest.set(firstDigest, { slots: uiArtifacts, index: uiArtifactSet });
+    return Object.assign(materialization, { uiArtifactSet });
   }) }));
   return { ...response, snapshots, uiArtifactSets };
 }
