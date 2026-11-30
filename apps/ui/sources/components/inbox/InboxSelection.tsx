@@ -64,12 +64,14 @@ export function InboxSelectionBar({ store, model, placement }: { store: HappierL
             for (const result of results) if (result.status === 'rejected') alertInboxNoticeDismissalFailure(result.reason);
         } finally { setBusy(false); }
     };
-    const readReason = targets.readTargets.map(target => model.readUnavailableReasonBySessionAddress.get(target.key)).find(Boolean);
-    // Only what applies to the selection is offered, as a plain verb (as Discussions' bar does); a verb that applies
-    // to some of the rows runs on those.
+    const readReason = targets.readTargets.length === 0 ? t('inbox.bulk.readUnavailable')
+        : targets.readTargets.map(target => model.readUnavailableReasonBySessionAddress.get(target.key)).find(Boolean);
+    // A verb that applies to some rows runs on those. Keep a disabled read verb when none applies, so the
+    // selection still explains what it can do rather than leaving an empty action bar.
     return <SelectionActionBar listType={SELECTION_BAR_LIST_TYPES.inbox} testID="inbox.selection" placement={placement} visible={count > 0} label={label} count={count}
+        status={targets.readTargets.length === 0 && targets.notices.length === 0 ? readReason : undefined} statusTestID="inbox.selection.reason"
         dismiss={{ label: t('common.cancel'), onPress: store.exit }} actions={[
-            ...(targets.readTargets.length > 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
+            ...(targets.readTargets.length > 0 || targets.notices.length === 0 ? [{ id: 'read', testID: 'inbox.selection.read', label: t('inbox.bulk.read'),
                 renderIcon: (color: string, size: number) => <Icon name="envelope-open" size={size} color={color} />,
                 disabled: busy || Boolean(readReason), accessibilityLabel: readReason,
                 onPress: async () => { setBusy(true); try { await model.markRead(targets.readTargets); } finally { setBusy(false); } } }] : []),

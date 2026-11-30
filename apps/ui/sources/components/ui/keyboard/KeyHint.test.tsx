@@ -60,6 +60,20 @@ describe('KeyHint', () => {
         expect(screen.getTextContent()).not.toContain('esc-disabled-marker');
     });
 
+    it('shows held-modifier badges for chords, keeping plain Escape and literal plus unbadged', async () => {
+        const { HeldKeyboardCommandHint } = await import('./KeyHint');
+        const { KeyboardShortcutHintsShownContext, KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+        const shown = { subscribe: () => () => {}, getState: () => true };
+        for (const label of ['Escape', '+', 'Ctrl+Shift+C', 'Cmd+Shift+C', '⇧⌘C', 'Alt+C']) {
+            const screen = await renderScreen(<KeyboardShortcutHintsShownContext.Provider value={shown}>
+                <KeyboardShortcutLabelsContext.Provider value={{ 'commandPalette.open': label }}>
+                    <HeldKeyboardCommandHint commandId="commandPalette.open" testID="held" />
+                </KeyboardShortcutLabelsContext.Provider>
+            </KeyboardShortcutHintsShownContext.Provider>);
+            expect(screen.findHostByTestId('held') !== null, label).toBe(label !== 'Escape' && label !== '+');
+        }
+    });
+
     // A bar floating at the bottom of its page has content right under it: its held keys straddle the upper edge.
     it('puts the held key badge on the control\'s upper edge where help opens above, and the lower edge by default', async () => {
         const { HeldKeyboardCommandHint } = await import('./KeyHint');

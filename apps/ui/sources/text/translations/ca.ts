@@ -2058,6 +2058,7 @@ export const ca: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} seleccionats`,
       read: 'Marca com a llegit',
       dismiss: 'Descarta',
+      readUnavailable: 'No hi ha cap sessió sense llegir seleccionada.',
       confirmDismiss: ({ count }: { count: number }) => `Vols descartar ${count} avisos seleccionats? No es respondran les sol·licituds d’aprovació.`,
     },
         work: inboxWorkTranslations.ca,

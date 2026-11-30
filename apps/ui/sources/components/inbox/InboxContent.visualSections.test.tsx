@@ -1146,6 +1146,20 @@ it('offers only the verbs that apply to the selection, as plain words', async ()
         .toEqual([['read', 'inbox.bulk.read']]);
 });
 
+it('keeps Mark read visible with a disabled reason when selected Updates are already read', async () => {
+    const { InboxContent } = await import('./InboxContent');
+    const initial = createModel({ needsYou: false, readySessionIds: ['ready-a'] });
+    const model = { ...initial, items: initial.items.map(item => ({ ...item, read: true })), targetBySessionAddress: new Map(),
+        sessionPresentation: { ...initial.sessionPresentation, readySessions: [], markAllReadTargets: [] } };
+    const screen = await renderScreen(<InboxContent model={model} view="updates" />, { wrapper: PagePresentation });
+    await startSelection(screen, `inbox.item.${model.items[0]!.key}`);
+    const action = screen.findHostByTestId('inbox.selection.read');
+    expect(action).not.toBeNull();
+    expect(action!.props).toMatchObject({ disabled: true, accessibilityLabel: 'inbox.bulk.readUnavailable' });
+    expect(screen.findHostByTestId('inbox.selection.reason')).not.toBeNull();
+    expect(model.markRead).not.toHaveBeenCalled();
+});
+
 it('confirms bulk notice dismissal and leaves approval requests out of its targets', async () => {
     const { InboxContent } = await import('./InboxContent');
     const { Modal } = await import('@/modal');

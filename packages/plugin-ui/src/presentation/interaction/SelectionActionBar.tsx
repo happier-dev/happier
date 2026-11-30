@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import { Animated, View, type LayoutChangeEvent } from 'react-native';
 
-import { useOptionalHappierUiAccessibility } from '../../environment/context.js';
+import { useOptionalHappierUiAccessibility, useOptionalHappierUiPlatform } from '../../environment/context.js';
+import { useHappierTouchPrimaryPointer } from '../../environment/interactiveTarget.js';
 import type { HappierPortableStyle, HappierStyleProp } from '../portableTypes.js';
 import { HAPPIER_MOTION_V1 } from './motion.js';
 import { HappierPressable } from './Pressable.js';
 import { HAPPIER_PRESS_FEEDBACK_V1 } from './pressFeedback.js';
 import { HappierMaterialSurface, type HappierSurfaceProps } from '../layout/Surface.js';
 import { useOptionalPluginUiPresentationHost } from '../../presentationHost/context.js';
+import { HAPPIER_FOCUS_RING_DELEGATED_STYLE, happierFocusRingStyle } from './focusVisible.js';
 
 /**
  * The ONE selection action bar (ui-primitives-audit §4): what every "N selected · actions · ✕" surface
@@ -130,6 +132,8 @@ export type HappierSelectionActionBarProps = Readonly<{
    * spread across the width).
    */
   shape?: 'pill' | 'capsule';
+  /** The bar's resolved placement, including verbs folded by its measured width. Changes publish once per placement. */
+  onLayoutChange?: (layout: HappierSelectionActionBarLayout) => void;
   /**
    * `foreground`: the bar's ink on its floating material. `background`: the material's fill, for a runtime that
    * paints no material of its own. `primary`: the inverted pair the one primary action (or the chosen option) wears.
@@ -165,6 +169,7 @@ const FILL_EPSILON_PX = 0.5;
 /** The pill's and the phone capsule's measures (selection-bar lab D3): inset, action square, radii, glyph. */
 const GEOMETRY = {
   pill: { inset: 4, action: 32, radius: 12, actionRadius: 8, glyph: 14 },
+  touchPill: { inset: 4, action: 44, radius: 12, actionRadius: 8, glyph: 14 },
   capsule: { inset: 6, action: 44, radius: 28, actionRadius: 22, glyph: 20 },
 } as const;
 const ACTION_GAP = 2;
@@ -210,8 +215,8 @@ export function resolveHappierSelectionActionBarLayout(input: Readonly<{
   return { labels: 'hidden', folded: true, inline: shown, overflow: [...listed.filter((action) => !shown.includes(action)), ...menu] };
 }
 
-/** The pill's own height, so a page that pins it can keep its last content clear of it. */
-export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = GEOMETRY.pill.action + GEOMETRY.pill.inset * 2;
+/** Page reserves cover every supported bar shape, including a touch pill and the phone capsule. */
+export const HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX = Math.max(...Object.values(GEOMETRY).map((geometry) => geometry.action + geometry.inset * 2));
 /** Each action's hit area takes half of the gap to its neighbour, so two glyph actions never overlap. */
 const ACTION_HIT_REACH = { left: ACTION_GAP / 2, right: ACTION_GAP / 2 } as const;
 const DIVIDER_OPACITY = 0.16;
@@ -244,7 +249,7 @@ type Geometry = (typeof GEOMETRY)[keyof typeof GEOMETRY];
 
 function actionBoxStyle(geometry: Geometry, labels: 'shown' | 'hidden'): HappierPortableStyle {
   return labels === 'shown'
-    ? { height: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: geometry.actionRadius }
+    ? { height: geometry.action, minWidth: geometry.action, flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 10, borderRadius: geometry.actionRadius }
     : { height: geometry.action, width: geometry.action, alignItems: 'center', justifyContent: 'center', borderRadius: geometry.actionRadius };
 }
 
@@ -254,6 +259,8 @@ function formatCount(count: number): string {
 
 export function HappierSelectionActionBar(props: HappierSelectionActionBarProps) {
   const accessibility = useOptionalHappierUiAccessibility();
+  const platform = useOptionalHappierUiPlatform();
+  const touchPrimaryPointer = useHappierTouchPrimaryPointer(platform?.platform);
   const reducedMotion = props.reducedMotion ?? accessibility?.reducedMotion ?? false;
   // One material for every bar: the host's selection-bar material (its floating edge and lift), the same one core's own
   // bars are handed; a host with only its general material paints that. Only a runtime with none fills the bar itself.
@@ -319,7 +326,7 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
   }, []);
   const presented = present || props.visible ? presentedRef.current : null;
   const shape = props.shape ?? 'pill';
-  const geometry = GEOMETRY[shape];
+  const geometry = shape === 'pill' && touchPrimaryPointer ? GEOMETRY.touchPill : GEOMETRY[shape];
   const layout = resolveHappierSelectionActionBarLayout({
     actions: presented?.actions ?? [],
     containerWidth,
@@ -328,6 +335,17 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
     canHideLabels: presented?.count !== undefined,
     glyphSlotWidth: geometry.action + ACTION_GAP,
   });
+  const reportedLayout = useRef<HappierSelectionActionBarLayout | null>(null);
+  useEffect(() => {
+    if (!props.visible || !props.onLayoutChange) return;
+    const previous = reportedLayout.current;
+    if (previous && previous.labels === layout.labels && previous.folded === layout.folded
+      && previous.inline.length === layout.inline.length && previous.overflow.length === layout.overflow.length
+      && previous.inline.every((action, index) => action.id === layout.inline[index]?.id)
+      && previous.overflow.every((action, index) => action.id === layout.overflow[index]?.id)) return;
+    reportedLayout.current = layout;
+    props.onLayoutChange(layout);
+  }, [layout, props.onLayoutChange, props.visible]);
 
   if (!presented) return null;
   const dismiss = presented.dismiss;
@@ -406,7 +424,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
           hasPopup="menu"
           hitReach={ACTION_HIT_REACH}
           onPress={open}
-          style={({ pressed }) => ({ ...countBoxStyle, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
+          style={({ pressed, focused }) => ({ ...countBoxStyle, ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+            ...happierFocusRingStyle({ visible: focused, color: foreground, placement: 'inset' }), opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
         >
           {countFace(layout.labels)}
         </HappierPressable>
@@ -476,8 +495,10 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                 },
               } : {})}
               // Rounded, never clipping: the hit area reaches past the pill, so its primary fill carries the radius itself.
-              style={({ pressed }) => ({
+              style={({ pressed, focused }) => ({
                 ...actionBoxStyle(geometry, layout.labels),
+                ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+                ...happierFocusRingStyle({ visible: focused, color: inkOf(action), placement: 'inset' }),
                 opacity: action.disabled ? 0.45 : pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1,
               })}
             >
@@ -505,7 +526,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
                   hasPopup="menu"
                   hitReach={ACTION_HIT_REACH}
                   onPress={open}
-                  style={({ pressed }) => ({ ...glyphBox, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
+                  style={({ pressed, focused }) => ({ ...glyphBox, ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+                    ...happierFocusRingStyle({ visible: focused, color: foreground, placement: 'inset' }), opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
                 >
                   {props.host.renderGlyph('more', foreground, geometry.glyph)}
                 </HappierPressable>
@@ -519,7 +541,8 @@ export function HappierSelectionActionBar(props: HappierSelectionActionBarProps)
             disabled={dismiss.disabled}
             hitReach={ACTION_HIT_REACH}
             onPress={dismiss.onPress}
-            style={({ pressed }) => ({ ...dismissBoxStyle, opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
+            style={({ pressed, focused }) => ({ ...dismissBoxStyle, ...HAPPIER_FOCUS_RING_DELEGATED_STYLE,
+              ...happierFocusRingStyle({ visible: focused, color: foreground, placement: 'inset' }), opacity: pressed ? HAPPIER_PRESS_FEEDBACK_V1.opacity : 1 })}
           >
             {dismissFace}
           </HappierPressable>

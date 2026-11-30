@@ -2036,6 +2036,7 @@ export const zhHans: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} 已选择`,
       read: '标为已读',
       dismiss: '忽略',
+      readUnavailable: '未选择未读会话。',
       confirmDismiss: ({ count }: { count: number }) => `忽略所选的 ${count} 条通知？不会回答审批请求。`,
     },
         work: inboxWorkTranslations.zhHans,

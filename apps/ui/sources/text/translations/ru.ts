@@ -2052,6 +2052,7 @@ export const ru: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} выбрано`,
       read: 'Отметить прочитанным',
       dismiss: 'Скрыть',
+      readUnavailable: 'Непрочитанные сеансы не выбраны.',
       confirmDismiss: ({ count }: { count: number }) => `Скрыть выбранные уведомления (${count})? Запросы на одобрение останутся без ответа.`,
     },
         work: inboxWorkTranslations.ru,

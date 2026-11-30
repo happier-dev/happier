@@ -2037,6 +2037,7 @@ export const it: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} selezionati`,
       read: 'Segna come letto',
       dismiss: 'Ignora',
+      readUnavailable: 'Nessuna sessione non letta selezionata.',
       confirmDismiss: ({ count }: { count: number }) => `Ignorare ${count} avvisi selezionati? Le richieste di approvazione non riceveranno risposta.`,
     },
         work: inboxWorkTranslations.it,

@@ -8,20 +8,37 @@ import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveSelectionBarActions, selectionBarPlacementItems } from './selectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
+import { useUnistyles } from 'react-native-unistyles';
+import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
 
-export function useSelectionBarPlacement(listType: SelectionBarListType, actions: readonly HappierSelectionActionBarAction[]) {
+export function useSelectionBarPlacement(listType: SelectionBarListType, actions: readonly HappierSelectionActionBarAction[],
+    renderPreview: (actions: readonly HappierSelectionActionBarAction[]) => React.ReactNode) {
     const address = React.useMemo(() => ({ selectionBar: listType }), [listType]);
     const { preferences } = useNavigationSurfacePlacement(address);
     // The held verb and its own box: the placement menu opens at that verb, not at the middle of the bar.
     const [held, setHeld] = React.useState<Readonly<{ id: string; anchor: Readonly<{ current: unknown }> }> | null>(null);
-    const items = React.useMemo(() => selectionBarPlacementItems(actions), [actions]);
+    const { theme } = useUnistyles();
+    const shortcuts = React.use(KeyboardShortcutLabelsContext);
+    const [overflowIds, setOverflowIds] = React.useState<readonly string[]>([]);
+    const onLayoutChange = React.useCallback((layout: Readonly<{ overflow: readonly HappierSelectionActionBarAction[] }>) => {
+        setOverflowIds(current => {
+            const next = layout.overflow.map(action => action.id);
+            return current.length === next.length && current.every((id, index) => id === next[index]) ? current : next;
+        });
+    }, []);
+    const items = React.useMemo(() => selectionBarPlacementItems(actions, {
+        overflowIds, inMenuLabel: t('navigationPlacement.inMenu'), shortcutLabels: shortcuts,
+        iconColor: theme.colors.text.secondary, iconSize: ICON_SIZE.md,
+    }), [actions, overflowIds, shortcuts, theme.colors.text.secondary]);
     const customize = React.useCallback(() => {
         Modal.show({ component: NavigationPlacementCustomizer, props: {
-            surfaceId: 'sessionHeader', address, items,
+            surfaceId: `selectionBar:${listType}`, address, items,
             title: t('navigationPlacement.customizeBarTitle'), description: t('navigationPlacement.selectionBarDescription'),
             placementLabels: { pinned: t('navigationPlacement.inBar'), overflow: t('navigationPlacement.inMenu') },
+            renderPreview: (value: Parameters<typeof resolveSelectionBarActions>[1]) => renderPreview(resolveSelectionBarActions(actions, value)),
         } });
-    }, [address, items]);
+    }, [address, items, listType, renderPreview, actions]);
     const resolvedActions = React.useMemo(() => [
         ...resolveSelectionBarActions(actions, preferences).map(action => ({ ...action,
             onLongPress: (anchor: Readonly<{ current: unknown }>) => setHeld({ id: action.id, anchor }),
@@ -36,5 +53,5 @@ export function useSelectionBarPlacement(listType: SelectionBarListType, actions
         onOpenChange={open => { if (!open) setHeld(null); }} onCustomize={customize}
         // The customizer's own word for the menu (In ⋯) and the menu row that opens it.
         placementLabels={{ overflow: t('navigationPlacement.inMenu') }} customizeLabel={t('navigationPlacement.customizeBar')} /> : null;
-    return { actions: resolvedActions, menu };
+    return { actions: resolvedActions, menu, onLayoutChange };
 }

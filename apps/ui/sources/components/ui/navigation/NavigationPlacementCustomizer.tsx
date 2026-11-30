@@ -47,11 +47,17 @@ export type NavigationPlacementItem = NavigationPlacementPolicy & Readonly<{
 /** A control the surface always shows: listed for completeness, outside reorder and placement. */
 export type NavigationPlacementFixedItem = Pick<NavigationPlacementItem, 'id' | 'title' | 'icon' | 'placementNote'>;
 
-type CustomizerProps = Readonly<{
+type CustomizerProps = Readonly<({
     surfaceId: NavigationSurfaceId;
     title?: string;
     /** An addressed detail section uses the same editor and sparse settings writer. */
     address?: NavigationPlacementAddress;
+} | {
+    /** Addressed lists have a distinct drag identity without inventing a persisted navigation surface. */
+    surfaceId: `selectionBar:${string}`;
+    title: string;
+    address: Readonly<{ selectionBar: string }>;
+}) & {
     items: readonly NavigationPlacementItem[];
     testID?: string;
     /** The surface's own words for its placements (the composer says Shown / In + / Hidden). */
@@ -63,6 +69,20 @@ type CustomizerProps = Readonly<{
     activeGroup?: string;
     renderPreview?: (preferences: NavigationPlacementPreferences, controls?: NavigationPlacementPreviewControls) => React.ReactNode;
 }>;
+
+function customizerTitle(props: CustomizerProps): string {
+    if (isSelectionBarCustomizer(props)) return props.title;
+    if (props.title !== undefined) return props.title;
+    return t(`navigationPlacement.${props.surfaceId}`);
+}
+
+function isSelectionBarCustomizer(props: CustomizerProps): props is Extract<CustomizerProps, { surfaceId: `selectionBar:${string}` }> {
+    return props.surfaceId.startsWith('selectionBar:');
+}
+
+function customizerAddress(props: CustomizerProps): NavigationPlacementAddress {
+    return isSelectionBarCustomizer(props) ? props.address : props.address ?? props.surfaceId;
+}
 
 type PlacementSection = Readonly<{ title: string | undefined; items: readonly NavigationPlacementItem[] }>;
 
@@ -157,9 +177,9 @@ export function buildNavigationPlacementMenu(input: Readonly<{
 
 /** Modal-bound preferences remain live when a settings Action changes the same device. */
 export function NavigationPlacementCustomizer(props: CustomizerProps & CustomModalInjectedProps) {
-    const owner = useNavigationSurfacePlacement(props.address ?? props.surfaceId);
+    const owner = useNavigationSurfacePlacement(customizerAddress(props));
     const placementsBySurface = useLocalSetting('navigationSurfacePlacementsV1');
-    const setPreferences = useNavigationSurfacePlacementActionWriter(props.address ?? props.surfaceId);
+    const setPreferences = useNavigationSurfacePlacementActionWriter(customizerAddress(props));
     const profile = useProfile();
     const home = useActiveServerSnapshot();
     const scope = React.useMemo(() => home.serverId && profile.id ? { serverId: home.serverId, accountId: profile.id } : null, [home.serverId, profile.id]);
@@ -169,7 +189,7 @@ export function NavigationPlacementCustomizer(props: CustomizerProps & CustomMod
         <RoundButton title={t('common.done')} size="small" onPress={props.onClose} />
     </View>, [setPreferences, props.onClose, props.testID]);
     React.useEffect(() => {
-        props.setChrome?.({ kind: 'card', title: props.title ?? t(`navigationPlacement.${props.surfaceId}`), subtitle: props.description ?? t('navigationPlacement.description'),
+        props.setChrome?.({ kind: 'card', title: customizerTitle(props), subtitle: props.description ?? t('navigationPlacement.description'),
             scrollHost: 'body', bodyScroll: scrollsInBody ? 'auto' : 'none', phonePresentation: 'sheet', footer, dimensions: { size: 'lg' } });
     }, [footer, props.setChrome, props.surfaceId, props.title, props.description, scrollsInBody]);
     return <NavigationPlacementCustomizerView {...props} scope={scope} preferences={owner.preferences}
@@ -333,13 +353,13 @@ export function NavigationPlacementCustomizerView(props: CustomizerProps & Reado
                 moveIdsOf: () => ids,
                 orderedIds: resolveNavigationPlacements(props.items, props.preferences).ordered.map(item => item.id),
                 preferences: props.preferences,
-                address: props.address ?? props.surfaceId,
+                address: customizerAddress(props),
                 onChange: props.onChange,
             }) })}
         </View> : null}
     <ItemList testID={testID} {...(inBody ? IN_BODY_LIST_PROPS : null)}>
-        {props.showHeader !== false ? <PageHeader title={props.title ?? t(`navigationPlacement.${props.surfaceId}`)} description={props.description ?? t('navigationPlacement.description')} /> : null}
-        <PlacementRows dragSurfaceId={props.surfaceId} address={props.address ?? props.surfaceId} items={props.items}
+        {props.showHeader !== false ? <PageHeader title={customizerTitle(props)} description={props.description ?? t('navigationPlacement.description')} /> : null}
+        <PlacementRows dragSurfaceId={props.surfaceId} address={customizerAddress(props)} items={props.items}
             fixedItems={props.fixedItems} placementLabels={props.placementLabels} activeGroup={props.activeGroup}
             preferences={props.preferences} onChange={props.onChange} scope={props.scope}
             scrollRef={inBody ? sheetScroll : undefined} testID={testID} />

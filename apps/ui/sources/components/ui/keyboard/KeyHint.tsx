@@ -188,13 +188,14 @@ const heldStyles = StyleSheet.create((theme) => ({
 /**
  * The keys that run this control's command, shown on the control while the primary modifier is held
  * alone (the keyboard runtime owns when). It straddles the control's lower edge outside layout, so
- * nothing moves; an unbound command shows nothing. Rendered by the control owners that already know
- * their command (Tooltip, IconButton), never by a list of its own.
+ * nothing moves; an unbound command or a key without modifiers shows nothing. Rendered by the control
+ * owners that already know their command (Tooltip, IconButton), never by a list of its own.
  */
 export function HeldKeyboardCommandHint(props: Readonly<{ commandId: KeyboardCommandId; testID?: string }>): React.ReactElement | null {
     const shown = useKeyboardShortcutHintsShown();
     const shortcut = useKeyboardShortcutLabel(props.commandId);
-    return shown && shortcut ? <HeldHintBadge label={shortcut} testID={props.testID} /> : null;
+    return shown && shortcut && splitKeybindingLabel(shortcut).length > 1
+        ? <HeldHintBadge label={shortcut} testID={props.testID} /> : null;
 }
 
 /** Mounted only while shown, so a resting control holds no theme subscription for it. */

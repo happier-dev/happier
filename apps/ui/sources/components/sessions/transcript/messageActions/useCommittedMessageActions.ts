@@ -224,5 +224,6 @@ export function useCommittedMessageActions(input: CommittedMessageActionInput, p
             menuItems: pluginActions.menuActions.map((action) => ({ id: `plugin:${action.qualifiedActionId}`, title: action.title })) },
     ];
     return { actions, pinAvailability, pluginActions, makeRepeatableSource, setMakeRepeatableCapability, committedMessage,
+        isSelectionMode: selectionRow.isSelectionMode,
         observeReadAloudReadiness, setReadAloudReadiness };
 }

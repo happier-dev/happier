@@ -77,7 +77,6 @@ export const SELECTION_ACTION_BAR_RESERVE_PX = HAPPIER_SELECTION_ACTION_BAR_HEIG
  * with each selection owner (session list layer, transcript shortcut), never a second handler here.
  */
 export function SelectionActionBar({ placement, listType, ...props }: SelectionActionBarProps): React.ReactElement | null {
-    const selectionPlacement = useSelectionBarPlacement(listType, props.actions);
     const { theme } = useUnistyles();
     // The shell decides once that a page bar holds the phone's bottom; the tab bar folds while it does.
     const claimsPhoneBottom = useClaimPhoneBottomForPageBar(placement === 'pinned' && props.visible);
@@ -92,10 +91,20 @@ export function SelectionActionBar({ placement, listType, ...props }: SelectionA
         destructiveText: theme.colors.state.danger.textForeground,
     }), [theme.colors.text.primary, theme.colors.button.primary.background, theme.colors.button.primary.tint,
         theme.colors.state.danger.foreground, theme.colors.state.danger.textForeground]);
+    const renderPreview = React.useCallback((actions: readonly HappierSelectionActionBarAction[]) => (
+        <HappierSelectionActionBar {...props} visible colors={colors} host={CORE_SELECTION_BAR_HOST}
+            reducedMotion moreLabel={t('common.moreActions')} shape={claimsPhoneBottom ? 'capsule' : 'pill'}
+            dismiss={props.dismiss ? { ...props.dismiss, onPress() {} } : undefined}
+            selectAll={props.selectAll ? { ...props.selectAll, onPress() {} } : undefined}
+            onLayoutChange={undefined} actions={actions.map(action => ({ ...action, onPress() {}, onLongPress: undefined }))}
+            renderMaterialSurface={renderSelectionBarMaterialSurface} />
+    ), [props, colors, claimsPhoneBottom]);
+    const selectionPlacement = useSelectionBarPlacement(listType, props.actions, renderPreview);
     const bar = (
         <HappierSelectionActionBar
             {...props}
             actions={selectionPlacement.actions}
+            onLayoutChange={selectionPlacement.onLayoutChange}
             colors={colors}
             shape={claimsPhoneBottom ? 'capsule' : 'pill'}
             host={CORE_SELECTION_BAR_HOST}

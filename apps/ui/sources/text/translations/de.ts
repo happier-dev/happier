@@ -1832,6 +1832,7 @@ export const de: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} ausgewählt`,
       read: 'Als gelesen markieren',
       dismiss: 'Ausblenden',
+      readUnavailable: 'Keine ungelesenen Sitzungen ausgewählt.',
       confirmDismiss: ({ count }: { count: number }) => `${count} ausgewählte Hinweise ausblenden? Genehmigungsanfragen werden nicht beantwortet.`,
     },
         work: inboxWorkTranslations.de,

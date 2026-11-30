@@ -67,7 +67,10 @@ it('opens selection customization from overflow and persists one list edit witho
         expect(config.component).toBe(NavigationPlacementCustomizer);
         // The sheet is titled as a place, not as the menu command that opened it.
         expect(config.props.title).toBe('navigationPlacement.customizeBarTitle');
-        const editor = await renderScreen(<NavigationPlacementCustomizer {...config.props} surfaceId="sessionHeader" onClose={() => {}} />);
+        expect(config.props.surfaceId).toBe('selectionBar:transcript');
+        expect(config.props.renderPreview).toBeTypeOf('function');
+        const editor = await renderScreen(<NavigationPlacementCustomizer {...config.props} onClose={() => {}} />);
+        expect(editor.findHostByTestId('navigation-placement-customizer.preview')).not.toBeNull();
         let publications = 0;
         const unsubscribe = storage.subscribe((next, previous) => {
             if (next.localSettings.navigationSurfacePlacementsV1 !== previous.localSettings.navigationSurfacePlacementsV1) publications++;

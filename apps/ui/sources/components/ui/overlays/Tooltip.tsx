@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { Platform, Pressable, type StyleProp, type View, type ViewStyle } from 'react-native';
+import { Platform, Pressable, View, type StyleProp, type ViewStyle } from 'react-native';
 
 import { DeferredAnchoredTooltip } from './DeferredAnchoredTooltip';
 import { useActionTooltip } from '@/components/ui/buttons/ActionTooltip';
@@ -40,8 +40,10 @@ export function Tooltip(props: Readonly<{
     const touchReadout = Platform.OS !== 'web' && props.label !== '';
     // Below by default; a bar floating at the bottom of its page asks for its help above (flipped where no room).
     const side = React.use(HelpTextSideContext);
+    // RNW's Pressable filters focus to itself; a passive wrapper needs the View's bubbling focus events.
+    const Host = Platform.OS === 'web' && props.focusable === false && props.onPress === undefined ? View : Pressable;
     return (
-        <Pressable
+        <Host
             ref={anchorRef}
             testID={props.testID}
             accessibilityRole={props.onPress ? 'button' : 'text'}
@@ -58,7 +60,7 @@ export function Tooltip(props: Readonly<{
                 onPointerDown: suppress,
             } : {})}
             onFocus={() => setFocused(true)}
-            onBlur={() => setFocused(false)}
+            onBlur={() => { setFocused(false); resetSuppression(); }}
             onLongPress={touchReadout ? () => setHeld(true) : undefined}
             onPressOut={touchReadout ? () => setHeld(false) : undefined}
             style={props.style}
@@ -74,6 +76,6 @@ export function Tooltip(props: Readonly<{
             {touchReadout && held ? (
                 <DeferredAnchoredTooltip activationKey="held" anchorRef={anchorRef} label={label} placement="top" testID={props.testID ? `${props.testID}-tooltip` : undefined} />
             ) : null}
-        </Pressable>
+        </Host>
     );
 }

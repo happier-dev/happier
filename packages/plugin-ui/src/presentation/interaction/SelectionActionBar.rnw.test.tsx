@@ -9,6 +9,7 @@ import { HappierMaterialSurface } from '../layout/Surface.js';
 import { hitAreaClippingAncestors, readHitAreaReach } from './hitArea.testSupport.js';
 import {
   HappierSelectionActionBar,
+  HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX,
   resolveHappierSelectionActionBarLayout,
   type HappierSelectionActionBarAction,
   type HappierSelectionActionBarHost,
@@ -49,6 +50,62 @@ async function click(element: HTMLElement | undefined): Promise<void> {
 }
 
 describe('HappierSelectionActionBar', () => {
+  it('gives a touch pill 44px targets and reports the same touch-sized fold without republishing unchanged placement', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
+    const observed = new Set<HTMLElement>();
+    let resized: (entries: readonly { target: HTMLElement }[]) => void = () => {};
+    // Browser layout is the boundary: real RNW delivers these measured boxes to the bar.
+    vi.stubGlobal('ResizeObserver', class {
+      constructor(callback: typeof resized) { resized = callback; }
+      observe(node: HTMLElement) { observed.add(node); }
+      unobserve(node: HTMLElement) { observed.delete(node); }
+      disconnect() { observed.clear(); }
+    });
+    const placement = vi.fn();
+    const verbs = Array.from({ length: 9 }, (_, index) => ({ id: `verb-${index}`, label: `Verb ${index}`, renderIcon: glyph(`${index}`),
+      ...(index === 7 ? { emphasis: 'primary' as const } : {}), onPress: () => {} }));
+    const scene = () => <HappierSelectionActionBar visible count={2} label="2 selected" actions={[...verbs]}
+      dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion onLayoutChange={placement} />;
+    const mounted = mountThroughReactNativeWeb(scene());
+    try {
+      expect(Number.parseFloat(getComputedStyle(buttonNamed(mounted.container, 'Verb 0')!).height)).toBeGreaterThanOrEqual(44);
+      expect(HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX).toBeGreaterThanOrEqual(44 + 8);
+      for (const node of observed) {
+        const width = node.querySelector('[role="toolbar"]') ? 326 : node.textContent?.includes('Verb') ? 980 : 120 + 9 * 46;
+        Object.defineProperties(node, { offsetWidth: { configurable: true, value: width }, offsetHeight: { configurable: true, value: 44 } });
+      }
+      await act(async () => { resized([...observed].map(target => ({ target }))); vi.runOnlyPendingTimers(); });
+      const result = placement.mock.lastCall?.[0];
+      expect(result?.inline.map((action: HappierSelectionActionBarAction) => action.id)).toEqual(['verb-0', 'verb-1', 'verb-7']);
+      expect(result?.overflow).toHaveLength(6);
+      expect(Number.parseFloat(getComputedStyle(buttonNamed(mounted.container, 'Verb 7')!).width)).toBeGreaterThanOrEqual(44);
+      placement.mockClear();
+      await mounted.render(scene());
+      expect(placement).not.toHaveBeenCalled();
+    } finally { mounted.unmount(); vi.unstubAllGlobals(); vi.useRealTimers(); }
+  });
+
+  it('keeps the keyboard focus ring rounded and inside each bar control', async () => {
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible count={2} label="2 selected"
+      selectAll={{ label: 'Select all', onPress: () => {} }}
+      actions={[...actions(() => {}), { id: 'rare', label: 'Rare', renderIcon: glyph('rare'), placement: 'menu', onPress: () => {} }]}
+      moreLabel="More actions" dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion />);
+    try {
+      for (const name of ['2 selected', 'Copy', 'More actions', 'Clear selection']) {
+        const control = buttonNamed(mounted.container, name)!;
+        await act(async () => {
+          document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }));
+          control.focus();
+        });
+        const style = getComputedStyle(control);
+        expect(style.outlineStyle).toBe('solid');
+        expect(Number.parseFloat(style.borderTopLeftRadius)).toBeGreaterThan(0);
+        expect(Number.parseFloat(style.outlineOffset) + Number.parseFloat(style.outlineWidth)).toBeLessThanOrEqual(0);
+      }
+    } finally { mounted.unmount(); }
+  });
+
   it('opens each held verb menu after closing the previous one without executing a verb', async () => {
     vi.useFakeTimers();
     const pressed: string[] = [];
@@ -113,7 +170,7 @@ describe('HappierSelectionActionBar', () => {
     } finally { mounted.unmount(); }
   });
 
-  it('lets a finger reach an inline action past its drawn pill (the pill paint never clips the hit area)', () => {
+  it('keeps a touch action finger-sized without clipping its hit area', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
     const context = createSurfaceContext();
     const mounted = mountThroughReactNativeWeb(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
@@ -121,7 +178,8 @@ describe('HappierSelectionActionBar', () => {
     </PluginUiProvider>);
     try {
       const action = buttonNamed(mounted.container, 'Ask Agent')!;
-      expect(readHitAreaReach(action)?.top).toBeGreaterThan(0);
+      const reach = readHitAreaReach(action);
+      expect(Number.parseFloat(getComputedStyle(action).height) + (reach?.top ?? 0) + (reach?.bottom ?? 0)).toBeGreaterThanOrEqual(44);
       expect(hitAreaClippingAncestors(action, mounted.container)).toEqual([]);
     } finally {
       mounted.unmount();
@@ -129,8 +187,7 @@ describe('HappierSelectionActionBar', () => {
     }
   });
 
-  // The glyph actions are 32 px wide and 2 px apart: unbounded, each reaches 6 px sideways and the ⋯ and ✕ overlap by 10.
-  it('keeps the overflow and dismiss glyph actions from overlapping: each takes half of their 2 px gap', () => {
+  it('keeps the overflow and dismiss touch targets finger-sized without overlapping', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
     const context = createSurfaceContext();
     const mounted = mountThroughReactNativeWeb(<PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
@@ -139,10 +196,12 @@ describe('HappierSelectionActionBar', () => {
         dismiss={{ label: 'Clear selection', onPress: () => {} }} colors={COLORS} host={host} reducedMotion testID="bar" />
     </PluginUiProvider>);
     try {
-      const more = readHitAreaReach(buttonNamed(mounted.container, 'More actions')!);
-      const dismiss = readHitAreaReach(buttonNamed(mounted.container, 'Clear selection')!);
-      expect(more).not.toBeNull();
-      expect(more!.right + dismiss!.left).toBeLessThanOrEqual(2);
+      const moreControl = buttonNamed(mounted.container, 'More actions')!;
+      const dismissControl = buttonNamed(mounted.container, 'Clear selection')!;
+      const more = readHitAreaReach(moreControl);
+      const dismiss = readHitAreaReach(dismissControl);
+      for (const control of [moreControl, dismissControl]) expect(Number.parseFloat(getComputedStyle(control).minWidth)).toBeGreaterThanOrEqual(44);
+      expect((more?.right ?? 0) + (dismiss?.left ?? 0)).toBeLessThanOrEqual(2);
     } finally {
       mounted.unmount();
       vi.unstubAllGlobals();

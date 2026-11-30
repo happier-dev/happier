@@ -80,7 +80,7 @@ export function CommittedMessageActions(props: Props) {
     const [decisionSeedSource, setDecisionSeedSource] = React.useState<SessionMessageRefV1 | null>(null);
     const [decisionSaved, setDecisionSaved] = React.useState(false);
     const { actions, pinAvailability, pluginActions, makeRepeatableSource, setMakeRepeatableCapability, committedMessage,
-        observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
+        isSelectionMode, observeReadAloudReadiness, setReadAloudReadiness } = useCommittedMessageActions({
         ...props, openSavePrompt: () => setSaveOpen(true), openSaveDecision: setDecisionSeedSource,
     }, { rowVisible: props.showActions, menuVisible: menuOpen });
     React.useEffect(() => { setSaveOpen(false); setMenuOpen(false); setSavedArtifactId(null); setDecisionSeedSource(null); setDecisionSaved(false); }, [props.message.id]);
@@ -160,7 +160,7 @@ export function CommittedMessageActions(props: Props) {
     // A pinned message keeps its pin in the row (the pinned state, and Unpin); Pin itself waits under ⋯.
     const pinAction = availableActions.find((action) => action.id === 'pin' && action.placement === 'row');
     const focusChange = (focused: boolean) => focused ? props.onActionsFocus() : props.onActionsBlur();
-    const row = <MessageActionRow
+    const row = isSelectionMode ? null : <MessageActionRow
         isWeb={Platform.OS === 'web'} messageId={props.message.id}
         showActions={props.showActions} showPinAction={props.showPinAction}
         pinAction={pinAction ? <MessagePinButton availability={pinAvailability} onTogglePin={props.onToggleMessagePin}

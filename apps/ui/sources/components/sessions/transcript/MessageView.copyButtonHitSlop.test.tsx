@@ -122,6 +122,40 @@ function findNearestAncestorStyle(node: { parent?: unknown }): Record<string, un
 }
 
 describe('MessageView (native inline action targets)', () => {
+    it('keeps one checkbox per message and hides individual actions while selecting two messages', async () => {
+        platformState.os = 'ios';
+        const { MessageView } = await import('./MessageView');
+        const { renderWithSessionTranscriptSource: renderScreen } = await import('@/dev/testkit/sessionTranscriptSource');
+        const { TranscriptMessageSelectionProvider, useTranscriptSelectionActions } = await import('./messageSelection/TranscriptMessageSelectionContext');
+        const { HappierUiPlatformProvider } = await import('@happier-dev/plugin-ui/environment');
+        let selectMessages = () => { throw new Error('Selection provider has not mounted'); };
+        function SelectionProbe() {
+            const actions = useTranscriptSelectionActions();
+            selectMessages = () => actions.selectAll(['u1', 'a1']);
+            return null;
+        }
+        const screen = await renderScreen(
+            <HappierUiPlatformProvider platform={{ platform: 'ios', colorScheme: 'light' }}>
+                <TranscriptMessageSelectionProvider sessionId="s1" eligibleMessageIdsInOrder={['u1', 'a1']}>
+                    <SelectionProbe />
+                    <MessageView sessionId="s1" metadata={null} message={{ kind: 'user-text', id: 'u1', localId: 'u1', createdAt: 1, text: 'A question' }} />
+                    <MessageView sessionId="s1" metadata={null} message={{ kind: 'user-text', id: 'a1', localId: 'a1', createdAt: 2, text: 'A follow-up question' }} />
+                </TranscriptMessageSelectionProvider>
+            </HappierUiPlatformProvider>,
+        );
+        expect(screen.findHostByTestId('transcript-message-select-checkbox:u1')).toBeNull();
+        await act(async () => { selectMessages(); });
+        const checkboxes = screen.findAll(node => typeof node.type === 'string'
+            && (node.props.accessibilityRole === 'checkbox' || node.props.role === 'checkbox'));
+        expect(checkboxes).toHaveLength(2);
+        expect(checkboxes.every(node => node.props.accessibilityState?.checked === true || node.props['aria-checked'] === true)).toBe(true);
+        for (const id of ['u1', 'a1']) {
+            expect(screen.findHostByTestId(`transcript-message-copy:${id}`)).toBeNull();
+            expect(screen.findHostByTestId(`transcript-message-select:${id}`)).toBeNull();
+        }
+        expect(screen.findHostByTestId('plugin-message-actions-overflow')).toBeNull();
+    });
+
     afterEach(() => {
         standardCleanup();
     });

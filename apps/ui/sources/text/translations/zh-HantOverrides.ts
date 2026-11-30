@@ -2227,6 +2227,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
 
 
     inbox: {
+        bulk: { readUnavailable: '未選取未讀工作階段。' },
         work: inboxWorkTranslations.zhHant,
         ...actionOperationInboxTranslations,
         actionOperations: {

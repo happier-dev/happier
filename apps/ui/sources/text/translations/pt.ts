@@ -2259,6 +2259,7 @@ export const pt: TranslationStructure = {
       selected: ({ count }: { count: number }) => `${count} selecionados`,
       read: 'Marcar como lido',
       dismiss: 'Dispensar',
+      readUnavailable: 'Nenhuma sessão não lida selecionada.',
       confirmDismiss: ({ count }: { count: number }) => `Dispensar ${count} avisos selecionados? Os pedidos de aprovação não serão respondidos.`,
     },
         work: inboxWorkTranslations.pt,

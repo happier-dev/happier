@@ -1,8 +1,19 @@
 import type { HappierSelectionActionBarAction } from '@happier-dev/plugin-ui/presentation';
 import { resolveNavigationPlacements, type NavigationPlacementPreferences } from '@/sync/domains/settings/navigationPlacement';
 
-export function selectionBarPlacementItems(actions: readonly HappierSelectionActionBarAction[]) {
+export function selectionBarPlacementItems(actions: readonly HappierSelectionActionBarAction[], presentation?: Readonly<{
+    overflowIds: readonly string[];
+    inMenuLabel: string;
+    shortcutLabels: Readonly<Record<string, string | undefined>>;
+    iconColor: string;
+    iconSize: number;
+}>) {
     return actions.map(action => ({ ...action, title: action.label,
+        glyph: presentation ? action.renderIcon(presentation.iconColor, presentation.iconSize) : undefined,
+        placementNote: presentation ? [
+            presentation.overflowIds.includes(action.id) ? presentation.inMenuLabel : undefined,
+            action.shortcutCommandId ? presentation.shortcutLabels[action.shortcutCommandId] : undefined,
+        ].filter(Boolean).join(' · ') || undefined : undefined,
         defaultPlacement: action.placement === 'menu' ? 'overflow' as const : 'pinned' as const,
         allowedPlacements: ['pinned', 'overflow'] as const,
     }));
