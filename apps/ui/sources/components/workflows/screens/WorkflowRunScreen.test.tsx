@@ -4085,6 +4085,22 @@ describe('WorkflowRunScreen', () => {
         }));
     });
 
+    it('keeps a structured question answerable when the Run rejects the answer before applying it', async () => {
+        await renderSelectedPermissionRequests();
+        machineRpcSpy.mockImplementationOnce(async () => ({
+            ok: false, errorCode: 'execution_run_invalid_question_answer', error: 'Invalid structured question answer',
+        }));
+
+        let failure: unknown;
+        await act(async () => {
+            await respondToRequest({ requestId: 'permission-1', answers: { stale: ['dev'] } })
+                ?.catch(error => { failure = error; });
+        });
+
+        expect(failure).toBeInstanceOf(Error);
+        expect([...(readContentProps()?.pendingRequestIds ?? [])]).toEqual([]);
+    });
+
     it('retains the applied native Run answer when its offered catalog follow-up fails', async () => {
         const followUp = { actionId: 'mcp.servers.tools.set', input: { serverId: 'missing-catalog-server', tools: { write: 'allow' } } };
         const nativeChoices = { requirementId: 'run-offer', source: 'agent', choices: [{

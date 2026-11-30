@@ -5635,6 +5635,10 @@ and result observation. Agent and MCP requests default to Ask, which the user
 can change. The daemon checks that the Run belongs to the authenticated requester’s
 Account before applying the answer.
 
+The daemon validates structured answers against the outstanding question. An
+invalid answer returns `execution_run_invalid_question_answer` and leaves the
+question open so the user can submit a corrected answer.
+
 ### Notification webhooks and this app’s updates (development)
 
 `notifications.webhooks.*` discovers configured channels without returning signing secrets and

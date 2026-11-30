@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
-import { ExecutionRunPermissionRespondInputSchema } from '@happier-dev/protocol/actions/specs/executionRuns';
+import { ExecutionRunPermissionRespondInputSchema, type ExecutionRunPermissionRespondActionInput } from '@happier-dev/protocol/actions/specs/executionRuns';
 import { buildSessionUserActionAnswerMap, buildSessionUserActionAnswerDetails, buildSessionUserActionAnswerItems } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
 import { createExecutionRunHostBackendFromConversationRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -58,7 +58,7 @@ describe('native review clarification through the Run and Action owners', () => 
         ...(['detached', 'attached'] as const).flatMap(scope => (['answer', 'freeText', 'reject', 'stop'] as const)
             .map(completion => ({ scope, completion, runClass: 'bounded' as const, standalone: false }))),
         ...(['detached', 'attached'] as const).map(scope => ({ scope, completion: 'answer' as const, runClass: 'long_lived' as const, standalone: false })),
-        ...(['answer', 'stop'] as const).map(completion => ({ scope: 'detached' as const, completion, runClass: 'bounded' as const, standalone: true })),
+        ...(['answer', 'claudeChoice', 'stop'] as const).map(completion => ({ scope: 'detached' as const, completion, runClass: 'bounded' as const, standalone: true })),
     ])('delivers a $scope $runClass reviewer $completion without authorizing writes (standalone=$standalone)', async ({ scope, completion, runClass, standalone }) => {
         let state: AgentState = {};
         const publications: string[] = [];
@@ -93,7 +93,11 @@ describe('native review clarification through the Run and Action owners', () => 
                         questions: completion === 'freeText'
                             ? [{ id: 'scope', prompt: 'Which files should I review?', type: 'singleChoice', required: true,
                                 choices: [{ id: 'src', label: 'Source' }], allowCustom: true, allowNote: true }]
-                            : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
+                            : completion === 'claudeChoice'
+                                ? [{ id: 'adulthood-age', prompt: 'Does adulthood begin at 18 or 21 for this review?',
+                                    type: 'singleChoice', required: true, allowCustom: true,
+                                    choices: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: '21' }] }]
+                                : [{ id: 'scope', prompt: 'Which files should I review?', type: 'text', required: true }] }));
                     decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Write workspace',
                         subject: { kind: 'tool', name: 'Write', input: { path: join(directory, 'unsafe.ts'), content: 'unsafe' } } }));
                     decisions.push(await context.services.interactions.requestApproval({ kind: 'approval', title: 'Approve a tool',
@@ -204,16 +208,19 @@ describe('native review clarification through the Run and Action owners', () => 
                     });
                     return result === undefined ? { ok: true } : result;
                 } });
+            const answerDetachedQuestion = (input: ExecutionRunPermissionRespondActionInput) =>
+                executor.execute('execution.run.permission.respond', input, { surface: 'ui', authority: 'present_user',
+                    serverId: 'home', runtimeAccountId: standalone ? requester.accountId : 'account', executionRunTargetMachineId: 'machine' });
             const answerQuestion = (runId: string, questionId: string, reject = false) => scope === 'attached'
                 ? executor.execute('session.user_action.answer', {
                     sessionId: session.sessionId, requestId: questionId, ...(reject ? { decision: 'reject' as const }
                         : { answers: buildSessionUserActionAnswerItems({ scope: completion === 'freeText' ? [] : ['src'] }, completion === 'freeText'
                             ? { scope: { freeText: 'src and tests', note: 'Include regressions' } } : undefined) }),
                 }, { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account' })
-                : executor.execute('execution.run.permission.respond', { runId, requestId: questionId,
-                    ...(reject ? { approved: false } : { answers: { scope: completion === 'freeText' ? [] : ['src'] }, ...(completion === 'freeText'
-                        ? { answerDetails: { scope: { freeText: 'src and tests', note: 'Include regressions' } } } : {}) }) },
-                { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: standalone ? requester.accountId : 'account', executionRunTargetMachineId: 'machine' });
+                : answerDetachedQuestion({ runId, requestId: questionId,
+                    ...(reject ? { approved: false } : { answers: completion === 'claudeChoice'
+                        ? { 'adulthood-age': ['18'] } : { scope: completion === 'freeText' ? [] : ['src'] }, ...(completion === 'freeText'
+                        ? { answerDetails: { scope: { freeText: 'src and tests', note: 'Include regressions' } } } : {}) }) });
             if (completion === 'stop') {
                 await manager.stop(started.runId);
                 await vi.waitFor(() => expect(decisions[0]).toBeDefined());
@@ -237,6 +244,14 @@ describe('native review clarification through the Run and Action owners', () => 
                 expect(readPendingIds(started.runId)).toEqual([requestId]);
                 expect(decisions).toEqual([]);
             }
+            if (completion === 'claudeChoice') {
+                const staleAnswer = await answerDetachedQuestion({
+                    runId: started.runId, requestId, answers: { adulthood: ['18'] },
+                });
+                expect(staleAnswer).toMatchObject({ ok: false, errorCode: 'execution_run_invalid_question_answer' });
+                expect(readPendingIds(started.runId)).toEqual([requestId]);
+                expect(decisions).toEqual([]);
+            }
             const answered = await answerQuestion(started.runId, requestId, completion === 'reject');
             expect(answered, JSON.stringify(answered)).toMatchObject({ ok: true });
             if (runClass === 'bounded') {
@@ -248,6 +263,9 @@ describe('native review clarification through the Run and Action owners', () => 
                 }));
             }
             expect(decisions[0]).toMatchObject(completion === 'reject' ? { status: 'userCancelled' }
+                : completion === 'claudeChoice' ? { status: 'answered', answers: {
+                    'adulthood-age': { kind: 'singleChoice', answer: { kind: 'choice', choiceId: 'choice-1' } },
+                } }
                 : { status: 'answered', answers: { scope: completion === 'freeText'
                     ? { kind: 'singleChoice', answer: { kind: 'custom', value: 'src and tests' }, note: 'Include regressions' }
                     : { kind: 'text', value: 'src' } } });

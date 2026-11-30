@@ -157,6 +157,7 @@ import { readExecutionRunParentSessionPermissionResponseTarget } from '@/agent/e
 import { buildRunScopedExecutionPermissionRequestId } from '@/agent/executionRuns/policy/runScopedExecutionPermissionHandler';
 import { readRunScopedExecutionPermissionRequestIdentity } from '@happier-dev/protocol/execution/runs/runPrimitives';
 import { isAgentStructuredQuestionRequest } from '@/agent/permissions/requestKind';
+import { normalizeStructuredQuestionPermissionAnswers } from '@/agent/permissions/structuredQuestionAnswers';
 import { emitBridgeLifecycleHookEventBestEffort } from '@/agent/runtime/bridges/_shared/emitBridgeLifecycleHookEventBestEffort';
 import type {
   ReviewCommentHostActionCandidate,
@@ -4198,11 +4199,25 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     ) {
       return { ok: false, errorCode: 'permission_request_not_found', error: 'Permission request not found' };
     }
+    const question = outstanding && isAgentStructuredQuestionRequest(outstanding) ? outstanding : null;
+    const answerDetails = 'answers' in params ? params.answerDetails : undefined;
+    const answers = 'answers' in params
+      ? question && !question.nativeChoices
+        ? normalizeStructuredQuestionPermissionAnswers({
+            toolName: question.toolName, toolInput: question.toolInput, questionV1: question.questionV1,
+            answers: params.answers, answerDetails,
+          })
+        : params.answers
+      : null;
+    if (question && !question.nativeChoices
+      && ('answers' in params || ('approved' in params && params.approved)) && !answers) {
+      return { ok: false, errorCode: 'execution_run_invalid_question_answer', error: 'Invalid structured question answer' };
+    }
     const response = 'nativeChoice' in params
       ? resolveNativePermissionChoice(outstanding?.nativeChoices, params.nativeChoice)?.result
       : 'answers' in params
-        ? { decision: 'approved' as const, answers: params.answers,
-          ...(params.answerDetails === undefined ? {} : { answerDetails: params.answerDetails }) }
+        ? { decision: 'approved' as const, answers,
+          ...(answerDetails === undefined ? {} : { answerDetails }) }
         : { decision: params.approved ? 'approved' as const : 'denied' as const };
     if (!response) return { ok: false, errorCode: 'execution_run_invalid_action_input', error: 'Invalid native permission choice' };
     const completed = await store.completeRequest({
@@ -4210,9 +4225,9 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       status: response.decision === 'abort' ? 'canceled' : response.decision === 'denied' ? 'denied' : 'approved',
       decision: response.decision,
       extraCompletedFields: { ...response },
-      ...(outstanding && isAgentStructuredQuestionRequest(outstanding) ? { expectedQuestionOccurrence: outstanding } : {}),
-      ...('answers' in params ? { structuredAnswersV1: params.answers,
-        ...(params.answerDetails === undefined ? {} : { answerDetails: params.answerDetails }) } : {}),
+      ...(question ? { expectedQuestionOccurrence: question } : {}),
+      ...(answers ? { structuredAnswersV1: answers,
+        ...(answerDetails === undefined ? {} : { answerDetails }) } : {}),
     });
     this.emitPublicStateUpdated(runId);
     return completed

@@ -329,7 +329,8 @@ function isDefinitivePermissionDecisionPreIssuanceResponse(response: Readonly<{
     errorCode?: string;
 }>): boolean {
     if (response.ok) return false;
-    return response.errorCode === 'execution_run_target_unavailable';
+    return response.errorCode === 'execution_run_target_unavailable'
+        || response.errorCode === 'execution_run_invalid_question_answer';
 }
 
 function resolveAnnouncementTerminal(

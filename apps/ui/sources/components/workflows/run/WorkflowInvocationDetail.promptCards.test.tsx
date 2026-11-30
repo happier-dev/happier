@@ -531,6 +531,26 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         expectNoSessionTransport();
     });
 
+    it('sends the native structured question IDs from the displayed choice', async () => {
+        const onRespondToRequest = vi.fn(async () => {});
+        const screen = await renderDetail({ onRespondToRequest, progress: progressWith({
+            'question-1': { tool: 'AskUserQuestion', kind: 'user_action', createdAt: 1, arguments: {
+                title: 'Claude question',
+                questions: [{ id: 'adulthood-age', question: 'Does adulthood begin at 18 or 21 for this review?',
+                    selection: 'single', required: true, allowCustom: true,
+                    options: [{ id: 'choice-1', label: '18' }, { id: 'choice-2', label: '21' }] }],
+            } },
+        }) });
+
+        await act(async () => { screen.get('ask-user-question.option:0:0').props.onPress(); });
+        await act(async () => { screen.get('ask-user-question.submit').props.onPress(); });
+
+        expect(onRespondToRequest).toHaveBeenCalledWith({
+            requestId: 'question-1', answers: { 'adulthood-age': ['choice-1'] },
+        });
+        expectNoSessionTransport();
+    });
+
     it('reports a failed answer through the canonical question error and keeps the form answerable', async () => {
         const onRespondToRequest = vi.fn(async () => { throw new Error('machine unreachable'); });
         const screen = await renderDetail({ progress: questionProgress, onRespondToRequest });
