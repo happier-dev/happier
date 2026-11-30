@@ -14,6 +14,8 @@ import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountS
 import { areAccountSettingsScopesEqual } from '@/sync/domains/settings/scope/accountSettingsScope';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { createPluginUiProjectedActionResolver } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiAccountExecutableOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { resolvePluginProjectedActionPresentation } from '@/sync/domains/plugins/ui/actionPresentation';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { admitInternalRouteHref } from '@/utils/path/routeUtils';
@@ -43,7 +45,8 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
         raw: state.settings.actionsSettingsV1,
     })), { settings: ['actionsSettingsV1'], settingsScope: true });
     const policy = React.useMemo(() => resolveActionsSettingsV1FromState({ settings: { actionsSettingsV1: settings.raw } }), [settings.raw]);
-    const active = presented && runtime.phase === 'current' && runtime.interactionEnabled && lifetime?.isCurrent() === true;
+    const active = presented && lifetime?.isCurrent() === true;
+    const fullAuthority = runtime.phase === 'current' && runtime.interactionEnabled;
     const projectRow = React.useMemo(() => {
         const resolveAction = createPluginUiProjectedActionResolver(projection?.actionsById);
         // The index owner retains unchanged source rows. Keep that identity through
@@ -64,6 +67,10 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
                     const action = resolveAction(identity);
                     if (!settings.current || !action?.available || !action.occurrenceId || !action.surfaces.includes('ui')
                         || !isActionEnabledByActionsSettings(formatQualifiedPluginActionId(identity), policy, { surface: 'ui' })) continue;
+                    const origin = readPluginUiContributionOrigin(action);
+                    const accountOrigin = readPluginUiAccountExecutableOrigin(action);
+                    if (origin ? origin.phase !== 'current' || !origin.interactionEnabled
+                        : !fullAuthority && !areServerAccountScopesEqual(accountOrigin, lifetime?.scope)) continue;
                     controls.push({ id: button.id, label: localize(row.pluginId, button.label), effect: button.effect,
                         action: { identity, qualifiedId: buildQualifiedPluginContributionKey(identity),
                         occurrenceId: action.occurrenceId, enabled: true,
@@ -77,7 +84,7 @@ export function useInboxPluginSessionControls(rows: readonly InboxPluginSessionR
             projected.set(row, result);
             return result;
         };
-    }, [active, lifetime, projection, localize, settings.current, policy]);
+    }, [active, fullAuthority, lifetime, projection, localize, settings.current, policy]);
     const projectedRows = React.useMemo(() => rows.map(projectRow), [rows, projectRow]);
     const latest = React.useRef({ rows: projectedRows, lifetime, active });
     latest.current = { rows: projectedRows, lifetime, active };

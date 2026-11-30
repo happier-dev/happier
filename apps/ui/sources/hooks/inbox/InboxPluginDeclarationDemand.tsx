@@ -2,7 +2,10 @@ import * as React from 'react';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { usePluginUiProjectionCurrentness } from '@/sync/domains/plugins/ui/usePluginUiProjectionCurrentness';
+import { LIST_EXTENSION_PROJECTION_SECTIONS } from '@/sync/domains/plugins/ui/projectionSections';
 import { useActiveServerAccountScopeLifetime } from '@/sync/store/hooks';
+
+const INBOX_PROJECTION_SECTIONS = ['resourcesById', 'actionsById', ...LIST_EXTENSION_PROJECTION_SECTIONS] as const;
 
 /** A mounted Inbox acquires declarations; AppShell observes and publishes the same admitted cache. */
 export function InboxPluginDeclarationDemand() {
@@ -20,7 +23,6 @@ function PresentedInboxPluginDeclarations() {
 }
 
 function MachineDeclarationDemand(props: Readonly<{ machineId: string; serverId: string }>) {
-    // AppShell publishes the complete UI section set; a Resource-only read cannot settle that publication.
-    usePluginUiProjectionCurrentness(props);
+    usePluginUiProjectionCurrentness({ ...props, sections: INBOX_PROJECTION_SECTIONS });
     return null;
 }

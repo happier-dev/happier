@@ -680,7 +680,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
         } finally { await screen.unmount(); }
     });
 
-    it('keeps one Triage PR landing through the public Channels Watch Action, dedupes requests and honors settled standing until unlinked', async () => {
+    it('keeps the Triage PR landing current while unrelated plugin sections are still establishing', async () => {
         listRuns.mockResolvedValue(page([]));
         const lifetime = captureActiveServerAccountScopeLifetime()!;
         const serverId = lifetime.scope.serverId;
@@ -804,7 +804,7 @@ describe('useInboxModel work groups (ORC R-10)', () => {
             expect(activationErrors).toEqual([]);
             expect(attempts.map(attempt => attempt.result)).toEqual([{ ok: true }]);
             const value: AppShellPluginUiProjectionValue = { pluginUiProjection: projection, pluginBrowserProjection: null,
-                phase: 'current', interactionEnabled: true, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
+                phase: 'establishing', interactionEnabled: false, machineId: null, serverId, platform: 'web', accountLifetime: lifetime,
                 reloadConnectedAccountProjection: () => {}, clientExecutableActivation: { status: 'ready' }, reloadClientExecutables: () => {} };
             const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
             const view = (active: boolean) => <PluginSurfaceFocusEligibilityProvider active={active}>

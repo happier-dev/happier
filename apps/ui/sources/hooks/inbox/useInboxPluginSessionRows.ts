@@ -9,6 +9,7 @@ import { useLayoutPresentationSignal } from '@/components/ui/presentation/Plugin
 import { acquirePluginContextualResourceStore, type PluginContextualResourceBinding } from '@/components/plugins/surfaces/PluginContextualResourceStoreProvider';
 import { resolvePluginContextualResourceBinding } from '@/components/plugins/surfaces/pluginResourceBinding';
 import { readPluginUiResourceProjection, type PluginUiResourceProjection } from '@/sync/domains/plugins/ui/projection';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionUnion';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { InboxPluginSessionRow } from '@/components/inbox/inboxItemProjection';
 import { useInboxPluginSessionControls } from './useInboxPluginSessionControls';
@@ -139,7 +140,12 @@ export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: 
     React.useEffect(() => {
         // Presentation only starts and stops this work: a subscription, so a show/hide renders nothing here.
         const start = (presented: boolean): (() => void) | void => {
-            const active = presented && runtime.phase === 'current' && runtime.interactionEnabled && lifetime?.isCurrent();
+            function canRead(resource: PluginUiResourceProjection): boolean {
+                if (resource.execution?.target === 'account') return true;
+                const origin = readPluginUiContributionOrigin(resource);
+                return origin ? origin.phase === 'current' && origin.interactionEnabled
+                    : runtime.phase === 'current' && runtime.interactionEnabled;
+            }
             let unavailable = false;
             const publish = () => {
                 const sources = [...handles.current.values()].map(handle => handle.source);
@@ -153,12 +159,13 @@ export function useInboxPluginSessionRows(): Source & Readonly<{ invokeControl: 
                 });
             };
             const wanted = new Set<string>();
-            if (active && lifetime) for (const index of Object.values(projection?.resourcesById ?? {})) {
-                if (!index.sessionInbox) continue;
+            if (presented && lifetime?.isCurrent()) for (const index of Object.values(projection?.resourcesById ?? {})) {
+                if (!index.sessionInbox || !canRead(index)) continue;
                 const key = buildQualifiedPluginContributionKey({ pluginId: index.pluginId, localId: index.id });
                 const detail = readPluginUiResourceProjection(projection?.resourcesById,
                     { pluginId: index.pluginId, localId: index.sessionInbox.detailResourceId });
                 if (!detail || index.scope !== 'surface' || detail.scope !== 'session') { unavailable = true; continue; }
+                if (!canRead(detail)) continue;
                 const admission = { projection, machineId: runtime.machineId, serverId: runtime.serverId,
                     accountLifetime: lifetime, requireReadAuthority: true, isCurrent: lifetime.isCurrent };
                 const binding = resolvePluginContextualResourceBinding(admission, index,
