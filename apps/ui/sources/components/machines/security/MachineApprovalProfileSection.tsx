@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { ApprovalProfileSelect } from '@/components/approvals/ApprovalProfileSelect';
+import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { setApprovalProfileMachineDefault } from '@/components/settings/actions/approvalProfileWrites';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
@@ -18,15 +19,16 @@ export const MachineApprovalProfileSection = React.memo(function MachineApproval
 }>) {
     const source = useApprovalProfiles(undefined, props.serverId, { demand: false, machineId: props.machineId });
     const stored = source.machineApprovalProfiles[props.machineId] ?? null;
-    const [pending, setPending] = React.useState<Readonly<{ value: string | null }> | null>(null);
-    const change = async (next: string | null) => {
-        if (pending !== null || next === stored) return;
-        setPending({ value: next });
-        try {
-            await setApprovalProfileMachineDefault(source.execute, props.machineId, next);
-        } finally {
-            setPending(null);
-        }
+    const [pending, setPending] = React.useState<(ApprovalProfileActionRequest & Readonly<{ value: string | null }>) | null>(null);
+    const change = (next: string | null) => {
+        if (pending !== null || next === stored || !source.binding) return;
+        setPending({ binding: source.binding, value: next, run: async execute => {
+            try {
+                await setApprovalProfileMachineDefault(input => execute('actions.policy.set', input), props.machineId, next);
+            } finally {
+                setPending(null);
+            }
+        } });
     };
     return (
         // One row names the decision; its line says whose Sessions it covers (mockup: Machine › Security row).
@@ -34,7 +36,8 @@ export const MachineApprovalProfileSection = React.memo(function MachineApproval
             <ApprovalProfileSelect mode="machine" testID="machine-approval-profile" source={source}
                 value={pending ? pending.value : stored} disabled={pending !== null}
                 description={t('workflows.triggers.guided.profile.machineSectionDescription', { machine: props.machineName })}
-                onChange={(value) => { void change(value); }} />
+                onChange={change} />
+            {pending && <ApprovalProfileAction request={pending} />}
         </ItemGroup>
     );
 });

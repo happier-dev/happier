@@ -2,6 +2,7 @@ import * as React from 'react';
 import { View } from 'react-native';
 
 import { ApprovalProfileSelect, approvalProfileChoiceTitle } from '@/components/approvals/ApprovalProfileSelect';
+import { ApprovalProfileAction, type ApprovalProfileActionRequest } from '@/components/approvals/ApprovalProfileAction';
 import { isStaleSessionIntent, SessionIntentConflictLine } from '@/components/sessions/work/SessionIntentConflictLine';
 import { resolveSessionInstructionsAccess } from '@/components/sessions/work/instructions/SessionInstructionsSection';
 import { SurfaceFreshnessLine } from '@/components/ui/surfaces/SurfaceFreshnessLine';
@@ -10,7 +11,6 @@ import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hoo
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import { t } from '@/text';
-import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export function SessionApprovalProfileSection(props: Readonly<{ session: Session; serverId: string }>) {
     if (resolveSessionInstructionsAccess(props.session) !== 'readable') return null;
@@ -24,17 +24,16 @@ function SessionApprovalProfileBody({ session, serverId }: Readonly<{ session: S
     const source = useApprovalProfiles(value, serverId, { demand: false, machineId });
     const machineDefault = React.useMemo(() => resolveApprovalProfileMachineDefault(source, machineId),
         [source.displayProfiles, source.machineApprovalProfiles, machineId]); // eslint-disable-line react-hooks/exhaustive-deps
-    const [pending, setPending] = React.useState<Readonly<{ value: string | null }> | null>(null);
+    const [pending, setPending] = React.useState<(ApprovalProfileActionRequest & Readonly<{ value: string | null }>) | null>(null);
     const [held, setHeld] = React.useState<Readonly<{ value: string | null }> | null>(null);
     const [refused, setRefused] = React.useState(false);
     const change = (next: string | null) => {
-        if (pending !== null) return;
-        setPending({ value: next });
+        if (pending !== null || !source.binding) return;
         setHeld(null);
         setRefused(false);
-        fireAndForget((async () => {
+        setPending({ binding: source.binding, value: next, run: async execute => {
             try {
-                const result = await source.execution.execute('session.approval_profile.set', {
+                const result = await execute('session.approval_profile.set', {
                     sessionId: session.id, serverId, expectedMetadataRevision: session.metadataVersion, approvalProfileId: next,
                 });
                 if (isStaleSessionIntent(result)) setHeld({ value: next });
@@ -44,13 +43,14 @@ function SessionApprovalProfileBody({ session, serverId }: Readonly<{ session: S
             } finally {
                 setPending(null);
             }
-        })(), { tag: 'SessionApprovalProfile.set' });
+        } });
     };
     return <View>
         {/* One value row like Role, Instructions and Memory beside it (owner 11-15 C4). */}
         <ApprovalProfileSelect mode="session" testID="session-approval-profile" value={pending ? pending.value : value}
             source={source} machineDefault={machineDefault} onChange={change} disabled={pending !== null}
             presentation="row" icon={<Icon name="shield-check" />} />
+        {pending && <ApprovalProfileAction request={pending} />}
         {held ? <SessionIntentConflictLine testID="session-approval-profile-conflict"
             subject={t('workflows.triggers.guided.profile.title')}
             current={approvalProfileChoiceTitle('session', value, source.profiles, machineDefault)}

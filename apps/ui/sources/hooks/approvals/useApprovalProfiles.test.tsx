@@ -12,6 +12,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, ApprovalProfileArtifactChangeResultV
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { encodeArtifactKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { withPopoverWebGlobals } from '@/dev/testkit/harness/popoverHarness';
+import { commitPreferredLanguage, getPreferredLanguage } from '@/text/preferredLanguage';
 
 // Native presentation SDKs and sockets are external boundaries; the authoring
 // controls, Account projections, profile resolver and Action executor stay real.
@@ -23,6 +24,7 @@ vi.mock('socket.io-client', async original =>
 installDisconnectedServerSocketBoundary();
 await loadSyncSingletonForTests();
 const { useApprovalProfiles } = await import('./useApprovalProfiles');
+const { useMountedActionExecution } = await import('@/components/approvals/useMountedActionExecution');
 const { storage } = await import('@/sync/domains/state/storage');
 const originalState = storage.getState();
 let account: Awaited<ReturnType<typeof createSecretSettingsTestHarness>> | undefined;
@@ -63,12 +65,21 @@ describe('approval profile Account data', () => {
         account = await createSecretSettingsTestHarness({ mode: 'plain' });
         account.artifacts.replaceStoredRow(plainProfileArtifact(profile, account.scope.accountId));
         const disposeLoader = await installRealActionExecutorModuleLoader();
-        const hook = await renderHook(() => useApprovalProfiles(undefined, undefined, { demand: false }));
+        let renders = 0;
+        const hook = await renderHook(() => { renders += 1; return useApprovalProfiles(undefined, undefined, { demand: false }); });
         const artifactReads = () => account!.request.mock.calls.filter(([url, init]) =>
             (!init?.method || init.method === 'GET' || init.method === 'POST')
             && new URL(String(url)).pathname.startsWith('/v1/artifacts')).length;
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().execution.ready).toBe(true));
+            await vi.waitFor(() => expect(hook.getCurrent().binding?.isCurrent()).toBe(true));
+            const before = renders;
+            const language = getPreferredLanguage();
+            try {
+                await act(async () => { commitPreferredLanguage(language === 'en' ? 'fr' : 'en'); });
+                expect(renders - before).toBe(0);
+            } finally {
+                await act(async () => { commitPreferredLanguage(language); });
+            }
             expect(account!.request.mock.calls.filter(([url, init]) => {
                 const target = new URL(String(url));
                 return target.pathname === '/v1/artifacts' && target.searchParams.get('includeBody') === 'true'
@@ -85,14 +96,19 @@ describe('approval profile Account data', () => {
             const coldReads = artifactReads();
             expect(coldReads).toBeGreaterThan(0);
             await act(async () => {
-                await hook.getCurrent().requestCatalog();
-                expect(await hook.getCurrent().execution.executeForCaller('actions.policy.get', { profiles: true },
-                    { surface: 'ui', approvalProfileId: profile.id })).toMatchObject({ ok: true });
                 publishHomeAccountChange(account!.scope.serverId, ['unrelated-document'], { source: 'socket', changeKinds: ['artifact'],
                     artifactKinds: [encodeArtifactKindV1({ kind: 'other', kindHint: 'prompt_doc.v2' })] });
                 await hook.getCurrent().requestCatalog();
             });
             expect(artifactReads()).toBe(coldReads);
+            const action = await renderHook(() => useMountedActionExecution(account!.scope));
+            try {
+                await vi.waitFor(() => expect(action.getCurrent().ready).toBe(true));
+                await act(async () => {
+                    expect(await action.getCurrent().executeForCaller('actions.policy.get', { profiles: true },
+                        { surface: 'ui', approvalProfileId: profile.id })).toMatchObject({ ok: true });
+                });
+            } finally { await action.unmount(); }
         } finally { await hook.unmount(); disposeLoader(); }
     });
     it('resolves a background Home profile against that exact Account without borrowing the focused Account', async () => {
@@ -153,8 +169,9 @@ describe('approval profile Account data', () => {
                 .toEqual({ [first.id]: 'First changed', [second.id]: 'Second changed' }));
         } finally { release(); await hook.unmount(); }
     });
-    it.each(['fields', 'chips'] as const)('renders the missing-profile warning in %s and lets the author follow the Machine or select an Account profile', async presentation => {
+    it.each(['fields', 'chips'] as const)('renders the missing-profile warning in %s and lets the author use Account policy or select a profile', async presentation => {
         const { SessionAuthoringControls } = await import('@/components/sessions/authoring/controls/SessionAuthoringControls');
+        const { APPROVAL_PROFILE_ACCOUNT_OPTION_ID } = await import('@/components/approvals/ApprovalProfileSelect');
         const { ModalProvider } = await import('@/modal');
         const { renderWithAppProviders } = await import('@/dev/testkit/render/renderWithAppProviders');
         const restoreWeb = withPopoverWebGlobals();
@@ -174,14 +191,38 @@ describe('approval profile Account data', () => {
             await act(async () => screen.tree.root.findByType(DropdownMenu).props.onOpenChange(true));
             await vi.waitFor(() => expect(screen.tree.root.findAllByProps({ testID: 'profile-authoring-approvalProfileId-missing' }).length).toBeGreaterThan(0));
             const picker = screen.tree.root.findByType(DropdownMenu);
-            expect(picker.props.items.map((item: { id: string }) => item.id)).toEqual(['machine_default', profile.id]);
+            expect(picker.props.items.map((item: { id: string }) => item.id)).toEqual([APPROVAL_PROFILE_ACCOUNT_OPTION_ID, profile.id]);
             await act(async () => picker.props.onSelect(profile.id));
             expect(change).toHaveBeenLastCalledWith('approvalProfileId', profile.id);
-            await act(async () => picker.props.onSelect('machine_default'));
+            await act(async () => picker.props.onSelect(APPROVAL_PROFILE_ACCOUNT_OPTION_ID));
             expect(change).toHaveBeenLastCalledWith('approvalProfileId', null);
             await screen.update(element(profile.id));
             expect(screen.tree.root.findAllByProps({ testID: 'profile-authoring-approvalProfileId-missing' })).toHaveLength(0);
         } finally { await screen.unmount(); restoreWeb(); }
+    });
+    it('writes the Machine default exactly once after a choice is submitted', async () => {
+        const { MachineApprovalProfileSection } = await import('@/components/machines/security/MachineApprovalProfileSection');
+        const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+        const { renderWithAppProviders } = await import('@/dev/testkit/render/renderWithAppProviders');
+        const restoreWeb = withPopoverWebGlobals();
+        account = await createSecretSettingsTestHarness({ mode: 'plain' });
+        const profile = { id: 'machine-choice', name: 'Machine choice' };
+        account.artifacts.replaceStoredRow(plainProfileArtifact(profile, account.scope.accountId));
+        const disposeLoader = await installRealActionExecutorModuleLoader();
+        const screen = await renderWithAppProviders(<React.StrictMode><MachineApprovalProfileSection
+            serverId={account.scope.serverId} machineId="machine-a" machineName="Machine A" />
+        </React.StrictMode>);
+        try {
+            const picker = () => screen.tree.root.findByType(DropdownMenu);
+            expect(account.settingsWrites).toHaveLength(0);
+            await act(async () => { picker().props.onOpenChange(true); });
+            await vi.waitFor(() => expect(picker().props.items).toContainEqual(expect.objectContaining({ id: profile.id })));
+            expect(account.settingsWrites).toHaveLength(0);
+            await act(async () => { picker().props.onSelect(profile.id); });
+            await vi.waitFor(() => expect(account!.persistedSettings.actionsSettingsV1.machineApprovalProfiles)
+                .toEqual({ 'machine-a': profile.id }));
+            expect(account.settingsWrites).toHaveLength(1);
+        } finally { await screen.unmount(); disposeLoader(); restoreWeb(); }
     });
     it.each(['plain', 'e2ee'] as const)('saves a %s Account profile, makes it a Machine default, and deleting it clears that default', async mode => {
         account = await createSecretSettingsTestHarness({ mode, settings: settingsParse({
@@ -192,11 +233,13 @@ describe('approval profile Account data', () => {
         const content = { name: 'Deploy', actions: { 'session.stop': { approvalRequiredSurfaces: ['agent' as const] } } };
         let profileId: string | undefined;
         const hook = await renderHook(() => useApprovalProfiles(profileId));
+        const action = await renderHook(() => useMountedActionExecution(account!.scope));
         try {
             await vi.waitFor(() => expect(hook.getCurrent().ready).toBe(true));
+            await vi.waitFor(() => expect(action.getCurrent().ready).toBe(true));
             expect(hook.getCurrent().profiles).toEqual([]);
             await act(async () => {
-                const created = await hook.getCurrent().execute({ profileChange: { kind: 'create', profile: content } });
+                const created = await action.getCurrent().execute('actions.policy.set', { profileChange: { kind: 'create', profile: content } });
                 expect(created.ok).toBe(true);
                 if (!created.ok) throw new Error(created.errorCode);
                 profileId = ApprovalProfileArtifactChangeResultV1Schema.parse((created.result as { profileChange: unknown }).profileChange).id;
@@ -205,17 +248,17 @@ describe('approval profile Account data', () => {
             expect(account.persistedSettings.actionsSettingsV1).not.toHaveProperty('approvalProfiles');
             expect(account.artifacts.read(profileId!)).not.toBeNull();
             expect(hook.getCurrent().selection).toMatchObject({ resolution: { status: 'available' } });
-            await act(async () => { expect(await hook.getCurrent().execute({ profileChange: {
+            await act(async () => { expect(await action.getCurrent().execute('actions.policy.set', { profileChange: {
                 kind: 'machine_default', machineId: 'machine-a', id: profileId! } })).toMatchObject({ ok: true }); });
             expect(hook.getCurrent().machineApprovalProfiles).toEqual({ 'machine-a': profileId });
             const row = hook.getCurrent().profileRows.find(row => row.id === profileId)!;
-            await act(async () => { expect(await hook.getCurrent().execute({ profileChange: {
+            await act(async () => { expect(await action.getCurrent().execute('actions.policy.set', { profileChange: {
                 kind: 'delete', id: row.id, expectedRevision: row.revision } })).toMatchObject({ ok: true }); });
             expect(account.artifacts.read(profileId!)).toBeNull();
             expect(account.persistedSettings.actionsSettingsV1.machineApprovalProfiles ?? {}).toEqual({});
             expect(account.persistedSettings.actionsSettingsV1.actions['session.stop']).toEqual(siblingPolicy);
             expect(hook.getCurrent().selection).toMatchObject({ resolution: { status: 'missing' } });
-        } finally { await hook.unmount(); disposeLoader(); }
+        } finally { await action.unmount(); await hook.unmount(); disposeLoader(); }
     });
 
     it('keeps profile projections stable on unrelated preferences and resolves removed references visibly', async () => {
