@@ -132,6 +132,69 @@ async function setup(canClear = false) {
 }
 
 describe('R2-A3 local capture Source/project admission through the real manifest', () => {
+  it('opens application trace and log evidence for an agent without exposing the same trace’s database evidence', async () => {
+    const f = await setup();
+    const traceId = 'app-trace';
+    const worktree = captureSourcePartition(source, 'alice');
+    const agent = { ...owner, surface: 'agent', agentCaller: true, authority: 'account_automation', sessionId: 'session' } as const;
+    const person = { ...owner, surface: 'ui', agentCaller: false, authority: 'present_user' } as const;
+    const foreign = { ...agent, requesterAccount: other.requesterAccount };
+    const trace = local(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1);
+    const detail = local(database.DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1);
+    try {
+      await f.lease.runtime.store.write([
+        { id: 'request', worktree, traceId, kind: 'span', source: 'otlp', at: 1, spanId: 'request', spanKind: 2,
+          endpointMethod: 'GET', endpointRoute: '/checkout', httpStatusCode: 503 },
+        { id: 'application-child', worktree, traceId, kind: 'span', source: 'otlp', at: 2, spanId: 'app-child',
+          spanKind: 1, parentSpanId: 'request', durationMs: 4 },
+        { id: 'database-child', worktree, traceId, kind: 'query', source: 'otlp', at: 3, spanId: 'db-child',
+          spanKind: 3, parentSpanId: 'request', durationMs: 100, shape: 'SELECT protected FROM items',
+          detail: { sql: 'SELECT protected FROM items' } },
+        { id: 'app-log', worktree, traceId, kind: 'log', source: 'otlp', at: 4, spanId: 'app-child',
+          detail: { log: { body: 'request complete\nresponse sent' } } },
+        { id: 'sql-only', worktree, traceId: 'sql-only-trace', kind: 'query', source: 'wire', at: 5,
+          detail: { sql: 'SELECT protected FROM items' } },
+      ]);
+      const full = database.DatabaseCaptureTraceGetResultV1Schema.parse(
+        await f.host.invokeAction(trace, { source, traceId, page }, person));
+      expect(full.ok && full.summaries.map(item => item.id)).toContain('database-child');
+      await expect(f.host.invokeAction(trace, { source, traceId, page }, agent))
+        .rejects.toMatchObject({ code: 'database_target_required' });
+      await expect(f.host.invokeAction(detail, { source, id: 'database-child' }, agent))
+        .rejects.toMatchObject({ code: 'database_target_required' });
+
+      const input = { source, traceId, page, evidence: 'application' };
+      const application = database.DatabaseCaptureTraceGetResultV1Schema.parse(await f.host.invokeAction(trace, input, agent));
+      if (!application.ok) throw new Error('Expected retained application trace');
+      expect(application.summaries.map(item => item.id)).toEqual(['app-log', 'application-child', 'request']);
+      expect(application.slowChildSpans.map(item => item.id)).toEqual(['application-child']);
+      expect(application.repeatedQueries).toEqual([]);
+      expect(JSON.stringify(application)).not.toContain('SELECT protected FROM items');
+      expect(application.logCorrelations).toEqual([
+        { logId: 'app-log', traceId, spanId: 'app-child', spanObservationId: 'application-child' },
+      ]);
+      expect(full.ok && full.findings?.[0]?.verification).toMatchObject({ readBefore: { input } });
+      await expect(f.host.invokeAction(trace, input, person)).resolves.toEqual(application);
+      await expect(f.host.invokeAction(trace, { ...input, databaseTarget }, agent))
+        .rejects.toMatchObject({ code: 'capture_source_unavailable' });
+      await expect(f.host.invokeAction(trace, input, { ...agent, chosenMachine: { ...owner.chosenMachine, machineId: 'other' } }))
+        .rejects.toMatchObject({ code: 'capture_source_unavailable' });
+      const expired = { ok: false, code: 'capture_read_expired', reason: 'trace_expired', status: 'unavailable' };
+      await expect(f.host.invokeAction(trace, { ...input, traceId: 'sql-only-trace' }, agent)).resolves.toEqual(expired);
+      await expect(f.host.invokeAction(trace, input, foreign)).resolves.toEqual(expired);
+
+      const log = { source, id: 'app-log', kind: 'log' };
+      const logResult = { ok: true, source, detail: { log: { body: 'request complete\nresponse sent' }, secretMasking: 'incomplete' } };
+      await expect(f.host.invokeAction(detail, log, agent)).resolves.toEqual(logResult);
+      await expect(f.host.invokeAction(detail, log, person)).resolves.toEqual(logResult);
+      const absent = { ok: true, source, detail: null };
+      await expect(f.host.invokeAction(detail, { ...log, id: 'database-child' }, agent)).resolves.toEqual(absent);
+      await expect(f.host.invokeAction(detail, log, foreign)).resolves.toEqual(absent);
+      await expect(f.host.invokeAction(detail, { ...log, databaseTarget }, agent))
+        .rejects.toMatchObject({ code: 'capture_source_unavailable' });
+    } finally { await f.close(); }
+  });
+
   it('admits Worktree app telemetry for agents while enforcing the exact target for database evidence', async () => {
     const entries = new Map<string, JsonValue>();
     const storage: StorageScopeService = {
@@ -300,9 +363,8 @@ describe('R2-A3 local capture Source/project admission through the real manifest
   it('reports unavailable when the exact production trace in a finding is no longer retained', async () => {
     const f = await setup(true);
     const traceId = 'checkout-trace';
-    const read = (scope: typeof environment) => f.host.invokeAction(
-      local(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1), { source: scope, traceId, page }, owner,
-    );
+    const trace = local(database.DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1);
+    const read = (scope: typeof environment) => f.host.invokeAction(trace, { source: scope, traceId, page }, owner);
     try {
       const neighbor = { ...environment, environmentId: 'neighbor' };
       for (const scope of [environment, neighbor]) {
@@ -312,9 +374,25 @@ describe('R2-A3 local capture Source/project admission through the real manifest
           endpointMethod: 'GET', endpointRoute: '/checkout', httpStatusCode: 503,
         }]);
       }
+      await f.lease.runtime.ingest.write([{
+        id: 'production-query', worktree: captureSourcePartition(environment, undefined), traceId,
+        at: 1_001, kind: 'query', source: 'otlp', spanId: 'database', parentSpanId: 'request',
+        shape: 'SELECT protected FROM items', detail: { span: { database: { maskedSql: 'SELECT protected FROM items' } } },
+      }]);
+      const agent = { ...owner, surface: 'agent', agentCaller: true, authority: 'account_automation', sessionId: 'session' } as const;
+      const appInput = { source: environment, traceId, page, evidence: 'application' };
+      const app = database.DatabaseCaptureTraceGetResultV1Schema.parse(await f.host.invokeAction(trace, appInput, agent));
+      expect(app).toMatchObject({ ok: true, source: environment, summaries: [{ id: 'failed-request' }],
+        repeatedQueries: [], slowChildSpans: [] });
+      expect(JSON.stringify(app)).not.toContain('SELECT protected FROM items');
+      const unavailableCollector = { async admitTelemetryRead() { throw new PluginError({ code: 'source_access_denied' }); } };
+      await expect(f.host.invokeAction(trace, appInput, { ...agent, services: {
+        deploymentDatabases: unavailableCollector as PluginServices['deploymentDatabases'],
+      } })).rejects.toMatchObject({ code: 'source_access_denied' });
       const retained = database.DatabaseCaptureTraceGetResultV1Schema.parse(await read(environment));
       expect(retained).toMatchObject({ ok: true, findings: [{ kind: 'failing_endpoint' }] });
       if (!retained.ok || !retained.findings?.[0]) throw new Error('Missing retained finding');
+      expect(retained.summaries.map(item => item.id)).toContain('production-query');
       const finding = retained.findings[0];
       const brief = buildDatabaseFindingBriefV1(finding);
       const evidence = JSON.parse(brief.evidence.items[0].text);

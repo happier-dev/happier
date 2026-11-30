@@ -30,6 +30,7 @@ export const DatabaseCaptureTracesListInputV1Schema = z.strictObject({
 });
 export const DatabaseCaptureTraceGetInputV1Schema = z.strictObject({
     ...databaseCaptureSourceInput, ...databaseCaptureQueryScope,
+    evidence: z.optional(z.literal('application')),
     traceId: id, page: z.strictObject({ limit: DatabaseCapturePageV1Schema.shape.limit }),
 });
 export const DatabaseCaptureEndpointCursorV1Schema = z.strictObject({ serviceName: z.string(), method: id, route: id });

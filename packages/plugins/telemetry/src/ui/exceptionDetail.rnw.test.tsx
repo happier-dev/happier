@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { act } from 'react';
+import { DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import {
@@ -314,6 +315,7 @@ describe('the Happier exception detail', () => {
   });
 
   it('draws the occurrence’s request from the capture trace read and reads a log body only when opened', async () => {
+    const detailAction = databaseActionLocalIdV1(DATABASE_CAPTURE_QUERY_GET_ACTION_ID_V1);
     const { page, calls } = await mount(
       (await detailInput(false, 'stack-trace')) as unknown as JsonValue,
       collectorRead,
@@ -341,7 +343,7 @@ describe('the Happier exception detail', () => {
     // At rest each line reads its message from the list's prefix, with no detail read; a cut line says so.
     await expect(page.getByText('  checkout start cart=c_8812')).resolves.toBeDefined();
     await expect(page.getByText('  TypeError: Cannot read properties of undefined…')).resolves.toBeDefined();
-    expect(calls.some((call) => call.localId === 'capture/query/get')).toBe(false);
+    expect(calls.some((call) => call.localId === detailAction)).toBe(false);
     // Only the cut line opens; a whole line has nothing more to read.
     const buttons = await page.getAllByRole('button');
     expect(buttons.some((target) => target.name?.includes('checkout start'))).toBe(false);
@@ -356,8 +358,8 @@ describe('the Happier exception detail', () => {
       expect(document.body.textContent).toContain('Log text may contain secrets.');
     });
     expect(document.body.textContent).not.toContain('TypeError: Cannot read properties of undefined…');
-    expect(calls.filter((call) => call.localId === 'capture/query/get').map((call) => call.input)).toEqual([
-      { source: TRACE.source, id: 'log-2' },
+    expect(calls.filter((call) => call.localId === detailAction).map((call) => call.input)).toEqual([
+      { source: TRACE.source, id: 'log-2', kind: 'log' },
     ]);
     // A second press closes it again, without another read.
     const openLine = (await page.getAllByRole('button')).find((target) => target.name?.includes('error'));

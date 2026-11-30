@@ -159,7 +159,7 @@ function RequestLogs({
   const { execute } = useExecutePluginAction(DETAIL_ACTION);
   const text = usePluginTranslation();
   const readBody = React.useCallback<CapturedLogBodyReader>(async (id) => {
-    const execution = await execute({ source: trace.source, id }, { signal });
+    const execution = await execute({ source: trace.source, id, kind: 'log' }, { signal });
     if (execution.status === 'error' || execution.status === 'outcomeUnknown') throw execution;
     const parsed = execution.status === 'success' ? DatabaseCaptureQueryGetResultV1Schema.safeParse(execution.result) : null;
     if (!parsed?.success) throw new PluginError({ code: 'telemetry_log_unavailable', message: text('plugins.telemetry.exceptions.logUnavailable', 'The collector didn’t return this line.') });

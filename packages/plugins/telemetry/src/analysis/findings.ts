@@ -110,7 +110,8 @@ export function projectCaptureFindings(selection: CaptureFindingSelection, summa
                 observationKey: request.id,
                 ...(request.httpStatusCode == null ? {} : { httpStatusCode: request.httpStatusCode }),
                 readBefore: { action: DATABASE_CAPTURE_TRACE_GET_ACTION_ID_V1, input: { source, traceId, page,
-                    ...(databaseTarget && { databaseTarget }) } },
+                    ...(databaseTarget && { databaseTarget }),
+                    ...(source.kind === 'worktree' && detail.kind === 'failing_endpoint' && { evidence: 'application' }) } },
                 findAfter: { action: DATABASE_CAPTURE_TRACES_LIST_ACTION_ID_V1, input: { source, since: observedWindow.toMs, page } },
             },
         };

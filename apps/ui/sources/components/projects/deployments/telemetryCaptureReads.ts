@@ -422,6 +422,7 @@ export function createTelemetryCaptureReads(
             {
               source: source(environment),
               id,
+              kind: 'log',
             },
             signal,
           ),

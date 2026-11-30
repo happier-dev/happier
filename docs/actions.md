@@ -9932,11 +9932,14 @@ its revision. Environment managers change that policy through
 `deployments.environments.update`. A Preview uses its template's policy.
 
 Worktree capture status, trace lists, endpoints, logs and costs follow ordinary
-Worktree access. Agents must select an exact Worktree database target to list or
-open queries or open trace details with SQL evidence. Without that selection,
-those Actions return `database_target_required`. The selected database's own
-agent access policy governs the read. People can read the generic partition
-under the existing Worktree admission.
+Worktree access. On the trace detail Action, `evidence: "application"` selects
+application spans and correlated logs. On the query detail Action, `kind: "log"`
+selects the body of one retained application log. Agents can use both selections
+with ordinary Worktree access. To list or open queries or open trace details
+with SQL evidence, Agents must supply an exact Worktree database target. A
+generic detail read by an Agent returns `database_target_required`. The selected
+database's own Agent access policy governs scoped reads. People can also read the
+complete retained waterfall under the existing Worktree admission.
 
 The selected target's agent level is **None**, **Read**, **Read and write (asks
 first)** or **Read and write (no approval)**. The person must also have the

@@ -11311,6 +11311,13 @@ schema. No predecessor data or published SDK epoch changes.
 
 ## SDK protocol evolution
 
+Unreleased 0.3 Telemetry accepts optional `evidence: "application"` on
+`capture/trace/get` and `kind: "log"` on `capture/query/get`. These selections
+keep application detail reads within ordinary source admission. Requests that
+omit them use the existing SQL evidence admission rules. Use matching daemon,
+SDK, bundled declarations, and App on this direct cut. The 0.2 predecessor has
+no matching Telemetry Capture Action contract.
+
 Unreleased 0.3 Database Workbench `targets.list` accepts an optional
 `dotenvFilesRead` result field. It carries the relative filenames from the
 selected worktree's existing declared-config scan. Earlier replies can omit

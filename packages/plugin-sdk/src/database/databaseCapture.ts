@@ -89,7 +89,9 @@ export const DatabaseCaptureStatusResultV1Schema = z.union([DatabaseFailureV1Sch
 })]);
 export const DatabaseCaptureQueriesListInputV1Schema = z.strictObject({ ...selectedPage, ...databaseCaptureQueryScope, traceId: z.optional(id) });
 export const DatabaseCaptureQueriesListResultV1Schema = z.union([DatabaseFailureV1Schema, summaryPage]);
-export const DatabaseCaptureQueryGetInputV1Schema = z.strictObject({ ...sourceInput, ...databaseCaptureQueryScope, id });
+export const DatabaseCaptureQueryGetInputV1Schema = z.strictObject({
+    ...sourceInput, ...databaseCaptureQueryScope, id, kind: z.optional(z.literal('log')),
+});
 const queryDetailValue: z.ZodMiniType<PluginJsonValueV2, PluginJsonValueV2> = z.json();
 export const DatabaseCaptureQueryGetResultV1Schema = z.union([DatabaseFailureV1Schema,
     z.strictObject({ ok: z.literal(true), source: DatabaseCaptureSourceV1Schema, detail: z.nullable(z.record(z.string(), queryDetailValue)) }),

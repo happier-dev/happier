@@ -149,6 +149,7 @@ export function createCaptureStore(db: DaemonDatabase, publish: CapturePublish) 
   const predicates = ['worktree = ?'];
   const params: (string | number)[] = [input.worktree];
   if (input.kind) { predicates.push('kind = ?'); params.push(input.kind); }
+  if (input.applicationEvidenceOnly) predicates.push("kind IN ('span', 'log')", 'databaseMemberKey IS NULL');
   if (input.databaseMember !== undefined) {
    predicates.push('databaseMemberKey = ?'); params.push(createCanonicalJsonSigningInput(input.databaseMember));
   }
@@ -488,13 +489,14 @@ ORDER BY selected.at DESC,selected.id DESC`, [input.worktree, ...params], Math.m
     after = rows[rows.length - 1]!.spanId;
    }
   },
-  async detail(worktree: string, id: string, selection?: Readonly<{ fingerprint: string } | { databaseMember: DatabaseWorktreeTargetV1 }>)
+  async detail(worktree: string, id: string, selection?: Readonly<{ fingerprint: string } | { databaseMember: DatabaseWorktreeTargetV1 } | { kind: 'log' }>)
   : Promise<Extract<DatabaseCaptureQueryGetResultV1, { ok: true }>['detail']> {
    // Retention can remove the owning summary or occurrence before it removes the body.
    const scope = selection && 'fingerprint' in selection
     ? { table: 'captureExceptions', predicate: 'AND fingerprint = ?', params: [selection.fingerprint] }
-    : { table: 'captureSummaries', predicate: selection ? "AND kind = 'query' AND databaseMemberKey = ?" : '',
-     params: selection ? [createCanonicalJsonSigningInput(selection.databaseMember)] : [] };
+    : selection && 'databaseMember' in selection
+     ? { table: 'captureSummaries', predicate: "AND kind = 'query' AND databaseMemberKey = ?", params: [createCanonicalJsonSigningInput(selection.databaseMember)] }
+     : { table: 'captureSummaries', predicate: selection ? "AND kind = 'log' AND databaseMemberKey IS NULL" : '', params: [] };
    const rows = await db.query(`SELECT body FROM captureDetails WHERE worktree = ? AND id = ? AND EXISTS (
     SELECT 1 FROM ${scope.table} WHERE worktree = captureDetails.worktree AND id = captureDetails.id ${scope.predicate}
    )`, [worktree, id, ...scope.params]);
@@ -549,7 +551,7 @@ export type CaptureExceptionGroup = Readonly<{
 export type CaptureExceptionGroupsInput = Readonly<{ worktree: string; limit: number; fingerprints?: readonly string[];
  after?: Readonly<{ lastAt: number; fingerprint: string }> }>;
 export type CaptureExceptionOccurrencesInput = Readonly<{ worktree: string; fingerprint: string; limit: number; before?: Readonly<{ at: number; id: string }> }>;
-export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind']; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
+export type CaptureListInput = Readonly<{worktree: string; databaseMember?: DatabaseWorktreeTargetV1; applicationEvidenceOnly?: boolean; appLlmCalls?: DatabaseCaptureTracesListInputV1['appLlmCalls']; kind?: CaptureSummary['kind']; traceId?: string; spanKind?: number; serviceName?: string; serviceVersion?: string;
  endpoints?: readonly Readonly<{ method: string; route: string }>[];
  severityNumber?: number; since?: number; until?: number; limit: number; before?: Readonly<{at:number; id:string}>}>;
 export type CaptureEndpointCursor = Readonly<{ serviceName: string; method: string; route: string }>;

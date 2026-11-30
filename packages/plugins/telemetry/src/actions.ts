@@ -211,7 +211,8 @@ export type AdmittedCaptureSource = Readonly<{
     capabilities?: import('./health.js').TelemetryCapabilities;
 }>;
 export type AdmittedCaptureScope = Omit<AdmittedCaptureSource, 'runtime'>;
-type CaptureSourceInput = Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>;
+export type CaptureSourceInput = Pick<database.DatabaseCaptureQueriesListInputV1, 'source' | 'databaseTarget'>
+    & Pick<database.DatabaseCaptureTraceGetInputV1, 'evidence'> & Pick<database.DatabaseCaptureQueryGetInputV1, 'kind'>;
 export type CaptureSourceAdmission = (input: CaptureSourceInput, context: PluginInvocationContext,
     actionId: database.DatabaseActionIdV1) => Promise<AdmittedCaptureScope>;
 
@@ -243,8 +244,9 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
                 traceId: input.traceId, worktree: selected.partition, databaseMember: selected.databaseMember, kind: 'query' });
         },
         async getCapturedQuery(input: database.DatabaseCaptureQueryGetInputV1) {
-            const detail = await selected.runtime.store.detail(selected.partition, input.id,
-                selected.databaseMember && { databaseMember: selected.databaseMember });
+            const selection = selected.databaseMember ? { databaseMember: selected.databaseMember }
+                : input.kind ? { kind: input.kind } : undefined;
+            const detail = await selected.runtime.store.detail(selected.partition, input.id, selection);
             // App log text has known patterns masked, but the producer cannot identify arbitrary app secrets.
             return { ok: true as const, source: selected.source,
                 detail: detail?.log === undefined ? detail : { ...detail, secretMasking: 'incomplete' } };
@@ -255,9 +257,10 @@ export function createCaptureSelectedSourceReaders(selected: AdmittedCaptureSour
         },
         async getCapturedTrace(input: database.DatabaseCaptureTraceGetInputV1): Promise<database.DatabaseCaptureTraceGetResultV1> {
             const { source, runtime, partition } = selected;
+            const applicationEvidenceOnly = input.evidence === 'application';
             const trace = await createCaptureReader(runtime.store).trace({ worktree: partition,
-                databaseMember: selected.databaseMember, traceId: input.traceId, pageSize: input.page.limit,
-                includeWorktreeRepetitions: source.kind === 'worktree' && selected.databaseMember === undefined && machineId !== undefined });
+                databaseMember: selected.databaseMember, applicationEvidenceOnly, traceId: input.traceId, pageSize: input.page.limit,
+                includeWorktreeRepetitions: source.kind === 'worktree' && selected.databaseMember === undefined && machineId !== undefined && !applicationEvidenceOnly });
             if (!trace.retained) {
                 return { ok: false, status: 'unavailable', code: 'capture_read_expired', reason: 'trace_expired' };
             }
