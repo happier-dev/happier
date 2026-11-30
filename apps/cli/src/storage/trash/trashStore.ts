@@ -33,6 +33,13 @@ const manifestSchema = z.strictObject({ v: z.literal(1), entry: TrashEntryV1Sche
     movedReceiptRecorded: z._default(z.boolean(), false), emptiedReceiptRecorded: z._default(z.boolean(), false),
 });
 const storedManifestSchema = createStoredReadSchema(manifestSchema);
+function scheduledEmptyAt(entry: Pick<TrashEntryV1, 'categoryId' | 'movedAt'>, days: number | null): number | null {
+    // Older builds could retire a protected native transcript. Preserve the
+    // payload until its custodian decides whether to restore or empty it.
+    if (entry.categoryId === 'agentSessions' || days === null) return null;
+    return entry.movedAt + days * 86_400_000;
+}
+
 type Attribution = MachineGuardActivityEntryV1['attribution'];
 export type TrashSelection = Readonly<{ entryIds?: readonly string[]; batchId?: string; volumeId?: string }>;
 export type TrashEntryAuthorityCheck = (entry: TrashEntryV1, ownerData?: JsonValue) => Promise<void>;
@@ -262,7 +269,7 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 let changed = false;
                 for (const record of await records()) {
                     const entry = record.manifest.entry;
-                    const emptiesAt = days === null ? null : entry.movedAt + days * 86_400_000;
+                    const emptiesAt = scheduledEmptyAt(entry, days);
                     if (entry.emptiesAt === emptiesAt) continue;
                     await input.beforeEffect?.(); entry.emptiesAt = emptiesAt; await save(record); changed = true;
                 }
@@ -286,7 +293,8 @@ export function createTrashStore(deps: TrashStoreDeps) {
             const movedAt = now(); const days = deps.readEmptyAfterDays();
             const entry = TrashEntryV1Schema.parse({ entryId: randomUUID(), batchId: input.batchId, volumeId: root.volumeId,
                 originalPath: sourcePath, title: input.title, categoryId: input.categoryId, size: input.size, movedAt,
-                movedBy: input.movedBy, emptiesAt: days === null ? null : movedAt + days * 86_400_000, restorable: input.restorable ?? true });
+                movedBy: input.movedBy, emptiesAt: scheduledEmptyAt({ categoryId: input.categoryId, movedAt }, days),
+                restorable: input.restorable ?? true });
             const directory = join(root.path, entry.entryId);
             const record: Record = { root, directory, payloadPath: join(directory, 'payload'), manifest: manifestSchema.parse({ v: 1,
                 entry, identity, phase: 'prepared', ...(input.ownerData === undefined ? {} : { ownerData: input.ownerData }),
@@ -380,6 +388,10 @@ export function createTrashStore(deps: TrashStoreDeps) {
                 let freedBytes = 0;
                 for (const record of await records(selection)) {
                     const { entry } = record.manifest;
+                    if (input.scheduled && entry.categoryId === 'agentSessions') {
+                        outcomes.push({ entryId: entry.entryId, status: 'refused', reason: { code: 'facts_unavailable' } });
+                        continue;
+                    }
                     if (input.scheduled ? entry.emptiesAt === null || entry.emptiesAt > now()
                         : !input.assertEntryAuthority && input.actorAccountId !== entry.movedBy.accountId && input.actorAccountId !== input.custodianAccountId) {
                         outcomes.push({ entryId: entry.entryId, status: 'refused', reason: { code: 'unauthorized' } }); continue;
@@ -403,8 +415,8 @@ export function createTrashStore(deps: TrashStoreDeps) {
                         const beforeEffect = async () => {
                             await assertStoragePathIdentity(payloadIdentityPath(record), record.manifest.identity);
                             if (input.scheduled) {
-                                const days = deps.readEmptyAfterDays();
-                                if (days === null || entry.movedAt + days * 86_400_000 > now()) throw Object.assign(new Error('Trash retention changed'), { code: 'unauthorized' });
+                                const emptiesAt = scheduledEmptyAt(entry, deps.readEmptyAfterDays());
+                                if (emptiesAt === null || emptiesAt > now()) throw Object.assign(new Error('Trash retention changed'), { code: 'unauthorized' });
                             }
                             await assertEligible();
                             await input.assertCurrentAuthority?.();
@@ -466,6 +478,11 @@ export function createTrashStore(deps: TrashStoreDeps) {
                             }
                             await restoredReceipt(record, input.beforeEffect);
                         } else if (record.manifest.phase === 'emptying') {
+                            if (record.manifest.entry.categoryId === 'agentSessions' && await present(record.payloadPath)) {
+                                logger.warnLocalFile('[storage/trash] Retaining Agent session payload after an interrupted empty',
+                                    { entryId: record.manifest.entry.entryId });
+                                continue;
+                            }
                             if (record.manifest.ownerData !== undefined) {
                                 const { categoryId } = record.manifest.entry;
                                 if (!deps.resolveOwnerAdapter) throw Object.assign(new Error('Trash owner adapter unavailable'), { code: 'owner_unavailable' });

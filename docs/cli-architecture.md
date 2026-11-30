@@ -5504,7 +5504,9 @@ Sessions contribution to list native logs and hydrate the displayed page. Local
 History Actions require Machine Manage. Codex archives are also available through
 External Sessions. Native history is protected from Storage pile collection,
 Trash and Delete now while the machine cannot establish custody of standalone
-sessions. Existing Trash entries retain their normal restore flow.
+sessions. Existing Agent session Trash entries stay available for explicit
+restore or emptying. They have no automatic expiry. If an older empty operation
+was interrupted, remaining history stays in the payload for machine-local recovery.
 
 Previously saved per-Agent automatic cleanup periods have no effect. The daemon
 refuses cleanup and native-retention writes, and the page hides their controls.

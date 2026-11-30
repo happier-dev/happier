@@ -436,6 +436,32 @@ describe('Trash with the real filesystem and native measurement', () => {
             .toMatchObject({ outcomes: [{ status: 'refused' }], freedBytes: 0 });
         expect(await readFile(join(retained.payloadPath, 'bytes'))).toEqual(Buffer.alloc(8192, 9));
     });
+    it('holds Agent history already in Trash for explicit review even past its old expiry', async () => {
+        const f = await fixture('native-history-auto-expiry');
+        const primary = join(f.source, 'agent.jsonl');
+        await writeFile(primary, 'native transcript');
+        let at = Date.now();
+        const store = createTrashStore({ ...f.deps, nowMs: () => at, readEmptyAfterDays: () => 1 });
+        const prepared = await store.prepare({ path: primary, batchId: 'native', title: 'Agent session',
+            size: emptySize, categoryId: 'agentSessions', movedBy: { accountId: 'alice', kind: 'person' } });
+        const entry = await prepared.commit();
+        // Recreate a deadline saved by the old Native History implementation.
+        const manifestPath = join(prepared.payloadPath, '..', 'entry.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+        at = entry.movedAt + 86_400_000;
+        manifest.entry.emptiesAt = at;
+        await writeProtectedLocalStateFileAtomic(manifestPath, JSON.stringify(manifest));
+
+        await expect(store.empty({ entryIds: [entry.entryId] },
+            { actorAccountId: 'owner', custodianAccountId: 'owner', scheduled: true }))
+            .resolves.toMatchObject({ outcomes: [{ status: 'refused', reason: { code: 'facts_unavailable' } }], freedBytes: 0 });
+        await store.refreshRetention(1);
+        expect((await store.read(entry.entryId))?.emptiesAt).toBeNull();
+        await expect(store.restore({ entryIds: [entry.entryId] }, { actorAccountId: 'alice' }))
+            .resolves.toMatchObject({ outcomes: [{ status: 'restored' }] });
+        expect(await readFile(primary, 'utf8')).toBe('native transcript');
+    });
+
     it('reconciles restored session bytes through the canonical owner before marking the move undone', async () => {
         const f = await fixture('managed-restore-crash');
         const owner = createManagedSessionDirectories({ activeServerDir: f.home });
@@ -538,6 +564,40 @@ describe('Trash with the real filesystem and native measurement', () => {
         expect(await readFile(join(sidecar, 'companion'), 'utf8')).toBe('native sidecar');
         expect(await restarted.list()).toEqual([]);
         expect(await restarted.read(prepared.entry.entryId)).toBeNull();
+    });
+
+    it('preserves remaining Agent history in Trash after an old expiry removed only the primary', async () => {
+        const f = await fixture('native-history-partial-expiry');
+        const primary = join(f.source, 'agent.jsonl');
+        const sidecar = join(f.source, 'agent');
+        await mkdir(sidecar);
+        await writeFile(primary, 'native transcript');
+        await writeFile(join(sidecar, 'companion'), 'native sidecar');
+        const ownerData = { members: await Promise.all([primary, sidecar].map(async path => {
+            const { dev, ino, kind } = await readStoragePathIdentity(path);
+            return { path, identity: { dev, ino, kind } };
+        })) };
+        const categoryDeps = { happyHomeDir: f.home, activeServerDir: f.home };
+        const deps = { ...f.deps, resolveOwnerAdapter: (_category: unknown, data: Parameters<NonNullable<typeof agentSessions.adapterForEntry>>[0]) =>
+            agentSessions.adapterForEntry!(data, categoryDeps) };
+        const store = createTrashStore(deps);
+        const prepared = await store.prepare({ path: primary, batchId: 'native', title: 'Agent session',
+            size: emptySize, categoryId: 'agentSessions', ownerData, payloadIdentityLeaf: 'primary',
+            movedBy: { accountId: 'alice', kind: 'person' } });
+        const entry = await prepared.commit(async ({ payloadPath }) => {
+            await mkdir(payloadPath);
+            await rename(primary, join(payloadPath, 'primary'));
+            await rename(sidecar, join(payloadPath, '0'));
+        });
+        const manifestPath = join(prepared.payloadPath, '..', 'entry.json');
+        const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+        manifest.phase = 'emptying';
+        await writeProtectedLocalStateFileAtomic(manifestPath, JSON.stringify(manifest));
+        await rm(join(prepared.payloadPath, 'primary'));
+
+        await createTrashStore(deps).reconcile();
+        expect((await store.read(entry.entryId))?.entryId).toBe(entry.entryId);
+        expect(await readFile(join(prepared.payloadPath, '0', 'companion'), 'utf8')).toBe('native sidecar');
     });
 
     it('finishes session retirement bookkeeping before publishing an interrupted prepared payload as moved', async () => {

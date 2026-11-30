@@ -452,6 +452,7 @@ describe('validateExternalMachineSource', () => {
       const { executeExternalSessionCandidateDeleteAction } = await import('@/session/actions/externalSessions/discoveryLinkActions');
 
       await expect(executeExternalSessionCandidateDeleteAction({
+        machineId: 'machine-1',
         agentId: 'opencode',
         source: { kind: 'opencodeServer', baseUrl: configured.baseUrl },
         remoteSessionId: 'session-1',
