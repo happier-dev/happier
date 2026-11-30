@@ -3,6 +3,7 @@ import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
 import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonArray, statsJsonObject } from '../stats.js';
 import { normalizePostgresqlStatement } from './statement.js';
 import { quotePostgresqlIdentifier } from './identifiers.js';
+import { postgresqlEstimatedBytes, postgresqlRelationSizeColumns, postgresqlRelationSizeJoin } from './relationSize.js';
 import { POSTGRESQL_WORKBENCH_APPLICATION_NAME, POSTGRESQL_WORKBENCH_READ_PREFIX, postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
 
 function diagnosticShape(sql: string | undefined): string | undefined {
@@ -35,11 +36,10 @@ export function compilePostgresqlStatsV1(
         if (!relation) return statsSqlPlan('postgresql', operation, {
             sql: postgresqlWorkbenchReadSql('SELECT pg_catalog.pg_database_size(current_database())::text AS size_bytes'), parameters }, rows => statsSize(rows[0] ?? {}, 'database_bytes'));
         const schema = bind(relation.schema); const name = bind(relation.name);
-        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT pg_catalog.pg_total_relation_size(c.oid)::text AS size_bytes,
-            pg_catalog.pg_relation_size(c.oid)::text AS relation_bytes, pg_catalog.pg_table_size(c.oid)::text AS table_bytes,
-            pg_catalog.pg_indexes_size(c.oid)::text AS index_bytes FROM pg_catalog.pg_class c
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = ${schema} AND c.relname = ${name}`), parameters },
-        rows => statsSize(rows[0] ?? {}, 'database_bytes'));
+        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT ${postgresqlRelationSizeColumns}
+            FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            ${postgresqlRelationSizeJoin} WHERE n.nspname = ${schema} AND c.relname = ${name}`), parameters },
+        rows => statsSize(rows[0] ?? {}, 'table_bytes_estimate'));
     }
     if (operation.group === 'statements') {
         const extension = capabilities.pgStatStatements;
@@ -89,19 +89,21 @@ export function compilePostgresqlStatsV1(
         })), minor < 9 ? ['reset_marker_unavailable', 'eviction_possible'] : minor < 11 ? ['reset_marker_unavailable'] : []);
     }
     if (operation.group === 'tables') {
-        const predicate = selectedRelation('n.nspname', 'c.relname');
+        const predicate = selectedRelation('s.schemaname', 's.relname');
         const pagination = page();
-        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT c.oid::text AS key, n.nspname AS schema_name, c.relname AS relation_name,
+        return statsSqlPlan('postgresql', operation, { sql: postgresqlWorkbenchReadSql(`SELECT c.oid::text AS key, s.schemaname AS schema_name, s.relname AS relation_name,
             CASE WHEN c.reltuples >= 0 THEN c.reltuples::bigint::text END AS estimated_rows, s.n_live_tup::text AS live_rows, s.n_dead_tup::text AS dead_rows,
             s.seq_scan::text AS sequential_scans, s.idx_scan::text AS index_scans,
             (s.seq_tup_read + s.idx_tup_fetch)::text AS rows_read,
             s.n_tup_ins::text AS inserted, s.n_tup_upd::text AS updated, s.n_tup_del::text AS deleted,
             s.last_vacuum::text AS last_vacuum, s.last_analyze::text AS last_analyze,
             s.last_autovacuum::text AS last_autovacuum, s.last_autoanalyze::text AS last_autoanalyze,
-            pg_catalog.pg_relation_size(c.oid)::text AS relation_bytes, pg_catalog.pg_table_size(c.oid)::text AS table_bytes,
-            pg_catalog.pg_indexes_size(c.oid)::text AS index_bytes, pg_catalog.pg_total_relation_size(c.oid)::text AS size_bytes,
-            ${metadata} FROM pg_catalog.pg_stat_user_tables s JOIN pg_catalog.pg_class c ON c.oid = s.relid
-            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace WHERE ${predicate} ORDER BY n.nspname,c.relname${pagination}`), parameters }, rows => rows.map(row => ({
+            ${postgresqlRelationSizeColumns}, ${metadata}
+            FROM (
+                SELECT s.* FROM pg_catalog.pg_stat_user_tables s
+                WHERE ${predicate} ORDER BY s.schemaname,s.relname${pagination}
+            ) s JOIN pg_catalog.pg_class c ON c.oid = s.relid
+            ${postgresqlRelationSizeJoin} ORDER BY s.schemaname,s.relname`), parameters }, rows => rows.map(row => ({
             relation: statsRelation(row), ...statsOptional('estimatedRows', statsCounter(row, 'estimated_rows')),
             ...statsOptional('liveRows', statsCounter(row, 'live_rows')), ...statsOptional('deadRows', statsCounter(row, 'dead_rows')),
             ...statsOptional('sequentialScans', statsCounter(row, 'sequential_scans')), ...statsOptional('indexScans', statsCounter(row, 'index_scans')),
@@ -109,7 +111,7 @@ export function compilePostgresqlStatsV1(
             ...statsOptional('updated', statsCounter(row, 'updated')), ...statsOptional('deleted', statsCounter(row, 'deleted')),
             ...statsOptional('lastVacuum', statsText(row, 'last_vacuum')), ...statsOptional('lastAnalyze', statsText(row, 'last_analyze')),
             ...statsOptional('lastAutovacuum', statsText(row, 'last_autovacuum')), ...statsOptional('lastAutoanalyze', statsText(row, 'last_autoanalyze')),
-            size: statsSize(row, 'database_bytes'),
+            size: statsSize(row, 'table_bytes_estimate'),
         })));
     }
     if (operation.group === 'indexes') {
@@ -122,7 +124,7 @@ export function compilePostgresqlStatsV1(
             ix.indisunique AS is_unique,ix.indisprimary AS is_primary,
             EXISTS(SELECT 1 FROM pg_catalog.pg_constraint co WHERE co.conindid=i.oid) AS is_constraint,
             s.idx_scan::text AS scans,s.idx_tup_read::text AS tuples_read,s.idx_tup_fetch::text AS tuples_fetched,
-            pg_catalog.pg_relation_size(i.oid)::text AS size_bytes,${metadata}
+            ${postgresqlEstimatedBytes('i.relpages')} AS size_bytes,${metadata}
             FROM pg_catalog.pg_stat_user_indexes s JOIN pg_catalog.pg_class i ON i.oid=s.indexrelid
             JOIN pg_catalog.pg_index ix ON ix.indexrelid=i.oid JOIN pg_catalog.pg_class t ON t.oid=ix.indrelid
             JOIN pg_catalog.pg_namespace n ON n.oid=t.relnamespace WHERE ${predicate} ORDER BY n.nspname,t.relname,i.relname${pagination}`), parameters }, rows => rows.map(row => ({

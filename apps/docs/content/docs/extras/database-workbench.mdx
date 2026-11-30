@@ -30,6 +30,10 @@ Check the database name and Machine before opening a table or running SQL.
 Open a table to browse rows and structure or use **Console** for SQL with typed
 parameters. SQL history is kept on the current device for that target.
 
+On PostgreSQL, table and index sizes are estimates from the database catalog.
+PostgreSQL refreshes these estimates during maintenance such as `ANALYZE` and
+`VACUUM`. The schema rail can list tables while an exclusive table lock is held.
+
 Stage edits and review the proposed changes before choosing **Apply**. If a row
 changed meanwhile, reload its current values or take the edit back. For a deployed
 database, check the target Environment and whether a backup and writer login
@@ -52,6 +56,8 @@ approval policy. A deployed database also needs a working write login for edits.
 
 In **Insights**, use **Statements** and **Activity** where the selected target
 and login expose them. **Findings** surfaces observations from that database.
+On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
+blocking them, even when another Workbench read is stuck behind the lock.
 For a worktree with capture enabled, **Queries** shows captured statements. Open
 the associated request to inspect suspected N+1 queries.
 

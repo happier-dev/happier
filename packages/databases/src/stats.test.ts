@@ -67,7 +67,7 @@ describe('shared stats dialects', () => {
         expect(plan.statements[0]!.sql).not.toContain('DROP TABLE');
         expect(plan.statements[0]!.parameters).toEqual(['public', 'name\";DROP TABLE private']);
         expect(plan.decode([[{ size_bytes: '9007199254740993', relation_bytes: '100', table_bytes: '200', index_bytes: '300' }]], context))
-            .toMatchObject({ data: { bytes: '9007199254740993', measurement: 'database_bytes' } });
+            .toMatchObject({ data: { bytes: '9007199254740993', measurement: 'table_bytes_estimate' } });
     });
     it('reads selected SQLite structure and ordered index columns without inventing workload counters', () => {
         const tables = executeSqlite(compileSqliteStatsV1({ kind: 'stats.read', group: 'tables', selection: { relation: { schema: 'main', name: 'selected' } } }));

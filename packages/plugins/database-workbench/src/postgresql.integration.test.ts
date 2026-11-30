@@ -177,7 +177,7 @@ $guard$`;
             { relation: { schema: 'w9_catalog', name: 'items' } }, { relation: { schema: 'w9_catalog', name: 'items_archive' } },
         ] });
         expect(await connection.execute({ operation: 'relations.list', target, schema: 'w9_catalog', exactName: 'items', page: { rows: 1 } }))
-            .toMatchObject({ ok: true, relations: [{ relation: { schema: 'w9_catalog', name: 'items' }, size: { measurement: 'database_bytes' } }],
+            .toMatchObject({ ok: true, relations: [{ relation: { schema: 'w9_catalog', name: 'items' }, size: { measurement: 'table_bytes_estimate' } }],
                 completeness: { complete: true } });
     });
 

@@ -49,8 +49,11 @@ export function createDatabaseRuntime(options: Readonly<{
         let result: DatabaseOperationResultV1;
         let sourceScope: DatabaseOperationExecution['sourceScope'];
         let writeAudit: Readonly<Record<string, JsonValue>> | undefined;
-        const indexAdvice = input.operation === 'stats.read' && input.request.group === 'indexAdvice';
-        if (access === 'read' && input.subscriptionId && !indexAdvice) {
+        // Activity must be able to inspect lock waits while work on the held
+        // connection is blocked. Index advice also needs its own backend state.
+        const standaloneStats = input.operation === 'stats.read'
+            && (input.request.group === 'activity' || input.request.group === 'indexAdvice');
+        if (access === 'read' && input.subscriptionId && !standaloneStats) {
             // The demand was opened for whoever subscribed; this request is admitted for its own requester first.
             await options.admit({ input, context, access });
             // A host-owned demand validates its captured target and keeps its existing connection.

@@ -11,6 +11,7 @@ import {
     DATABASE_INSIGHTS_FINDINGS_DISMISS_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_LIST_ACTION_ID_V1,
     DATABASE_INSIGHTS_FINDINGS_READ_ACTION_ID_V1,
+    DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_SCHEMAS_LIST_ACTION_ID_V1,
     DATABASE_STATS_ENABLE_ACTION_ID_V1,
     DATABASE_STATS_READ_ACTION_ID_V1,
@@ -569,7 +570,7 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('labels the Activity waiter and identifies the blocking session in their rows', async () => {
+  it('renders the Activity waiter and blocker while the schema rail wait is pending', async () => {
     const activity = (): DatabaseStatsObservationV1 => ({
       v: 1, engineId: 'postgresql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
@@ -583,6 +584,9 @@ describe('Database Insights surfaces', () => {
     });
     const nativeRead = daemon(statements);
     const activityRead = daemon(activity);
+    let catalogueRequested = false;
+    let resolveCatalogue!: (value: JsonValue) => void;
+    const catalogue = new Promise<JsonValue>(resolve => { resolveCatalogue = resolve; });
     const presentationHost: PluginUiPresentationHost = {
       renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
       databaseWorkbench: {
@@ -615,11 +619,18 @@ describe('Database Insights surfaces', () => {
       surfaceContext: pageContext(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
       handlers: {
         ...resourceHandlers(), replacePageLocation: async ({ subPath }) => subPath,
-        executeAction: call => JSON.stringify(call.input).includes('"group":"activity"') ? activityRead(call) : nativeRead(call),
+        executeAction: call => {
+          if (call.action === databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1)) {
+            catalogueRequested = true;
+            return catalogue;
+          }
+          return JSON.stringify(call.input).includes('"group":"activity"') ? activityRead(call) : nativeRead(call);
+        },
       },
     });
     try {
       await settle();
+      expect(catalogueRequested).toBe(true);
       await page.press(await page.getByRole('tab', { name: 'Activity' }));
       await settle();
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
@@ -634,7 +645,10 @@ describe('Database Insights surfaces', () => {
       // The Connections split classifies the waiter the way its row does, not as working.
       expect((await page.queryAllByRole('group')).map(group => group.name))
         .toContain('Connections: 2, 1 waiting · 1 idle in a transaction');
-    } finally { await page.dispose(); }
+    } finally {
+      resolveCatalogue({ ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } });
+      await page.dispose();
+    }
   });
 
   it('loads native findings on demand and reads only the selected detail', async () => {

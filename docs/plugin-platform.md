@@ -8772,6 +8772,14 @@ Detail input as the surface `launchInput`. An invalidation rereads that Action.
 Closing the surface or retiring the source occurrence disposes the admitted
 producer. The finite Action remains the owner of the finding result.
 
+Database Workbench Activity uses the finite read Action's standalone connection
+for each sample. The mounted database Resource serializes operations on its
+held connection, so using that connection for Activity would queue the lock
+diagnostic behind the operation it is meant to diagnose. PostgreSQL relation
+listings and storage estimates read `pg_class` and `pg_index` without
+opening the user relations. Explicit index and view definition reads can still
+wait for their native locks.
+
 The unreleased Machine Services list uses the same host Resource transport with
 `{ hostRead: 'machines.services.list', input: { serverId, machineId } }`.
 The input may narrow demand with `environmentId`, or with `environmentId` and

@@ -79,10 +79,16 @@ it('uses the native PostgreSQL primary-key index for a cell and resumes nullable
         expect.soft(statements.join('\n').match(/\bconvert_to\(/gu)).toHaveLength(1);
         expect(plans.join('\n')).toMatch(/Index Scan using items_pkey/u);
 
+        const beforeCatalogue = statements.length;
         const listed = await execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 10 } });
-        const { total } = (await client.query<{ total: string }>("SELECT pg_catalog.pg_total_relation_size('public.items')::text AS total")).rows[0]!;
-        expect(listed).toMatchObject({ ok: true, relations: [{ relation, size: { bytes: total } }] });
-        expect.soft(statements.at(-1)?.match(/pg_(?:relation|table|indexes|total_relation)_size\(/gu)).toHaveLength(3);
+        expect(listed).toMatchObject({ ok: true, relations: [{ relation, estimatedRows: '50000',
+            size: { measurement: 'table_bytes_estimate' } }] });
+        if (!listed.ok || listed.operation !== 'relations.list') throw new Error('Expected the relation catalogue');
+        const size = listed.relations[0]!.size!;
+        expect(BigInt(size.tableBytes!)).toBeGreaterThan(0n);
+        expect(BigInt(size.indexBytes!)).toBeGreaterThan(0n);
+        expect(size.bytes).toBe(String(BigInt(size.tableBytes!) + BigInt(size.indexBytes!)));
+        expect(statements.slice(beforeCatalogue)).toHaveLength(1);
 
         const base: DatabaseRowsReadInputV1 = { operation: 'rows.read', target, relation, columns: ['id'],
             order: [{ column: 'label', direction: 'asc', nulls: 'first' }], page: { rows: 1 } };

@@ -60,14 +60,17 @@ it('reports native statistics prerequisites and visibility restrictions while ke
             for (const request of [
                 { kind: 'stats.read', group: 'statements', selection: { page: { rows: 10 }, order: 'calls' } },
                 { kind: 'stats.read', group: 'size', selection: {} },
-                { kind: 'stats.read', group: 'tables', selection: { schema: 'public', page: { rows: 10 } } },
-                { kind: 'stats.read', group: 'indexes', selection: { schema: 'public', page: { rows: 10 } } },
                 { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
             ] as const) {
                 expect(await restricted.execute({ operation: 'stats.read', target, request })).toMatchObject({
                     ok: true, operation: 'stats.read', observation: { status: 'unavailable', group: request.group, reason: 'visibility_restricted' },
                 });
                 expect(await restricted.execute(read)).toMatchObject({ ok: true });
+            }
+            for (const group of ['tables', 'indexes'] as const) {
+                expect(await restricted.execute({ operation: 'stats.read', target, request: {
+                    kind: 'stats.read', group, selection: { schema: 'public', page: { rows: 10 } },
+                } })).toMatchObject({ ok: true, observation: { group, status: 'available' } });
             }
             expect(await restricted.execute({ ...read, statement: { sql: 'SELECT pg_database_size(current_database())', parameters: [] } }))
                 .toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: '42501' } });
@@ -141,7 +144,7 @@ it('preserves user statement counts and Activity while excluding Workbench metad
         ownedPid = (await readFile(join(directory, 'data/postmaster.pid'), 'utf8')).split('\n')[0];
         await run(join(binaries, 'psql'), ['-X', '-qAt', '-v', 'ON_ERROR_STOP=1', '-h', directory, '-U', 'fixture', '-d', 'postgres',
             '-c', `CREATE EXTENSION pg_stat_statements; CREATE ROLE happier_ro LOGIN NOSUPERUSER; GRANT pg_read_all_data TO happier_ro;
-                CREATE TABLE items(id int); CREATE VIEW item_view AS SELECT * FROM items;
+                CREATE TABLE items(id int PRIMARY KEY); CREATE VIEW item_view AS SELECT * FROM items;
                 CREATE MATERIALIZED VIEW item_snapshot AS SELECT * FROM items;`]);
         const requests = [
             { kind: 'stats.read', group: 'size', selection: {} },
@@ -191,6 +194,60 @@ it('preserves user statement counts and Activity while excluding Workbench metad
         const activityKeys = activity.observation.data.map(row => row.key);
         expect(activityKeys).toContain(externalActivityKey);
         for (const { pid } of workbenchSessions) expect.soft(activityKeys).not.toContain(String(pid));
+
+        const holder = new Client({ host: directory, user: 'fixture', database: 'postgres' });
+        await holder.connect();
+        const holderKey = String((await holder.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')).rows[0]!.pid);
+        let waitingRead: Promise<unknown> | undefined;
+        let reads: Promise<unknown> | undefined;
+        try {
+            await holder.query('BEGIN');
+            await holder.query('LOCK TABLE public.items IN ACCESS EXCLUSIVE MODE');
+            waitingRead = external.query('SELECT * FROM public.items');
+            const blockers = async (pid: string) => (await holder.query<{ blockers: number[] }>(
+                'SELECT pg_blocking_pids($1) AS blockers', [pid],
+            )).rows[0]!.blockers.map(String);
+            await expect.poll(() => blockers(externalActivityKey)).toEqual([holderKey]);
+
+            const relation = { schema: 'public', name: 'items' };
+            const catalogRead = connection.execute({ operation: 'relations.list', target, schema: 'public', page: { rows: 20 } });
+            const activityRead = connection.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } },
+            } });
+            const tableRead = connection.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'tables', selection: { relation },
+            } });
+            const sizeRead = connection.execute({ operation: 'stats.read', target, request: {
+                kind: 'stats.read', group: 'size', selection: { relation },
+            } });
+            const queued = Promise.all([catalogRead, activityRead, tableRead, sizeRead]);
+            reads = queued;
+            let completed = false;
+            void queued.then(() => { completed = true; });
+            const observed = async () => {
+                if (completed) return 'complete';
+                await holder.query('SELECT pg_stat_clear_snapshot()');
+                return (await holder.query<{ query: string }>(`
+                    SELECT query FROM pg_stat_activity WHERE application_name='happier-database-workbench'
+                    AND $1::int = ANY(pg_blocking_pids(pid))
+                `, [holderKey])).rows[0]?.query ?? 'running';
+            };
+            await expect.poll(async () => await observed() !== 'running').toBe(true);
+            expect(await observed()).toBe('complete');
+            const [lockedCatalog, lockedActivity, lockedTable, lockedSize] = await queued;
+            expect(lockedCatalog).toMatchObject({ ok: true, relations: expect.arrayContaining([expect.objectContaining({ relation })]) });
+            expect(lockedActivity).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available', data: expect.arrayContaining([
+                expect.objectContaining({ key: holderKey, locks: expect.arrayContaining([{ relation: 'items', mode: 'AccessExclusiveLock', granted: true }]) }),
+                expect.objectContaining({ key: externalActivityKey, waitClass: 'Lock', blockingKeys: [holderKey] }),
+            ]) } });
+            expect(lockedTable).toMatchObject({ ok: true, observation: { group: 'tables', status: 'available', data: [{ relation }] } });
+            expect(lockedSize).toMatchObject({ ok: true, observation: { group: 'size', status: 'available' } });
+            expect(await blockers(externalActivityKey)).toEqual([holderKey]);
+        } finally {
+            await holder.end();
+            await waitingRead;
+            await reads;
+        }
 
         const statementPage = await connection.execute({ operation: 'stats.read', target, request: requests[1] });
         expect(statementPage).toMatchObject({ ok: true, observation: { group: 'statements', status: 'available',

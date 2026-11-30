@@ -74,7 +74,7 @@ describe.skipIf(!binaries)('PostgreSQL stats against a real engine', () => {
             pgStatStatements: facts.pgStatStatements } };
         const catalog = await executePostgresqlOperation({ operation: 'relations.list', target, schema: 'selected', page: { rows: 10 } }, query);
         expect(catalog).toMatchObject({ ok: true, operation: 'relations.list', relations: [{ relation: { schema: 'selected', name: 'items' },
-            size: { measurement: 'database_bytes', bytes: expect.stringMatching(/^\d+$/u), relationBytes: expect.stringMatching(/^\d+$/u),
+            size: { measurement: 'table_bytes_estimate', bytes: expect.stringMatching(/^\d+$/u), relationBytes: expect.stringMatching(/^\d+$/u),
                 tableBytes: expect.stringMatching(/^\d+$/u), indexBytes: expect.stringMatching(/^\d+$/u) } }] });
         if (catalog.ok && catalog.operation === 'relations.list') {
             expect(catalog.relations[0]).not.toHaveProperty('estimatedRows');

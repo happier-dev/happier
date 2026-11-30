@@ -25,6 +25,7 @@ import { POSTGRESQL_STATISTICS_ENABLE_SQL_V1 } from './setup.js';
 import { readPostgresqlIndexAdvice } from './indexAdvice.js';
 import { compilePostgresqlStatsV1, type PostgresqlStatsCompilationV1 } from './stats.js';
 import { postgresqlWorkbenchReadSql } from './workbenchIdentity.js';
+import { postgresqlRelationSizeColumns, postgresqlRelationSizeJoin } from './relationSize.js';
 import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
 export { quotePostgresqlIdentifier } from './identifiers.js';
 
@@ -55,8 +56,8 @@ const schemaCatalogFields = [{ name: 'nspname', dataTypeID: 19 }] as const;
 const relationCatalogFields = [
     { name: 'relname', dataTypeID: 19 },
     { name: 'relkind', dataTypeID: 18 },
-    ...['estimated_rows', 'relation_bytes', 'table_bytes', 'index_bytes'].map(name => ({ name, dataTypeID: 25 })),
     ...schemaCatalogFields,
+    ...['estimated_rows', 'relation_bytes', 'table_bytes', 'index_bytes', 'size_bytes'].map(name => ({ name, dataTypeID: 25 })),
 ] as const;
 
 export function postgresqlFailureCause(error: unknown): DatabaseFailureCauseV1 {
@@ -445,26 +446,29 @@ async function executeDialectOperation(input: DatabaseOperationInputV1, query: P
                 ? { complete: false, reason: 'page', continuation: { kind: 'catalog', operation: input.operation, target: input.target, ...(input.database ? { database: input.database } : {}), ...(input.search ? { search: input.search } : {}), after: scalar(rows.at(-1)!, 0) } } : { complete: true } };
         }
         case 'relations.list': {
-            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT c.relname,c.relkind,CASE WHEN c.reltuples>=0 THEN c.reltuples::bigint::text END AS estimated_rows,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_relation_size(c.oid)::text END AS relation_bytes,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_table_size(c.oid)::text END AS table_bytes,
-                CASE WHEN c.relkind<>'v' THEN pg_catalog.pg_indexes_size(c.oid)::text END AS index_bytes, n.nspname
-                FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
-                WHERE c.relkind IN ('r','p','v','m')
-                AND CASE WHEN $1::text IS NULL THEN ${visibleSchema('n.nspname')} ELSE n.nspname=$1 END
-                AND ($2::text IS NULL OR strpos(lower(c.relname),lower($2))>0)
-                AND ($3::text IS NULL OR c.relname=$3)
-                AND ($4::text IS NULL OR (n.nspname,c.relname)>($4,$5::text))
-                ORDER BY n.nspname,c.relname LIMIT $6`),
+            const native = await query({ text: postgresqlWorkbenchReadSql(`SELECT c.relname,c.relkind,c.nspname,
+                CASE WHEN c.reltuples>=0 THEN c.reltuples::bigint::text END AS estimated_rows,
+                ${postgresqlRelationSizeColumns}
+                FROM (
+                    SELECT c.oid,c.relname,c.relkind,c.relpages,c.reltuples,c.reltoastrelid,n.nspname
+                    FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+                    WHERE c.relkind IN ('r','p','v','m')
+                    AND CASE WHEN $1::text IS NULL THEN ${visibleSchema('n.nspname')} ELSE n.nspname=$1 END
+                    AND ($2::text IS NULL OR strpos(lower(c.relname),lower($2))>0)
+                    AND ($3::text IS NULL OR c.relname=$3)
+                    AND ($4::text IS NULL OR (n.nspname,c.relname)>($4,$5::text))
+                    ORDER BY n.nspname,c.relname LIMIT $6
+                ) c ${postgresqlRelationSizeJoin}
+                ORDER BY c.nspname,c.relname`),
                 values: [input.schema ?? null, input.search ?? null, input.exactName ?? null,
                     input.page.after?.schema ?? null, input.page.after?.name ?? null, String(input.page.rows + 1)],
                 resultFields: relationCatalogFields });
             const relations = native.rows.slice(0, input.page.rows).map(row => ({
-                relation: { schema: scalar(row, 6), name: scalar(row, 0) },
+                relation: { schema: scalar(row, 2), name: scalar(row, 0) },
                 kind: row[1] === 'v' ? 'view' as const : row[1] === 'm' ? 'materialized_view' as const : 'table' as const,
-                ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
-                ...(row[4] == null || row[5] == null ? {} : { size: statsSize({ relation_bytes: row[3], table_bytes: row[4], index_bytes: row[5],
-                    size_bytes: String(BigInt(row[4]) + BigInt(row[5])) }, 'database_bytes') }),
+                ...(row[3] == null ? {} : { estimatedRows: scalar(row, 3) }),
+                ...(row[1] === 'v' ? {} : { size: statsSize({ relation_bytes: row[4], table_bytes: row[5], index_bytes: row[6],
+                    size_bytes: row[7] }, 'table_bytes_estimate') }),
             }));
             return { ok: true, operation: input.operation, relations, completeness: native.rows.length > relations.length
                 ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }

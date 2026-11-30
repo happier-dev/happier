@@ -19,6 +19,7 @@ import {
     DATABASE_ACCESS_SET_ACTION_ID_V1,
     DATABASE_DESCRIBE_ACTION_ID_V1,
     DATABASE_EDITS_APPLY_ACTION_ID_V1,
+    DATABASE_RELATIONS_LIST_ACTION_ID_V1,
     DATABASE_STATEMENT_EXPLAIN_ACTION_ID_V1,
     DATABASE_STATEMENT_RUN_ACTION_ID_V1,
     DATABASE_STATS_READ_ACTION_ID_V1,
@@ -219,6 +220,71 @@ describe('semantic database Action runtime', () => {
         afterAll(async () => {
             if (started) await run(join(postgresBinaries, 'pg_ctl'), ['-D', join(directory, 'data'), '-m', 'immediate', '-w', 'stop']);
             if (directory) await rm(directory, { recursive: true, force: true });
+        });
+        it('reads native Activity while the held database demand is busy', async () => {
+            const pgDescriptor: DatabaseDescriptorV1 = { ...descriptor, engine: 'postgresql' };
+            const open = (signal?: AbortSignal) => openManualDatabaseConnection({ target, secretValue, access: 'read', signal });
+            const unavailable = async (): Promise<never> => { throw new Error('Unexpected secrets operation'); };
+            const secrets = { async readSavedSecret() { return secretValue; },
+                saveShared: unavailable, status: unavailable, get: unavailable, set: unavailable, delete: unavailable };
+            const context = createTestResourceInvocationContext({ requesterAccount: { accountId: 'alice' },
+                secrets,
+                context: { kind: 'surface', mountInstanceKey: 'selected', launchInput: { operation: 'describe', target } } });
+            const demand = createDatabaseConnectionResourceRuntime({ async resolve({ signal }) {
+                return { descriptor: pgDescriptor, connection: await open(signal) };
+            } });
+            const producer = await demand.createProducer!(context);
+            const resources: ResourcesService = { ...context.resources, async invokeDemand(input, options) {
+                return producer.invoke!(input.input, { signal: options?.signal ?? context.signal });
+            } };
+            const runtime = createDatabaseRuntime({ async admit() {}, async resolve({ context }) {
+                return { descriptor: pgDescriptor, connection: await open(context.signal) };
+            } });
+            const plugin = definePlugin({ id: 'happier.database', version: '0.0.0', displayName: 'Database', actions: createDatabaseActions(runtime) });
+            const kit = await createPluginTestkit({ manifest: plugin.manifest, module: plugin, services: {
+                resources, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} },
+            } });
+            const holder = new Client({ connectionString: secretValue });
+            const invocation = { requesterAccount: { accountId: 'alice' }, chosenMachine: { machineId: 'machine', installationId: 'installation' },
+                agentCaller: false, authority: 'present_user' as const };
+            const pending: Promise<unknown>[] = [];
+            const catalogueId = databaseActionLocalIdV1(DATABASE_RELATIONS_LIST_ACTION_ID_V1);
+            const catalogueInput = { operation: 'relations.list', target, schema: 'public', exactName: 'selected',
+                subscriptionId: 'open-pane', page: { rows: 20 } } as const;
+            try {
+                await holder.connect();
+                expect(await kit.invokeAction(catalogueId, catalogueInput, invocation)).toMatchObject({
+                    ok: true, relations: [{ relation: { name: 'selected' } }],
+                });
+                await holder.query('BEGIN');
+                await holder.query('LOCK TABLE selected IN ACCESS EXCLUSIVE MODE');
+                pending.push(kit.invokeAction(runId, { operation: 'statement.run', target, subscriptionId: 'open-pane',
+                    mode: 'read', statement: { sql: 'SELECT label FROM selected', parameters: [] } }, invocation));
+                const workbenchWaits = async () => (await holder.query<{ count: number }>(`
+                    SELECT count(*)::int AS count FROM pg_locks
+                    WHERE relation='selected'::regclass AND NOT granted
+                `)).rows[0]!.count;
+                await expect.poll(workbenchWaits).toBe(1);
+                pending.push(kit.invokeAction(catalogueId, catalogueInput, invocation));
+                const activity = kit.invokeAction(databaseActionLocalIdV1(DATABASE_STATS_READ_ACTION_ID_V1), {
+                    operation: 'stats.read', target, subscriptionId: 'open-pane',
+                    request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 20 } } },
+                }, invocation);
+                pending.push(activity);
+                let result: unknown;
+                void activity.then(value => { result = value; }, error => { result = error; });
+                await expect.poll(() => result).toMatchObject({ ok: true, observation: { group: 'activity', status: 'available',
+                    data: expect.arrayContaining([expect.objectContaining({
+                        locks: expect.arrayContaining([{ relation: 'selected', mode: 'AccessExclusiveLock', granted: true }]),
+                    })]),
+                } });
+                expect(await workbenchWaits()).toBe(1);
+            } finally {
+                await holder.end();
+                await Promise.allSettled(pending);
+                await producer.dispose();
+                await kit.dispose();
+            }
         });
         it('settles native size and statements reads when the observation catalog is unavailable', async () => {
             // The optional Event catalog is a host boundary. The SDK still owns its unsettled disposition.
