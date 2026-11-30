@@ -144,6 +144,8 @@ export interface OtlpReceiverOptions<Context> {
     context: Context;
     /** OTLP/HTTP 1.11.1 requires raw and decompressed body bounds. The ingress owner may override its 64 MiB default. */
     maximumRequestBytes?: number;
+    /** Production collector admission holds the store writer from body read through commit. */
+    withWriter?: (operation: () => Promise<void>) => Promise<void>;
     normalizeStatement: NormalizeDatabaseStatement;
     onBatch: (batch: NormalizedTelemetryBatch, context: Context) => OtlpIngestResult | Promise<OtlpIngestResult>;
     /** P6 extends this receiver's ingress admission, without another parser or listener implementation. */

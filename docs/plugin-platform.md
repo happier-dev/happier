@@ -60,10 +60,11 @@ summaries, while `analysis/requests.ts` owns request ancestry, explicit executio
 correlation and cautious repeated-SELECT evidence. Raw URL paths never substitute
 for `http.route`, and timing or matching SQL shapes never establish correlation.
 
-Ingestion admits one persistence batch at a time. Workspace-local and
-authenticated collector OTLP requests wait for the same writer before reading
-their bodies and settle over their open HTTP connections. PostgreSQL wire
-capture offers observations synchronously, and busy or failed storage produces
+Ingestion admits one persistence batch at a time. Authenticated collector OTLP
+requests wait for the writer before reading their bodies. Workspace-local OTLP
+requests acquire the same writer after decoding so a slow local upload leaves
+it available for wire observations. OTLP requests settle over their open HTTP
+connections. PostgreSQL wire capture offers observations synchronously, and busy or failed storage produces
 partition-scoped loss notifications. Workspace-local HTTP partial success
 reports refused records. For the authenticated collector, native allocation
 failure returns HTTP 507 with `collector storage full`, and other store failures

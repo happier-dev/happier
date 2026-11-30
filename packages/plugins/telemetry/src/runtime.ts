@@ -130,11 +130,13 @@ export function createCaptureRuntime(input: {
      }
      return admission;
     },
+    withWriter: options.admit && ingest.exclusive,
     async onBatch(batch, context) {
      const events = normalizeBatch(batch, context, options.admit !== undefined);
-     const result = await ingest.exclusive(() => ingest.write(events, batch.rejectedRecords ? {
+     const write = () => ingest.write(events, batch.rejectedRecords ? {
       partition: context.partition, count: batch.rejectedRecords, physicalRootIdentity: context.physicalRootIdentity,
-     } : undefined));
+     } : undefined);
+     const result = await (options.admit ? write() : ingest.exclusive(write));
      if (result.accepted) {
       if (options.admit) {
        const fingerprints = [...new Set(events.flatMap(event => event.kind === 'exception' ? [event.fingerprint] : []))];
