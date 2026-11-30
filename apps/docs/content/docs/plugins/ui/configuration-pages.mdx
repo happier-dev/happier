@@ -353,6 +353,23 @@ Choose the control from the decision, as Happier's own pages do:
 | A handful of operations | `SelectionTiles variant="action"` with `onPress` |
 | Quiet items folded behind a count or summary | `CountedDisclosureItem` |
 
+For card choices, use the option's `icon` for a glyph from the public icon set.
+Supply `mark` when the option has its own visual identity, such as a platform
+logo. Keep the option's name in `title` so readers can identify it without the mark.
+
+```tsx
+<SelectionTiles
+  variant="card"
+  accessibilityLabel="Build location"
+  options={[
+    { id: 'machine', title: 'Your machine', subtitle: 'Build with Docker', icon: 'server-outline' },
+    { id: 'hosted', title: 'Hosted build', subtitle: 'Build on the hosting platform', mark: hostedBuildLogo },
+  ]}
+  value={buildLocation}
+  onChange={setBuildLocation}
+/>
+```
+
 Action tiles run the chosen operation; they have no selected value. In a page
 section they become rows in one sheet when their measured width is narrow.
 Actions with a `renderOptionFooter` keep their cards so their status and
