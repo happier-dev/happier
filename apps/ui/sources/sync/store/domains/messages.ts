@@ -7,6 +7,7 @@ import {
 } from '@happier-dev/agents';
 
 import { createReducer, reducer, type ReducerState } from "@happier-dev/session-core/reducer";
+import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
 import type { Message } from "@happier-dev/session-core/messages";
 import { messageAttentionImpact } from "@happier-dev/session-core/messages";
 import type { NormalizedMessage } from "@happier-dev/session-core/raw";
@@ -77,6 +78,8 @@ export type SessionMessages = {
     executionRunSignalMessageIds?: ReadonlySet<string>;
     /** Transient index of root rows with a running tool call (live file writes); text deltas never republish it. */
     runningToolCallMessageIds?: ReadonlySet<string>;
+    /** Transient membership of user prompts with stored Workflow invocation provenance. */
+    workflowPromptMessageIds?: ReadonlySet<string>;
     messageRevisionsById?: Record<string, number>;
     // Back-compat alias for older call sites (do not use in new code).
     messagesMap: Record<string, Message>;
@@ -193,6 +196,14 @@ function applyRunningToolCallChanges(
     return applyMessageMembershipChanges(previous, messages, changed, hasRunningToolCall);
 }
 
+function applyWorkflowPromptChanges(
+    previous: ReadonlySet<string> | undefined,
+    messages: Readonly<Record<string, Message>>,
+    changed: readonly Message[],
+): ReadonlySet<string> {
+    return applyMessageMembershipChanges(previous, messages, changed, message => readWorkflowTurnProvenance(message) !== null);
+}
+
 function applyMessageMembershipChanges(
     previous: ReadonlySet<string> | undefined,
     messages: Readonly<Record<string, Message>>,
@@ -288,6 +299,7 @@ function coerceSessionMessages(input: unknown): SessionMessages {
         returnedAnswersByRequest: raw.returnedAnswersByRequest as SessionReturnedAnswersByRequest | undefined,
         executionRunSignalMessageIds: raw.executionRunSignalMessageIds as ReadonlySet<string> | undefined,
         runningToolCallMessageIds: raw.runningToolCallMessageIds as ReadonlySet<string> | undefined,
+        workflowPromptMessageIds: raw.workflowPromptMessageIds as ReadonlySet<string> | undefined,
         messageRevisionsById,
         messagesMap: messagesById,
         renderableAggregate,
@@ -482,10 +494,11 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
         || latestThinkingMessageActivityAtMs !== (existing.latestThinkingMessageActivityAtMs ?? null);
     const needsLatestWorkerUpdates = existing.latestWorkerUpdates === undefined;
     const needsReturnedAnswers = existing.returnedAnswersByRequest === undefined;
-    const needsToolCallIndexes = existing.executionRunSignalMessageIds === undefined
-        || existing.runningToolCallMessageIds === undefined;
+    const needsMessageMembershipIndexes = existing.executionRunSignalMessageIds === undefined
+        || existing.runningToolCallMessageIds === undefined
+        || existing.workflowPromptMessageIds === undefined;
 
-    if (!didMessageChange && !didThinkingMetadataChange && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsToolCallIndexes) {
+    if (!didMessageChange && !didThinkingMetadataChange && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsMessageMembershipIndexes) {
         return {
             sessionMessages: existing,
             messageChanges,
@@ -505,6 +518,7 @@ export function applyAgentStateUpdateToSessionMessages(params: Readonly<{
                 messages: messagesById, changes: messageChanges }),
             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existing.executionRunSignalMessageIds, messagesById, processedMessages),
             runningToolCallMessageIds: applyRunningToolCallChanges(existing.runningToolCallMessageIds, messagesById, processedMessages),
+            workflowPromptMessageIds: applyWorkflowPromptChanges(existing.workflowPromptMessageIds, messagesById, processedMessages),
             messageRevisionsById,
             messagesMap: messagesById,
             // This reconcile path bypasses the incremental aggregate
@@ -532,6 +546,7 @@ function createEmptySessionMessages(): SessionMessages {
         returnedAnswersByRequest: EMPTY_SESSION_RETURNED_ANSWERS,
         executionRunSignalMessageIds: new Set(),
         runningToolCallMessageIds: new Set(),
+        workflowPromptMessageIds: new Set(),
         messageRevisionsById: {},
         messagesMap: messagesById,
         reducerState: createReducer(),
@@ -631,9 +646,10 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     && existingSession.latestWorkerUpdates === undefined;
                 const needsReturnedAnswers = state.sessionMessages[sessionId] !== undefined
                     && existingSession.returnedAnswersByRequest === undefined;
-                const needsToolCallIndexes = state.sessionMessages[sessionId] !== undefined
+                const needsMessageMembershipIndexes = state.sessionMessages[sessionId] !== undefined
                     && (existingSession.executionRunSignalMessageIds === undefined
-                        || existingSession.runningToolCallMessageIds === undefined);
+                        || existingSession.runningToolCallMessageIds === undefined
+                        || existingSession.workflowPromptMessageIds === undefined);
                 const needsUserMessageHistory = state.sessionMessages[sessionId] !== undefined
                     && state.sessionUserMessageHistory?.[sessionId] === undefined;
 
@@ -652,7 +668,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                 );
                 telemetryFields.agentStateApplied = shouldApplyAgentState ? 1 : 0;
                 if (messages.length === 0 && !options?.metadataUpdates?.length && !shouldApplyAgentState
-                    && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsToolCallIndexes && !needsUserMessageHistory && options?.replaceExisting !== true) {
+                    && !needsLatestWorkerUpdates && !needsReturnedAnswers && !needsMessageMembershipIndexes && !needsUserMessageHistory && options?.replaceExisting !== true) {
                     telemetryFields.processed = 0;
                     telemetryFields.changed = 0;
                     telemetryFields.noop = 1;
@@ -1029,7 +1045,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                     || didThinkingMetadataChange
                     || needsLatestWorkerUpdates
                     || needsReturnedAnswers
-                    || needsToolCallIndexes
+                    || needsMessageMembershipIndexes
                     || needsUserMessageHistory
                     || didReadyMetadataChange
                     || nextLatestNonRenderableMessageSeq !== (existingSession.latestNonRenderableMessageSeq ?? null)
@@ -1078,6 +1094,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                                 messages: messagesById, changes: reducedMessageChanges }),
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, messagesById, processedMessages),
                             runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, messagesById, processedMessages),
+                            workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, messagesById, processedMessages),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             renderableAggregate,
@@ -1152,7 +1169,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
             const rawExistingSession = state.sessionMessages[sessionId];
             if (rawExistingSession?.isLoaded === true && rawExistingSession.latestWorkerUpdates !== undefined
                 && rawExistingSession.returnedAnswersByRequest !== undefined && rawExistingSession.executionRunSignalMessageIds !== undefined
-                && rawExistingSession.runningToolCallMessageIds !== undefined
+                && rawExistingSession.runningToolCallMessageIds !== undefined && rawExistingSession.workflowPromptMessageIds !== undefined
                 && state.sessionUserMessageHistory?.[sessionId] !== undefined) {
                 return state;
             }
@@ -1234,6 +1251,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                                 messages: messagesById, changes: [] }),
                             executionRunSignalMessageIds: applyExecutionRunSignalChanges(undefined, messagesById, []),
                             runningToolCallMessageIds: applyRunningToolCallChanges(undefined, messagesById, []),
+                            workflowPromptMessageIds: applyWorkflowPromptChanges(undefined, messagesById, []),
                             messageRevisionsById,
                             messagesMap: messagesById,
                             latestThinkingMessageId,
@@ -1266,6 +1284,7 @@ export function createMessagesDomain<S extends MessagesDomain & MessagesDomainDe
                             messages: existingSession.messagesById, changes: [] }),
                         executionRunSignalMessageIds: applyExecutionRunSignalChanges(existingSession.executionRunSignalMessageIds, existingSession.messagesById, []),
                         runningToolCallMessageIds: applyRunningToolCallChanges(existingSession.runningToolCallMessageIds, existingSession.messagesById, []),
+                        workflowPromptMessageIds: applyWorkflowPromptChanges(existingSession.workflowPromptMessageIds, existingSession.messagesById, []),
                         messagesVersion: existingSession.messagesVersion + (existingSession.latestWorkerUpdates === undefined ? 1 : 0),
                         isLoaded: true
                     } satisfies SessionMessages

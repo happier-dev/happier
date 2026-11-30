@@ -21,6 +21,7 @@ import { createWorkflowDefinitionFixture } from '@/dev/testkit/fixtures/workflow
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import type { NormalizedMessage } from '@happier-dev/session-core/raw';
 import type { Message } from '@happier-dev/session-core/messages';
 import type { SessionTranscriptSource } from '../source/types';
 
@@ -121,6 +122,36 @@ function messagesFor(runId: string, count: number): Message[] {
 }
 
 describe('first-display workflow provenance', () => {
+    it('retains Workflow prompt membership across unrelated stream rows and clears it on replacement', async () => {
+        await initializeHome('http://provenance-incremental.test');
+        const get = storage.getState;
+        const prompt: NormalizedMessage = {
+            id: 'workflow-prompt',
+            localId: null,
+            seq: 1,
+            createdAt: 1_000,
+            role: 'user',
+            isSidechain: false,
+            content: { type: 'text', text: 'Run the workflow' },
+            meta: { happierProvenanceV1: { v: 2, kind: 'workflow_invocation', runId: 'daily', invocationRecordId: 'step' } },
+        };
+        get().applyMessages('s1', [prompt]);
+        const membership = get().sessionMessages.s1.workflowPromptMessageIds;
+        expect([...membership ?? []]).toEqual(get().sessionMessages.s1.messageIdsOldestFirst);
+        expect(membership?.size).toBe(1);
+
+        for (let chunk = 0; chunk < 12; chunk += 1) {
+            get().applyMessages('s1', [{
+                id: `chunk-${chunk}`, createdAt: 1001 + chunk, localId: null,
+                isSidechain: false, role: 'agent', content: [{ type: 'text', text: 'echo' }],
+            }]);
+            expect(get().sessionMessages.s1.workflowPromptMessageIds).toBe(membership);
+        }
+
+        get().resetSessionMessages('s1');
+        expect(get().sessionMessages.s1.workflowPromptMessageIds?.size).toBe(0);
+    });
+
     it('hydrates stamped results and refreshes their condition through the existing Run invalidation', async () => {
         const currentHome = await initializeHome('http://provenance-stamped.test');
         const run = createWorkflowRunSummaryFixture({ id: 'run-a', ownerAccountId: 'account-1', origin: { kind: 'direct' } });

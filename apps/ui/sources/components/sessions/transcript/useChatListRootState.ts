@@ -326,6 +326,7 @@ export function useChatListRootState(props: ChatListProps) {
     );
 
     const transcriptSource = useSessionTranscriptSource();
+    const hasWorkflowPrompt = transcriptSource.useHasWorkflowPrompt?.();
     const workflowRunCardsAvailable = useTranscriptWorkflowRunCardsAvailable(transcriptSource.serverId);
     const workflowRunStarts = useTranscriptWorkflowRunStarts(transcriptSource.sessionId, transcriptSource.serverId,
         transcriptSource.kind === 'app' && workflowRunCardsAvailable);
@@ -462,6 +463,7 @@ export function useChatListRootState(props: ChatListProps) {
         forkedTranscriptEnabled,
         groupToolCalls,
         groupingMode,
+        hasWorkflowPrompt: forkedTranscriptEnabled ? undefined : hasWorkflowPrompt,
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,

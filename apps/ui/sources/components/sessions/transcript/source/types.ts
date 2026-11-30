@@ -50,6 +50,8 @@ export type SessionTranscriptSource = Readonly<{
     useMessageIdsOldestFirst(): readonly string[];
     /** Structure consumers leave streaming text to the rendered row subscriptions. */
     useMessagesById(options?: Readonly<{ textUpdates?: boolean }>): Readonly<Record<string, Message>>;
+    /** Undefined when this source uses a different transcript projection (retained or read-only history). */
+    useHasWorkflowPrompt?(): boolean | undefined;
     useMessage(messageId: string): Message | null;
     /** `retain` keeps a held message across a change this reader does not present (see `createMessagesByRefsSelector`). */
     useMessagesByIds(ids: readonly string[], options?: MessagesByRefsSelectorOptions): readonly (Message | null)[];

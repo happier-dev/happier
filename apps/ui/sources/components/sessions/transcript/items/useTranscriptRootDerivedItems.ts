@@ -49,6 +49,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
     forkedTranscriptEnabled: boolean;
     groupToolCalls: boolean;
     groupingMode: 'linear' | 'turns';
+    hasWorkflowPrompt?: boolean;
     messageIdsOldestFirst: readonly string[];
     messagesById: Record<string, Message>;
     pendingMessages: BuildChatListItemsOptions['pendingMessages'];
@@ -79,6 +80,7 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         forkedTranscriptEnabled,
         groupToolCalls,
         groupingMode,
+        hasWorkflowPrompt,
         messageIdsOldestFirst,
         messagesById,
         pendingMessages,
@@ -111,8 +113,8 @@ export function useTranscriptRootDerivedItems(params: Readonly<{
         derivedItemsCacheMaxSessions,
     );
     const needsTurns = React.useMemo(() => groupingMode === 'turns'
-        || messageIdsOldestFirst.some((id) => readWorkflowTurnProvenance(messagesById[id]) !== null),
-    [groupingMode, messageIdsOldestFirst, messagesById]);
+        || (hasWorkflowPrompt ?? messageIdsOldestFirst.some(id => readWorkflowTurnProvenance(messagesById[id]) !== null)),
+    [groupingMode, hasWorkflowPrompt, messageIdsOldestFirst, messagesById]);
     const turnsCache = React.useMemo(() => {
         if (!needsTurns) return null;
         return measureTranscriptDerivation('ui.sessions.transcript.derived.turns', () => ({

@@ -1,5 +1,6 @@
+import { readWorkflowTurnProvenance } from '@/sync/domains/session/input/readWorkflowTurnProvenance';
 import type { Message } from '@happier-dev/session-core/messages';
-import { deriveWorkflowSessionInputLocalIdV2, readSessionMessageProvenance } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { deriveWorkflowSessionInputLocalIdV2 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import type { TranscriptTurn, TranscriptTurnContent } from './buildTranscriptTurns';
 import type { SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
@@ -30,10 +31,7 @@ export type WorkflowTranscriptTurnItem = {
 
 export type WorkflowOriginRunFold = Readonly<{ runId: string; turnCount: number }>;
 
-export function readWorkflowTurnProvenance(message: Message | null | undefined) {
-    const provenance = message?.kind === 'user-text' ? readSessionMessageProvenance(message.meta, 'stored') : null;
-    return provenance?.kind === 'workflow_invocation' ? provenance : null;
-}
+export { readWorkflowTurnProvenance };
 
 /** Use the canonical turn builder's membership in linear mode too, never regroup across fork boundaries. */
 export function groupWorkflowTranscriptTurns(

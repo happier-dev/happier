@@ -242,6 +242,16 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
             return React.useMemo(() => scoped && !fork && ids.length === 0 && messages.length > 0
                 ? Object.fromEntries(messages.map((message) => [message.id, message])) : byId, [byId, fork, ids, messages, scoped]);
         },
+        useHasWorkflowPrompt: () => {
+            const scoped = useMessageScope();
+            const normalizedSessionId = normalizeSessionId(sessionId);
+            return getStorage()(state => {
+                const transcript = scoped ? state.sessionMessages[normalizedSessionId] : undefined;
+                // Empty live content may still be presenting retained history.
+                return transcript?.messageIdsOldestFirst.length && transcript.workflowPromptMessageIds
+                    ? transcript.workflowPromptMessageIds.size > 0 : undefined;
+            }, { sessionMessages: scoped ? [normalizedSessionId] : EMPTY_IDS });
+        },
         useMessage: (id) => {
             const ids = React.useMemo(() => [id], [id]);
             return useSelectedMessages(ids)[0] ?? null;
@@ -300,7 +310,7 @@ function createAppSessionTranscriptReads(sessionId: string, serverId: string | n
         useAwareness: () => useSessionAwareness(sessionId, serverId).awareness,
         useRuntimeLastObservedAt: () => useSessionField((session) => typeof session?.activeAt === 'number' && Number.isFinite(session.activeAt) ? session.activeAt : null),
     } satisfies Pick<SessionTranscriptSource,
-        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useMessage' | 'useMessagesByIds'
+        | 'useMessageIdsOldestFirst' | 'useMessagesById' | 'useHasWorkflowPrompt' | 'useMessage' | 'useMessagesByIds'
         | 'useReducerState' | 'useMetadata' | 'useAgentState' | 'useAgentStateSelection' | 'useWorkspacePath'
         | 'useForkSupportSource' | 'useAuthorship' | 'loadToolOutput' | 'usePendingRequests' | 'useAwareness' | 'useRuntimeLastObservedAt'>;
 }
