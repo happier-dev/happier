@@ -1,22 +1,17 @@
 import * as React from 'react';
-import { View, useWindowDimensions } from 'react-native';
+import { View } from 'react-native';
 import { HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { IconButton } from '@/components/ui/buttons/IconButton';
-import { useNewSessionEmbeddedHost } from '@/components/sessions/new/navigation/newSessionHost';
-import { isMobileLayoutWidth } from '@/components/sessions/layout/isMobileLayoutWidth';
 import { Icon } from '@/components/ui/icons/Icon';
-import { useKeyboardHeight } from '@/hooks/ui/useKeyboardHeight';
 import { resolveIconButtonGlyphSize } from '@/components/ui/icons/iconButtonGlyphSize';
 import { AGENT_INPUT_QUIET_ICON_SIZE_PX } from '@/components/sessions/agentInput/components/agentInputChromeStyles';
 import { INSTRUMENT_STRIP_LINE_HEIGHT_PX } from '@/components/sessions/agentInput/instrumentStrip/instrumentStripStyles';
-import { useStatusRowLineLeads } from '@/components/sessions/agentInput/instrumentStrip/statusRowTrailingActions';
+import { useCompactStatusRowActions } from '@/components/sessions/agentInput/instrumentStrip/statusRowTrailingActions';
 import { Text } from '@/components/ui/text/Text';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-
-const COMPACT_ACTIONS_MAX_WIDTH = 560;
 
 /**
  * The actions stand in the composer's status row, so they draw at its line height: a taller action grew the
@@ -34,18 +29,7 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
     onDelete: () => Promise<void>;
 }>): React.ReactElement {
     const { theme } = useUnistyles();
-    const { width } = useWindowDimensions();
-    const compact = width < COMPACT_ACTIONS_MAX_WIDTH;
-    // Docked on a desktop, the card is narrow and its status row carries the machine line too: the
-    // actions are quiet icons there (owner 2026-11-01), named by their tooltip and accessible name. A narrow
-    // window does the same while the soft keyboard is up: its accessory (lower, pin) joins the row then, and the
-    // labelled Start another would squeeze the machine line to a stub.
-    const keyboardOpen = useKeyboardHeight() > 0;
-    // A blocker on the status line (an agent that needs sign-in, then Sign in) is the row's message: these
-    // secondary actions go quiet before it truncates (DESIGN-ACCEPT-4 R3: 'Claude need… Sign in' beside a full
-    // '+ Start another' at 390).
-    const lineLeads = useStatusRowLineLeads();
-    const icons = (useNewSessionEmbeddedHost()?.kind === 'docked' && !isMobileLayoutWidth(width)) || (compact && keyboardOpen) || lineLeads;
+    const compact = useCompactStatusRowActions();
     const runDelete = React.useCallback(() => {
         fireAndForget(props.onDelete(), { tag: 'NewSessionDraftComposerActions.delete' });
     }, [props.onDelete]);
@@ -57,7 +41,7 @@ export const NewSessionDraftComposerActions = React.memo(function NewSessionDraf
     );
 
     // Unwrapped, so they are the status row's own items: every icon in the row takes the row's one gap.
-    if (icons) {
+    if (compact) {
         return (
             <>
                 <IconButton testID="new-session-draft-start-another" variant="plain" iconName="plus" size={AGENT_INPUT_QUIET_ICON_SIZE_PX}

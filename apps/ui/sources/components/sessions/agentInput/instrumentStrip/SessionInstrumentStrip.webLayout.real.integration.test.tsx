@@ -6,11 +6,13 @@ import { createRoot, type Root } from 'react-dom/client';
 import { View } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { NewSessionDraftComposerActions } from '@/components/sessions/drafts/NewSessionDraftComposerActions';
 import {
   installWebLayoutBridge,
   measureWebLayout,
   type WebLayoutMeasurement,
 } from '@/dev/testkit/render/measureWebLayout';
+import { t } from '@/text';
 
 /** The composer's status row as a browser lays it out: a phone recomposes it rather than overflowing. */
 
@@ -142,6 +144,50 @@ describe('the composer status line on a phone (owner 2026-11-10)', () => {
     const action = layout.rect('agent-input-connection-recovery');
     expect(gauge.left - action.right).toBeLessThanOrEqual(24);
     expect(sentence.right - sentence.left).toBeGreaterThan(100);
+  });
+});
+
+describe('draft status actions beside a sign-in blocker', () => {
+  it.each([
+    { viewportWidth: 1440, stripWidth: 850, showStartLabel: true },
+    { viewportWidth: 390, stripWidth: 358, showStartLabel: false },
+  ])('fits the actions and sign-in link on a $stripWidth px strip', async ({ viewportWidth, stripWidth, showStartLabel }) => {
+    host = document.createElement('div');
+    document.body.appendChild(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <View testID="frame" style={{ width: stripWidth }}>
+          <SessionInstrumentStrip
+            connectionStatus={{
+              text: 'Claude needs sign-in.',
+              color: '#b60',
+              dotColor: '#b60',
+              action: { label: 'Sign in', onPress: () => {} },
+            }}
+            statusTrailingActions={
+              <NewSessionDraftComposerActions deleteDisabled={false} onStartAnother={() => {}} onDelete={async () => {}} />
+            }
+          />
+        </View>,
+      );
+    });
+    const startLabel = t('sessionDrafts.startAnother');
+    const deleteLabel = t('sessionDrafts.delete.action');
+    const layout = await measureWebLayout(host, {
+      viewport: { width: viewportWidth, height: 300 },
+      texts: [startLabel, deleteLabel],
+      settle: (replay) => act(replay),
+    });
+    const frame = layout.rect('frame');
+    const start = layout.rect('new-session-draft-start-another');
+    const remove = layout.rect('new-session-draft-delete');
+    const signIn = layout.rect('agent-input-connection-recovery');
+    expect(layout.textRects(startLabel).length > 0).toBe(showStartLabel);
+    expect(layout.textRects(deleteLabel)).toHaveLength(0);
+    expect(start.left).toBeGreaterThanOrEqual(signIn.right);
+    expect(remove.right).toBeLessThanOrEqual(frame.right + 0.5);
+    expect(remove.top).toBeLessThan(signIn.bottom);
   });
 });
 
