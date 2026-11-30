@@ -2277,6 +2277,12 @@ availability, so Machine-only sources report unavailable without delaying Accoun
 sources. Machine re-admission submits a refresh to the existing mounted window;
 unchanged rows retain their identity while newly available sources merge in.
 
+A cold detail link can read its entry through the configured Account connection
+while the parent list is still loading. The mounted list header requests the
+list window when the layout keeps the list visible. A pushed detail can leave
+that read until Back. If the mount has no Account data binding, the window
+provides the connection roster for the restored route.
+
 GitHub's five involvement lanes share the submitted observation budget. An
 unstarted lane uses the remaining capacity after a short earlier response, so
 one Refresh can include later authored work. Issued provider next Links keep

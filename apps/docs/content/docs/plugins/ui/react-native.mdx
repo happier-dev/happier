@@ -2412,7 +2412,8 @@ local Tabs. Matching development SDK and host versions are required.
 `failed`). The label names the state for assistive technology; `titleKey` and
 the state marker's `labelKey` resolve your plugin's declared translations, with
 the supplied words as fallbacks. Put reading content in its body and quiet
-context in `trailing`.
+context in `trailing`. In 0.3 development, omit `marker` for sections such as
+Notes or Activity. The heading and body then align with the rest of the story.
 
 `HappierDisclosure` belongs to the public `/components` entry, while `Step`
 and `Tabs` belong to the ordinary package entry. It is controlled by `expanded`
