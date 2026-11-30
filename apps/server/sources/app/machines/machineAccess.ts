@@ -679,6 +679,107 @@ export async function resolveMachineAdmissionsInTx(tx: Tx, input: MachineAdmissi
     return admissions;
 }
 
+/**
+ * Single-pass principal custody + actor admission for a set of Machines.
+ * Avoids running `resolveMachinePrincipalAccessForMachinesInTx` and `resolveMachineAdmissionsInTx`
+ * as two separate Machine + grant/role-graph query waves.
+ */
+export async function resolveMachineAdmissionsWithPrincipalAccessInTx(
+    tx: Tx,
+    input: MachineAdmissionsInput & Readonly<{
+        principal: Extract<PrincipalRefV1, { kind: 'account' | 'team' }>;
+    }>,
+): Promise<Readonly<{
+    principalAccess: Map<string, MachineAccessRoleV1 | null>;
+    admissions: Map<string, MachineAdmission>;
+}>> {
+    const machineIds = [...new Set(input.machineIds)];
+    if (machineIds.length === 0) {
+        return { principalAccess: new Map(), admissions: new Map() };
+    }
+    const { principal, actorAccountId } = input;
+    const sameAccountOwner = principal.kind === 'account' && principal.accountId === actorAccountId;
+
+    let byId: Map<string, MachineFacts>;
+    if (sameAccountOwner) {
+        const stored = await readMachineFactsInTx(tx, actorAccountId, machineIds);
+        byId = new Map([...stored].map(([id, row]) => [id, { ...row, ...projectResourceGrantRows(row.grants) }]));
+    } else {
+        const rows: MachineResourceFacts[] = [];
+        for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 3 })) {
+            rows.push(...await tx.machine.findMany({
+                where: { id: { in: [...ids] } },
+                select: withMachineContentSelect(MACHINE_RESOURCE_FACTS_SELECT),
+            }).then(decodeMachineStoredContent));
+        }
+        const grantsByMachineId = new Map<string, MachineAdmissionFacts['grants']>();
+        const fallbackById = new Map<string, MachineAdmissionFacts>();
+        const loadedIds = rows.map(row => row.id);
+        if (loadedIds.length > 0) {
+            if (typeof tx.machineGrant?.findMany === 'function') {
+                const grantSelection = machineAccessGrantRelationsSelect().grants;
+                for (const ids of portableQueryChunks({ values: loadedIds, bindingsPerValue: 1, fixedBindings: 15 })) {
+                    const grants = await tx.machineGrant.findMany({
+                        where: { ...grantSelection.where, machineId: { in: [...ids] } },
+                        select: { ...grantSelection.select, machineId: true },
+                    });
+                    for (const grant of grants) {
+                        const { machineId, ...grantFacts } = grant;
+                        const list = grantsByMachineId.get(machineId);
+                        if (list) list.push(grantFacts);
+                        else grantsByMachineId.set(machineId, [grantFacts]);
+                    }
+                }
+            } else {
+                for (const ids of portableQueryChunks({ values: loadedIds, bindingsPerValue: 1, fixedBindings: 15 })) {
+                    const fullRows = await tx.machine.findMany({
+                        where: { id: { in: [...ids] } },
+                        select: withMachineContentSelect(MACHINE_ACCESS_FACTS_SELECT),
+                    }).then(decodeMachineStoredContent);
+                    for (const row of fullRows) fallbackById.set(row.id, row);
+                }
+            }
+        }
+        byId = new Map(rows.map(row => {
+            const fullRow = fallbackById.get(row.id) ?? { ...row, grants: grantsByMachineId.get(row.id) ?? [] };
+            return [row.id, { ...fullRow, ...projectResourceGrantRows(fullRow.grants) }] as const;
+        }));
+    }
+
+    const roleAccountIds = principal.kind === 'account' && principal.accountId !== actorAccountId
+        ? [actorAccountId, principal.accountId]
+        : [actorAccountId];
+    const graph = await readMachineRoleGraphInTx(tx, [...byId.values()], sameAccountOwner ? [actorAccountId] : []);
+    const accountRoles = projectMachineRoles(graph, roleAccountIds);
+
+    const principalAccess = principal.kind === 'team'
+        ? (() => {
+            const teamRoles = projectMachineTeamRoles(graph, principal.teamId);
+            return new Map(machineIds.map(id => [id, teamRoles.get(id) ?? null]));
+        })()
+        : new Map(machineIds.map(id => [id, accountRoles.get(id)?.get(principal.accountId) ?? null]));
+
+    if (machineIds.some(id => !principalAccess.get(id))) {
+        return { principalAccess, admissions: new Map() };
+    }
+
+    const foreignEncryptedIds = [...byId.values()].filter(row => row.accountId !== actorAccountId
+        && accountRoles.get(row.id)?.get(actorAccountId) && resourceMode(row) === 'e2ee').map(row => row.id);
+    const material = foreignEncryptedIds.length > 0
+        ? await readRecipientAccessMaterialInTx(tx, actorAccountId, foreignEncryptedIds) : undefined;
+    const admissions = new Map<string, MachineAdmission>();
+    for (const machineId of machineIds) {
+        admissions.set(machineId, await machineAdmissionFromFactsWithRoleInTx(
+            tx,
+            byId.get(machineId) ?? null,
+            { ...input, machineId },
+            accountRoles.get(machineId)?.get(actorAccountId) ?? null,
+            material,
+        ));
+    }
+    return { principalAccess, admissions };
+}
+
 /** Batch admission + current Iroh endpoint authority from the same single Machine row read. */
 export async function resolveMachineAdmissionsWithIrohEndpointsInTx(
     tx: Tx,

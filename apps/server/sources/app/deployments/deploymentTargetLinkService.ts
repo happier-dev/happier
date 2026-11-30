@@ -8,7 +8,7 @@ import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
-import { admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
+import { admitDeploymentDefinitionMachinesInTx, projectDeploymentDefinitionMachines, deploymentFailure, type DeploymentAuthentication } from './deploymentAdmission';
 import { admitDeploymentStoredContentInTx, deploymentContentReference } from './deploymentStoredContent';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import type { DeploymentContentReference } from './deploymentStoredContent';
@@ -211,18 +211,25 @@ export async function linkDeploymentTargetInTx(tx: Tx, actorAccountId: string, i
     const loaded = await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
     if (!loaded.ok) return loaded;
     if (loaded.row.deletedAt || !loaded.admission.canManage) return deploymentFailure('deployment_access_denied');
+    const activeLinks = await tx.deploymentTargetLink.findMany({
+        where: { environmentId: loaded.row.id, deletedAt: null, detachedAt: null },
+        include: { machines: { orderBy: { position: 'asc' } } },
+    });
     const denied = await admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, loaded.admission.owner, [
-        ...await readDeploymentDefinitionMachinesInTx(tx, loaded.row),
+        ...projectDeploymentDefinitionMachines(loaded.row, activeLinks),
         ...input.machines, ...(input.machineId ? [{ machineId: input.machineId, installationId: input.installationId }] : []),
     ]);
     if (denied) return denied;
-    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded);
+    return linkDeploymentTargetForAdmittedEnvironmentInTx(tx, actorAccountId, input, loaded, { activeLinks });
 }
 
 /** Trusted write continuation: the public writer (or coupled create) already admitted Source and requester placement. */
 export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, actorAccountId: string, input: DeploymentTargetLinkInputV1,
     loaded: AdmittedDeploymentEnvironment,
-    preparation?: Readonly<{ creatingEnvironment: true }>,
+    preparation?: Readonly<{
+        creatingEnvironment?: true;
+        activeLinks?: readonly Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>[];
+    }>,
 ) {
     const plugin = input.source?.kind === 'plugin' ? input.source : null;
     const contentFailure = preparation?.creatingEnvironment ? null
@@ -235,13 +242,19 @@ export async function linkDeploymentTargetForAdmittedEnvironmentInTx(tx: Tx, act
     if (repeated) {
         const [originalDigest, targetLinkId] = repeated.split(':');
         if (originalDigest !== digest || !targetLinkId) return deploymentFailure('deployment_conflict');
-        const link = await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null } });
+        const link = preparation?.activeLinks
+            ? preparation.activeLinks.find(row => row.id === targetLinkId) ?? null
+            : await tx.deploymentTargetLink.findFirst({ where: { id: targetLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null } });
         return link ? { ok: true as const, environmentId: input.environmentId, revision: loaded.row.revision,
             targetLinkId: link.id, targetLinkRevision: link.revision } : deploymentFailure('deployment_conflict');
     }
-    const previous = input.replacesLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
-        id: input.replacesLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null,
-    }, include: { machines: { orderBy: { position: 'asc' } } } }) : null;
+    const previous = input.replacesLinkId
+        ? (preparation?.activeLinks
+            ? preparation.activeLinks.find(row => row.id === input.replacesLinkId) ?? null
+            : await tx.deploymentTargetLink.findFirst({ where: {
+                id: input.replacesLinkId, environmentId: input.environmentId, deletedAt: null, detachedAt: null,
+            }, include: { machines: { orderBy: { position: 'asc' } } } }))
+        : null;
     if (readDeploymentTargetLinkSelectionConflictV1(input, loaded.row, previous)) return deploymentFailure('deployment_conflict');
     const replacesPreviewData = previous !== null && input.role === 'data';
     if (previous) {

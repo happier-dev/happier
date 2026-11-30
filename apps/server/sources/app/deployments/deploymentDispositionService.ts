@@ -10,8 +10,8 @@ import type { DeploymentTargetLinkHeaderV1 } from '@happier-dev/protocol';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { defaultRepeatKeyExpiresAt, fetchRepeatKey, saveRepeatKey } from '@/storage/queue/repeatKey';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
-import { deploymentFailure, admitDeploymentDefinitionMachinesInTx, readDeploymentDefinitionMachinesInTx,
-    type DeploymentAuthentication } from './deploymentAdmission';
+import { deploymentFailure, admitDeploymentDefinitionMachinesWithResultInTx, projectDeploymentDefinitionMachines,
+    type DeploymentAuthentication, type DeploymentFailure } from './deploymentAdmission';
 import { deploymentIntentDigest, loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx,
     type DeploymentEnvironmentRow, type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
 import { DEPLOYMENT_SKIPPED_STATE_V1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
@@ -85,7 +85,7 @@ export async function readCompleteTeardownTargetLinkIdsInTx(tx: Tx, environmentI
     for (const link of awaitingProof) {
         const teardown = teardowns.get(link.id)!;
         if (await hasCompleteTeardownProofInTx(tx, link, undefined, runtimeTargetLinkId,
-            teardown, knownLinks, undefined, readInstallations)) complete.add(link.id);
+            teardown, knownLinks, undefined, readInstallations, teardown.hasEarlierNonSkipped)) complete.add(link.id);
     }
     return links.filter(link => complete.has(link.id)).map(link => link.id);
 }
@@ -115,7 +115,7 @@ async function readDeploymentTargetRemovalsInTx(tx: Tx, environmentId: string, l
         for (const link of awaitingProof) {
             const teardown = teardowns.get(link.id)!;
             if (!await hasCompleteTeardownProofInTx(tx, link, teardownDeploymentIds, runtimeTargetLinkId,
-                teardown, knownLinks, undefined, readInstallations)) return null;
+                teardown, knownLinks, undefined, readInstallations, teardown.hasEarlierNonSkipped)) return null;
         }
     }
     return { transferredLinkIds };
@@ -201,11 +201,18 @@ async function admitDispositionInTx(tx: Tx, actorAccountId: string, input: Dispo
 
 async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, loaded: AdmittedDeploymentEnvironment,
     detachKeepRunning: boolean | undefined,
-) {
+    activeLinks: readonly Link[],
+): Promise<Readonly<{ ok: true; installations: ReadonlyMap<string, string | null> }> | DeploymentFailure> {
     const { row, admission: { owner } } = loaded;
-    const machines = await readDeploymentDefinitionMachinesInTx(tx, row);
+    const machines = projectDeploymentDefinitionMachines(row, activeLinks);
+    const machineInstallations = new Map<string, string | null>();
     if (!detachKeepRunning || owner.kind !== 'account' || owner.accountId !== actorAccountId) {
-        return admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, owner, machines);
+        const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, machines);
+        if (!admitted.ok) return admitted;
+        for (const [id, admission] of admitted.admissions) {
+            if (admission.kind === 'admitted') machineInstallations.set(id, admission.installationId);
+        }
+        return { ok: true, installations: machineInstallations };
     }
     // Explicit detach only releases Home's records. A Source owner can release
     // their own revoked placements even though those Machines cannot admit work.
@@ -214,11 +221,19 @@ async function admitDispositionMachinesInTx(tx: Tx, actorAccountId: string, load
     for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1, fixedBindings: 1 })) {
         const rows = await tx.machine.findMany({ where: {
             id: { in: [...ids] }, accountId: actorAccountId, revokedAt: { not: null },
-        }, select: { id: true } });
-        for (const machine of rows) revoked.add(machine.id);
+        }, select: { id: true, installationId: true } });
+        for (const machine of rows) {
+            revoked.add(machine.id);
+            machineInstallations.set(machine.id, machine.installationId);
+        }
     }
-    return admitDeploymentDefinitionMachinesInTx(tx, actorAccountId, owner,
+    const admitted = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner,
         machines.filter(machine => !revoked.has(machine.machineId)));
+    if (!admitted.ok) return admitted;
+    for (const [id, admission] of admitted.admissions) {
+        if (admission.kind === 'admitted') machineInstallations.set(id, admission.installationId);
+    }
+    return { ok: true, installations: machineInstallations };
 }
 
 async function dispositionDependenciesInTx(tx: Tx, input: DispositionInput,
@@ -251,30 +266,31 @@ export async function unlinkDeploymentTargetInTx(tx: Tx, actorAccountId: string,
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.environment', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
-    const link = await tx.deploymentTargetLink.findFirst({ where: { id: input.targetLinkId, environmentId: input.environmentId,
-        deletedAt: null, detachedAt: null }, include: { machines: true } });
+    const allLinks = await loadDeploymentTargetRowsInTx(tx, input.environmentId);
+    const activeLinks = allLinks.filter(row => !row.deletedAt && !row.detachedAt);
+    const link = activeLinks.find(row => row.id === input.targetLinkId);
     if (!link) return deploymentFailure('deployment_unavailable', { phase: 'deployment.target.unlink.load', causeKind: 'not_found' });
     if (link.revision !== input.expectedTargetLinkRevision) return deploymentFailure('deployment_conflict');
-    const denied = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning);
-    if (denied) return denied;
+    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning, activeLinks);
+    if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
     const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
     if (!inventory.ok) return inventory;
+    const knownLinks = allLinks.map(projectDeploymentTargetHeader);
     const disposition = input.detachKeepRunning ? 'keep-running'
         : inventory.domains.some(domain => domain.targetLinkId === link.id) ? null
-            : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId);
+            : await readDeploymentTargetRemovalInTx(tx, link, input.teardownDeploymentId ? [input.teardownDeploymentId] : [], loaded.row.runtimeTargetLinkId, knownLinks);
     if (!disposition) return teardownRequired();
     const selected = loaded.row.runtimeTargetLinkId === link.id;
     // P42 grants serve only the selected runtime and builder. Data/retiring
     // associations cannot retain delivery authority after runtime removal.
-    const remaining = !selected && loaded.row.runtimeTargetLinkId ? await tx.deploymentTargetLink.findFirst({ where: {
-        id: loaded.row.runtimeTargetLinkId, environmentId: loaded.row.id, deletedAt: null, detachedAt: null,
-    }, include: { machines: true } }) : null;
+    const remaining = !selected && loaded.row.runtimeTargetLinkId
+        ? activeLinks.find(row => row.id === loaded.row.runtimeTargetLinkId) ?? null : null;
     const retained = installations(remaining ? [remaining] : []);
     if (!selected && loaded.row.buildMachineId) {
-        const builder = await tx.machine.findUnique({ where: { id: loaded.row.buildMachineId }, select: { id: true, installationId: true } });
-        if (builder?.installationId) retained.push({ machineId: builder.id, installationId: builder.installationId });
+        const builderInstallationId = admittedMachines.installations.get(loaded.row.buildMachineId);
+        if (builderInstallationId) retained.push({ machineId: loaded.row.buildMachineId, installationId: builderInstallationId });
     }
     if (selected) await disableDeploymentEnvironmentAutomationsInTx(tx, loaded.row.id);
     await withdrawEnvironmentSecretGrantsInTx(tx, { environmentId: loaded.row.id,
@@ -311,11 +327,12 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     }
     if (loaded.row.deletedAt) return deploymentFailure('deployment_unavailable', { phase: 'deployment.environment.delete', causeKind: 'already_deleted' });
     if (loaded.row.revision !== input.expectedRevision) return deploymentFailure('deployment_conflict');
-    const denied = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning);
-    if (denied) return denied;
+    const links = await loadDeploymentTargetRowsInTx(tx, input.environmentId);
+    const activeLinks = links.filter(link => !link.deletedAt && !link.detachedAt);
+    const admittedMachines = await admitDispositionMachinesInTx(tx, actorAccountId, loaded, input.detachKeepRunning, activeLinks);
+    if (!admittedMachines.ok) return admittedMachines;
     const dependency = await dispositionDependenciesInTx(tx, input, loaded.row);
     if (dependency) return dependency;
-    const links = await loadDeploymentTargetRowsInTx(tx, input.environmentId);
     const inventory = await readDeploymentDomainInventoryInTx(tx, actorAccountId, input, authentication, loaded);
     if (!inventory.ok) return inventory;
     let transferredLinkIds: string[] = [];
@@ -324,7 +341,7 @@ export async function deleteDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
         // Retained intermediates carry lineage even though only active links need teardown.
         const knownLinks = links.map(projectDeploymentTargetHeader);
         const removed = await readDeploymentTargetRemovalsInTx(tx, loaded.row.id,
-            links.filter(link => !link.deletedAt && !link.detachedAt),
+            activeLinks,
             input.teardownDeploymentIds ?? [], loaded.row.runtimeTargetLinkId, knownLinks);
         if (!removed) return teardownRequired();
         transferredLinkIds = removed.transferredLinkIds;

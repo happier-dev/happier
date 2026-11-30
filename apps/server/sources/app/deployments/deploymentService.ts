@@ -11,15 +11,16 @@ import { canTransitionDeploymentV1, isDeploymentSettledV1, isDeploymentRollbackS
 import { DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { inTx, type Tx } from '@/storage/inTx';
 import { db } from '@/storage/db';
-import { readProjectSourceCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
+import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { readProjectSourcesCustodyInTx, resolveProjectSourceAudienceInTx, sourceFromRow, sourceOwner } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { disableDeploymentEnvironmentAutomationsInTx } from '@/app/automations/automationDeploymentEnvironment';
 import { getActivePrismaRuntime } from '@/storage/prisma';
 import { readTransactionDatabaseTime } from '@/storage/transactionDatabaseTime';
 import { admitDeploymentMachinesInTx, deploymentFailure, canDeployDeploymentEnvironment, canTeardownDeploymentEnvironment, type DeploymentAuthentication } from './deploymentAdmission';
-import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, updateDeploymentEnvironmentInTx,
+import { loadDeploymentEnvironmentInTx, loadDeploymentEnvironmentCustodyInTx, lockDeploymentEnvironmentInTx, lockDeploymentEnvironmentsInTx, updateDeploymentEnvironmentInTx,
     type AdmittedDeploymentEnvironment } from './deploymentEnvironmentService';
-import { admitDeploymentStoredContentInTx, deploymentContentReference, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
+import { admitDeploymentStoredContentsInTx, deploymentContentReference, updateDeploymentStoredContentInTx } from './deploymentStoredContent';
 import { clearedDeploymentTelemetryPendingAssignment, publishDeploymentChangesInTx, publishDeploymentTelemetryMachinesInTx, readDeploymentTelemetryPublicationAccountIdsInTx, stampDeploymentTelemetryAssignmentInTx } from './deploymentPublication';
 import { readDeploymentTargetsInTx } from './deploymentTargetLinkService';
 import { readDeploymentDomainInventoryInTx, prepareDeploymentTeardownDomainsInTx } from './deploymentDomainService';
@@ -132,33 +133,58 @@ export async function settleDeploymentsOnControllerOffline(machineId: string, we
     const where = { acceptedControllerMachineId: machineId, state: { in: deploymentInProgressStates() },
         requestedAt: { lte: wentOfflineAt } };
     const receipts = await db.deployment.findMany({ where, select: { id: true, environmentId: true } });
-    for (const receipt of receipts) {
-        await inTx(async tx => {
-            // Use normal Receipt lock order, after the presence transaction has released the Machine.
-            await lockDeploymentEnvironmentInTx(tx, receipt.environmentId);
-            const current = await tx.deployment.findFirst({ where: { ...where, id: receipt.id },
-                select: { state: true, revision: true, requestedByAccountId: true, environment: {
-                    select: { projectSourceId: true, revision: true, pendingDeployContent: true },
-                } } });
-            if (!current) return;
-            const custody = await readProjectSourceCustodyInTx(tx, current.environment.projectSourceId);
-            const changed = await tx.deployment.updateMany({ where: { id: receipt.id, revision: current.revision },
+    if (receipts.length === 0) return;
+    const sortedEnvironmentIds = [...new Set(receipts.map(receipt => receipt.environmentId))].sort();
+    const receiptIds = receipts.map(receipt => receipt.id);
+    await inTx(async tx => {
+        // Use normal Receipt lock order (ascending Environment id), after the presence transaction has released the Machine.
+        await lockDeploymentEnvironmentsInTx(tx, sortedEnvironmentIds);
+        const currentReceipts: Array<{
+            id: string;
+            environmentId: string;
+            state: string;
+            revision: number;
+            requestedByAccountId: string | null;
+            environment: { projectSourceId: string; revision: number; pendingDeployContent: unknown };
+        }> = [];
+        for (const ids of portableQueryChunks({ values: receiptIds, bindingsPerValue: 1, fixedBindings: 6 })) {
+            currentReceipts.push(...await tx.deployment.findMany({
+                where: { ...where, id: { in: [...ids] } },
+                select: {
+                    id: true, environmentId: true, state: true, revision: true, requestedByAccountId: true,
+                    environment: { select: { projectSourceId: true, revision: true, pendingDeployContent: true } },
+                },
+            }));
+        }
+        if (currentReceipts.length === 0) return;
+        const custodies = await readProjectSourcesCustodyInTx(
+            tx,
+            currentReceipts.map(receipt => receipt.environment.projectSourceId),
+            { includeDeleted: true },
+        );
+        const audiencesBySourceId = new Map<string, string[]>();
+        for (const [sourceId, custody] of custodies) {
+            audiencesBySourceId.set(sourceId, await resolveProjectSourceAudienceInTx(tx, [custody.source]));
+        }
+        for (const current of currentReceipts) {
+            const changed = await tx.deployment.updateMany({ where: { id: current.id, revision: current.revision },
                 data: { state: 'outcome_unknown', revision: { increment: 1 }, settledAt: wentOfflineAt } });
             if (changed.count !== 1) throw new Error('Locked deployment receipt changed during controller loss');
-            if (!custody) return;
-            const accountIds = await resolveProjectSourceAudienceInTx(tx, [custody.source]);
+            const custody = custodies.get(current.environment.projectSourceId);
+            if (!custody) continue;
+            const accountIds = audiencesBySourceId.get(current.environment.projectSourceId)!;
             if (current.environment.pendingDeployContent !== null) {
-                await publishDeploymentChangesInTx(tx, custody, receipt.environmentId, current.environment.revision, undefined, false, accountIds);
+                await publishDeploymentChangesInTx(tx, custody, current.environmentId, current.environment.revision, undefined, false, accountIds);
             }
             const previous = DeploymentStateV1Schema.parse(current.state);
             const revision = current.revision + 1;
             const completion = projectDeploymentReceiptCompletionV1(previous, {
                 state: 'outcome_unknown', settledAt: wentOfflineAt, cancelRequestedAt: null,
             }, revision, wentOfflineAt.getTime());
-            await publishDeploymentChangesInTx(tx, custody, receipt.environmentId, revision, receipt.id, true, accountIds, completion,
+            await publishDeploymentChangesInTx(tx, custody, current.environmentId, revision, current.id, true, accountIds, completion,
                 current.requestedByAccountId);
-        });
-    }
+        }
+    });
 }
 
 export function readDeploymentReceiptByRequestKeyInTx(tx: Tx, environmentId: string, requestKey: string) {
@@ -254,21 +280,27 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             .map(machine => ({ machineId: machine.machineId, installationId: machine.installationId, role: 'target' as const })),
     ]);
     if (!admittedMachines.ok) return admittedMachines;
-    const contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, input,
-        DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1);
+    // Batch receipt + pending environment content admissions into one Artifact header read when pendingDeploy is set.
+    const contentAdmissions = await admitDeploymentStoredContentsInTx(tx, actorAccountId, loaded.admission.owner, [
+        { reference: input, expectedStoredKind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1 },
+        ...(pendingInput?.pendingDeploy ? [{
+            // This field belongs to the Environment, not to an independently owned
+            // Team receipt Artifact, whose Account may use a different content mode.
+            reference: loaded.row,
+            expectedStoredKind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1,
+            access: 'read' as const,
+            pendingDeploy: pendingInput.pendingDeploy,
+        }] : []),
+    ]);
+    const contentFailure = contentAdmissions[0];
     if (contentFailure) return contentFailure;
     if (operation === 'teardown' && !selectiveTeardown) {
         const domains = await prepareDeploymentTeardownDomainsInTx(tx, actorAccountId, input.actionOperationId, loaded,
             executionBinding, selectDeploymentTeardownDomainScopeV1(input));
         if (!domains.ok) return domains.error === 'unsupported_action' ? retainedDomainTeardownFailure() : domains;
     }
-    if (pendingInput?.pendingDeploy) {
-        // This field belongs to the Environment, not to an independently owned
-        // Team receipt Artifact, whose Account may use a different content mode.
-        const pendingModeFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, loaded.admission.owner, loaded.row,
-            DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1, 'read', pendingInput.pendingDeploy);
-        if (pendingModeFailure) return pendingModeFailure;
-    }
+    const pendingModeFailure = contentAdmissions[1];
+    if (pendingModeFailure) return pendingModeFailure;
     let takePending = false;
     if (operation === 'deploy') {
         const pending = await admitDeploymentPendingInTx(tx, loaded.row, input, !!busy, actorAccountId, executionBinding);
@@ -293,8 +325,10 @@ export async function createDeploymentInTx(tx: Tx, actorAccountId: string,
             }
         } else {
             // Legacy promotion edits the destination under the definition owner's Manage check.
+            // Skip intermediate publish since this transaction publishes admittedRevision right after.
             const updated = await updateDeploymentEnvironmentInTx(tx, actorAccountId, { serverId: input.serverId,
-                environmentId: input.environmentId, expectedRevision: input.expectedRevision, ...input.destinationContent }, authentication, 'environment', loaded, accountIds);
+                environmentId: input.environmentId, expectedRevision: input.expectedRevision, ...input.destinationContent },
+                authentication, 'environment', loaded, accountIds, undefined, { skipPublish: true });
             if (!updated.ok) return updated;
             environmentRevision = updated.revision;
         }

@@ -7,7 +7,8 @@ import { DEPLOYMENT_MACHINE_REINSTALL_ACTION_IDS_V1 } from '@happier-dev/protoco
 import type { ProjectSourceV1, ProjectSourceOwnerV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { resolveProjectSourceAccessInTx, type ProjectSourceAccess, type ProjectSourceAccessResult } from '@/app/projects/sources/projectSourceService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsInTx } from '@/app/machines/machineAccess';
+import { resolveMachinePrincipalAccessForMachinesInTx, resolveMachineAdmissionsWithPrincipalAccessInTx } from '@/app/machines/machineAccess';
+import type { MachineAdmission } from '@happier-dev/protocol/machines/machineAccessV1';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import type { TeamOperationAuthenticationContext } from '@/app/teams/actorContext';
 import type { Tx } from '@/storage/inTx';
@@ -195,13 +196,16 @@ export async function admitDeploymentCopyRestoreRecipientInTx(tx: Tx, actorAccou
 }
 
 /** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
-export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
+export async function admitDeploymentDefinitionMachinesWithResultInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
     inputs: readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[],
-): Promise<DeploymentFailure | null> {
-    const custody = await resolveMachinePrincipalAccessForMachinesInTx(tx, { principal: owner, machineIds: inputs.map(input => input.machineId) });
+): Promise<Readonly<{ ok: true; admissions: ReadonlyMap<string, MachineAdmission> }> | DeploymentFailure> {
+    if (inputs.length === 0) return { ok: true, admissions: new Map() };
+    const machineIds = [...new Set(inputs.map(input => input.machineId))];
+    const { principalAccess: custody, admissions } = await resolveMachineAdmissionsWithPrincipalAccessInTx(tx, {
+        actorAccountId, principal: owner, machineIds,
+    });
     const custodyFailure = unavailableDeploymentMachines(inputs.filter(input => !custody.get(input.machineId)), sourceMachineAccessMissing, false);
     if (custodyFailure) return custodyFailure;
-    const admissions = await resolveMachineAdmissionsInTx(tx, { actorAccountId, machineIds: inputs.map(input => input.machineId) });
     const failedMachines = inputs.filter(input => {
         const admission = admissions.get(input.machineId);
         return admission?.kind === 'denied' && admission.code === 'machine_unavailable'
@@ -211,10 +215,37 @@ export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccount
     const machineFailure = unavailableDeploymentMachines(failedMachines,
         firstAdmission?.kind === 'denied' ? firstAdmission.diagnostic : undefined, false);
     if (machineFailure) return machineFailure;
-    return inputs.some(input => {
+    if (inputs.some(input => {
         const admission = admissions.get(input.machineId);
         return admission?.kind !== 'admitted' || admission.role !== 'manage';
-    }) ? deploymentFailure('deployment_access_denied') : null;
+    })) {
+        return deploymentFailure('deployment_access_denied');
+    }
+    return { ok: true, admissions };
+}
+
+/** Definition writers require the person's actual Machine authority, not the Source's custody grant. */
+export async function admitDeploymentDefinitionMachinesInTx(tx: Tx, actorAccountId: string, owner: ProjectSourceOwnerV1,
+    inputs: readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[],
+): Promise<DeploymentFailure | null> {
+    const result = await admitDeploymentDefinitionMachinesWithResultInTx(tx, actorAccountId, owner, inputs);
+    return result.ok ? null : result;
+}
+
+/** Project definition Machine inputs from already-loaded active target links without an extra DB query. */
+export function projectDeploymentDefinitionMachines(
+    environment: Readonly<{ controllerMachineId: string | null; buildMachineId: string | null; edgeMachineId: string | null }>,
+    activeLinks: readonly Readonly<{ machineId: string | null; machines: readonly Readonly<{ machineId: string }>[] }>[],
+): readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[] {
+    return [
+        ...(environment.controllerMachineId ? [{ machineId: environment.controllerMachineId, role: 'controller' as const }] : []),
+        ...(environment.buildMachineId ? [{ machineId: environment.buildMachineId, role: 'build' as const }] : []),
+        ...(environment.edgeMachineId ? [{ machineId: environment.edgeMachineId, role: 'target' as const }] : []),
+        ...activeLinks.flatMap(link => [
+            ...link.machines.map(member => ({ machineId: member.machineId })),
+            ...(link.machineId ? [{ machineId: link.machineId }] : []),
+        ]),
+    ];
 }
 
 /** Existing placement needs Machine authority, not freshness of old execution captures (including retained predecessors). */
@@ -223,23 +254,31 @@ export async function readDeploymentDefinitionMachinesInTx(tx: Tx,
 ): Promise<readonly Readonly<{ machineId: string; installationId?: string; role?: 'controller' | 'build' | 'target' }>[]> {
     const links = await tx.deploymentTargetLink.findMany({ where: { environmentId: environment.id, deletedAt: null, detachedAt: null },
         select: { machineId: true, machines: { select: { machineId: true } } } });
-    return [
-        ...(environment.controllerMachineId ? [{ machineId: environment.controllerMachineId, role: 'controller' as const }] : []),
-        ...(environment.buildMachineId ? [{ machineId: environment.buildMachineId, role: 'build' as const }] : []),
-        ...(environment.edgeMachineId ? [{ machineId: environment.edgeMachineId, role: 'target' as const }] : []),
-        ...links.flatMap(link => [...link.machines,
-            ...(link.machineId ? [{ machineId: link.machineId }] : [])]),
-    ];
+    return projectDeploymentDefinitionMachines(environment, links);
 }
+
+export type AdmittedDeploymentMachineRow = Readonly<{
+    installationId: string | null;
+    installationPublicKey: Uint8Array | null;
+    revokedAt: Date | null;
+    replacedByMachineId: string | null;
+}>;
 
 /** Receipt capture consumes the installations from the same read that admitted their placements. */
 export async function admitDeploymentMachinesInTx(tx: Tx, owner: ProjectSourceOwnerV1,
     inputs: readonly Readonly<{ machineId: string; role: DeploymentMachineRole; installationId?: string }>[],
+    preloadedMachines?: ReadonlyMap<string, AdmittedDeploymentMachineRow>,
 ) {
     const machineIds = [...new Set(inputs.map(input => input.machineId))];
     const access = await resolveMachinePrincipalAccessForMachinesInTx(tx, { principal: owner, machineIds });
-    const machines = new Map<string, Readonly<{ installationId: string | null; installationPublicKey: Uint8Array | null; revokedAt: Date | null; replacedByMachineId: string | null }>>();
-    for (const ids of portableQueryChunks({ values: machineIds, bindingsPerValue: 1 })) {
+    const machines = new Map<string, AdmittedDeploymentMachineRow>();
+    const missingMachineIds: string[] = [];
+    for (const id of machineIds) {
+        const preloaded = preloadedMachines?.get(id);
+        if (preloaded) machines.set(id, preloaded);
+        else missingMachineIds.push(id);
+    }
+    for (const ids of portableQueryChunks({ values: missingMachineIds, bindingsPerValue: 1 })) {
         const rows = await tx.machine.findMany({ where: { id: { in: [...ids] } },
             select: { id: true, installationId: true, installationPublicKey: true, revokedAt: true, replacedByMachineId: true } });
         rows.forEach(row => machines.set(row.id, row));

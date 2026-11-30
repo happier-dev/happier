@@ -45,29 +45,39 @@ export async function readLatestDeploymentTeardownInTx(tx: Tx, link: Readonly<{ 
 }
 
 export async function readLatestDeploymentTeardownsInTx(tx: Tx, environmentId: string, targetLinkIds: readonly string[]) {
-    const noAttempt = projectLatestTeardown(null);
-    const teardowns = new Map(targetLinkIds.map(id => [id, noAttempt]));
+    const noAttempt = { ...projectLatestTeardown(null), hasEarlierNonSkipped: false };
+    const uniqueTargetLinkIds = [...new Set(targetLinkIds)];
+    const teardowns = new Map(uniqueTargetLinkIds.map(id => [id, noAttempt]));
     const { sql, raw, join } = getActivePrismaRuntime();
     const quote = resolveDbSqlDialect(getDbProviderFromEnv(process.env, 'sqlite')) === 'mysql' ? '`' : '"';
     const identifier = (name: string) => raw(`${quote}${name}${quote}`);
     // Rank only the requested links and return one row per link, regardless of receipt history.
-    for (const ids of portableQueryChunks({ values: targetLinkIds, bindingsPerValue: 1, fixedBindings: 2 })) {
-        const rows = await tx.$queryRaw<TeardownAttempt[]>(sql`
+    for (const ids of portableQueryChunks({ values: uniqueTargetLinkIds, bindingsPerValue: 1, fixedBindings: 2 })) {
+        const rows = await tx.$queryRaw<Array<TeardownAttempt & { attempt_count: number | bigint | string }>>(sql`
             SELECT d.id, d.${identifier('targetLinkId')}, d.operation, d.state, d.${identifier('startedAt')},
                 d.${identifier('settledAt')}, d.${identifier('teardownProof')}, d.${identifier('acceptedControllerMachineId')},
                 d.${identifier('acceptedControllerInstallationId')}, d.${identifier('acceptedBuildMachineId')},
-                d.${identifier('acceptedBuildInstallationId')}
+                d.${identifier('acceptedBuildInstallationId')}, latest.attempt_count
             FROM ${identifier('Deployment')} d
             JOIN (
-                SELECT id, ROW_NUMBER() OVER (
-                    PARTITION BY ${identifier('targetLinkId')} ORDER BY ${identifier('requestedAt')} DESC, id DESC
-                ) AS attempt_rank
+                SELECT id,
+                    ROW_NUMBER() OVER (
+                        PARTITION BY ${identifier('targetLinkId')} ORDER BY ${identifier('requestedAt')} DESC, id DESC
+                    ) AS attempt_rank,
+                    COUNT(*) OVER (
+                        PARTITION BY ${identifier('targetLinkId')}
+                    ) AS attempt_count
                 FROM ${identifier('Deployment')}
                 WHERE ${identifier('environmentId')} = ${environmentId} AND ${identifier('targetLinkId')} IN (${join([...ids])})
                     AND state <> ${DEPLOYMENT_SKIPPED_STATE_V1}
             ) latest ON latest.id = d.id AND latest.attempt_rank = 1
         `);
-        for (const row of rows) teardowns.set(row.targetLinkId, projectLatestTeardown(row));
+        for (const row of rows) {
+            teardowns.set(row.targetLinkId, {
+                ...projectLatestTeardown(row),
+                hasEarlierNonSkipped: Number(row.attempt_count) > 1,
+            });
+        }
     }
     return teardowns;
 }

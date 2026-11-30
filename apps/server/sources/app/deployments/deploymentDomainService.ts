@@ -39,15 +39,20 @@ type DeploymentDomainRow = NonNullable<Awaited<ReturnType<Tx['deploymentDomain']
 type AcceptedDeploymentRead = NonNullable<VerifiedExternalActionExecutionRequest['acceptedDeploymentReceipt']>['read'];
 type Captures = ReturnType<typeof DeploymentDomainCapturedPlacementsV1Schema.parse>;
 
-/** The selected collector's accepted App receipt owns its native placement. */
-export async function readDeploymentDomainCollectorPlacementInTx(tx: Tx, machineId: string) {
+async function readDeploymentDomainCollectorPlacementWithMachineInTx(tx: Tx, machineId: string) {
     const selected = await tx.machine.findFirst({ where: { id: machineId, revokedAt: null, replacedByMachineId: null },
-        select: { id: true, installationId: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true } });
+        select: { id: true, installationId: true, installationPublicKey: true, deploymentAppDeploymentId: true, revokedAt: true, replacedByMachineId: true } });
     if (!selected?.installationId) return null;
     const app = (await readDeploymentAppEnrollmentsForMachinesInTx(tx, { machines: [selected] })).get(machineId);
     if (selected.deploymentAppDeploymentId && !app) return null;
-    return app ? { ...app.controller, deploymentId: app.deploymentId }
+    const placement = app ? { ...app.controller, deploymentId: app.deploymentId }
         : { machineId: selected.id, installationId: selected.installationId, deploymentId: undefined };
+    return { placement, machine: selected };
+}
+
+/** The selected collector's accepted App receipt owns its native placement. */
+export async function readDeploymentDomainCollectorPlacementInTx(tx: Tx, machineId: string) {
+    return (await readDeploymentDomainCollectorPlacementWithMachineInTx(tx, machineId))?.placement ?? null;
 }
 function readCaptures(row: Readonly<{ capturedPlacements: unknown }>): Captures | null {
     const parsed = DeploymentDomainCapturedPlacementsV1Schema.safeParse(row.capturedPlacements);
@@ -461,17 +466,35 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
                 || !link.machines.some(member => member.state === 'active' && member.machineId === workload.machineId
                     && member.installationId === workload.installationId) : link.sourceKind !== 'plugin'))
             return deploymentFailure('deployment_conflict');
+        let admittedController: Readonly<{ id: string; installationId: string; installationPublicKey: Uint8Array | null }> | null = null;
         if (workload) {
             const native = executionBinding?.deploymentNativeAdmission;
             if (executionBinding && (!isDeploymentDomainNativeAdmissionV1(native) || native.temporaryOriginMachineId !== workload.machineId))
                 return deploymentFailure('deployment_access_denied');
-            const admitted = await admitDeploymentMachinesInTx(tx, owner, [{ ...workload, role: 'target' }]);
+            const admitted = await admitDeploymentMachinesInTx(tx, owner, [
+                { ...workload, role: 'target' },
+                ...(loaded.row.controllerMachineId ? [{
+                    machineId: loaded.row.controllerMachineId,
+                    role: 'controller' as const,
+                    ...(executionBinding ? { installationId: executionBinding.installationId } : {}),
+                }] : []),
+            ]);
             if (!admitted.ok) return admitted;
+            if (loaded.row.controllerMachineId) {
+                const placement = admitted.placements.get(loaded.row.controllerMachineId);
+                if (placement) {
+                    admittedController = {
+                        id: placement.machineId,
+                        installationId: placement.installationId,
+                        installationPublicKey: admitted.installationPublicKeys.get(loaded.row.controllerMachineId) ?? null,
+                    };
+                }
+            }
         }
         if (!loaded.row.controllerMachineId) return deploymentFailure('deployment_unavailable', { phase: 'deployment.domain.create.controller', causeKind: 'binding_missing' });
         const contentFailure = await admitDeploymentStoredContentInTx(tx, actorAccountId, owner, input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
         if (contentFailure) return contentFailure;
-        const controller = await tx.machine.findFirst({ where: { id: loaded.row.controllerMachineId,
+        const controller = admittedController ?? await tx.machine.findFirst({ where: { id: loaded.row.controllerMachineId,
             revokedAt: null, replacedByMachineId: null }, select: { id: true, installationId: true, installationPublicKey: true } });
         if (!controller?.installationId || !controller.installationPublicKey
             || executionBinding && executionBinding.installationId !== controller.installationId) return deploymentMachineUnavailable(loaded.row.controllerMachineId, 'controller');
@@ -496,8 +519,9 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
     if (link.sourceKind !== 'host' || link.targetKind !== 'ownServer') return deploymentFailure('deployment_conflict');
     if (input.telemetryMachineId && (membership || input.telemetryMachineId !== loaded.row.telemetryMachineId))
         return deploymentFailure('deployment_conflict');
-    const collector = input.telemetryMachineId
-        ? await readDeploymentDomainCollectorPlacementInTx(tx, input.telemetryMachineId) : null;
+    const collectorRead = input.telemetryMachineId
+        ? await readDeploymentDomainCollectorPlacementWithMachineInTx(tx, input.telemetryMachineId) : null;
+    const collector = collectorRead?.placement ?? null;
     const desiredMembers = input.telemetryMachineId
         ? collector ? [collector] : []
         : membership?.members ?? link.machines;
@@ -511,9 +535,13 @@ export async function createDeploymentDomainInTx(tx: Tx, actorAccountId: string,
         || loaded.row.edgeMachineId && !input.placements.some(item => item.machineId === loaded.row.edgeMachineId)) {
         return deploymentFailure('deployment_conflict');
     }
+    const preloadedMachines = collectorRead
+        ? new Map([[collectorRead.machine.id, collectorRead.machine]])
+        : undefined;
     const placements = membership ? null : await admitDeploymentMachinesInTx(tx, owner,
         [...input.placements.map(item => ({ ...item, role: 'target' as const })),
-            ...(input.telemetryMachineId ? [{ machineId: input.telemetryMachineId, role: 'telemetry' as const }] : [])]);
+            ...(input.telemetryMachineId ? [{ machineId: input.telemetryMachineId, role: 'telemetry' as const }] : [])],
+        preloadedMachines);
     if (placements && !placements.ok) return placements;
     const contentFailure = membership ? null : await admitDeploymentStoredContentInTx(tx, actorAccountId, owner, input, DEPLOYMENT_DOMAIN_ARTIFACT_STORED_KIND_V1);
     if (contentFailure) return contentFailure;

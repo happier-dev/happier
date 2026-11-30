@@ -24,7 +24,7 @@ import { openDeploymentReadCursor, refuseDeploymentReadCursor, sealDeploymentRea
 import { projectDeploymentListRow, projectDeploymentSourcePresentation } from './deploymentListProjection';
 import { projectDeploymentReceiptHeader, readDeploymentReceiptByRequestKeyInTx } from './deploymentService';
 import { readLiveReferencedDeploymentIdsInTx } from './deploymentLiveReferences';
-import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
+import { admitDeploymentStoredContentInTx, admitDeploymentStoredContentReadsInTx, admitDeploymentStoredContentsInTx } from './deploymentStoredContent';
 import { readDeploymentPendingContent } from './deploymentPendingService';
 import type { MachineDeploymentReferencesInputV1, MachineDeploymentReferencesPageV1, MachineReferenceV1 } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
 import { MachineDeploymentReferenceRoleV1Schema } from '@happier-dev/protocol/machines/machineReferenceCensusV1';
@@ -544,11 +544,13 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
         }
     }
     // Move destination choice only: the projected page's live data custody, read once, then
-    // admitted with the exact Environment reader's link-content admission once per page owner.
+    // admitted with the exact Environment reader's link-content admission in one batched pass across all page owners.
     // A link whose Artifact this requester may not read is omitted, never disclosed.
     const dataTargetLinks: ReturnType<typeof projectDeploymentTargetHeader>[] = [];
-    const dataLinksByOwner = new Map<string, { owner: DeploymentSourceAdmission['owner'];
-        links: Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>[] }>();
+    const dataLinkEntries: {
+        owner: DeploymentSourceAdmission['owner'];
+        link: Prisma.DeploymentTargetLinkGetPayload<{ include: { machines: true } }>;
+    }[] = [];
     if (input.dataTargetLinks && items.length) {
         const ownerByEnvironment = new Map(selected.map(row => [row.id, sources.get(row.projectSourceId)!.owner]));
         for (const environmentIds of portableQueryChunks({ values: items.map(item => item.id), bindingsPerValue: 1, fixedBindings: 3 })) {
@@ -556,18 +558,21 @@ export async function listDeploymentEnvironmentsInTx(tx: Tx, actorAccountId: str
                 role: 'data', deletedAt: null, detachedAt: null }, orderBy: { id: 'asc' },
                 include: { machines: { orderBy: { position: 'asc' } } } });
             for (const link of links) {
-                const owner = ownerByEnvironment.get(link.environmentId)!;
-                const key = owner.kind === 'account' ? `account:${owner.accountId}` : `team:${owner.teamId}`;
-                const group = dataLinksByOwner.get(key) ?? { owner, links: [] };
-                group.links.push(link);
-                dataLinksByOwner.set(key, group);
+                dataLinkEntries.push({ owner: ownerByEnvironment.get(link.environmentId)!, link });
             }
         }
     }
-    for (const { owner, links } of dataLinksByOwner.values()) {
-        const failures = await admitDeploymentStoredContentsInTx(tx, actorAccountId, owner, links.map(reference =>
-            ({ reference, expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1, access: 'read' as const })));
-        for (const [index, link] of links.entries()) {
+    if (dataLinkEntries.length > 0) {
+        const artifactIds = [...new Set(dataLinkEntries.map(entry => entry.link.contentArtifactId))];
+        const reads = new Map((await readArtifactHeadersForCallerInTx(tx, { actorAccountId, artifactIds }))
+            .map(item => [item.artifactId, item.read]));
+        const failures = await admitDeploymentStoredContentReadsInTx(tx, reads, dataLinkEntries.map(({ owner, link }) => ({
+            owner,
+            reference: link,
+            expectedStoredKind: DEPLOYMENT_TARGET_LINK_ARTIFACT_STORED_KIND_V1,
+            access: 'read' as const,
+        })));
+        for (const [index, { link }] of dataLinkEntries.entries()) {
             if (failures[index] !== null) continue;
             const projected = projectDeploymentListRow(() => projectDeploymentTargetHeader(link));
             if (projected) dataTargetLinks.push(projected);

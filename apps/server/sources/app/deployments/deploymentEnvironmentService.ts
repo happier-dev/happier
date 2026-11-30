@@ -495,6 +495,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     admitted?: AdmittedDeploymentEnvironment,
     publicationAccountIds?: readonly string[],
     executionBinding?: ExternalActionExecutionAuthorizationBindingV1 | null,
+    options?: Readonly<{ skipPublish?: boolean }>,
 ) {
     if (!admitted) await lockDeploymentEnvironmentInTx(tx, input.environmentId);
     const loaded = admitted ?? await loadDeploymentEnvironmentInTx(tx, actorAccountId, input.serverId, input.environmentId, authentication);
@@ -654,7 +655,7 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
             ...(input.patch?.dataEditors !== undefined ? { dataEditors: input.patch.dataEditors } : {}),
             ...(input.patch?.protection !== undefined ? { protection: input.patch.protection } : {}) },
             undefined, { candidateContent: content, ...(previousContent ? { previousContent } : {}),
-                ...(runtimeLink !== undefined ? { runtimeLink } : {}) });
+                ...(runtimeLink !== undefined ? { runtimeLink } : {}), ...(options?.skipPublish ? { skipPublish: true } : {}) });
     }
     if (buildChanged) {
         // Only the canonical plain reader can prove there is no binding custody.
@@ -679,7 +680,9 @@ export async function updateDeploymentEnvironmentInTx(tx: Tx, actorAccountId: st
     if (pending && !isDeepStrictEqual(pending.captures, loaded.row.referencedSavedSecretRevisions)) {
         await publishSavedSecretUsageChangesInTx(tx, pending.captures.map(capture => capture.resourceId));
     }
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, publicationAccountIds);
+    if (!options?.skipPublish) {
+        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, publicationAccountIds);
+    }
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
 }
 
@@ -755,6 +758,7 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
         runtimeLink?: (NonNullable<Awaited<ReturnType<Tx['deploymentTargetLink']['findFirst']>>> & {
             machines: Awaited<ReturnType<Tx['deploymentTargetLinkMachine']['findMany']>>;
         }) | null;
+        skipPublish?: boolean;
     }>,
 ) {
     // The signed binding writer admits this effect only for Attach or Create Apply.
@@ -1172,6 +1176,8 @@ async function setDeploymentEnvironmentBindingsForAdmittedEnvironmentInTx(tx: Tx
     if (firstTelemetryStamp) await stampDeploymentTelemetryAssignmentInTx(tx, loaded.row.id, firstTelemetryStamp);
     if (telemetryPublicationMachineIds.length > 0)
         await publishDeploymentTelemetryMachinesInTx(tx, telemetryPublicationMachineIds, telemetryAudiences);
-    await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
+    if (!preloaded?.skipPublish) {
+        await publishDeploymentChangesInTx(tx, loaded.admission, loaded.row.id, loaded.row.revision + 1, undefined, false, knownAccountIds);
+    }
     return { ok: true as const, environmentId: loaded.row.id, revision: loaded.row.revision + 1 };
 }
