@@ -1,4 +1,5 @@
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { createDeferred } from '@/testkit/async/deferred';
 import { freemem, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -99,8 +100,8 @@ describe('createMachineVitalsSampler', () => {
         { view: 'overview' as const, intervalMs: 2_000, samples: 30 },
     ])('pushes $samples $view samples in one visible minute and stops at release', async ({ view, intervalMs, samples }) => {
         await writeCounters();
-        const serviceAccounting = Promise.withResolvers<void>();
-        const accountingStarted = Promise.withResolvers<void>();
+        const serviceAccounting = createDeferred();
+        const accountingStarted = createDeferred();
         const sampler = await setup({ async readServiceUsage() {
             accountingStarted.resolve();
             await serviceAccounting.promise;

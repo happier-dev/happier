@@ -12,7 +12,7 @@ import { emitSocketWithAck } from '@/session/transport/shared/socketAck';
  * while the unreleased Runner can start only against its current V2 Home.
  */
 export const CURRENT_SESSION_RUNTIME_OPERATION_PROTOCOL_CAPABILITIES_V1 = Object.freeze({
-  sessionFollow: { contextV1: true },
+  sessionFollow: { contextV1: true as const },
 }) satisfies MachineOperationProtocolCapabilitiesV1;
 
 /** Publishes facts for the exact Machine through its authenticated socket. */

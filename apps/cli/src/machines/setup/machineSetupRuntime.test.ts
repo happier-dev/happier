@@ -4,7 +4,7 @@ import { createNativeSoftwareInstallFixture, osStore } from '@/testkit/machines/
 import { ApiMachineClient } from '@/api/apiMachine';
 import { createMachineSetupAction } from './machineSetupAction';
 import { createMachineSetupUpdatesAction } from './machineSetupUpdatesAction';
-import { MachineSetupSourceV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { MachineSetupSourceApplyV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 
 describe('Machine admin Setup runtime', () => {
   it('plans and applies bundled recipe inputs while retaining the exact preset identity and authored structure', async () => {
@@ -22,7 +22,7 @@ describe('Machine admin Setup runtime', () => {
           description: 'Review the package before applying.', setup: authoredSetup }],
       },
     } }] });
-    const sources = MachineSetupSourceV1Schema.parse([
+    const sources = MachineSetupSourceApplyV1Schema.parse([
       { kind: 'bundledPreset', ref: { pluginId: ref.pluginId, localId: 'reviewed', revision: '1' },
         setup: { items: [{ kind: 'setupRecipe', selection: { ref, inputs: { package: 'jq' } } }] } },
       { kind: 'direct', setup: {} },
@@ -43,10 +43,10 @@ describe('Machine admin Setup runtime', () => {
       { ...sources[0], setup: { items: [{ kind: 'softwareRecipe', selection: { ref, inputs: { package: 'jq' } } }] } },
     ].entries()) {
       expect(await fixture.apply({ input: { ...input,
-        sources: MachineSetupSourceV1Schema.parse([changed, sources[1]]) }, context: fixture.context('machines.setup.apply', `bundle-refusal-${index}`) }))
+        sources: MachineSetupSourceApplyV1Schema.parse([changed, sources[1]]) }, context: fixture.context('machines.setup.apply', `bundle-refusal-${index}`) }))
         .toMatchObject({ ok: false, errorCode: 'machine_setup_preset_unavailable' });
     }
-    const invalidInputs = MachineSetupSourceV1Schema.parse([
+    const invalidInputs = MachineSetupSourceApplyV1Schema.parse([
       { ...sources[0], setup: { items: [{ kind: 'setupRecipe', selection: { ref, inputs: { package: 42 } } }] } }, sources[1],
     ]);
     expect(await fixture.machineSetupPlan({ input: { homeId: 'srv_home', machineId: fixture.machine.id,

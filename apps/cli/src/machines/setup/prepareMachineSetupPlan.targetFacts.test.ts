@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { getMachineSetupDesiredV1, MachineSetupPlanInputV1Schema } from '@happier-dev/protocol';
+import { getMachineSetupDesiredV1 } from '@happier-dev/protocol';
 import { MachineRecipeV1Schema } from '@happier-dev/protocol/machines/setup/machineRecipeV1';
 import { MachineAdminAccessObservationV1Schema } from '@happier-dev/protocol/machines/adminAccessV1';
 import { createMachineSetupNativeBackend } from '@happier-dev/cli-common/machineSetup';
@@ -10,7 +10,7 @@ import { buildPluginProjectionFamilyV2 } from '@/plugins/projection/families';
 import { machineRecipesProjectionFamily } from '@/plugins/projection/registry/machineRecipes';
 import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { createMachineAdminAccessObserver } from '../adminAccess/observeMachineAdminAccess';
-import { prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
+import { MachineSetupLocalPlanInputV1Schema, prepareMachineSetupPlanV1 } from './prepareMachineSetupPlan';
 import { prepareMachineRecipeProgramV1 } from './prepareMachineRecipeProgram';
 
 describe('Machine setup target facts through P10 observation', () => {
@@ -104,7 +104,7 @@ describe('Machine setup target facts through P10 observation', () => {
     const pluginId = 'com.example.machine-tools';
     const current = await getMachineSetupDesiredV1({ read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
       compareAndSwap: async () => { throw new Error('Planning cannot mutate'); } });
-    const input = MachineSetupPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', mode: 'effects', sources: [
+    const input = MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', mode: 'effects', sources: [
       { kind: 'direct', setup: { items: [{ kind: 'setupRecipe', selection: {
         ref: { pluginId, recipeId: definition.data.id, revision: definition.data.revision }, inputs: {},
       } }] } },
@@ -166,7 +166,7 @@ describe('Machine setup target facts through P10 observation', () => {
     const recipes = Object.values(buildPluginProjectionFamilyV2({ registry, generation: 1 }, machineRecipesProjectionFamily).entriesById);
     const current = await getMachineSetupDesiredV1({ read: async () => ({ status: 'ready', metadata: {}, metadataVersion: 0 }),
       compareAndSwap: async () => { throw new Error('Planning cannot mutate'); } });
-    const input = MachineSetupPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', mode: 'effects', sources: [
+    const input = MachineSetupLocalPlanInputV1Schema.parse({ homeId: 'home', machineId: 'guest', mode: 'effects', sources: [
       { kind: 'direct', setup: { items: [{ kind: 'setupRecipe',
         selection: { ref: { pluginId, recipeId: definition.id, revision: definition.revision }, inputs: {} } }] } },
     ] });

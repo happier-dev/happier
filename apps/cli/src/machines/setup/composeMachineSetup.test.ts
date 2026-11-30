@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createDeferred } from '@/testkit/async/deferred';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -270,7 +271,7 @@ describe('Combined Machine setup child settlement', () => {
   it.each(['settled', 'pending', 'binding-write-failed', 'settlement-write-failed'] as const)(
     'observes the %s combined Setup receipt across Guest runtime replacement', async receiptState => {
     const directory = await mkdtemp(join(tmpdir(), 'combined-setup-restart-'));
-    const wait = Promise.withResolvers<void>();
+    const wait = createDeferred();
     let finishDeparting: (() => Promise<unknown>) | undefined;
     try {
       const machineId = 'guest';

@@ -607,11 +607,10 @@ describe('applyMachineSetup', () => {
         throw new Error('Unexpected native command');
       };
       const backend = createMachineSetupNativeBackend({ run: runNative });
-      const items: NonNullable<MachineSetupV1['items']> = ['first', 'second'].map(id => ({ kind: 'setupRecipe', selection: {
+      const items = ['first', 'second'].map(id => ({ kind: 'setupRecipe' as const, selection: {
         ref: { pluginId: 'com.example.tools', recipeId: id, revision: '1' }, inputs: {},
       } }));
       const recipePlans = await Promise.all(items.map(async (item, itemIndex) => {
-        if (item.kind === 'app') throw new Error('Expected a recipe');
         return { sourceIndex: 0, itemIndex, plan: await checkMachineSetupEffectPlan({ basis: {
           kind: 'setup', machineId: 'guest', desiredRevision: 0, selection: item.selection,
         }, steps: [MachineRecipeStepV1Schema.parse({ id: 'install', kind: 'script', shell: 'bash',

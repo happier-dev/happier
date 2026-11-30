@@ -17,7 +17,7 @@ import { DoctorSnapshotDaemonStatusSchema } from '@happier-dev/protocol/diagnost
 import { AuthStatusEnvelopeSchema, SessionControlEnvelopeErrorSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { MACHINE_PROVISIONER_PUT_FILE_BASE64_MAX_LENGTH_V1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedResourceV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { projectManagedMachineBootstrapPrompt, runManagedMachineEnrollment, type ManagedNativeBootstrapIO } from './enrollment';
 import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks';
@@ -37,7 +37,7 @@ const execFileAsync = promisify(execFile);
 
 const resource = ManagedResourceV1Schema.parse({ contributionRef: { pluginId: 'test.provisioner', localId: 'vm' }, schemaVersion: 1, value: { nativeId: 'retained-1' } });
 const correlation = { homeId: 'srv_managed_home', managedId: 'managed-1', requestId: 'request-1', expectedIntentRevision: 1, controller: { machineId: 'controller-1', installationId: 'installation-1' }, resource };
-const machine = ManagedMachineV1Schema.parse({
+const machine = ManagedMachineFullV1Schema.parse({
   id: correlation.managedId, homeId: correlation.homeId, custodianAccountId: 'account-1',
   launch: { provider: resource.contributionRef, schemaVersion: 1, name: 'Guest', choices: {} },
   controller: correlation.controller, allocation: 'bound', creationState: 'active', resource,

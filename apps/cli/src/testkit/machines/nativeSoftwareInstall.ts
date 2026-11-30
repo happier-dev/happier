@@ -12,7 +12,7 @@ import { expect, onTestFailed, onTestFinished, vi } from 'vitest';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, sep } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { MachineSetupDesiredV1Schema, MachineSetupSourceV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
+import { MachineSetupDesiredV1Schema, MachineSetupSourceApplyV1Schema } from '@happier-dev/protocol/machines/setup/machineSetupSourcesV1';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionDaemonDispatchRequestSchema,
   ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema,
   EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult } from '@happier-dev/protocol/actions/externalActionApi';
@@ -202,7 +202,7 @@ export async function createNativeSoftwareInstallFixture(options: Readonly<{
     signingKeyFingerprint: null, contentKeyFingerprint: encryptionMode === 'plain' ? null
       : computeAccountEncryptionMigrateKeyFingerprintV1(tweetnacl.box.keyPair.fromSecretKey(accountMachineKey).publicKey), updatedAt: 1 };
   const issuerCredentials: StoredCredentials = nativeConfirmed ? { ...credentials, token: issuerToken } : credentials;
-  const sources = MachineSetupSourceV1Schema.parse([{ kind: 'direct', setup: { items: [{
+  const sources = MachineSetupSourceApplyV1Schema.parse([{ kind: 'direct', setup: { items: [{
     kind: 'softwareRecipe', selection: {
       ref: { pluginId: 'com.example.public-package', recipeId: options.packageName ?? 'jq', revision: '1' }, inputs: {},
     },

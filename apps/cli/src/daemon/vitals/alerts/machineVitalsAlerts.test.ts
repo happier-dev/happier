@@ -1,4 +1,5 @@
 import { mkdtemp, rm } from 'node:fs/promises';
+import { createDeferred } from '@/testkit/async/deferred';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -38,8 +39,8 @@ describe('machine vitals alert lifecycle', () => {
     } });
     await policy.reload();
     let history = await createMinuteHistoryStore({ directory });
-    const accountingStarted = Promise.withResolvers<void>();
-    const serviceAccounting = Promise.withResolvers<void>();
+    const accountingStarted = createDeferred();
+    const serviceAccounting = createDeferred();
     let sampler = createMachineVitalsSampler({ readers: reader, historyStore: history, monotonicMs: () => Date.now() - initialTime,
       async readServiceUsage() {
         accountingStarted.resolve();

@@ -1,4 +1,5 @@
 import { freemem } from 'node:os';
+import { createDeferred } from '@/testkit/async/deferred';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createWindowsMachineVitalsReader } from './windows';
 import { createDarwinMachineVitalsReader } from './darwin';
@@ -63,9 +64,9 @@ describe('native vitals reader contract', () => {
     });
 
     it('starts all six optional Darwin probes after the core sample without waiting for any optional result', async () => {
-        const core = Promise.withResolvers<void>();
-        const firstOptional = Promise.withResolvers<void>();
-        const optional = Promise.withResolvers<void>();
+        const core = createDeferred();
+        const firstOptional = createDeferred();
+        const optional = createDeferred();
         const controller = new AbortController();
         const probes: string[] = [];
         const raw = JSON.parse(output(0));

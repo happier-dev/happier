@@ -56,7 +56,7 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
       const credentials = { token, encryption: null };
       const executor = createActionExecutor(createCliActionDeps({ token, credentials, sessionId: 'cli-global',
-        mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home' }));
+        mode: 'plain', ctx: null, serverId: 'home', serverIdentityId: 'home', serverHttpBaseUrl: 'https://doctor-home.test' }));
       const settings = setActionApprovalOverride({ settings: normalizeActionsSettingsV1({}), actionId: doctor,
         surface: 'agent', approvalRequired: false });
       const context = { surface: 'agent' as const, authority: 'account_automation' as const, serverId: 'home',
@@ -299,9 +299,9 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       const receivingAdmission: RpcHandlerContext = { signal: lifetime.signal, callerAuthority: 'account_automation',
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
           installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
-      const accepted = await collect(input, owner);
+      const accepted = await collect(input, receivingAdmission);
       expect(JSON.stringify(accepted)).toContain(identityLog);
-      const use = await collect(input, { ...owner, machineAdmission: { ...owner.machineAdmission!,
+      const use = await collect(input, { ...receivingAdmission, machineAdmission: { ...receivingAdmission.machineAdmission!,
         actorAccountId: 'member', role: 'use' } });
       expect(JSON.stringify(use)).not.toContain('owner@example.invalid');
       expect(JSON.stringify(use)).not.toContain('SELECTED_RPC_LOG_BODY');
@@ -310,20 +310,20 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       ] } });
       for (const method of [RPC_METHODS.BUGREPORT_GET_LOG_TAIL, RPC_METHODS.DAEMON_SESSION_LOG_TAIL]) {
         const read = manager.handlers.get(method)!;
-        expect(JSON.stringify(await read({ path }, owner))).toContain(identityLog);
-        const guest = await read({ path }, { ...owner, machineAdmission: { ...owner.machineAdmission!,
+        expect(JSON.stringify(await read({ path }, receivingAdmission))).toContain(identityLog);
+        const guest = await read({ path }, { ...receivingAdmission, machineAdmission: { ...receivingAdmission.machineAdmission!,
           actorAccountId: 'member', role: 'use' } });
         expect(JSON.stringify(guest)).not.toContain('owner@example.invalid');
         expect(guest).not.toHaveProperty('tail');
         expect(guest).toMatchObject({ error: expect.any(String) });
       }
-      const technical = await collect({ sessionId: 'selected-session', logSelection: { daemon: false, session: false, provider: false } }, owner);
+      const technical = await collect({ sessionId: 'selected-session', logSelection: { daemon: false, session: false, provider: false } }, receivingAdmission);
       expect(JSON.stringify(technical)).not.toContain('SELECTED_RPC_LOG_BODY');
       expect(technical).toMatchObject({ doctorSnapshot: null, stackContext: null, sessionDiagnostics: { logs: [
         { kind: 'daemon', status: 'disabled' }, { kind: 'session', status: 'disabled' }, { kind: 'provider', status: 'disabled' },
       ] } });
       lifetime.abort();
-      const retired = await collect(input, owner);
+      const retired = await collect(input, receivingAdmission);
       expect(JSON.stringify(retired)).not.toContain('SELECTED_RPC_LOG_BODY');
       expect(retired).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
     });
@@ -352,19 +352,19 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       });
       const read = manager.handlers.get(RPC_METHODS.BUGREPORT_GET_LOG_TAIL)!;
       for (const context of [undefined,
-        { ...owner, machineAdmission: { ...owner.machineAdmission!, actorAccountId: 'member', role: 'use' as const } },
+        { ...receivingAdmission, machineAdmission: { ...receivingAdmission.machineAdmission!, actorAccountId: 'member', role: 'use' as const } },
       ]) {
         const result = await read({}, context);
         expect(JSON.stringify(result).includes(marker)).toBe(false);
         expect(result).toMatchObject({ ok: false, errorCode: 'filesystem_identity_custody_unavailable' });
       }
       expect(reads).toBe(0);
-      const positive = await read({}, owner);
+      const positive = await read({}, receivingAdmission);
       expect(JSON.stringify(positive).includes(marker)).toBe(true);
-      expect(await read({}, { ...owner, machineAdmission: { ...owner.machineAdmission!, role: 'use' } }))
+      expect(await read({}, { ...receivingAdmission, machineAdmission: { ...receivingAdmission.machineAdmission!, role: 'use' } }))
         .toMatchObject({ ok: false });
       retireDuringRead = true;
-      await expect(read({}, owner)).rejects.toMatchObject({ name: 'AbortError' });
+      await expect(read({}, receivingAdmission)).rejects.toMatchObject({ name: 'AbortError' });
     });
   });
 
@@ -401,8 +401,8 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
         machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: 'machine',
           installationId: 'installation', role: 'manage', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };
       const denied: RpcHandlerContext[] = [
-        { ...owner, machineAdmission: { ...owner.machineAdmission!, actorAccountId: 'member', role: 'use' } },
-        { ...owner, signal: AbortSignal.abort() },
+        { ...receivingAdmission, machineAdmission: { ...receivingAdmission.machineAdmission!, actorAccountId: 'member', role: 'use' } },
+        { ...receivingAdmission, signal: AbortSignal.abort() },
       ];
       for (const [method, request] of [[RPC_METHODS.DAEMON_SESSION_LOG_TAIL, { path }],
         [RPC_METHODS.BUGREPORT_GET_LOG_TAIL, { path }], [RPC_METHODS.BUGREPORT_GET_LOG_TAIL, {}]] as const) {
@@ -414,7 +414,7 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
           expect(result.errorCode).toBe('filesystem_identity_custody_unavailable');
         }
         for (const callerAuthority of ['present_user', 'account_automation'] as const) {
-          const result = await read(request, { ...owner, callerAuthority });
+          const result = await read(request, { ...receivingAdmission, callerAuthority });
           expect(result.tail === marker).toBe(true);
         }
       }
@@ -422,7 +422,7 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       // its logs/stacks roots. Keep this distinct from custody refusal.
       const outsidePath = join(configuration.happyHomeDir, 'outside.log');
       await writeFile(outsidePath, marker, { mode: 0o600 });
-      const outside = await handlers.get(RPC_METHODS.DAEMON_SESSION_LOG_TAIL)!({ path: outsidePath }, owner);
+      const outside = await handlers.get(RPC_METHODS.DAEMON_SESSION_LOG_TAIL)!({ path: outsidePath }, receivingAdmission);
       expect(outside).toMatchObject({ success: false });
       expect(outside).not.toHaveProperty('errorCode');
       expect(outside).not.toHaveProperty('tail');
