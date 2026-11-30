@@ -730,6 +730,7 @@ describe('Review read Actions through authenticated HTTP', () => {
         const findings = Array.from({ length: 51 }, (_, index) => {
             const id = randomUUID();
             return { id, accountId: owner.id, reviewId, findingIdentity: `finding-${index}`,
+                findingSeverity: index === 50 ? 'blocker' : 'medium',
                 threadId: id, state: 'open', reviewTriageStatus: index === 50 ? null : 'reject',
                 flagsJson: '{}', anchorJson: '{}', snapshotEnvelopeJson: '{}', bodyEnvelopeJson: '{}',
                 bodyVersion: 1, authorJson: '{}', editsJson: '[]', dispositionsJson: '{}', transitionsJson: '[]',
@@ -749,14 +750,18 @@ describe('Review read Actions through authenticated HTTP', () => {
         const read = () => executor.execute('review.get', { reviewId },
             { surface: 'cli', authority: 'present_user', serverId: origin, bypassApprovals: true });
         expect(await read()).toMatchObject({ ok: true, result: {
-            review: { state: 'completed', currentRoundOrdinal: 2, counts: { total: 51, needsDecision: 1 } },
+            review: { state: 'completed', currentRoundOrdinal: 2, counts: {
+                total: 51, needsDecision: 1, findingsBySeverity: { blocker: 1, medium: 50 }, blockingCount: 1,
+            } },
             human: { roundOrdinal: 2, requests: [{ required: true, roundOrdinal: 2 }],
                 verdicts: [{ roundOrdinal: 1, verdict: 'approve' }], needsYou: { requestedVerdict: true, needsYou: true } },
         } });
         await db.reviewVerdict.create({ data: { reviewId, roundOrdinal: 2, accountId: owner.id, verdict: 'request_changes' } });
         await db.reviewComment.update({ where: { id: pending.id }, data: { reviewTriageStatus: 'reject' } });
         expect(await read()).toMatchObject({ ok: true, result: {
-            review: { state: 'completed', counts: { total: 51, needsDecision: 0 } },
+            review: { state: 'completed', counts: {
+                total: 51, needsDecision: 0, findingsBySeverity: { blocker: 1, medium: 50 }, blockingCount: 0,
+            } },
             human: { verdicts: [{ roundOrdinal: 1, verdict: 'approve' }, { roundOrdinal: 2, verdict: 'request_changes' }],
                 needsYou: { requestedVerdict: false, needsYou: false } },
         } });

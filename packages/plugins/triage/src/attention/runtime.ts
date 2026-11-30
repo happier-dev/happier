@@ -42,10 +42,11 @@ async function followFeed(context: BackgroundServiceContext, instance: TriageCon
     ) => {
       signal.throwIfAborted();
       return publishTriageAttentionV1({ services: context.services, signal }, {
-        entryRef, reason: item.reason, notice: {
+        entryRef, reason: item.reason, instance, notice: {
           clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention',
           title: item.title, type: item.type, resolved: item.resolved,
           ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
+          ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
           page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) },
         },
       });
@@ -135,6 +136,7 @@ export async function runTriageAttention(context: BackgroundServiceContext): Pro
           notice: { clientRequestId: globalThis.crypto.randomUUID(), categoryId: 'source-attention', title: item.title,
             type: item.type, resolved: item.resolved,
             ...(item.reviewAttention ? { reviewAttention: item.reviewAttention } : {}),
+            ...(item.noticeActivity ? { noticeActivity: item.noticeActivity } : {}),
             page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(entryRef) } } });
       }));
     },

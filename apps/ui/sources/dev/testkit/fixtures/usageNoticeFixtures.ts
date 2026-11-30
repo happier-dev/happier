@@ -43,6 +43,7 @@ export function createAccountNoticeArtifactFixture(
             investigation: header.investigation,
             recoveryChoices: header.recoveryChoices,
             reviewAttention: header.reviewAttention,
+            noticeActivity: header.noticeActivity,
         })),
     });
 }

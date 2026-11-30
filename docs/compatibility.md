@@ -374,6 +374,16 @@ UI readers load together: earlier strict development readers can reject the
 added header field or Action. No database migration, new persisted store,
 notification source, wire epoch or mixed-development adapter is introduced.
 
+## Activity facts on private Inbox notices (unreleased 0.3)
+
+Plugin-authored `account_notice.v1` content can carry optional Activity facts on
+its existing recipient-private header and body. Stored notice readers accept
+older content without these facts. Review counts and verdict state come from
+the Review read owner. Triage source labels come from the admitted configured
+source. These facts use the existing Account Artifact encryption and recipient
+checks. Earlier strict review read and plugin contribution readers need matching
+development producers and manifests. Existing notices require no migration.
+
 ## File preview source absence (unreleased 0.3)
 
 Workspace file downloads classify an absent source at the source stat operation

@@ -14,9 +14,11 @@ describe('Triage attention publication', () => {
     const send = vi.fn<Send>(async (_notice: Notice) => ({ deliveries: [], replayed: false }));
     const context = { signal, services: { notifications: { send } } } as unknown as Pick<PluginInvocationContext, 'signal' | 'services'>;
     const entryRef = fixture.detailInput.observation.entryRef;
+    const instance = { ...fixture.configuredInstance, locator: { v: 1 as const, displayLabel: 'Project issues' } };
 
     const first = await publishTriageAttentionV1(context, {
       entryRef,
+      instance,
       reason: 'reviewRequested',
       notice: {
         clientRequestId: 'attention-open', categoryId: 'source-attention',
@@ -26,6 +28,7 @@ describe('Triage attention publication', () => {
     });
     const second = await publishTriageAttentionV1(context, {
       entryRef,
+      instance,
       reason: 'reviewRequested',
       notice: {
         clientRequestId: 'attention-resolved', categoryId: 'source-attention',
@@ -36,8 +39,10 @@ describe('Triage attention publication', () => {
 
     expect(first.itemId).toBe(second.itemId);
     expect(send).toHaveBeenCalledTimes(2);
-    expect(send.mock.calls[0]?.[0]).toMatchObject({ itemId: first.itemId, resolved: false });
-    expect(send.mock.calls[1]?.[0]).toMatchObject({ itemId: first.itemId, resolved: true });
+    expect(send.mock.calls[0]?.[0]).toMatchObject({ itemId: first.itemId, resolved: false,
+      noticeActivity: { kind: 'triage', sourceLabel: 'Project issues' } });
+    expect(send.mock.calls[1]?.[0]).toMatchObject({ itemId: first.itemId, resolved: true,
+      noticeActivity: { kind: 'triage', sourceLabel: 'Project issues' } });
     expect(send.mock.calls[0]?.[1]).toEqual({ signal });
   });
 });

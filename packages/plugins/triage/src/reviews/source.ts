@@ -37,24 +37,29 @@ function header(reviewId: string, headers: ReviewHeaders) {
     if (value === undefined) throw new Error('Review title unavailable');
     return value;
 }
-function attention(facts: Facts, subjectKind: Review['subjectKind'], headers: ReviewHeaders): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
+function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'counts'>, headers: ReviewHeaders): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
     const { title, requestedBy } = header(facts.reviewId, headers);
     const notice = { localRef: reviewTriageLocalRefV1(facts.reviewId), reason: facts.reason, type: 'decision' as const,
         title, resolved: !facts.needsYou };
-    if (!facts.needsYou) return notice;
+    const { findingsBySeverity, blockingCount } = review.counts;
+    const noticeActivity = { kind: 'review' as const, verdictOwed: facts.requestedVerdict,
+        ...(findingsBySeverity !== undefined && { findingsBySeverity }),
+        ...(blockingCount !== undefined && { blockingCount }),
+    };
+    if (!facts.needsYou) return { ...notice, noticeActivity };
 
     // For active attention, a request takes precedence. Without one, a finding needs a decision.
-    const reviewAttention = { requestedVerdict: facts.requestedVerdict, subjectKind };
-    if (requestedBy === undefined) return { ...notice, reviewAttention };
+    const reviewAttention = { requestedVerdict: facts.requestedVerdict, subjectKind: review.subjectKind };
+    if (requestedBy === undefined) return { ...notice, reviewAttention, noticeActivity };
     const projected = ReviewAttentionV1ProtocolSchema.safeParse({ ...reviewAttention, requestedBy });
-    return { ...notice, reviewAttention: projected.success ? projected.data : reviewAttention };
+    return { ...notice, reviewAttention: projected.success ? projected.data : reviewAttention, noticeActivity };
 }
 
 /** The Review owner already intersected request eligibility with Artifact access. */
 export async function readOneReviewAttentionV1(reviewId: string, context: Context) {
     const result = await context.services.actions.execute('review.get', { reviewId }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) throw new Error('Review unavailable');
-    return attention(result.human.needsYou, result.review.subjectKind, await readHeaders([reviewId], context));
+    return attention(result.human.needsYou, result.review, await readHeaders([reviewId], context));
 }
 
 /** Finite pages reconnect through the existing lifecycle; no Review polling. */
@@ -63,7 +68,7 @@ export async function readReviewAttentionV1(input: TriageReadAttentionInputV1, c
         ...(input.cursor ? { cursor: input.cursor.token } : {}) }, { signal: context.signal });
     if (isPluginActionApprovalRequestCreated(result)) return { kind: 'failed', failure: unavailable };
     const headers = await readHeaders(result.items.map(review => review.reviewId), context);
-    return { kind: 'page', items: result.items.map(review => attention(review.needsYou, review.subjectKind, headers)),
+    return { kind: 'page', items: result.items.map(review => attention(review.needsYou, review, headers)),
         nextPage: result.cursor !== null, ...(result.cursor === null ? {} : { cursor: { v: 1, token: result.cursor } }) };
 }
 

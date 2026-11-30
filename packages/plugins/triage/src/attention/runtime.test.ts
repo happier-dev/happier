@@ -325,8 +325,9 @@ describe('attention parallel fan-out', () => {
               await gate.promise;
               if (controller.signal.aborted) throw new Error('aborted');
               return {
-                review: { reviewId, subjectKind: 'plan', createdAt: 1, updatedAt: 2, currentRoundOrdinal: 1 },
-                human: { needsYou: { reviewId, needsYou: true, reason: 'reviewRequested', requestedVerdict: 'approve' } },
+                review: { reviewId, subjectKind: 'plan', createdAt: 1, updatedAt: 2, currentRoundOrdinal: 1,
+                  counts: { total: 0, needsDecision: 0 } },
+                human: { needsYou: { reviewId, needsYou: true, reason: 'reviewRequested', requestedVerdict: true } },
               };
             }
             if (actionId === 'artifact.list') {

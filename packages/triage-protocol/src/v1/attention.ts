@@ -1,4 +1,4 @@
-import { defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion, ReviewAttentionV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
+import { AccountNoticeActivityV1ProtocolSchema, defineProtocolArray, defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolUnion, ReviewAttentionV1ProtocolSchema } from '@happier-dev/plugin-sdk/protocol';
 import { TriageEntryRefV1Schema, TriageIdentifierV1ProtocolSchema, TriageSourceEntryLocalRefV1Schema, TriageTextV1ProtocolSchema } from './identity.js';
 import { TriageConfiguredSourceInstanceV1Schema, TriageConfiguredSourceConnectedAccountInstanceV1Schema, TriageConfiguredSourceCredentialInstanceV1Schema } from './instances.js';
 import { TriageScanContinuationV1Schema } from './observations.js';
@@ -22,7 +22,9 @@ const attentionFields = {
 export const TriageReadAttentionResultV1Schema = defineProtocolUnion([
   defineProtocolObject({
     kind: defineProtocolLiteral('page'),
-    items: defineProtocolArray(defineProtocolObject({ localRef: TriageSourceEntryLocalRefV1Schema, ...attentionFields }, { policy: 'closed' })),
+    items: defineProtocolArray(defineProtocolObject({ localRef: TriageSourceEntryLocalRefV1Schema, ...attentionFields,
+      noticeActivity: AccountNoticeActivityV1ProtocolSchema.optional(),
+    }, { policy: 'closed' })),
     cursor: TriageScanContinuationV1Schema.optional(), nextPage: boolean,
     // Only the source contract may supply a next-poll delay. Missing means no automatic poll.
     pollIntervalMs: defineProtocolNumber({ integer: true, minimum: 1 }).optional(),

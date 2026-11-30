@@ -29,7 +29,7 @@ describe('Review metadata demand', () => {
         const input = { actorAccountId: owner.id, projectSourceId: 'selected', limit: 1 };
         const first = await inTx(tx => listReviewsInTx(tx, input));
         expect(first.items.map(row => row.reviewId)).toEqual(matches.slice(0, 1));
-        expect(first.items[0]?.counts).toEqual({ total: 0, needsDecision: 0 });
+        expect(first.items[0]?.counts).toEqual({ total: 0, needsDecision: 0, findingsBySeverity: {}, blockingCount: 0 });
         expect(first.cursor).toBeTypeOf('string');
         const second = await inTx(tx => listReviewsInTx(tx, { ...input, cursor: first.cursor! }));
         expect(second.items.map(row => row.reviewId)).toEqual(matches.slice(1));
@@ -94,11 +94,11 @@ describe('Review metadata demand', () => {
         const input = { actorAccountId: owner.id, projectSourceId, needsDecision: true, limit: 1 };
         const first = await inTx(tx => listReviewsInTx(tx, input));
         expect(first.items.map(row => ({ id: row.reviewId, counts: row.counts })))
-            .toEqual([{ id: matches[0], counts: { total: 1, needsDecision: 1 } }]);
+            .toEqual([{ id: matches[0], counts: { total: 1, needsDecision: 1, findingsBySeverity: {}, blockingCount: 0 } }]);
         expect(first.cursor).toEqual(expect.any(String));
         const second = await inTx(tx => listReviewsInTx(tx, { ...input, cursor: first.cursor! }));
         expect(second.items.map(row => ({ id: row.reviewId, counts: row.counts })))
-            .toEqual([{ id: matches[1], counts: { total: 1, needsDecision: 1 } }]);
+            .toEqual([{ id: matches[1], counts: { total: 1, needsDecision: 1, findingsBySeverity: {}, blockingCount: 0 } }]);
         expect(second.cursor).toBeNull();
     });
 
@@ -189,7 +189,7 @@ describe('Review metadata demand', () => {
         expect(firstHistory).toMatchObject({ previousReviewId: null, items: [{ priorReviewCount: 0, priorRunCount: 0, newSincePrevious: null }] });
         const page = await inTx(tx => listReviewsInTx(tx, { actorAccountId: owner.id, workflowId, needsDecision: true, limit: 1 }));
         expect(page.items.map(row => row.reviewId)).toEqual([current]);
-        expect(page.items[0]?.counts).toEqual({ total: 1, needsDecision: 1 });
+        expect(page.items[0]?.counts).toEqual({ total: 1, needsDecision: 1, findingsBySeverity: {}, blockingCount: 0 });
         const detail = await inTx(async tx => {
             const access = await resolveReviewAccessInTx(tx, { actorAccountId: owner.id, reviewId: current, includeDetail: true });
             return access && readAdmittedReviewDetailInTx(tx, access);

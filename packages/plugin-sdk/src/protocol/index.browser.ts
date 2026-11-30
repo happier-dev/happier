@@ -161,8 +161,8 @@ export { ProtocolWorkspaceWorkerPreferenceReadResultV1Schema } from './projectEx
 export { ProtocolWorkspaceWorkerPreferenceSetInputV1Schema } from './projectExecution.js';
 export type { PublicTelemetryCollectorDomainInputV1 } from './deployment.js';
 export type { PublicTelemetryCollectorDomainResultV1 } from './deployment.js';
-export type { ReviewAttentionV1 } from './reviews.js';
-export { ReviewAttentionV1ProtocolSchema } from './reviews.js';
+export type { AccountNoticeActivityV1, ReviewAttentionV1 } from './reviews.js';
+export { AccountNoticeActivityV1ProtocolSchema, ReviewAttentionV1ProtocolSchema } from './reviews.js';
 export type { ReviewRoundBindingV1 } from './reviews.js';
 export { ReviewRoundBindingV1ProtocolSchema } from './reviews.js';
 export { ScmHostingProjectReadinessSourceFactV1ProtocolSchema } from './hostingRepositoryIdentity.js';

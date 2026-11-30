@@ -101,13 +101,23 @@ describe('buildLiveActivitySnapshots', () => {
             const artifact = createAccountNoticeArtifactFixture({
                 ownerAccountId: scope.accountId,
                 header: { type: 'decision', source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'private-item' },
-                    ...(glyph === 'review' && { reviewAttention: { requestedVerdict: true, subjectKind: 'comparison' } }) },
+                    ...(glyph === 'review' && { reviewAttention: { requestedVerdict: true, subjectKind: 'comparison' } }),
+                    noticeActivity: glyph === 'review'
+                        ? { kind: 'review', findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true }
+                        : { kind: 'triage', sourceLabel: 'Project issues' },
+                },
             });
             const entry = readInboxArtifactEntry({ ...artifact, createdAt: sinceMs, updatedAt: nowMs });
             if (!entry?.notice) throw new Error('Expected an Account notice');
             const item = buildAccountNoticeActivityItem(entry.notice, scope, nowMs)!;
             const live = snapshot(item);
             expect(live).toMatchObject({ item: { glyph, sinceMs } });
+            if (glyph === 'review') {
+                expect(live?.item?.review).toEqual({ findingsBySeverity: { blocker: 1, low: 2 }, blockingCount: 1, verdictOwed: true });
+            } else {
+                expect(item.triage?.sourceLabel).toBe('Project issues');
+                expect(live?.item?.triage).not.toHaveProperty('sourceLabel');
+            }
             expect(live).not.toHaveProperty('item.progress');
             expect(JSON.stringify(live)).not.toContain('private-item');
         }

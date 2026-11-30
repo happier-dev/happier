@@ -12,6 +12,7 @@ export { AccountNoticeRecoveryChoiceV1Schema, AccountNoticeRecoveryChoicesV1Sche
   AccountNoticeDismissInputV1Schema, AccountNoticeDismissResultV1Schema,
   type AccountNoticeRecoveryChoiceV1, type AccountNoticeDismissInputV1 } from './accountNoticeRecoveryV1.js';
 import { asProtocolZod, projectZodProtocolSchema } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { defineProtocolLiteral, defineProtocolNumber, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '../plugins/actions/protocolComposableSchema.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { StrictJsonValueSchema } from '../json/strictJsonValue.js';
@@ -49,6 +50,7 @@ export { HealthCheckDefinitionV1Schema, HealthCheckSourceConfigV1Schema, HealthC
   type HealthCheckTcpConfigV1, type HealthCheckDnsConfigV1, type HealthCheckHeartbeatConfigV1,
   type SavedHealthCheckSelectorV1 } from '../deployments/healthCheckSourceV1.js';
 import { ConnectedServiceUsageNotificationV1Schema, MachineVitalsNotificationV1Schema } from './usageNotificationFactsV1.js';
+import { ReviewFindingSeverityCountsProtocolSchema } from '../reviews/reviewFindingClassification.js';
 import { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from './accountNoticeArtifactKindsV1.js';
 export { USAGE_NOTICE_ARTIFACT_KIND_V1, ACCOUNT_NOTICE_ARTIFACT_KIND_V1 } from './accountNoticeArtifactKindsV1.js';
 
@@ -95,6 +97,20 @@ export const AccountNoticeInvestigationV1Schema = lazyZodSchema(() => z.strictOb
 export type AccountNoticeInvestigationV1 = z.infer<typeof AccountNoticeInvestigationV1Schema>;
 // Stored presentation fields may be dropped; unknown routing operands cannot.
 defineStoredReadProjection(AccountNoticeInvestigationV1Schema, () => AccountNoticeInvestigationV1Schema);
+export const AccountNoticeActivityV1ProtocolSchema = lazyDefinition(() => {
+  const count = defineProtocolNumber({ integer: true, minimum: 0 }).optional();
+  return defineProtocolUnion([
+    defineProtocolObject({ kind: defineProtocolLiteral('review'),
+      verdictOwed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+      findingsBySeverity: ReviewFindingSeverityCountsProtocolSchema.optional(), blockingCount: count,
+    }, { policy: 'closed' }),
+    defineProtocolObject({ kind: defineProtocolLiteral('triage'), sourceLabel: defineProtocolString({ minLength: 1 }),
+      outstandingCount: count, blockingCount: count,
+    }, { policy: 'closed' }),
+  ]);
+});
+export const AccountNoticeActivityV1Schema = asProtocolZod(AccountNoticeActivityV1ProtocolSchema);
+export type AccountNoticeActivityV1 = z.infer<typeof AccountNoticeActivityV1Schema>;
 const accountNoticeContent = {
   v: z.literal(1), source: AccountNoticeSourceV1Schema, type: AccountNoticeItemTypeV1Schema,
   resolved: z.boolean(), page: z.optional(AccountNoticePageV1Schema), body: z.optional(z.string()),
@@ -105,9 +121,11 @@ const accountNoticeContent = {
   investigation: z.optional(AccountNoticeInvestigationV1Schema),
   recoveryChoices: z.optional(AccountNoticeRecoveryChoicesV1Schema),
   reviewAttention: z.optional(ReviewAttentionV1Schema),
+  noticeActivity: z.optional(AccountNoticeActivityV1Schema),
   signInId: z.optional(z.string().check(z.minLength(1))),
 };
 function validNoticeContent(value: z.infer<ReturnType<typeof noticeContentSchema>>) {
+  if (value.noticeActivity && value.source.kind !== 'plugin') return false;
   if ((value.source.kind === 'host' && value.source.topic === 'account_sign_in') !== (value.signInId !== undefined)) return false;
   if (value.platformTransition && (value.source.kind !== 'host' || value.source.topic !== 'service_health'
     || value.source.subject.kind !== 'platformTarget')) return false;

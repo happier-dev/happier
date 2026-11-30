@@ -291,21 +291,23 @@ describe('plugin notification Account Artifact custody', () => {
         const reviewEntry = { source: { pluginId: 'happier.triage', localId: 'reviews' },
           kindId: 'review', collisionScope: 'reviews', entryId: 'requested-review' };
         const reviewAttention = { requestedVerdict: true, subjectKind: 'repository' as const };
+        const noticeActivity = { kind: 'review' as const, findingsBySeverity: { blocker: 1, high: 2 }, blockingCount: 1, verdictOwed: true };
         const reviewInput = { entryRef: reviewEntry, reason: 'review_needs_you', notice: {
           clientRequestId: 'review-requested', categoryId: 'source-attention', title: 'Code review',
-          type: 'decision' as const, resolved: false, reviewAttention,
+          type: 'decision' as const, resolved: false, reviewAttention, noticeActivity,
           page: { pageId: 'triage', subPath: buildTriageEntryRouteSegmentV1(reviewEntry) } } };
         await publishTriageAttentionV1(attentionContext, reviewInput);
         expect(rows.size).toBe(2);
         const reviewArtifactId = [...rows.keys()].find(id => id !== attentionArtifactId)!;
         expect(readAccountNoticeArtifactV1((await activeStore.read(reviewArtifactId, { includeSharedAudience: false }))!))
-          .toMatchObject({ reviewAttention });
+          .toMatchObject({ reviewAttention, noticeActivity });
         const pendingOnly = { ...reviewInput, notice: { ...reviewInput.notice, clientRequestId: 'review-pending',
-          reviewAttention: { ...reviewAttention, requestedVerdict: false } } };
+          reviewAttention: { ...reviewAttention, requestedVerdict: false },
+          noticeActivity: { ...noticeActivity, verdictOwed: false } } };
         await publishTriageAttentionV1(attentionContext, pendingOnly);
         expect(rows.size).toBe(2);
         expect(readAccountNoticeArtifactV1((await activeStore.read(reviewArtifactId, { includeSharedAudience: false }))!))
-          .toMatchObject({ resolved: false, reviewAttention: pendingOnly.notice.reviewAttention });
+          .toMatchObject({ resolved: false, reviewAttention: pendingOnly.notice.reviewAttention, noticeActivity: pendingOnly.notice.noticeActivity });
         expect(await publishTriageAttentionV1(attentionContext, { ...pendingOnly,
           notice: { ...pendingOnly.notice, clientRequestId: 'review-pending-unchanged' } }))
           .toMatchObject({ notice: { changed: false } });

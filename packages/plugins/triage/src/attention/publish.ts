@@ -19,7 +19,7 @@ export async function publishSourceAttention(input: unknown, context: PluginInvo
   if (!row || row.value.lifecycle !== CORPUS_SOURCE_INSTANCE_LIFECYCLE.active
     || !configuredSourceInstanceIsOwnedBy(row.value, source.caller.source)) return { v: 1, kind: 'rejected', code: 'source-unavailable' } as const;
   context.signal.throwIfAborted();
-  const result = await publishTriageAttentionV1(context, { entryRef: parsed.entryRef, reason: parsed.reason,
+  const result = await publishTriageAttentionV1(context, { entryRef: parsed.entryRef, reason: parsed.reason, instance: row.value.configured,
     notice: { clientRequestId: parsed.clientRequestId, categoryId: 'source-attention', title: parsed.title,
       type: parsed.type, resolved: parsed.resolved,
       ...(parsed.reviewAttention ? { reviewAttention: parsed.reviewAttention } : {}),

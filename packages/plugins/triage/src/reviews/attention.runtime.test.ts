@@ -22,6 +22,7 @@ describe('Review attention invalidation', () => {
     let requestedVerdict = true;
     const facts = () => ({ reviewId: 'review-a', roundOrdinal: 1, reason: 'review_needs_you' as const,
       needsYou, requestedVerdict, pendingDecisions: needsYou && !requestedVerdict, canSubmitVerdict: true });
+    const counts = { total: 3, needsDecision: 1, findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1 };
     const controller = new AbortController();
     const context = { signal: controller.signal, services: {
       storage: { account: { collection: () => watchableCollections.sourceInstances } },
@@ -44,9 +45,9 @@ describe('Review attention invalidation', () => {
             header: { v: 1, kind: 'review.v1', reviewId: 'review-a', title: 'Review title',
               ...(requestedBy ? { requestedBy } : {}) },
           }] };
-          if (id === 'reviews.list') return { items: [{ reviewId: 'review-a', subjectKind: 'comparison', needsYou: facts() }], cursor: null };
+          if (id === 'reviews.list') return { items: [{ reviewId: 'review-a', subjectKind: 'comparison', counts, needsYou: facts() }], cursor: null };
           calls.push(`${id}:${input.reviewId}`);
-          return { review: { reviewId: input.reviewId, subjectKind: 'comparison' }, human: { needsYou: facts() } };
+          return { review: { reviewId: input.reviewId, subjectKind: 'comparison', counts }, human: { needsYou: facts() } };
         },
       }, notifications: { send: async (notice: Notice) => {
         notices.push(notice); return { deliveries: [], replayed: false };
@@ -58,7 +59,8 @@ describe('Review attention invalidation', () => {
       expect(calls).toEqual(['list']);
       expect(notices).toHaveLength(1);
       expect(notices[0]).toMatchObject({ type: 'decision', resolved: false, title: 'Review title',
-        reviewAttention: { requestedVerdict: true, subjectKind: 'comparison', requestedBy: requester } });
+        reviewAttention: { requestedVerdict: true, subjectKind: 'comparison', requestedBy: requester },
+        noticeActivity: { kind: 'review', findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1, verdictOwed: true } });
       await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: ['unrelated'] } });
       await vi.advanceTimersByTimeAsync(0);
       expect(calls).toEqual(['list']);
@@ -68,7 +70,8 @@ describe('Review attention invalidation', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(notices).toHaveLength(2);
       expect(notices[1]).toMatchObject({ itemId: notices[0]?.itemId, page: notices[0]?.page,
-        type: 'decision', resolved: false, reviewAttention: { requestedVerdict: false, subjectKind: 'comparison', requestedBy: requester } });
+        type: 'decision', resolved: false, reviewAttention: { requestedVerdict: false, subjectKind: 'comparison', requestedBy: requester },
+        noticeActivity: { kind: 'review', findingsBySeverity: { blocker: 1, medium: 2 }, blockingCount: 1, verdictOwed: false } });
       requestedBy = undefined;
       await listeners.get('@happier/account/entities-invalidated')?.({ payload: { entityIds: ['review-a'], reviewIds: ['review-a'] } });
       await vi.advanceTimersByTimeAsync(0);

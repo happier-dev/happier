@@ -1,5 +1,6 @@
 import { z } from '../zodRuntimePolicy.js';
 import { ReviewMetadataV1Schema } from './reviewArtifactV1.js';
+import { ReviewFindingSeverityCountsSchema } from './reviewFindingClassification.js';
 import { ReviewListFilterV1Schema } from './reviewListFilterV1.js';
 import { ResourceSpaceMembershipV1Schema } from '../collections/spaces/resourceSpaceMembershipV1.js';
 import { ReviewCommentAppearanceInputV1Schema } from './comments/v1.js';
@@ -26,7 +27,11 @@ export const ReviewListItemV1Schema = z.strictObject({
   reviewId: id,
   createdAt: timestamp,
   updatedAt: timestamp,
-  counts: z.strictObject({ total: timestamp, needsDecision: timestamp }),
+  counts: z.strictObject({
+    total: timestamp, needsDecision: timestamp,
+    findingsBySeverity: z.optional(ReviewFindingSeverityCountsSchema),
+    blockingCount: z.optional(timestamp),
+  }),
 });
 export type ReviewListItemV1 = z.infer<typeof ReviewListItemV1Schema>;
 export const ReviewListResponseV1Schema = z.strictObject({

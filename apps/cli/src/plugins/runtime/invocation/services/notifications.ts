@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { resolvePluginLocalizedStringV2Text as localizedFallback } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { createPluginContributionIdentity, PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { AccountNoticeInvestigationV1Schema, AccountNoticeItemTypeV1Schema, PluginNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import { AccountNoticeActivityV1Schema, AccountNoticeInvestigationV1Schema, AccountNoticeItemTypeV1Schema, PluginNoticePageV1Schema } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import type { PluginNotificationPushContextV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { ReviewAttentionV1Schema } from '@happier-dev/protocol/reviews/reviewAttentionV1';
 import { resolveAttentionDeliveryPolicyDecision } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
@@ -230,12 +230,13 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
     healthPhase?: 'open' | 'recovered';
     investigation?: Parameters<PluginNotificationsService['send']>[0]['investigation'];
     reviewAttention?: Parameters<PluginNotificationsService['send']>[0]['reviewAttention'];
+    noticeActivity?: Parameters<PluginNotificationsService['send']>[0]['noticeActivity'];
 }> {
     try {
         if (!request || typeof request !== 'object' || Array.isArray(request)) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
-        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention']);
+        const allowedKeys = new Set(['clientRequestId', 'categoryId', 'title', 'body', 'channelIds', 'data', 'buttonInputs', 'itemId', 'type', 'page', 'resolved', 'healthPhase', 'investigation', 'reviewAttention', 'noticeActivity']);
         if (Object.keys(request).some((key) => !allowedKeys.has(key))) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request contains unknown fields');
         }
@@ -253,6 +254,7 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
         const itemPage = request.page === undefined ? undefined : PluginNoticePageV1Schema.parse(request.page);
         const investigation = request.investigation === undefined ? undefined : AccountNoticeInvestigationV1Schema.parse(request.investigation);
         const reviewAttention = request.reviewAttention === undefined ? undefined : ReviewAttentionV1Schema.parse(request.reviewAttention);
+        const noticeActivity = request.noticeActivity === undefined ? undefined : AccountNoticeActivityV1Schema.parse(request.noticeActivity);
         if (typeof clientRequestId !== 'string'
             || clientRequestId.length < 1
             || typeof categoryId !== 'string'
@@ -262,7 +264,7 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             || (itemId !== undefined && (typeof itemId !== 'string' || itemId.trim().length === 0))
             || (resolved !== undefined && typeof resolved !== 'boolean')
             || (healthPhase !== undefined && healthPhase !== 'open' && healthPhase !== 'recovered')
-            || (itemId === undefined && (itemPage !== undefined || resolved !== undefined || healthPhase !== undefined || investigation !== undefined || reviewAttention !== undefined))) {
+            || (itemId === undefined && (itemPage !== undefined || resolved !== undefined || healthPhase !== undefined || investigation !== undefined || reviewAttention !== undefined || noticeActivity !== undefined))) {
             throw notificationError('plugin_notification_invalid_request', 'Notification request is invalid');
         }
         const data = rawData === undefined
@@ -285,6 +287,7 @@ function readRequest(request: Parameters<PluginNotificationsService['send']>[0])
             ...(healthPhase === undefined ? {} : { healthPhase }),
             ...(investigation === undefined ? {} : { investigation }),
             ...(reviewAttention === undefined ? {} : { reviewAttention }),
+            ...(noticeActivity === undefined ? {} : { noticeActivity }),
         });
     } catch (error) {
         if (isPluginError(error)) throw error;
@@ -688,6 +691,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                     ...(request.healthPhase === undefined ? {} : { healthPhase: request.healthPhase }),
                     ...(request.investigation === undefined ? {} : { investigation: request.investigation }),
                     ...(request.reviewAttention === undefined ? {} : { reviewAttention: request.reviewAttention }),
+                    ...(request.noticeActivity === undefined ? {} : { noticeActivity: request.noticeActivity }),
                 });
                 const requestFingerprint = fingerprint(normalizedRequest);
                 const key = operationKey(seed, request.categoryId, request.clientRequestId);
@@ -729,6 +733,7 @@ export function createStablePluginNotificationsOwner(host: StablePluginNotificat
                             ...(request.healthPhase === undefined ? {} : { healthPhase: request.healthPhase }),
                             ...(request.investigation === undefined ? {} : { investigation: request.investigation }),
                             ...(request.reviewAttention === undefined ? {} : { reviewAttention: request.reviewAttention }),
+                            ...(request.noticeActivity === undefined ? {} : { noticeActivity: request.noticeActivity }),
                             signal: operationSignal, beforeWrite: () => ensureCurrent(seed, operationSignal) });
                         ensureCurrent(seed, operationSignal);
                         noticePushWorthy = persisted.pushWorthy;

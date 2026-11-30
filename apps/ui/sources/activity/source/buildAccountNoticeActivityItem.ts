@@ -28,9 +28,17 @@ export function buildAccountNoticeActivityItem(
     const needsYou = row.view === 'needs_you' && (row.type === 'decision' || header.reviewAttention?.requestedVerdict === true);
     const attentionState = needsYou ? 'action_required' : 'ready';
     const sourceKey = JSON.stringify(['account_notice', source.pluginId, source.itemId]);
+    const activity = header.noticeActivity;
+    const review = activity?.kind === 'review' ? {
+        verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
+    } : header.reviewAttention ? { verdictOwed: header.reviewAttention.requestedVerdict } : undefined;
+    const triage = activity?.kind === 'triage' ? {
+        sourceLabel: activity.sourceLabel, outstandingCount: activity.outstandingCount, blockingCount: activity.blockingCount,
+    } : undefined;
     return {
         // A requested Review verdict is a Review; every other Triage notice is a Triage entry.
-        kind: 'item', glyph: header.reviewAttention ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
+        kind: 'item', glyph: review ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
+        ...(review && { review }), ...(triage && { triage }),
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
         sinceMs: row.createdAt,

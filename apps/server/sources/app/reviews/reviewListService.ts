@@ -13,11 +13,13 @@ import { ReviewCommentOperationError } from './comments/errors';
 import type { ReviewDetailAdmission } from './reviewAccess';
 import { readAdmittedReviewNeedsYouInTx } from './reviewHumanService';
 import { REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1, REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1 } from '@happier-dev/protocol/reviews/reviewTriageStatus';
+import { ReviewFindingSeveritySchema, type ReviewFindingSeverity } from '@happier-dev/protocol/reviews/reviewFindingClassification';
 import { type ReviewListRequestV1, type ReviewListResponseV1, type ReviewHistoryRequestV1,
     type ReviewHistoryResponseV1, type ReviewWorkflowHistoryRequestV1, type ReviewWorkflowHistoryResponseV1,
     type ReviewSeenBeforeRequestV1, type ReviewSeenBeforeResponseV1, type ReviewListItemV1 } from '@happier-dev/protocol/reviews/reviewListV1';
 
-type CountRow = { reviewId: string; total: number | bigint; needsDecision: number | bigint };
+type CountRow = { reviewId: string; findingSeverity: string | null; total: number | bigint; needsDecision: number | bigint };
+type ReviewCounts = ReviewListItemV1['counts'];
 const sql = prismaRuntime.sql;
 function dialect() {
     const mysql = getDbProviderFromEnv(process.env, 'postgres') === 'mysql';
@@ -128,7 +130,7 @@ export async function listReviewsInTx(tx: Tx, input: ReviewListRequestV1 & { act
 }
 
 /** Project detail from this read snapshot's admitted Review and counts. */
-export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: { total: number; needsDecision: number }): ReviewListItemV1 {
+export function projectAdmittedReviewDetail({ reviewId, detail }: ReviewDetailAdmission, counts: ReviewCounts): ReviewListItemV1 {
     const { artifactId: _artifactId, ...metadata } = detail.metadata;
     return {
         projectSourceId: metadata.projectSourceId,
@@ -156,16 +158,31 @@ export async function readAdmittedReviewDetailInTx(tx: Tx, admission: ReviewDeta
 }
 
 /** Only call with ids selected through Artifact admission in this read snapshot. */
-export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly string[]): Promise<ReadonlyMap<string, { total: number; needsDecision: number }>> {
+export async function readAdmittedReviewCountsInTx(tx: Tx, reviewIds: readonly string[]): Promise<ReadonlyMap<string, ReviewCounts>> {
     if (reviewIds.length === 0) return new Map();
     const { col, identifier } = dialect();
     const rows: CountRow[] = [];
     for (const chunk of portableQueryChunks({ values: [...new Set(reviewIds)], bindingsPerValue: 1, fixedBindings: REVIEW_TRIAGE_NEEDS_DECISION_STATUSES_V1.length + REVIEW_COMMENT_TERMINAL_DECISION_STATES_V1.length })) {
-        rows.push(...await tx.$queryRaw<CountRow[]>(sql`SELECT ${col('c', 'review_id')} AS ${identifier('reviewId')}, COUNT(*) AS ${identifier('total')},
+        rows.push(...await tx.$queryRaw<CountRow[]>(sql`SELECT ${col('c', 'review_id')} AS ${identifier('reviewId')},
+            ${col('c', 'finding_severity')} AS ${identifier('findingSeverity')}, COUNT(*) AS ${identifier('total')},
             SUM(CASE WHEN ${actionable('c')} THEN 1 ELSE 0 END) AS ${identifier('needsDecision')} FROM review_comments c
-            WHERE ${col('c', 'review_id')} IN (${prismaRuntime.join(chunk)}) AND ${roots('c')} GROUP BY ${col('c', 'review_id')}`));
+            WHERE ${col('c', 'review_id')} IN (${prismaRuntime.join(chunk)}) AND ${roots('c')}
+            GROUP BY ${col('c', 'review_id')}, ${col('c', 'finding_severity')}`));
     }
-    return new Map(rows.map(row => [row.reviewId, { total: Number(row.total), needsDecision: Number(row.needsDecision) }]));
+    const counts = new Map(reviewIds.map(id => [id, {
+        total: 0, needsDecision: 0, blockingCount: 0, findingsBySeverity: {} as Partial<Record<ReviewFindingSeverity, number>>,
+    }] as const));
+    for (const row of rows) {
+        const review = counts.get(row.reviewId)!;
+        const total = Number(row.total);
+        const needsDecision = Number(row.needsDecision);
+        review.total += total;
+        review.needsDecision += needsDecision;
+        const severity = ReviewFindingSeveritySchema.safeParse(row.findingSeverity);
+        if (severity.success) review.findingsBySeverity[severity.data] = total;
+        if (severity.data === 'blocker') review.blockingCount = needsDecision;
+    }
+    return counts;
 }
 
 /** Exact identities across the selected workflow's authorized earlier Reviews; decisions remain Review-local. */

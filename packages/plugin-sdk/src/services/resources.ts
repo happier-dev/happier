@@ -1,6 +1,6 @@
 import type { PluginServices } from './index.js';
 import type { DatabaseEnginesServiceV1 } from '../databaseEngines.js';
-import type { ReviewAttentionV1 } from '../protocol/reviews.js';
+import type { AccountNoticeActivityV1, ReviewAttentionV1 } from '../protocol/reviews.js';
 /** @moduleRealm daemon */
 import type { InputTypeOptionsQueryV1 } from '../actions/dtos/pluginActionDtoSupport.generated.js';
 import type {
@@ -264,6 +264,7 @@ export interface NotificationsService {
         investigation?: Readonly<{ kind: 'alertEntry'; entry: Readonly<{ entryRef: TriageEntryRefV1; sourceInstanceId: string }> }>;
         /** Review-owned presentation facts; does not change notice identity or admission. */
         reviewAttention?: ReviewAttentionV1;
+        noticeActivity?: AccountNoticeActivityV1;
     }, options?: { signal?: AbortSignal }): Promise<PluginNotificationBatchResult>;
     listChannels(options?: { cursor?: string; limit?: number; signal?: AbortSignal }): Promise<{ items: readonly PluginNotificationChannelSummary[]; nextCursor?: string }>;
     listCategories(options?: { cursor?: string; limit?: number; signal?: AbortSignal }): Promise<{ items: readonly PluginNotificationCategorySummary[]; nextCursor?: string }>;

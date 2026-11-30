@@ -1796,6 +1796,7 @@ export function createAccountArtifactStore(params: Readonly<{
       environmentHealth?: AccountNoticeArtifactHeaderV1['environmentHealth'];
       investigation?: AccountNoticeArtifactHeaderV1['investigation'];
       reviewAttention?: AccountNoticeArtifactHeaderV1['reviewAttention'];
+      noticeActivity?: AccountNoticeArtifactHeaderV1['noticeActivity'];
       recoveryChoices?: Readonly<NonNullable<AccountNoticeArtifactHeaderV1['recoveryChoices']>>
         | ((reference: Readonly<{ artifactId: string }>) => Readonly<NonNullable<AccountNoticeArtifactHeaderV1['recoveryChoices']>>);
       signal?: AbortSignal; beforeWrite?: () => void | Promise<void>;
@@ -1812,6 +1813,7 @@ export function createAccountArtifactStore(params: Readonly<{
         ...(input.environmentHealth === undefined ? {} : { environmentHealth: input.environmentHealth }),
         ...(input.investigation === undefined ? {} : { investigation: input.investigation }),
         ...(input.reviewAttention === undefined ? {} : { reviewAttention: input.reviewAttention }),
+        ...(input.noticeActivity === undefined ? {} : { noticeActivity: input.noticeActivity }),
         ...(input.body === undefined ? {} : { body: input.body }), ...(input.page === undefined ? {} : { page: input.page }) });
       const occurrence = accountNoticeOccurrence(accountId, baseContent);
       let artifactId = privateArtifactSourceId({ occurrence,
@@ -1852,6 +1854,7 @@ export function createAccountArtifactStore(params: Readonly<{
             ...(notice.body === undefined ? {} : { body: notice.body }), ...(notice.page === undefined ? {} : { page: notice.page }),
             ...(notice.investigation === undefined ? {} : { investigation: notice.investigation }),
             ...(notice.reviewAttention === undefined ? {} : { reviewAttention: notice.reviewAttention }),
+            ...(notice.noticeActivity === undefined ? {} : { noticeActivity: notice.noticeActivity }),
             ...(notice.recoveryChoices === undefined ? {} : { recoveryChoices: notice.recoveryChoices }),
             ...(notice.healthPhase === undefined ? {} : { healthPhase: notice.healthPhase }),
             ...(notice.platformTransition === undefined ? {} : { platformTransition: notice.platformTransition }),
