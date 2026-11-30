@@ -16,7 +16,7 @@ import { Button, Text, defineUiSurface, usePluginTranslation } from '@happier-de
 import type { PluginUiDataClient, PluginUiAccountCollectionForDefinition } from '@happier-dev/plugin-ui/data';
 import type { PluginAccountCollectionDefinition } from '@happier-dev/plugin-sdk/collections';
 import { useTriageEntryDetail, type TriageEntryDetailInputSourceV1 } from './detail/useTriageEntryDetail.js';
-import { pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
+import { filterMenuItem, pressToolbarMenuItem } from './shell/toolbarMenus.test-support.js';
 import { useTriageFixPullRequests } from './detail/useTriageFixPullRequests.js';
 import { useTriageActions } from './actions/useTriageActions.js';
 import { useTriageSavedViews } from './views/useTriageSavedViews.js';
@@ -2759,8 +2759,8 @@ describe('opening a row into the source detail', () => {
             onAggregateRead: () => { reads += 1; } });
         await act(async () => { await Promise.resolve(); });
         expect(reads).toBeGreaterThan(0);
-        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Views: No saved view' })); });
-        await expect(shell.getByRole('menuitemradio', { name: 'No saved view' })).resolves.toBeDefined();
+        // The saved views stay reachable as the filter menu's last section.
+        await expect(filterMenuItem(shell, 'menuitemradio', { name: 'No saved view' })).resolves.toBeDefined();
         await expect(shell.getByText('The list could not be read')).resolves.toBeDefined();
 
         hostTarget.ready = true;
