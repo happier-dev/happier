@@ -145,6 +145,9 @@ describe("plugin Availability report transaction contract", () => {
                 expect(reads).toHaveLength(3);
                 expect(reads.filter(sql => /"PluginMachineMaterialization"/.test(sql))).toHaveLength(1);
                 expect(reads.some(sql => /JOIN LATERAL|JSONB_AGG/i.test(sql))).toBe(false);
+                const machineRead = reads.find(sql => /FROM\s+(?:"[^"]+"\.)?"Machine"/.test(sql));
+                expect(machineRead).toBeDefined();
+                expect(machineRead!.split(/\sFROM\s/i, 1)[0]).not.toContain('"pluginMaterializationRevision"');
 
                 const compact = await post(path, PLUGIN_AVAILABILITY_COMPACT_CENSUS_MEDIA_TYPE);
                 expect(compact.statusCode, compact.body).toBe(200);
@@ -165,6 +168,35 @@ describe("plugin Availability report transaction contract", () => {
                 const { intentCensus, ...inventory } = PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(combined.json());
                 expect(inventory).toEqual(result);
                 expect(intentCensus?.intentReads.map(({ pluginId }) => pluginId)).toEqual([pluginId]);
+
+                const facts = PluginReleaseFactsV1Schema.parse({
+                    ref: { pluginId, version: "1.0.0" },
+                    archiveDigestSha256: `sha256:${"a".repeat(64)}`,
+                    normalizedManifest: {
+                        schemaVersion: 2, id: pluginId, version: "1.0.0", displayName: "Selected",
+                        engines: { happier: "^1.0.0" }, runtime: { apiVersion: 1 }, contributes: {},
+                    },
+                    collectionContracts: [],
+                    uiSlots: [],
+                    packageAssetArchive: { archiveDigestSha256: `sha256:${"b".repeat(64)}`, resources: [] },
+                });
+                await operations.publishRelease({ accountId, input: { facts, sourceClass: "registryPackage" } });
+                await db.pluginMachineMaterialization.updateMany({
+                    where: { accountId, machineId: first!, pluginId },
+                    data: {
+                        sourceClass: "versionedArchive", portableRelease: true,
+                        archiveDigestSha256: facts.archiveDigestSha256, uiArtifacts: [],
+                    },
+                });
+
+                statements.length = 0;
+                const portable = await post(path);
+                expect(portable.statusCode, portable.body).toBe(200);
+                expect(PluginAvailabilityMaterializationsReadActionOutputV1Schema.parse(portable.json()).releases)
+                    .toEqual([facts]);
+                const releaseReads = statements.filter(sql => /FROM\s+(?:"[^"]+"\.)?"AccountPluginRelease"/.test(sql));
+                expect(releaseReads).toHaveLength(1);
+                expect(releaseReads[0]!.split(/\sFROM\s/i, 1)[0]).not.toMatch(/"AccountPluginRelease"\."(?:id|accountId)"/);
             });
         } finally {
             db.$transaction = transaction;

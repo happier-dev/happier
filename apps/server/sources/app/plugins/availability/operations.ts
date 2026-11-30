@@ -162,9 +162,7 @@ type CurrentPlainBrowserArtifactFrame = Readonly<{
     hostedWebPolicy: GeneratedHostedWebAssetPolicyV1;
 }>;
 
-type StoredReleaseRow = Readonly<{
-    id: string;
-    accountId: string;
+type StoredReleaseFactsRow = Readonly<{
     pluginId: string;
     version: string;
     archiveDigestSha256: string;
@@ -173,6 +171,8 @@ type StoredReleaseRow = Readonly<{
     uiSlots: unknown;
     packageAssetArchive: unknown | null;
 }>;
+
+type StoredReleaseRow = StoredReleaseFactsRow & Readonly<{ id: string; accountId: string }>;
 
 type StoredUiArtifactLinkRow = Readonly<{
     contributionId: string;
@@ -287,7 +287,7 @@ function toPrismaJson(value: unknown): Prisma.InputJsonValue {
     return JSON.parse(serialized) as Prisma.InputJsonValue;
 }
 
-function releaseFactsFromRow(row: StoredReleaseRow): PluginReleaseFactsV1 {
+function releaseFactsFromRow(row: StoredReleaseFactsRow): PluginReleaseFactsV1 {
     const manifest = readStoredPluginManifestV2(row.normalizedManifest, row.pluginId);
     const digest = PluginUiArtifactDigestV1Schema.safeParse(row.archiveDigestSha256);
     if (!manifest || manifest.version !== row.version || !digest.success
@@ -914,9 +914,7 @@ function artifactEnvelopeByteLength(input: Readonly<{
         + input.dataEncryptionKey.byteLength;
 }
 
-const storedReleaseSelect = {
-    id: true,
-    accountId: true,
+const storedReleaseFactsSelect = {
     pluginId: true,
     version: true,
     archiveDigestSha256: true,
@@ -924,6 +922,12 @@ const storedReleaseSelect = {
     collectionContracts: true,
     uiSlots: true,
     packageAssetArchive: true,
+} as const satisfies Record<keyof StoredReleaseFactsRow, true>;
+
+const storedReleaseSelect = {
+    id: true,
+    accountId: true,
+    ...storedReleaseFactsSelect,
 } as const satisfies Record<keyof StoredReleaseRow, true>;
 
 async function resolveReleaseTx(
@@ -2019,7 +2023,6 @@ export function createPluginAvailabilityOperations(options: Readonly<{
                 },
                 select: {
                     id: true,
-                    pluginMaterializationRevision: true,
                     pluginMaterializations: {
                         where: pluginFilter,
                         select: {
@@ -2048,11 +2051,7 @@ export function createPluginAvailabilityOperations(options: Readonly<{
             }]));
             const releaseRows = coordinates.size === 0 ? [] : await tx.accountPluginRelease.findMany({
                 where: { accountId: params.accountId, OR: [...coordinates.values()] },
-                select: {
-                    id: true, accountId: true, pluginId: true, version: true,
-                    archiveDigestSha256: true, normalizedManifest: true, collectionContracts: true,
-                    uiSlots: true, packageAssetArchive: true,
-                },
+                select: storedReleaseFactsSelect,
             });
             return { availabilityCursor: account.seq, machines, releaseRows };
         });
