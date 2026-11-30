@@ -130,7 +130,7 @@ type LiveActivityPresentation = Readonly<{
 export type ActivitySurfaceWidgetSessionViewModel = ActivitySurfaceSessionViewModel
     & Pick<LiveActivitySessionFacts, 'work' | 'identity'>
     & LocalActivityPresentationFacts
-    & Readonly<{ sinceMs: number | null }>;
+    & Readonly<{ sinceMs: number | null; previewCeiling: ActivitySurfacePolicy['privacyMode'] }>;
 
 export type ActivitySurfaceItemViewModel = LocalActivityItemForm & Readonly<{
     key: string;
@@ -287,6 +287,7 @@ export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemVi
         ...(widgetFacts ? {
             work: widgetFacts.work,
             identity: widgetFacts.identity,
+            previewCeiling: systemPreviewCeiling,
             sinceMs: (systemPreviewCeiling === 'status_only' ? null : widgetFacts.request?.createdAt)
                 ?? widgetFacts.turnStartedAtMs,
             ...(widgetAsk && projectLocalActivityAskFacts({

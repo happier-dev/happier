@@ -490,6 +490,80 @@ The [Activity owner](../apps/ui/sources/activity/attention/activityAttentionType
 
 [Delivery admission](../apps/ui/sources/activity/delivery/resolveActivitySurfaceDeliveryAdmission.ts) applies exact Home policy and Follow/mute where the source has a Follow identity. The Account's per-surface visibility preferences exclude disabled kinds at admission, before slot selection. Sessions, Workflow Runs, Reviews and Triage are all enabled by default. [Selection](../apps/ui/sources/activity/selection/resolveActivitySurfaceSlots.ts) shares slot limits, priority and dwell with Sessions. The [view model](../apps/ui/sources/activity/presentation/buildActivitySurfaceViewModel.ts) applies the surface's preview ceiling. The expanded desktop notch and widget snapshots expose admitted item fields. Local Live Activities carry the item's state, owner timestamp and opaque open token within the ActivityKit 4 KB limit. They use the same effective Home and device preview ceiling as Sessions. Title-only also shows the item's title. Include-preview adds the safe secondary line supplied by the item owner. Workflow items also carry completed and total steps when the Run reports both. The timestamp is the Run's creation time or the notice's publication time. Remote Live Activity updates use the Session contract. An open resolves against the current viewer and current admission. Mutating work remains with the destination's existing Action.
 
+## Configurable iOS Home Screen widgets (0.3 development)
+
+The app and WidgetKit extension share compact UTF-8 JSON under `happier-home-widgets-v1/` in the Expo Widgets App Group. Each writer atomically replaces a complete file. These are device-local projections. The app uses its current admitted readers and applies the owner's preview ceiling before persisting display fields. E2EE keys, transcripts, workspace paths, provider replies, and credentials stay in the app.
+
+### File contract
+
+All kind strings are lower case. The seven kinds are `workflow`, `sessions`, `triage`, `reviews`, `usage`, `status`, and `metric`. Timestamps and durations are milliseconds, with timestamps measured from the Unix epoch.
+
+| File | Writer | JSON |
+|---|---|---|
+| `entities-<kind>.json` | App | `{"v":1,"entities":[{"id":"<64 lowercase hex>","title":"Build","subtitle":"Waiting","kind":"workflow","needsYou":true,"recency":1796038200000}]}`. Order is needs-you first, then most recent first, then ID. |
+| `placements.json` | Extension | `{"v":1,"placements":[{"id":"<placement id>","kind":"workflow","entityId":"<64 lowercase hex>","showSensitive":false}]}`. Replace with the complete installed inventory. A placement ID is 1–64 ASCII letters, digits, underscores, or hyphens. The extension uses the first 60 entity-ID characters followed by `-s` for show-sensitive or `-h` for hide-sensitive. Equivalent placements can share the file. |
+| `snapshot-<kind>-<placement id>.json` | App | The envelope and template below. Render it only when its version is supported, its `route` matches the chosen `entityId`, and its `showSensitive` matches the placement. Missing files are an unloaded or unavailable pin. |
+
+The app matches each placement with a currently authorized subject using both the kind and the opaque ID. A placement can request a refresh of a matching subject through its existing reader. The file supplies no read credentials or Action inputs. A malformed or unsupported inventory supplies no placements. The app removes snapshots for retired subjects or removed configurations and clears the catalog when widget delivery is disabled. Entity IDs are opaque and Account-qualified.
+
+The Activity reader supplies Session candidates, Workflow Runs, and Triage and Review notices. The active Account's Usage resource supplies spend for Today and the last 30 days. Usage reads start only for matching pins. The active Account's Machine presence reader supplies the fleet count. Unavailable subject sources yield no picker entities. A zero timestamp marks an observation time the owner does not supply.
+
+```json
+{
+  "v": 1,
+  "template": "figure",
+  "title": "Spend today",
+  "source": "Usage",
+  "glyph": "chart.bar",
+  "unit": {"kind": "currency", "code": "USD"},
+  "window": {"start": 1795996800000, "end": 1796083200000, "label": "Today"},
+  "asOf": 1796038200000,
+  "state": "ok",
+  "sensitive": true,
+  "showSensitive": false,
+  "privacy": "status_only",
+  "route": "<64 lowercase hex>",
+  "delta": {"absolute": 5, "percent": 25},
+  "pace": 52.17391304347826,
+  "usual": {"low": 11, "high": 20},
+  "data": {"template": "figure", "value": 25, "compare": {"value": 20, "label": "Yesterday"}}
+}
+```
+
+- `unit.kind` is `count`, `duration`, `bytes`, `percent`, `currency` (with `code`, uppercase ISO 4217), or `rate` (with `per` of `s`, `min`, or `h`).
+- `state` is `ok`, `stale`, `unreachable`, `noAccess`, `deleted`, `empty`, or `signedOut`. `privacy` is the maximum preview allowed by the app and is one of `status_only`, `title_only`, or `include_preview`. The extension applies family and locked-device redaction when rendering. Currency and owner-marked values are sensitive unless the placement opts out.
+- `glyph` is one of `arrow.triangle.branch`, `terminal`, `tray`, `checkmark.seal`, `chart.bar`, `waveform.path.ecg`, or `chart.xyaxis.line`. The `route` value is an opaque current subject token.
+- Optional fields are omitted. `needsYou`, if present, is `{"since":1796038200000,"question":"Approve the release?"}`. The question may be omitted when the preview ceiling hides it. The app computes delta from the supplied comparable value, uses a null percentage when its denominator is zero, extrapolates pace within the window, and emits the low and high of finite comparable observations when there are at least eight prior periods.
+- Text limits are Unicode code points. Title 24, source 28, picker subtitle 40, window and comparison label 16, and question 60.
+
+### Template payloads
+
+Each `data.template` matches the top-level `template`. A point is `{"t":1796038200000,"v":25}`. A missing observation has `v: null`. The app clips to the largest supported draw window. The extension applies family-specific limits to the same payload.
+
+| Template | Data fields and writer limits |
+|---|---|
+| `figure` | `value` (number or null), optional `compare {value,label}` and `better` (`up`, `down`, `none`). |
+| `line` | `shape` (`level` or `cumulative`), then `points`, optional `compare` point array, `limits [{v,label}]` (2 with labels of 14) and `hourlyWeek` (up to 168 points instead of 60 per array). A ranked line chart uses `rows [{label,value,points}]` with up to 6 rows, 12-character labels and 60 points each. |
+| `bars` | `buckets` of up to 31 nonnegative or null points, optional `partial` (boolean) for the last bucket, period total `value`, and `compare {value,label}`. |
+| `meter` | `meter {used,limit,start,resetAt}` and optional `rows [{used,limit,start,resetAt,label}]` of up to 3 with 12-character labels. |
+| `steps` | Up to 12 `steps [{name?,state,startedAt?,endedAt?}]`. Names are 12 characters. Step state is `done`, `running`, `waiting`, `failed`, `skipped`, or `pending`. Optional aggregate fields are `total`, `fraction` and `startedAt`. Use an owner total when available. |
+| `status` | `status` (`ok`, `running`, `waiting`, `failed`, `unknown`), `detail` (40), `since`, and optional `history [{t,state}]` of up to 90 with state `ok`, `failed`, `running`, or `none`. |
+| `list` | `count {exact}` or `count {atLeast,coverage}` (40), and up to 6 `rows [{state,title,whisper?,since,needsYou?,share?}]`. Row state uses the status vocabulary. Title and whisper are each 40 characters. |
+
+The caps follow the widget templates' minimum mark width and spacing. The largest point budget is six rows of 60 points. A point with two widest finite decimal numbers and its JSON punctuation is at most 65 bytes. JSON-escaped label text can take six bytes per code point. The fixture fills the largest forms with wide numbers and escaped text and measures UTF-8 bytes on the actual serialized output.
+
+| Kind | Largest filled fixture |
+|---|---:|
+| Workflow | 6,095 bytes |
+| Sessions | 5,231 bytes |
+| Triage | 5,231 bytes |
+| Reviews | 5,231 bytes |
+| Usage | 22,168 bytes |
+| Status | 6,095 bytes |
+| Metric | 24,404 bytes |
+
+The app batches one WidgetCenter reload when a placed snapshot's material projection changes or is removed. It refreshes and requests a reload every 30 minutes while the enabled app is active. iOS can coalesce timeline reloads.
+
 ## Related
 
 [Collection presentation](collection-presentation.md), [Plugin platform](plugin-platform.md), [DESIGN.md](../DESIGN.md), [UI instructions](../apps/ui/AGENTS.md).

@@ -61,6 +61,8 @@ import {
 import {
     createLiveActivityRemoteTargetRegistry,
 } from '../liveActivities/registerLiveActivityRemoteTarget';
+import { projectHomeWidgetActivitySubjects } from '../widgets/homeWidgetActivitySubjects';
+import { HomeWidgetPublication } from '../widgets/HomeWidgetPublication';
 import { resolveIosActivitySurfacePolicies } from './resolveIosActivitySurfacePolicies';
 import {
     markLiveActivityRemoteTargetEnded,
@@ -1252,7 +1254,15 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         sourceOverview,
     ]);
 
-    return null;
+    return (
+        <HomeWidgetPublication
+            fingerprint={JSON.stringify([widgetOverview.fingerprint, widgetAdmission.fingerprint, widgetPolicy.widgets.showPreviewText])}
+            enabled={widgetPolicy.widgets.enabled}
+            appState={appStateStatus}
+            read={() => projectHomeWidgetActivitySubjects(widgetAdmission, audienceScopes, widgetPolicy)}
+            localSettings={localSettings}
+        />
+    );
 }
 
 export default ActivitySurfacesRuntime;
