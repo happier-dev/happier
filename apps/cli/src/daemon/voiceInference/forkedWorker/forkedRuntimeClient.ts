@@ -556,7 +556,7 @@ export function createForkedVoiceInferenceRuntimeClient(
           throw createVoiceInferenceError('internal_error', 'voice_inference_worker_unexpected_result');
         }
         return {
-          bytes: Buffer.from(frame.result.bytesBase64, 'base64'),
+          bytes: frame.result.bytes,
           output: frame.result.output,
           name: frame.result.name,
         };

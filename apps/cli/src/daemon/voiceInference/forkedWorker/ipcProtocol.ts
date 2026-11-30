@@ -10,8 +10,8 @@
  * Wire format: each frame is a 4-byte big-endian unsigned length prefix followed by
  * exactly that many bytes of payload. This survives partial reads and never relies
  * on a delimiter appearing inside arbitrary payloads. The payload is UTF-8 JSON, except
- * for `stt_stream_append`, whose PCM travels as raw bytes: a 0x00 marker (JSON never starts
- * with it), a 4-byte big-endian JSON header length, the JSON header, then the raw PCM bytes.
+ * for `stt_stream_append` and synthesis results, whose audio travels as raw bytes: a 0x00 marker (JSON never starts
+ * with it), a 4-byte big-endian JSON header length, the JSON header, then the raw audio bytes.
  * The frame ceiling covers the whole payload in both forms.
  *
  * Request/response is correlated by `id` and every request receives exactly one terminal
@@ -125,7 +125,7 @@ export type VoiceInferenceWorkerResultPayload =
   | Readonly<{
       kind: 'synthesize';
       output: DaemonVoiceInferenceAudioOutput;
-      bytesBase64: string;
+      bytes: Uint8Array;
       name: string | null;
     }>
   | Readonly<{ kind: 'transcribe'; text: string; language: string | null }>
@@ -152,7 +152,7 @@ const BINARY_TAIL_HEADER_BYTES = 1 + 4;
  * Conservative fallback per-frame ceiling (M2). The real ceiling is the centralized
  * `resolveVoiceInferenceWorkerMaxFrameBytes()` knob, injected by the client/runner; this
  * fallback only applies when no bound is passed (e.g. a low-level unit test). It is far
- * below the historical 64 MiB so a single base64-inflated TTS frame cannot balloon daemon
+ * below the historical 64 MiB so a single TTS frame cannot balloon daemon
  * memory. Direct TTS with a larger terminal result is rejected by the child with the typed
  * `output_too_large` contract; this IPC has no chunk producer.
  */
@@ -162,8 +162,11 @@ export function encodeVoiceInferenceWorkerFrame(
   frame: VoiceInferenceWorkerFrame,
   maxFrameBytes: number = DEFAULT_MAX_FRAME_BYTES,
 ): Buffer {
-  const tail = frame.kind === 'stt_stream_append' ? frame.pcm16Bytes : null;
-  const json = Buffer.from(JSON.stringify(frame.kind === 'stt_stream_append' ? { ...frame, pcm16Bytes: undefined } : frame), 'utf8');
+  const synthesis = frame.kind === 'result' && frame.result.kind === 'synthesize' ? frame.result : null;
+  const tail = frame.kind === 'stt_stream_append' ? frame.pcm16Bytes : synthesis?.bytes ?? null;
+  const header = frame.kind === 'stt_stream_append' ? { ...frame, pcm16Bytes: undefined }
+    : synthesis ? { ...frame, result: { ...synthesis, bytes: undefined } } : frame;
+  const json = Buffer.from(JSON.stringify(header), 'utf8');
   const payloadBytes = tail ? BINARY_TAIL_HEADER_BYTES + json.byteLength + tail.byteLength : json.byteLength;
   if (payloadBytes > maxFrameBytes) {
     throw new Error('voice_inference_worker_frame_too_large');
@@ -191,34 +194,55 @@ export function createVoiceInferenceWorkerFrameDecoder(
 ): Readonly<{
   push: (chunk: Buffer) => VoiceInferenceWorkerFrame[];
 }> {
-  let buffer: Buffer = Buffer.alloc(0);
+  let chunks: Buffer[] = [];
+  let bufferedBytes = 0;
 
   return {
     push(chunk: Buffer): VoiceInferenceWorkerFrame[] {
-      buffer = buffer.byteLength === 0 ? chunk : Buffer.concat([buffer, chunk]);
+      if (chunk.byteLength > 0) {
+        chunks.push(chunk);
+        bufferedBytes += chunk.byteLength;
+      }
       const frames: VoiceInferenceWorkerFrame[] = [];
-      while (buffer.byteLength >= LENGTH_PREFIX_BYTES) {
-        const frameLength = buffer.readUInt32BE(0);
+      while (bufferedBytes >= LENGTH_PREFIX_BYTES) {
+        // At most four chunks are visited, even when the prefix itself is fragmented.
+        const first = chunks[0];
+        let frameLength: number;
+        if (first.byteLength >= LENGTH_PREFIX_BYTES) {
+          frameLength = first.readUInt32BE(0);
+        } else {
+          const prefix = Buffer.allocUnsafe(LENGTH_PREFIX_BYTES);
+          let copied = 0;
+          for (const part of chunks) {
+            copied += part.copy(prefix, copied, 0, LENGTH_PREFIX_BYTES - copied);
+            if (copied === LENGTH_PREFIX_BYTES) break;
+          }
+          frameLength = prefix.readUInt32BE(0);
+        }
         if (frameLength > maxFrameBytes) {
           throw new Error('voice_inference_worker_frame_too_large');
         }
         const totalLength = LENGTH_PREFIX_BYTES + frameLength;
-        if (buffer.byteLength < totalLength) {
-          break;
-        }
+        if (bufferedBytes < totalLength) break;
+        const buffer = chunks.length === 1 ? first : Buffer.concat(chunks, bufferedBytes);
         const payload = buffer.subarray(LENGTH_PREFIX_BYTES, totalLength);
-        buffer = buffer.subarray(totalLength);
+        bufferedBytes -= totalLength;
+        chunks = bufferedBytes > 0 ? [buffer.subarray(totalLength)] : [];
         if (payload[0] === BINARY_TAIL_MARKER) {
           // Raw-tail frame: a header length that overruns the payload is corrupt and terminates the channel.
           const jsonLength = payload.byteLength >= BINARY_TAIL_HEADER_BYTES ? payload.readUInt32BE(1) : -1;
           if (jsonLength < 0 || BINARY_TAIL_HEADER_BYTES + jsonLength > payload.byteLength) {
             throw new Error('voice_inference_worker_frame_malformed');
           }
-          // The encoder uses the binary tail only for stream-append request frames.
-          const header = JSON.parse(payload.subarray(BINARY_TAIL_HEADER_BYTES, BINARY_TAIL_HEADER_BYTES + jsonLength).toString('utf8')) as Omit<
-            Extract<VoiceInferenceWorkerRequestFrame, { kind: 'stt_stream_append' }>, 'pcm16Bytes'
-          >;
-          frames.push({ ...header, pcm16Bytes: payload.subarray(BINARY_TAIL_HEADER_BYTES + jsonLength) });
+          const header = JSON.parse(payload.subarray(BINARY_TAIL_HEADER_BYTES, BINARY_TAIL_HEADER_BYTES + jsonLength).toString('utf8')) as VoiceInferenceWorkerFrame;
+          const bytes = payload.subarray(BINARY_TAIL_HEADER_BYTES + jsonLength);
+          if (header.kind === 'stt_stream_append') {
+            frames.push({ ...header, pcm16Bytes: bytes });
+          } else if (header.kind === 'result' && header.result?.kind === 'synthesize') {
+            frames.push({ ...header, result: { ...header.result, bytes } });
+          } else {
+            throw new Error('voice_inference_worker_frame_malformed');
+          }
           continue;
         }
         const json = payload.toString('utf8');
@@ -249,7 +273,7 @@ const VoiceInferenceWorkerResultPayloadSchema = z.discriminatedUnion('kind', [
   z.object({
     kind: z.literal('synthesize'),
     output: DaemonVoiceInferenceAudioOutputSchema,
-    bytesBase64: z.string(),
+    bytes: z.custom<Uint8Array>((value) => value instanceof Uint8Array),
     name: z.nullable(z.string()),
   }),
   z.object({
@@ -276,7 +300,7 @@ const VoiceInferenceWorkerResultPayloadSchema = z.discriminatedUnion('kind', [
   }),
 ]);
 
-const VoiceInferenceWorkerResponseFrameSchema = z.union([
+const VoiceInferenceWorkerResponseFrameSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('result'), id: z.string(), result: VoiceInferenceWorkerResultPayloadSchema }),
   z.object({ kind: z.literal('error'), id: z.string(), code: z.string(), message: z.string(), failureCause: z.optional(ActionFailureCauseV1Schema) }),
   z.object({

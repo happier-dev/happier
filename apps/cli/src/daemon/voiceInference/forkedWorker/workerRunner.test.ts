@@ -97,7 +97,7 @@ describe('voice inference worker runner', () => {
     });
     const synthResult = fake.responses.find((frame) => frame.kind === 'result' && frame.id === 's-1');
     if (synthResult?.kind === 'result' && synthResult.result.kind === 'synthesize') {
-      expect(Buffer.from(synthResult.result.bytesBase64, 'base64').toString('utf8')).toBe('child-audio');
+      expect(Buffer.from(synthResult.result.bytes).toString('utf8')).toBe('child-audio');
     } else {
       throw new Error('expected synthesize result');
     }

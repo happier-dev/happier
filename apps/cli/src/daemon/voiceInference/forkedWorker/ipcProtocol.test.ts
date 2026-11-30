@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   createVoiceInferenceWorkerFrameDecoder,
@@ -29,6 +29,35 @@ describe('voice inference worker ipc protocol', () => {
     platforms: ['darwin' as const],
     architectures: ['arm64' as const],
   };
+
+  it('carries 1 MiB of synthesis audio in the binary tail with bounded overhead', () => {
+    const bytes = Buffer.alloc(1024 * 1024, 173);
+    const frame = { kind: 'result', id: 'tts', result: { kind: 'synthesize',
+      output: { codec: 'wav', mimeType: 'audio/wav' }, bytes, name: null } } as const;
+    const encoded = encodeVoiceInferenceWorkerFrame(frame);
+    expect(encoded[4]).toBe(0x00);
+    expect(encoded.byteLength).toBeLessThan(bytes.byteLength + 512);
+    expect(parseVoiceInferenceWorkerResponseFrame(createVoiceInferenceWorkerFrameDecoder().push(encoded)[0])).toEqual(frame);
+    const payloadBytes = encoded.byteLength - 4;
+    expect(() => encodeVoiceInferenceWorkerFrame(frame, payloadBytes - 1)).toThrow(/too_large/);
+    expect(encodeVoiceInferenceWorkerFrame(frame, payloadBytes)).toEqual(encoded);
+  });
+
+  it('coalesces a 1 MiB frame only when complete across 64 chunks', () => {
+    const frame = { kind: 'stt_stream_append', id: 'pcm', sessionId: 's', seq: 0,
+      pcm16Bytes: Buffer.alloc(1024 * 1024 - 128, 21) } as const;
+    const encoded = encodeVoiceInferenceWorkerFrame(frame);
+    const decoder = createVoiceInferenceWorkerFrameDecoder();
+    const concat = vi.spyOn(Buffer, 'concat');
+    try {
+      const decoded = [];
+      for (let offset = 0; offset < encoded.length; offset += 16 * 1024) {
+        decoded.push(...decoder.push(encoded.subarray(offset, offset + 16 * 1024)));
+      }
+      expect(concat.mock.calls.length).toBeLessThanOrEqual(2);
+      expect(decoded).toEqual([frame]);
+    } finally { concat.mockRestore(); }
+  });
 
   it('round-trips a request frame through encode/decode', () => {
     const frame: VoiceInferenceWorkerFrame = {
@@ -198,7 +227,7 @@ describe('voice inference worker ipc protocol', () => {
         parseVoiceInferenceWorkerResponseFrame({
           kind: 'result',
           id: 'p',
-          result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/mpeg' }, bytesBase64: '', name: null },
+          result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/mpeg' }, bytes: new Uint8Array(), name: null },
         }),
       ).toThrow();
     });

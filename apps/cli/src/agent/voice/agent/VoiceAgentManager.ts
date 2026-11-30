@@ -447,6 +447,35 @@ export class VoiceAgentManager {
     return await this.fitHistoryPrompt(voiceAgent, history, render, stream.preparationAbortController.signal);
   }
 
+  private async prepareChatTurn(
+    voiceAgent: VoiceAgentInstance,
+    userText: string,
+    stream?: VoiceAgentTurnStreamState,
+    durableUserTranscriptLocalId?: string,
+    executionRunId?: string,
+  ) {
+    const prepareFollow = (prompt: string) => this.prepareFollowContextForPrompt(
+      voiceAgent.chatBackend, prompt, durableUserTranscriptLocalId, executionRunId,
+      stream ? AbortSignal.any([voiceAgent.chatBackend.getRuntimeLifetimeSignal(), stream.preparationAbortController.signal])
+        : voiceAgent.chatBackend.getRuntimeLifetimeSignal(),
+    );
+    if (voiceAgent.chatSessionSeeded && !voiceAgent.chatInstructionsDirty) {
+      const basePrompt = buildVoiceAgentUserTurnPrompt({ userText });
+      const [preparation, baseFollowContext] = await Promise.all([
+        this.prepareSystemAppendBlocks(voiceAgent, stream),
+        prepareFollow(basePrompt),
+      ]);
+      const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+      // A changed instruction stack enlarges the prompt and changes Follow's
+      // available context allowance. Only that case requires another preparation.
+      const followContext = turn.prompt === basePrompt ? baseFollowContext : await prepareFollow(turn.prompt);
+      return { ...preparation, ...turn, followContext };
+    }
+    const preparation = await this.prepareSystemAppendBlocks(voiceAgent, stream);
+    const turn = await this.buildChatTurnPrompt(voiceAgent, userText, stream);
+    return { ...preparation, ...turn, followContext: await prepareFollow(turn.prompt) };
+  }
+
   private async prepareFollowContextForPrompt(
     backend: ExecutionRunHostRuntime,
     prompt: string,
@@ -919,10 +948,6 @@ export class VoiceAgentManager {
         profileId: params.profileId ?? null,
         sessionId: params.contextSessionId ?? null,
       };
-      const preparation = await this.resolvePromptPreparation({ ...systemAppendBlocksContext, signal: startSignal });
-      ensureCurrentStart();
-      const systemAppendBlocks = preparation.systemAppendBlocks;
-      const memoryRecallGuidanceEnabled = preparation.memoryRecallGuidanceEnabled;
       const resume = (() => {
         const handle = params.resumeHandle ?? null;
         if (!handle) return { chatSessionId: null as string | null, commitSessionId: null as string | null };
@@ -970,13 +995,6 @@ export class VoiceAgentManager {
       const clearCommitBuffer = () => {
         if (instanceForCleanup) instanceForCleanup.commitBuffer = '';
       };
-      // Execution-run provisioning follows the native runtime's lifetime and
-      // transport budgets. A model-response deadline cannot bound preparation.
-      const { runtimeId: chatSessionId } = await chatBackend.provisionRuntime(
-        resume.chatSessionId ? { resumeRuntimeId: resume.chatSessionId } : undefined,
-      );
-      ensureCurrentStart();
-
       const instance: VoiceAgentInstance = {
         actionTransport,
         id: voiceAgentId,
@@ -986,7 +1004,7 @@ export class VoiceAgentManager {
         readHistoryContextWindowTokens: options?.readHistoryContextWindowTokens,
         chatBackend,
         replacementChatBackend: null,
-        chatSessionId,
+        chatSessionId: '',
         commitIsolation: params.commitIsolation === true,
         commitBackend: null,
         commitSessionId: null,
@@ -1010,10 +1028,10 @@ export class VoiceAgentManager {
         ...(params.connectedServices !== undefined ? { connectedServices: params.connectedServices } : {}),
         ...(params.commitConnectedServices !== undefined ? { commitConnectedServices: params.commitConnectedServices } : {}),
         requestedDisabledActionIds: disabledActionIds,
-        disabledActionIds: [...new Set([...disabledActionIds, ...preparation.disabledActionIds])],
-        memoryRecallGuidanceEnabled,
+        disabledActionIds: [...disabledActionIds],
+        memoryRecallGuidanceEnabled: false,
         systemAppendBlocksContext,
-        systemAppendBlocks: [...systemAppendBlocks],
+        systemAppendBlocks: [],
         chatSessionSeeded: false,
         chatInstructionsDirty: false,
         welcomed: Boolean(resume.chatSessionId),
@@ -1054,10 +1072,18 @@ export class VoiceAgentManager {
       instanceForCleanup = instance;
       instance.unsubscribeChatMessages = this.subscribeToChatBackend(instance, chatBackend, instance.chatGeneration);
 
-      if (resume.commitSessionId) {
-        await this.ensureCommitBackendSession(instance);
-        ensureCurrentStart();
-      }
+      // All provisional runtimes are owned by the unpublished instance before any
+      // preparation awaits. Stop and startup failure share its idempotent disposer.
+      const [preparation, chatRuntime] = await Promise.all([
+        this.resolvePromptPreparation({ ...systemAppendBlocksContext, signal: startSignal }),
+        chatBackend.provisionRuntime(resume.chatSessionId ? { resumeRuntimeId: resume.chatSessionId } : undefined),
+        resume.commitSessionId ? this.ensureCommitBackendSession(instance) : Promise.resolve(),
+      ]);
+      ensureCurrentStart();
+      instance.chatSessionId = chatRuntime.runtimeId;
+      instance.systemAppendBlocks = [...preparation.systemAppendBlocks];
+      instance.memoryRecallGuidanceEnabled = preparation.memoryRecallGuidanceEnabled;
+      instance.disabledActionIds = [...new Set([...disabledActionIds, ...preparation.disabledActionIds])];
 
       const bootstrapMode = params.bootstrapMode ?? 'none';
       let preparedInstructionsFor: VoicePromptPreparation['preparedInstructionsFor'];
@@ -1160,13 +1186,8 @@ export class VoiceAgentManager {
     if (voiceAgent.lifecycleInFlight || voiceAgent.inFlight) throw new VoiceAgentError('VOICE_AGENT_BUSY', 'Voice agent busy');
 
 		    const run = (async () => {
-		      const { ensureCurrent } = await this.prepareSystemAppendBlocks(voiceAgent);
-		      voiceAgent.clearChatBuffer();
-          const { prompt } = await this.buildChatTurnPrompt(voiceAgent, params.userText);
-          const followContext = await this.prepareFollowContextForPrompt(
-            voiceAgent.chatBackend,
-            prompt,
-          );
+		      const { ensureCurrent, prompt, followContext } = await this.prepareChatTurn(voiceAgent, params.userText);
+          voiceAgent.clearChatBuffer();
           ensureCurrent();
 		      await runVoiceAgentTurn(voiceAgent.chatBackend,
             () => this.deliverPrompt(voiceAgent, voiceAgent.chatBackend, voiceAgent.chatSessionId, prompt, undefined, followContext),
@@ -1300,14 +1321,8 @@ export class VoiceAgentManager {
 
     const run = (async () => {
       try {
-        const { ensureCurrent, preparedInstructionsFor } = await this.prepareSystemAppendBlocks(voiceAgent, stream);
-        const { prompt, omittedTurns } = await this.buildChatTurnPrompt(voiceAgent, params.userText, stream);
-        const followContext = await this.prepareFollowContextForPrompt(
-          voiceAgent.chatBackend,
-          prompt,
-          params.durableUserTranscriptLocalId,
-          params.voiceAgentId,
-          AbortSignal.any([voiceAgent.chatBackend.getRuntimeLifetimeSignal(), stream.preparationAbortController.signal]),
+        const { ensureCurrent, preparedInstructionsFor, prompt, omittedTurns, followContext } = await this.prepareChatTurn(
+          voiceAgent, params.userText, stream, params.durableUserTranscriptLocalId, params.voiceAgentId,
         );
         // Follow hydration is an awaited network read, so a barge-in or explicit
         // cancel can land while it is pending. Delivery is the provider effect

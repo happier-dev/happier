@@ -159,7 +159,7 @@ describe('forked voice inference runtime client', () => {
           reply({
             kind: 'result',
             id: frame.id,
-            result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytesBase64: audio.toString('base64'), name: 'forked.wav' },
+            result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytes: audio, name: 'forked.wav' },
           });
         }
       },
@@ -234,7 +234,7 @@ describe('forked voice inference runtime client', () => {
             result: {
               kind: 'synthesize',
               output: { codec: 'wav', mimeType: 'audio/wav' },
-              bytesBase64: Buffer.from('healthy-successor').toString('base64'),
+              bytes: Buffer.from('healthy-successor'),
               name: 'healthy.wav',
             },
           });
@@ -888,7 +888,7 @@ describe('forked voice inference runtime client', () => {
               result: {
                 kind: 'synthesize',
                 output: { codec: 'wav', mimeType: 'audio/wav' },
-                bytesBase64: Buffer.from(`replacement-${generation}`).toString('base64'),
+                bytes: Buffer.from(`replacement-${generation}`),
                 name: 'replacement.wav',
               },
             });
@@ -955,7 +955,7 @@ describe('forked voice inference runtime client', () => {
       result: {
         kind: 'synthesize',
         output: { codec: 'wav', mimeType: 'audio/wav' },
-        bytesBase64: Buffer.from('stale-cancelled-output').toString('base64'),
+        bytes: Buffer.from('stale-cancelled-output'),
         name: 'stale.wav',
       },
     });
@@ -1272,7 +1272,7 @@ describe('forked voice inference runtime client', () => {
             reply({
               kind: 'result',
               id: frame.id,
-              result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytesBase64: Buffer.from(`gen-${spawnCount}`).toString('base64'), name: 'r.wav' },
+              result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytes: Buffer.from(`gen-${spawnCount}`), name: 'r.wav' },
             });
           }
         },
@@ -1541,7 +1541,7 @@ describe('forked voice inference runtime client', () => {
       result: {
         kind: 'synthesize',
         output: { codec: 'wav', mimeType: 'audio/wav' },
-        bytesBase64: Buffer.from('late-old').toString('base64'),
+        bytes: Buffer.from('late-old'),
         name: 'late-old.wav',
       },
     });
@@ -1582,7 +1582,7 @@ describe('forked voice inference runtime client', () => {
                 result: {
                   kind: 'synthesize',
                   output: { codec: 'wav', mimeType: 'audio/wav' },
-                  bytesBase64: Buffer.from(`replacement-${generation}`).toString('base64'),
+                  bytes: Buffer.from(`replacement-${generation}`),
                   name: 'replacement.wav',
                 },
               });
@@ -1668,7 +1668,7 @@ describe('forked voice inference runtime client', () => {
             return; // broken worker: never answers
           }
           if (frame.kind === 'synthesize') {
-            reply({ kind: 'result', id: frame.id, result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytesBase64: Buffer.from(`gen-${generation}`).toString('base64'), name: 'r.wav' } });
+            reply({ kind: 'result', id: frame.id, result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytes: Buffer.from(`gen-${generation}`), name: 'r.wav' } });
           }
         },
       });
@@ -1744,13 +1744,13 @@ describe('forked voice inference runtime client', () => {
               result: {
                 kind: 'synthesize',
                 output: { codec: 'wav', mimeType: 'audio/mpeg' },
-                bytesBase64: 'AAA=',
+                bytes: Buffer.from('AAA=', 'base64'),
                 name: 'invalid.wav',
               },
             } as unknown as VoiceInferenceWorkerResponseFrame);
             return;
           }
-          reply({ kind: 'result', id: frame.id, result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytesBase64: Buffer.from(`gen-${generation}`).toString('base64'), name: 'r.wav' } });
+          reply({ kind: 'result', id: frame.id, result: { kind: 'synthesize', output: { codec: 'wav', mimeType: 'audio/wav' }, bytes: Buffer.from(`gen-${generation}`), name: 'r.wav' } });
         },
       });
       return {

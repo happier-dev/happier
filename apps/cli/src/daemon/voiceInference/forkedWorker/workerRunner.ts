@@ -95,37 +95,24 @@ export function createVoiceInferenceWorkerRunner(
     id: string,
     synthesized: Awaited<ReturnType<VoiceInferenceRuntime['synthesizeTts']>>,
   ): void {
-    // The runtime is terminal-buffered today. Check the base64 payload length before allocating
-    // it: there is no partial-result producer on this IPC wire, so an over-ceiling result must
-    // settle as a typed error rather than be dropped and force the daemon into a timeout/restart.
-    const resultWithoutAudio = {
-      kind: 'result' as const,
-      id,
-      result: {
-        kind: 'synthesize' as const,
-        output: synthesized.output,
-        bytesBase64: '',
-        name: synthesized.name ?? null,
-      },
-    };
-    const encodedAudioBytes = Math.ceil(synthesized.bytes.byteLength / 3) * 4;
-    const resultBytes = Buffer.byteLength(JSON.stringify(resultWithoutAudio), 'utf8') + encodedAudioBytes;
-    if (resultBytes > maxFrameBytes) {
-      send({
-        kind: 'error',
-        id,
-        code: 'output_too_large',
-        message: 'voice_inference_tts_output_too_large',
-      });
+    // The codec owns the exact payload ceiling, including the raw audio tail.
+    let encoded: Buffer;
+    try {
+      encoded = encodeVoiceInferenceWorkerFrame({
+        kind: 'result', id,
+        result: { kind: 'synthesize', output: synthesized.output,
+          bytes: synthesized.bytes, name: synthesized.name ?? null },
+      }, maxFrameBytes);
+    } catch (error) {
+      if (!(error instanceof Error) || error.message !== 'voice_inference_worker_frame_too_large') throw error;
+      send({ kind: 'error', id, code: 'output_too_large', message: 'voice_inference_tts_output_too_large' });
       return;
     }
-    send({
-      ...resultWithoutAudio,
-      result: {
-        ...resultWithoutAudio.result,
-        bytesBase64: Buffer.from(synthesized.bytes).toString('base64'),
-      },
-    });
+    try {
+      params.transport.write(encoded);
+    } catch (error) {
+      params.onError?.('[voiceInferenceWorkerRunner] write failed', error);
+    }
   }
 
   async function resolveRuntime(): Promise<VoiceInferenceRuntime> {

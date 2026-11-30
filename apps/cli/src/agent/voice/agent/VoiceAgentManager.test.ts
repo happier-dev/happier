@@ -551,6 +551,67 @@ function createPromptCaptureBackend(
 }
 
 describe('VoiceAgentManager', () => {
+  it.each([false, true])('enters seeded instruction reads and Follow hydration concurrently (instructions changed: %s)', async changed => {
+    const follow = await createAccountVoiceFollowTransportFixture({
+      localId: 'parallel-follow', userMessageSeq: 19, holdHydration: true,
+    });
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    let armed = false;
+    let instructionEntered = false;
+    const followPrompts: string[] = [];
+    const backend = createDeterministicBackend('parallel-turn', { session: follow.session });
+    const manager = new VoiceAgentManager({ createRuntime: () => backend,
+      resolvePromptPreparation: createInstructionBlocksResolver(async () => {
+        if (armed) { instructionEntered = true; await gate; }
+        return armed && changed ? 'Changed instruction' : 'Unchanged instruction';
+      }),
+      prepareFollowContext: async input => { followPrompts.push(input.requiredPrompt); return follow.prepareFollowContext(input); },
+    });
+    try {
+      const { voiceAgentId } = await manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+        idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'ready_handshake' });
+      armed = true;
+      const stream = await manager.startTurnStream({ voiceAgentId, userText: 'next question', durableUserTranscriptLocalId: 'parallel-follow' });
+      try {
+        for (let i = 0; i < 30; i++) await Promise.resolve();
+        expect(instructionEntered).toBe(true);
+        expect(followPrompts).toHaveLength(1);
+      } finally { release(); follow.releaseHydration(); }
+      await readVoiceAgentTurnStreamUntilDone({ manager, voiceAgentId, streamId: stream.streamId });
+      expect(backend.getSeenPrompts().at(-1)).toContain('next question');
+      expect(followPrompts).toHaveLength(changed ? 2 : 1);
+      if (changed) expect(followPrompts[1]).toContain('Changed instruction');
+    } finally { release(); follow.releaseHydration(); await manager.dispose(); await follow.dispose(); }
+  });
+
+  it.each([false, true])('enters cold prompt and runtime provisioning concurrently (resume: %s)', async resumed => {
+    let release!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const entered: string[] = [];
+    const backend = createDeterministicBackend('parallel-start', {
+      onOpen: async () => { entered.push('runtime'); await gate; },
+    });
+    const commit = createDeterministicBackend('parallel-commit', {
+      onOpen: async () => { entered.push('commit'); await gate; },
+    });
+    const manager = new VoiceAgentManager({ createRuntime: input => input.modelRole === 'commit' ? commit : backend,
+      resolvePromptPreparation: async () => { entered.push('prompt'); await gate;
+        return { systemAppendBlocks: [], memoryRecallGuidanceEnabled: false, disabledActionIds: [] }; } });
+    const starting = manager.start({ backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      chatModelId: 'chat', commitModelId: 'commit', permissionIntent: 'read-only',
+      idleTtlSeconds: 60, initialContext: '', bootstrapMode: 'none',
+      ...(resumed ? { resumeHandle: { kind: 'voice_agent_sessions.v1' as const,
+        backendTarget: { kind: 'backend' as const, backendId: 'claude' },
+        chatProviderSessionId: 'chat-existing', commitProviderSessionId: 'commit-existing' } } : {}),
+    });
+    try {
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(entered.sort()).toEqual(resumed ? ['commit', 'prompt', 'runtime'] : ['prompt', 'runtime']);
+    } finally { release(); await starting; await manager.dispose(); }
+  });
+
   it('accepts a completed nonliteral warm-up turn and never replays its text', async () => {
     const backend = createPromptCaptureBackend([
       { responseText: 'Warm-up completed successfully.' }, { responseText: 'Real answer.' }, { responseText: 'Instruction.' },
@@ -1265,7 +1326,8 @@ describe('VoiceAgentManager', () => {
     const outcome = starting.catch(error => error);
     try {
       expect(manager.isTurnInFlight('provisioning-occurrence')).toBe(true);
-      expect(manager.readCurrentRuntimeOccurrence('provisioning-occurrence')).toBeNull();
+      // W3A-04 starts provisioning alongside the still-pending prompt read.
+      expect(manager.readCurrentRuntimeOccurrence('provisioning-occurrence')?.runtime).toBe(runtime);
       expect(manager.readCurrentRuntimeAuthority('provisioning-occurrence')).toBeNull();
       releasePreparation();
       await entered;
