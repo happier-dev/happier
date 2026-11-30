@@ -12,6 +12,7 @@ import {
 import { resolveActivitySurfaceSlots } from './resolveActivitySurfaceSlots';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 import { projectUiSessionAwareness } from '@/sync/domains/session/awareness/sessionAwareness';
+import type { ActivityAttentionItem } from '@/activity/attention/activityAttentionTypes';
 
 afterEach(() => sessionRuntimeObservations.clear());
 
@@ -30,6 +31,28 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 describe('resolveActivitySurfaceSlots', () => {
+    it('gives a Workflow decision the existing capped primary slot', () => {
+        const item: ActivityAttentionItem = {
+            kind: 'item',
+            scope: { serverId: 'server-a', accountId: 'account-a' },
+            subject: { kind: 'workflow_run', runId: 'run-a' },
+            sourceKey: 'run-a', occurrenceKey: 'invocation-a', activityInstanceKey: 'workflow-a',
+            meaningfulActivityAt: 990, active: true, hasAttention: true, priority: 8,
+            workStatus: { state: 'waiting_for_review', bucket: 'needs_you', tone: 'attention', attentionType: 'decision', word: 'Review' },
+            attentionState: 'action_required', title: 'Workflow', subtitle: 'Review step',
+            openTarget: { kind: 'workflow_run', id: 'run-a', serverId: 'server-a', invocationId: 'invocation-a' },
+            openRoute: '/workflows/runs/run-a', template: 'needs_you',
+        };
+        const overview = buildActivityOverviewSnapshot({ sessions: [], nowMs: 1_000 });
+        const slots = resolveActivitySurfaceSlots({
+            overview: { ...overview, items: [item] },
+            selection: createLiveActivitySelectionSpec(resolveActivitySurfacePolicy({
+                liveActivitiesMode: 'attention', liveActivitiesStrategy: 'dynamic_primary',
+            })),
+        });
+        expect(slots.selectedCandidates).toEqual([item]);
+        expect(slots.selectedSessions).toEqual([]);
+    });
     it.each(['runtime', 'content', 'stale'] as const)('keeps dwell recency separate from runtime freshness: %s', (recency) => {
         const now = 1_000_000;
         const previous = createSessionFixture({ id: 'previous-dwell', serverId: 'server-a',

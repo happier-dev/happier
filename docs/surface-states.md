@@ -482,6 +482,14 @@ Plugin Resource hooks retain their store snapshot when host mount activity turns
 
 The shared Plugin UI `useSessionState` / `useSessionStates` hooks consume that same host activity eligibility. They retain the last ready Session snapshot while inactive, release watches and pending reads, ignore retired callbacks, and re-read on reactivation. The host's `readSession` remains the snapshot authority; these hooks add no cache, timer or Session status classifier. Providers without an activity fact remain live.
 
+## Activity items (0.3 development)
+
+The [Activity owner](../apps/ui/sources/activity/attention/activityAttentionTypes.ts) accepts Sessions and scoped work items. A work item carries the exact Home and Account, a typed subject, a stable source identity and an occurrence identity. Its presentation includes a shared work status, a safe title and secondary line, and an open target. Use `status` for a phase or quiet update, `progress` when the source owns both completed and total counts, and `needs_you` for a committed hold or an explicit decision.
+
+[Workflow Runs](../apps/ui/sources/activity/source/buildWorkflowActivityItem.ts) enter from the scoped Inbox Follow reader or an actively viewed Run. The committed Run summary owns holds and progress. A hold opens its invocation or held Session. [Triage and Review](../apps/ui/sources/activity/source/buildAccountNoticeActivityItem.ts) enter through existing Account notice publication and retire when that reader reports the notice resolved. An ordinary notice stays quiet. A decision or requested Review verdict can take a needs-you slot.
+
+[Delivery admission](../apps/ui/sources/activity/delivery/resolveActivitySurfaceDeliveryAdmission.ts) applies exact Home policy and Follow/mute where the source has a Follow identity. [Selection](../apps/ui/sources/activity/selection/resolveActivitySurfaceSlots.ts) shares slot limits, priority and dwell with Sessions. The [view model](../apps/ui/sources/activity/presentation/buildActivitySurfaceViewModel.ts) applies the surface's preview ceiling. The expanded desktop notch and widget snapshots expose admitted item fields. New local Live Activities expose status and an opaque open token within the ActivityKit 4 KB limit. Remote Live Activity updates use the Session contract. An open resolves against the current viewer and current admission. Mutating work remains with the destination's existing Action.
+
 ## Related
 
 [Collection presentation](collection-presentation.md), [Plugin platform](plugin-platform.md), [DESIGN.md](../DESIGN.md), [UI instructions](../apps/ui/AGENTS.md).

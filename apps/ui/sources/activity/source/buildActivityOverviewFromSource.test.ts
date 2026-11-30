@@ -1,4 +1,5 @@
 import { buildStableActivityOverviewFingerprint } from '@/activity/attention/buildActivityOverviewSnapshot';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { describe, expect, it } from 'vitest';
 
 import { createSessionFixture, createSessionAccessFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -30,6 +31,45 @@ import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/foll
 import { buildInboxSessionContextLine } from '@/components/inbox/workGroups/inboxSessionContextLine';
 import { projectSessionDisplayV1} from '@happier-dev/protocol/sessions';
 import { SessionOwnerMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { patchInboxArtifactOrder, projectInboxArtifactItems, readInboxArtifactEntry } from '@/sync/domains/artifacts/inboxArtifacts';
+import { createAccountNoticeArtifactFixture } from '@/dev/testkit/fixtures/usageNoticeFixtures';
+import { REVIEW_TRIAGE_SOURCE_V1, TRIAGE_APP_PAGE_LOCAL_ID_V1 } from '@happier-dev/triage-protocol';
+
+it('projects a followed Workflow hold and opens its committed invocation', () => {
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const summary = createWorkflowRunSummaryFixture({
+        id: 'run-a', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+        heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Review step' },
+    });
+    const source: ActivityAttentionSource = {
+        ...createSource({ sessions: [] }),
+        audienceScopes: new Map([[scope.serverId, scope]]),
+        nonSession: { scope, workflowRuns: [{ id: summary.id, updatedAt: 950, metadata: null, summary }] },
+    };
+    const overview = buildActivityOverviewFromSource({ source, nowMs: 1_000 });
+    expect(overview.items).toEqual([expect.objectContaining({
+        scope, subject: { kind: 'workflow_run', runId: 'run-a' },
+        template: 'needs_you', openTarget: {
+            kind: 'workflow_run', serverId: scope.serverId, id: 'run-a', invocationId: summary.heldStep?.invocationId,
+        },
+    })]);
+});
+
+it('keeps a Triage update quiet and retires a resolved notice', () => {
+    const scope = { serverId: 'server-a', accountId: 'account-a' };
+    const makeNotice = (resolved: boolean) => createAccountNoticeArtifactFixture({ ownerAccountId: scope.accountId,
+        header: { source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'item-a' },
+            page: { pageId: TRIAGE_APP_PAGE_LOCAL_ID_V1 }, resolved } });
+    const project = (resolved: boolean) => {
+        const entry = readInboxArtifactEntry(makeNotice(resolved));
+        const order = entry ? patchInboxArtifactOrder([], [{ next: entry }]) : [];
+        return buildActivityOverviewFromSource({ source: { ...createSource({ sessions: [] }),
+            nonSession: { scope, accountNotices: projectInboxArtifactItems(order, scope.accountId).openAccountNotices },
+        }, nowMs: 2_500 });
+    };
+    expect(project(false).items).toMatchObject([{ template: 'status', hasAttention: false, subtitle: null }]);
+    expect(project(true).items).toBeUndefined();
+});
 
 function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) {
     return {

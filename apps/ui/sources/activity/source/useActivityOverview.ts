@@ -10,7 +10,10 @@ import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAtte
 import { readSessionPersonalAttentionExpirationsForViewer } from '@/sync/domains/session/readState/sessionViewerAttention';
 
 import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
+import { useActivitySurfaceItemSource } from './useActivitySurfaceItemSource';
+import { useOpenWorkflowActivityRuns } from './openWorkflowActivityRuns';
 import {
+    buildActivityItemsFromSource,
     buildActivityOverviewFromSource,
     readActivitySourceAttentionMessages,
     type ActivityOverviewSummary,
@@ -107,6 +110,19 @@ export function useActivityOverview(options: MountedActivityOverviewOptions = IN
     // This projector follows the changed-address publication itself. Signing every Session first
     // would repeat a full-corpus read before the exact projection.
     return useSharedActivitySourceDetailProjection(createProjector, keepProjectedOverview, { changeDetection: 'identity' });
+}
+
+export function useActivityOverviewWithItems(options: MountedActivityOverviewOptions, enabled: boolean): MountedActivityOverview {
+    const projected = useActivityOverview(options);
+    const includeItems = enabled && projected.source.isDataReady;
+    const nonSession = useActivitySurfaceItemSource(includeItems);
+    const openedWork = useOpenWorkflowActivityRuns(includeItems);
+    const items = React.useMemo(() => includeItems ? buildActivityItemsFromSource(nonSession, Date.now(), openedWork) : undefined,
+        [includeItems, nonSession, openedWork]);
+    return React.useMemo(() => items?.length ? {
+        source: projected.source,
+        overview: buildActivityOverviewFromCandidates(projected.overview.candidates, items),
+    } : projected, [items, projected]);
 }
 
 function createMountedActivityOverviewProjector(options: MountedActivityOverviewOptions): ActivitySourceProjector<MountedActivityOverviewProjection> {

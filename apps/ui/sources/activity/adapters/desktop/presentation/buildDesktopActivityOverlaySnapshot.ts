@@ -1,8 +1,9 @@
-import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
-import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import type { ActivityAttentionItem, ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivitySurfacePolicy, ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
     buildActivitySurfaceViewModels,
+    buildActivitySurfaceViewModel,
     resolvePrimaryActivitySurfaceTarget,
     type ActivitySurfaceCandidatePrivacyModeResolver,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
@@ -157,6 +158,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
     previousPrimaryChangedAtMs?: number | null;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePrivacyMode | null;
     bots?: NotchBotFaces;
     conversation?: PinnedDesktopOverlayConversation | null;
     pinnedCandidate?: SessionActivityAttention;
@@ -213,7 +215,10 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         sessionViewModels: selectedSessions,
         nowMs,
     });
-    const state = slots.selectedSessions.length > 0 ? 'content' : 'idle';
+    const items = slots.selectedCandidates.flatMap(candidate => candidate.kind === 'item'
+        ? [buildActivitySurfaceViewModel({ candidate, policy: params.activityPolicy,
+            privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? params.activityPolicy.privacyMode })] : []);
+    const state = slots.selectedCandidates.length > 0 ? 'content' : 'idle';
 
     return {
         version: 1,
@@ -223,6 +228,7 @@ export function buildDesktopActivityOverlaySnapshot(params: Readonly<{
         summaryCounts: buildActivitySurfaceCountsViewModel(overview.counts),
         primary: desktopSessions[0] ?? null,
         sessions: desktopSessions,
+        ...(items.length ? { items } : {}),
         bots: params.bots ?? { faces: [], overflowCount: 0 },
         conversation: params.conversation ?? null,
         permissionRequests: requestSnapshots.permissionRequests,

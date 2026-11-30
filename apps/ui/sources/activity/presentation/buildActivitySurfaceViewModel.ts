@@ -1,8 +1,9 @@
 import { isSessionAwarenessContentReadableV1 } from '@happier-dev/protocol/sessions/awareness/availability';
 import { restrictAttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/accountRemoteAlertPolicy';
 import { readLockedSessionName } from '@/utils/sessions/sessionUtils';
+import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX } from '@/activity/actions/resolveActivityItemOpenRoute';
 
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityAttentionItem, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import { normalizeActivityPreviewText } from '@/activity/attention/buildActivityPreviewText';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import {
@@ -114,13 +115,51 @@ type LiveActivityPresentation = Readonly<{
     readPendingAction?: (requestId: string) => LiveActivityPendingAction | null;
 }>;
 
+export type ActivitySurfaceItemViewModel = Readonly<{
+    key: string;
+    interactionTarget: string;
+    subjectKind: ActivityAttentionItem['subject']['kind'];
+    template: ActivityAttentionItem['template'];
+    workStatus: ActivityAttentionItem['workStatus'];
+    title: string;
+    subtitle: string | null;
+    progress?: ActivityAttentionItem['progress'];
+    openTarget: ActivityAttentionItem['openTarget'];
+    openRoute: string;
+}>;
+
+type BuildActivitySurfaceItemViewModelParams = Readonly<{
+    candidate: ActivityAttentionItem;
+    policy: ActivitySurfacePolicy;
+    privacyMode: ActivitySurfacePolicy['privacyMode'];
+}>;
+
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams): ActivitySurfaceItemViewModel;
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
     liveActivity: LiveActivityPresentation;
 }): ActivitySurfaceSessionViewModel & { liveActivity: LiveActivitySessionFacts };
 export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams): ActivitySurfaceSessionViewModel;
-export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceViewModelParams & {
+export function buildActivitySurfaceViewModel(params: BuildActivitySurfaceItemViewModelParams | (BuildActivitySurfaceViewModelParams & {
     liveActivity?: LiveActivityPresentation;
-}): ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts } {
+})): ActivitySurfaceItemViewModel | (ActivitySurfaceSessionViewModel & { liveActivity?: LiveActivitySessionFacts }) {
+    if ('privacyMode' in params) {
+        const { candidate, privacyMode, policy } = params;
+        const effective = restrictAttentionPreviewBehavior(privacyMode, policy.privacyMode);
+        const includesDetails = effective === 'include_preview';
+        const key = candidate.activityInstanceKey;
+        return {
+            key,
+            interactionTarget: `${ACTIVITY_ITEM_OPEN_TARGET_PREFIX}${key}`,
+            subjectKind: candidate.subject.kind,
+            template: includesDetails ? candidate.template : 'status',
+            workStatus: candidate.workStatus,
+            title: effective === 'status_only' ? candidate.workStatus.word : candidate.title,
+            subtitle: includesDetails ? candidate.subtitle : null,
+            ...(includesDetails && candidate.progress ? { progress: candidate.progress } : {}),
+            openTarget: candidate.openTarget,
+            openRoute: candidate.openRoute,
+        };
+    }
     const privacyMode = params.resolveCandidatePrivacyMode?.(params.candidate) ?? params.policy.privacyMode;
     const isStatusOnly = params.candidate.session.viewer?.attention.presentation === 'status_only';
     const contentReadable = isSessionAwarenessContentReadableV1(params.candidate.awareness.encryption);

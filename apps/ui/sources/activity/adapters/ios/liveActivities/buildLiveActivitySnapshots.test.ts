@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
+import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 import { resolveIosActivitySurfacePolicies } from '../runtime/resolveIosActivitySurfacePolicies';
 import {
@@ -37,6 +40,23 @@ function pendingAgentState(kind: 'permission' | 'user_action', createdAt = 950) 
 }
 
 describe('buildLiveActivitySnapshots', () => {
+    it('selects an urgent Workflow in the existing dynamic slot and keeps Lock Screen content status-only', () => {
+        const summary = createWorkflowRunSummaryFixture({
+            id: 'private-run', state: 'waiting_for_review', attentionRequired: true, invocationAttentionRequired: true,
+            heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'PRIVATE-STEP' },
+        });
+        const item = buildWorkflowActivityItem({ id: summary.id, updatedAt: 950, summary, metadata: null },
+            { serverId: 'private-home', accountId: 'private-account' })!;
+        const policy = resolveActivitySurfacePolicy({ activityLiveActivitiesEnabled: true });
+        const snapshots = buildLiveActivitySnapshots({ sessions: [], includeItems: true, nowMs: 1_000,
+            policy: { ...policy, liveActivities: { ...policy.liveActivities, enabled: true, strategy: 'dynamic_primary' } },
+            overview: buildActivityOverviewFromCandidates([], [item]),
+        });
+        expect(snapshots).toMatchObject([{ sessionId: null, serverId: null, attentionState: 'action_required',
+            item: { kind: 'workflow_run', template: 'status' }, allowActionButtons: false,
+        }]);
+        expect(JSON.stringify(snapshots)).not.toMatch(/private-(run|home|account)|PRIVATE-STEP/);
+    });
     it('carries the shared safe structural context independently of locked private content', () => {
         const session = createSessionFixture({
             encryptionMode: 'e2ee',

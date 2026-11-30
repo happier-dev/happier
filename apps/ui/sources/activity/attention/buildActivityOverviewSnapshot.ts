@@ -1,6 +1,6 @@
 import { activityInstanceKey } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
-import type { ActivityOverviewSnapshot, BuildActivityOverviewSnapshotParams, SessionActivityAttention } from './activityAttentionTypes';
+import type { ActivityAttentionItem, ActivityOverviewSnapshot, BuildActivityOverviewSnapshotParams, SessionActivityAttention } from './activityAttentionTypes';
 import { buildSessionActivityAttention } from './buildSessionActivityAttention';
 import { isSessionAdmittedToPersonalActivity } from './isSessionAdmittedToPersonalActivity';
 import { serializeFollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
@@ -38,7 +38,10 @@ export function buildActivityOverviewSnapshot(params: BuildActivityOverviewSnaps
     return buildActivityOverviewFromCandidates(candidates);
 }
 
-export function buildActivityOverviewFromCandidates(input: readonly SessionActivityAttention[]): ActivityOverviewSnapshot {
+export function buildActivityOverviewFromCandidates(
+    input: readonly SessionActivityAttention[],
+    items?: readonly ActivityAttentionItem[],
+): ActivityOverviewSnapshot {
     // Callers supply candidates admitted by the source/attention owner, including its private rule interest.
     const candidates = [...input].sort(sortCandidates);
 
@@ -55,6 +58,12 @@ export function buildActivityOverviewFromCandidates(input: readonly SessionActiv
         if (candidate.reasons.isThinking) thinking += 1;
         if (candidate.hasAttention) totalAttention += 1;
     }
+    for (const item of items ?? []) {
+        if (item.attentionState === 'permission_required') permissionRequired += 1;
+        if (item.attentionState === 'action_required') actionRequired += 1;
+        if (item.attentionState === 'thinking') thinking += 1;
+        if (item.hasAttention) totalAttention += 1;
+    }
 
     const overview: ActivityOverviewSnapshot = {
         counts: {
@@ -65,6 +74,7 @@ export function buildActivityOverviewFromCandidates(input: readonly SessionActiv
             totalAttention,
         },
         candidates,
+        ...(items?.length ? { items } : {}),
     };
     return { ...overview, fingerprint: buildStableActivityOverviewFingerprint(overview) };
 }
@@ -72,6 +82,7 @@ export function buildActivityOverviewFromCandidates(input: readonly SessionActiv
 export function buildStableActivityOverviewFingerprint(overview: ActivityOverviewSnapshot): string {
     return JSON.stringify({
         counts: overview.counts,
+        items: overview.items,
         candidates: overview.candidates.map((candidate) => ({
             address: candidate.address ?? null,
             contextLine: candidate.context?.contextLine ?? null,

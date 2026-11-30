@@ -38,6 +38,7 @@ import {
     clearSessionSurfaceVisibilityForNonSessionRoute,
     isSessionSurfaceVisible,
 } from '@/sync/domains/session/sessionSurfaceVisibility';
+import { InboxWorkSourcesBoundary } from '@/hooks/inbox/InboxWorkSourcesBoundary';
 import { NotificationsSettingsV1Schema } from '@happier-dev/protocol/account/settings/accountSettings';
 import { useTrackScreens } from '@/track/useTrackScreens';
 import { RealtimeProvider } from '@/realtime/RealtimeProvider';
@@ -1001,7 +1002,10 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
 /** Sidebar and global Voice share the same authenticated personal-session census. */
 function AppActivityOwner(props: React.PropsWithChildren): React.ReactElement {
     const { isAuthenticated } = useAuth();
-    return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>{props.children}</ActivityPersonalSessionMembershipProvider>;
+    const WorkSources = Platform.OS === 'ios' || isDesktopHost() ? InboxWorkSourcesBoundary : React.Fragment;
+    return <ActivityPersonalSessionMembershipProvider enabled={isAuthenticated}>
+        <WorkSources>{props.children}</WorkSources>
+    </ActivityPersonalSessionMembershipProvider>;
 }
 
 /** Breakpoint geometry updates this frame without rebuilding the boot/provider/route tree. */

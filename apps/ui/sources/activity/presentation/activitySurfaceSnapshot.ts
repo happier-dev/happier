@@ -1,10 +1,12 @@
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
-import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
-import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
+import type { ActivityAttentionItem, ActivityOverviewSnapshot } from '@/activity/attention/activityAttentionTypes';
+import { resolveActivitySurfacePolicy, type ActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
 import { buildActivitySurfaceCountsViewModel } from '@/activity/presentation/buildActivitySurfaceCountsViewModel';
 import {
     buildActivitySurfaceViewModels,
+    buildActivitySurfaceViewModel,
     type ActivitySurfaceCandidatePrivacyModeResolver,
+    type ActivitySurfaceItemViewModel,
 } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type {
     ActivitySurfaceCountsViewModel,
@@ -36,6 +38,8 @@ export type ActivitySurfaceSnapshot = Readonly<{
     summaryCounts: ActivitySurfaceCountsViewModel;
     primary: ActivitySurfaceSessionViewModel | null;
     sessions: readonly ActivitySurfaceSessionViewModel[];
+    items?: readonly ActivitySurfaceItemViewModel[];
+    primaryItem?: ActivitySurfaceItemViewModel;
     defaultTarget: string;
     labels: ActivitySurfaceSnapshotLabels;
 }>;
@@ -71,6 +75,7 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
     policy?: ActivitySurfacePolicy;
     nowMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
+    resolveItemPrivacyMode?: (item: ActivityAttentionItem) => ActivitySurfacePrivacyMode | null;
 }>): ActivitySurfaceSnapshot {
     const nowMs = params.nowMs ?? Date.now();
     const policy = params.policy ?? resolveActivitySurfacePolicy({});
@@ -90,6 +95,10 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         nowMs,
         resolveCandidatePrivacyMode: params.resolveCandidatePrivacyMode,
     });
+    const items = slots.selectedCandidates.flatMap(candidate => candidate.kind === 'item'
+        ? [buildActivitySurfaceViewModel({ candidate, policy,
+            privacyMode: params.resolveItemPrivacyMode?.(candidate) ?? policy.privacyMode })] : []);
+    const primaryItem = slots.selectedCandidates[0]?.kind === 'item' ? items[0] : undefined;
 
     return {
         version: 1,
@@ -98,6 +107,8 @@ export function buildActivitySurfaceSnapshot(params: Readonly<{
         summaryCounts: buildActivitySurfaceCountsViewModel(overview.counts),
         primary: sessions[0] ?? null,
         sessions,
+        ...(items.length ? { items } : {}),
+        ...(primaryItem ? { primaryItem } : {}),
         defaultTarget: resolvePrimaryActivitySurfaceTarget(
             policy,
             sessions[0]?.sessionId ?? null,

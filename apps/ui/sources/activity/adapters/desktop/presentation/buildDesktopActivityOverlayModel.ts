@@ -26,7 +26,8 @@ export function buildDesktopActivityOverlayModel(params: Readonly<{
     const cards = buildDesktopActivityOverlayExpandedCards(params.snapshot, rows);
 
     return {
-        visible: params.policy.enabled && (params.sharedActivity.visible || params.snapshot.conversation !== null),
+        visible: params.policy.enabled && (params.sharedActivity.visible || params.snapshot.conversation !== null
+            || params.snapshot.items?.some(item => item.workStatus.bucket === 'working' || item.workStatus.bucket === 'needs_you') === true),
         generatedAt: params.snapshot.generatedAt,
         faces: params.snapshot.bots,
         attention: buildDesktopActivityOverlayAttentionMarks({ snapshot: params.snapshot, sharedActivity: params.sharedActivity }),
@@ -39,6 +40,7 @@ export function buildDesktopActivityOverlayModel(params: Readonly<{
             title: params.snapshot.labels.sessionsTitle,
             rows,
             cards,
+            ...(params.snapshot.items ? { items: params.snapshot.items } : {}),
         },
     };
 }

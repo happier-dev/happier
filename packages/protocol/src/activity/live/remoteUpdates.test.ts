@@ -1,5 +1,28 @@
 import { describe, expect, it } from 'vitest';
 
+import {
+  countLiveActivityContentBytes,
+  encodeHappierFocusLiveActivityContent,
+  LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES,
+  projectLocalActivityItemContent,
+} from './remoteUpdates.js';
+
+it('preserves local activity item identity and counts within the actual ActivityKit byte limit', () => {
+  const interactionTarget = 'open-activity-item:' + 'a'.repeat(64);
+  const item = { kind: 'workflow_run', template: 'progress', openTarget: interactionTarget,
+    progress: { completed: Number.MAX_SAFE_INTEGER - 1, total: Number.MAX_SAFE_INTEGER } } as const;
+  const longText = '😀"\\\n'.repeat(4096);
+  const content = {
+    ...createContentState({ sessionId: null, defaultTarget: interactionTarget, sessionTarget: interactionTarget }),
+    item, title: longText, subtitle: longText, previewText: null, statusText: longText,
+  };
+  const fitted = projectLocalActivityItemContent(content);
+  expect(fitted).not.toBeNull();
+  expect(fitted?.item).toEqual(item);
+  expect(fitted?.title.endsWith('…')).toBe(true);
+  expect(countLiveActivityContentBytes(encodeHappierFocusLiveActivityContent(fitted))).toBeLessThanOrEqual(LIVE_ACTIVITY_CONTENT_STATE_MAX_BYTES);
+});
+
 async function loadRemoteUpdatesModule() {
   return import('./remoteUpdates.js').catch(() => null);
 }

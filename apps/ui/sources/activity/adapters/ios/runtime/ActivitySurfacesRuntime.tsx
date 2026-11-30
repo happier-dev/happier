@@ -29,9 +29,11 @@ import {
 import {
     buildActivityOverviewFromSource,
 } from '@/activity/source/buildActivityOverviewFromSource';
-import { useActivityAttentionSource } from '@/activity/source/useActivityAttentionSource';
+import { useActivityOverviewWithItems, type MountedActivityOverviewOptions } from '@/activity/source/useActivityOverview';
 import { resolveActivitySurfaceDeliveryAdmission } from '@/activity/delivery/resolveActivitySurfaceDeliveryAdmission';
 import { useExactHomeAccountSettings } from '@/activity/delivery/useExactHomeAccountSettings';
+import { useActivityDeliveryScopes } from '@/activity/delivery/useActivityDeliveryScopes';
+import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX, resolveActivityItemOpenRoute } from '@/activity/actions/resolveActivityItemOpenRoute';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { readSessionRecordingVisibility } from '@/sync/store/sessionRecordingVisibility';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
@@ -44,7 +46,7 @@ import { activityInstanceKey, sessionAddressKey, type ActivityInstanceAddress } 
 
 import {
     buildStableLiveActivitySnapshotFingerprint,
-    type LiveActivitySnapshot,
+    type LiveActivityPresentationSnapshot,
 } from '../liveActivities/buildLiveActivitySnapshots';
 import {
     readLiveActivityAuthorizationDiagnostics,
@@ -85,10 +87,10 @@ type IosActivityInteractionEvent = Readonly<{
     data?: unknown;
 }>;
 type LiveActivityHandle = Readonly<{
-    update: (props: LiveActivitySnapshot, staleDate?: Date) => Promise<void>;
+    update: (props: LiveActivityPresentationSnapshot, staleDate?: Date) => Promise<void>;
     end: (
         dismissalPolicy?: 'default' | 'immediate' | { after: Date },
-        props?: LiveActivitySnapshot,
+        props?: LiveActivityPresentationSnapshot,
         contentDate?: Date,
     ) => Promise<void>;
     addPushTokenListener?: (listener: (event: LiveActivityPushTokenEvent) => void) => { remove: () => void };
@@ -122,6 +124,8 @@ function createEmptyWidgetSnapshot(snapshot: ActivitySurfaceSnapshot): ActivityS
         },
         primary: null,
         sessions: [],
+        items: [],
+        primaryItem: undefined,
     };
 }
 
@@ -166,10 +170,10 @@ async function endLiveActivityHandle(
 }
 
 function resolveLiveActivityDismissalPolicy(
-    snapshot: LiveActivitySnapshot | undefined,
+    snapshot: LiveActivityPresentationSnapshot | undefined,
     contentDate: Date,
 ): LiveActivityDismissalPolicy {
-    if (snapshot === undefined || !readSessionRecordingVisibility()(snapshot)
+    if (snapshot === undefined || snapshot.sessionId === null || !readSessionRecordingVisibility()(snapshot)
         || snapshot.presentationTemplate === 'urgentAttention') {
         return 'immediate';
     }
@@ -179,7 +183,7 @@ function resolveLiveActivityDismissalPolicy(
 
 async function endAllLiveActivities(
     handles: Map<string, LiveActivityHandle>,
-    snapshots: Map<string, LiveActivitySnapshot>,
+    snapshots: Map<string, LiveActivityPresentationSnapshot>,
     lastAppliedAt: Map<string, number>,
     startedAt: Map<string, number>,
     pushTokenSubscriptions: Map<string, LiveActivityPushTokenSubscription>,
@@ -219,7 +223,7 @@ function buildActivityInteractionData(params: Readonly<{
     target: string;
     data?: unknown;
     widgetSnapshot: ActivitySurfaceSnapshot;
-    liveSnapshots: readonly LiveActivitySnapshot[];
+    liveSnapshots: readonly LiveActivityPresentationSnapshot[];
 }>): Readonly<{
     defaultTarget: string;
     primarySessionId: string | null;
@@ -270,7 +274,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function buildKnownActivityInteractionIdentities(params: Readonly<{
     sourceOverview: ReturnType<typeof buildActivityOverviewFromSource>;
     widgetSnapshot: ActivitySurfaceSnapshot;
-    liveSnapshots: readonly LiveActivitySnapshot[];
+    liveSnapshots: readonly LiveActivityPresentationSnapshot[];
 }>): readonly ActivityInteractionIdentity[] {
     const identities = new Map<string, ActivityInteractionIdentity>();
     for (const candidate of params.sourceOverview.candidates) {
@@ -292,6 +296,7 @@ function buildKnownActivityInteractionIdentities(params: Readonly<{
         ]), identity);
     }
     for (const snapshot of params.liveSnapshots) {
+        if (snapshot.sessionId === null) continue;
         const identity = {
             serverId: snapshot.serverId,
             sessionId: snapshot.sessionId,
@@ -355,7 +360,7 @@ function activitySurfaceAddressKey(serverId: string | null | undefined, sessionI
 
 function hasVerifiedLiveActivityIdentity(params: Readonly<{
     identity: ActivityInteractionIdentity | null;
-    liveSnapshots: readonly LiveActivitySnapshot[];
+    liveSnapshots: readonly LiveActivityPresentationSnapshot[];
     previewableLiveActivityKeys: ReadonlySet<string>;
 }>): boolean {
     if (!params.identity) return false;
@@ -405,7 +410,7 @@ function canExecuteIosDirectAction(params: Readonly<{
     identity: ActivityInteractionIdentity | null;
     sourceOverview: ReturnType<typeof buildActivityOverviewFromSource>;
     widgetSnapshot: ActivitySurfaceSnapshot;
-    liveSnapshots: readonly LiveActivitySnapshot[];
+    liveSnapshots: readonly LiveActivityPresentationSnapshot[];
     previewableLiveActivityKeys: ReadonlySet<string>;
     previewableWidgetAddressKeys: ReadonlySet<string>;
 }>): boolean {
@@ -433,7 +438,7 @@ function canExecuteIosDirectAction(params: Readonly<{
 
 function canAttemptIosDirectActionFromSurface(params: Readonly<{
     event: IosActivityInteractionEvent;
-    liveSnapshots: readonly LiveActivitySnapshot[];
+    liveSnapshots: readonly LiveActivityPresentationSnapshot[];
     liveActivityPolicy: ReturnType<typeof resolveIosActivitySurfacePolicies>['liveActivityPolicy'];
     previewableLiveActivityKeys: ReadonlySet<string>;
     previewableWidgetAddressKeys: ReadonlySet<string>;
@@ -449,10 +454,10 @@ function canAttemptIosDirectActionFromSurface(params: Readonly<{
 }
 
 function resolveLiveActivitySnapshotUpdateBudget(params: Readonly<{
-    snapshot: LiveActivitySnapshot;
+    snapshot: LiveActivityPresentationSnapshot;
     runtimeVisibility: ReturnType<typeof resolveLiveActivityRuntimeVisibility>;
     frequentUpdates: LiveActivityAuthorizationDiagnostics['frequentUpdates'];
-}>): LiveActivitySnapshot {
+}>): LiveActivityPresentationSnapshot {
     const updateBudget = resolveLiveActivityUpdateBudget({
         attentionState: params.snapshot.attentionState,
         runtimeVisibility: params.runtimeVisibility,
@@ -492,10 +497,7 @@ function createInitialLiveActivityAuthorizationCheckState(): LiveActivityAuthori
 }
 
 export function ActivitySurfacesRuntime(): React.ReactElement | null {
-    const activitySource = useActivityAttentionSource();
     const isSessionVisible = useSessionRecordingVisibility();
-    const resolveAccountSettings = useExactHomeAccountSettings(activitySource.audienceScopes);
-    const isDataReady = activitySource.isDataReady;
     const experiments = useSetting('experiments');
     const featureToggles = useSetting('featureToggles');
     const attentionDeviceOverridesV1 = useLocalSetting('attentionDeviceOverridesV1');
@@ -583,18 +585,19 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             },
         };
     }, [experiments, featureToggles, localSettings]);
-    const liveActivityPolicy = policies.liveActivityPolicy;
-    const widgetPolicy = policies.widgetPolicy;
-
-    const sourceOverview = React.useMemo(() => {
-        const overview = buildActivityOverviewFromSource({
-            source: activitySource,
-            nowMs: activityNowMs,
-            activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME,
-            directActionsEnabled: liveActivityPolicy.liveActivities.allowActionButtons,
-        });
-        return buildActivityOverviewFromCandidates(overview.candidates.filter(candidate => isSessionVisible(candidate.address ?? candidate)));
-    }, [activityNowMs, activitySource, liveActivityPolicy.liveActivities.allowActionButtons, isSessionVisible]);
+    const directActionsEnabled = policies.liveActivityPolicy.liveActivities.allowActionButtons;
+    const includeActivityItems = policies.widgetPolicy.widgets.enabled || policies.liveActivityPolicy.liveActivities.enabled;
+    const overviewOptions = React.useMemo<MountedActivityOverviewOptions>(() => ({
+        activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME,
+        directActionsEnabled,
+        isSessionVisible,
+    }), [directActionsEnabled, isSessionVisible]);
+    const { source, overview } = useActivityOverviewWithItems(overviewOptions, includeActivityItems);
+    const { audienceScopes: sessionAudienceScopes, accountDeliveryMutesByServerId, isDataReady } = source;
+    const sourceOverview = overview;
+    const { liveActivityPolicy, widgetPolicy } = policies;
+    const audienceScopes = useActivityDeliveryScopes(sessionAudienceScopes, sourceOverview.items, accountDeliveryMutesByServerId);
+    const resolveAccountSettings = useExactHomeAccountSettings(audienceScopes);
 
     // Each candidate is admitted and privacy-projected by its own Home's Account
     // delivery plan before any surface selects or presents it. A Home whose exact
@@ -602,28 +605,30 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     const deliveryNow = React.useMemo(() => new Date(activityNowMs), [activityNowMs]);
     const liveActivityAdmission = React.useMemo(() => resolveActivitySurfaceDeliveryAdmission({
         candidates: sourceOverview.candidates,
+        items: sourceOverview.items,
         surface: 'live_activity',
         resolveAccountSettings,
-        accountDeliveryMutesByServerId: activitySource.accountDeliveryMutesByServerId,
-        audienceScopes: activitySource.audienceScopes,
+        accountDeliveryMutesByServerId: accountDeliveryMutesByServerId,
+        audienceScopes,
         localSettings,
         now: deliveryNow,
-    }), [activitySource.accountDeliveryMutesByServerId, activitySource.audienceScopes, deliveryNow, localSettings, resolveAccountSettings, sourceOverview]);
+    }), [accountDeliveryMutesByServerId, audienceScopes, deliveryNow, localSettings, resolveAccountSettings, sourceOverview]);
     const widgetAdmission = React.useMemo(() => resolveActivitySurfaceDeliveryAdmission({
         candidates: sourceOverview.candidates,
+        items: sourceOverview.items,
         surface: 'home_widget',
         resolveAccountSettings,
-        accountDeliveryMutesByServerId: activitySource.accountDeliveryMutesByServerId,
-        audienceScopes: activitySource.audienceScopes,
+        accountDeliveryMutesByServerId: accountDeliveryMutesByServerId,
+        audienceScopes,
         localSettings,
         now: deliveryNow,
-    }), [activitySource.accountDeliveryMutesByServerId, activitySource.audienceScopes, deliveryNow, localSettings, resolveAccountSettings, sourceOverview]);
+    }), [accountDeliveryMutesByServerId, audienceScopes, deliveryNow, localSettings, resolveAccountSettings, sourceOverview]);
     const liveActivityOverview = React.useMemo(
-        () => buildActivityOverviewFromCandidates(liveActivityAdmission.candidates),
+        () => buildActivityOverviewFromCandidates(liveActivityAdmission.candidates, liveActivityAdmission.items),
         [liveActivityAdmission],
     );
     const widgetOverview = React.useMemo(
-        () => buildActivityOverviewFromCandidates(widgetAdmission.candidates),
+        () => buildActivityOverviewFromCandidates(widgetAdmission.candidates, widgetAdmission.items),
         [widgetAdmission],
     );
     const previewableLiveActivityKeys = React.useMemo(() => new Set(liveActivityAdmission.candidates
@@ -649,6 +654,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             policy: widgetPolicy,
             nowMs: activityNowMs,
             resolveCandidatePrivacyMode: widgetAdmission.privacyModeFor,
+            resolveItemPrivacyMode: widgetAdmission.privacyModeFor,
         });
     }, [activityNowMs, widgetAdmission, widgetOverview, widgetSessions, widgetPolicy]);
 
@@ -657,6 +663,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         sessionId: string;
     }> | null>(null);
     const previousLiveActivityPrimaryAddressRef = React.useRef<ActivityInstanceAddress | null>(null);
+    const previousLiveActivityPrimaryItemKeyRef = React.useRef<string | null>(null);
     const preferredLiveActivityPrimaryChangedAtMsRef = React.useRef<number | null>(null);
     const [liveActivityActions, setLiveActivityActions] = React.useState<ReadonlyMap<string, PresentedLiveActivityAction>>(
         () => new Map(),
@@ -669,6 +676,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
             resolveCandidatePrivacyMode: liveActivityAdmission.privacyModeFor,
             currentPreferredPrimaryAddress: preferredLiveActivityPrimaryAddressRef.current,
             previousPrimaryAddress: previousLiveActivityPrimaryAddressRef.current,
+            previousPrimaryItemKey: previousLiveActivityPrimaryItemKeyRef.current,
             currentPreferredPrimaryChangedAtMs: preferredLiveActivityPrimaryChangedAtMsRef.current,
             dwellMs: liveActivityTiming?.dwellMs,
             staleAfterMs: liveActivityTiming?.staleAfterMs,
@@ -692,7 +700,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     const widgetSnapshotRef = React.useRef(widgetSnapshot);
     const liveSnapshotsRef = React.useRef(liveSnapshots);
     const liveActivityHandlesRef = React.useRef(new Map<string, LiveActivityHandle>());
-    const liveActivityLastSnapshotsRef = React.useRef(new Map<string, LiveActivitySnapshot>());
+    const liveActivityLastSnapshotsRef = React.useRef(new Map<string, LiveActivityPresentationSnapshot>());
     const liveActivityLastAppliedAtRef = React.useRef(new Map<string, number>());
     const liveActivityStartedAtRef = React.useRef(new Map<string, number>());
     const liveActivityStartFailuresRef = React.useRef(new Map<string, number>());
@@ -718,6 +726,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     const backgroundWakeFallbackEnabled = React.useMemo(() => {
         if (Platform.OS !== 'ios' || !liveActivityPolicy.liveActivities.enabled) return false;
         return liveSnapshots.some((snapshot) => {
+            if (snapshot.sessionId === null) return false;
             const plan = resolveLiveActivityRemoteRegistrationPlan({
                 snapshot,
                 accountSettings: resolveAccountSettings(snapshot.serverId),
@@ -758,10 +767,12 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     React.useLayoutEffect(() => {
         preferredLiveActivityPrimaryAddressRef.current = liveActivityReconciliationState.preferredPrimaryAddress;
         previousLiveActivityPrimaryAddressRef.current = liveActivityReconciliationState.primaryAddress;
+        previousLiveActivityPrimaryItemKeyRef.current = liveActivityReconciliationState.primaryItemKey;
         preferredLiveActivityPrimaryChangedAtMsRef.current =
             liveActivityReconciliationState.preferredPrimaryChangedAtMs;
     }, [
         liveActivityReconciliationState.primaryAddress,
+        liveActivityReconciliationState.primaryItemKey,
         liveActivityReconciliationState.preferredPrimaryChangedAtMs,
         liveActivityReconciliationState.preferredPrimaryAddress,
     ]);
@@ -959,7 +970,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     if (isStale()) return;
                 }
                 if (existingHandle) {
-                    reconcileLiveActivityRemoteTargetRegistration({
+                    if (snapshot.sessionId !== null) reconcileLiveActivityRemoteTargetRegistration({
                         handle: existingHandle,
                         snapshot,
                         accountSettings: resolveAccountSettings(snapshot.serverId),
@@ -996,7 +1007,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                         await existingHandle.update(snapshot, new Date(snapshot.staleAt));
                         liveActivityLastSnapshots.set(activityKey, snapshot);
                         liveActivityLastAppliedAt.set(activityKey, activityNowMs);
-                        rememberLiveActivityBackgroundWakeSnapshot(snapshot);
+                        if (snapshot.sessionId !== null) rememberLiveActivityBackgroundWakeSnapshot(snapshot);
                         liveActivityStartFailuresRef.current.delete(activityKey);
                     } catch {
                         liveActivityHandles.delete(activityKey);
@@ -1020,7 +1031,7 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                 try {
                     const nextHandle = liveActivityFactory.start(
                         snapshot,
-                        createActivitySurfaceSessionRoute(
+                        snapshot.sessionId === null ? '/inbox' : createActivitySurfaceSessionRoute(
                             snapshot.sessionId,
                             resolveRouteServerId(snapshot.serverId),
                         ),
@@ -1031,16 +1042,18 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
                     liveActivityLastSnapshots.set(activityKey, snapshot);
                     liveActivityLastAppliedAt.set(activityKey, activityNowMs);
                     liveActivityStartedAt.set(activityKey, activityNowMs);
-                    rememberLiveActivityBackgroundWakeSnapshot(snapshot);
-                    reconcileLiveActivityRemoteTargetRegistration({
-                        handle: nextHandle,
-                        snapshot,
-                        accountSettings: resolveAccountSettings(snapshot.serverId),
-                        localSettings,
-                        serverFeaturesSnapshot,
-                        pushTokenSubscriptions: liveActivityPushTokenSubscriptions,
-                        remoteTargetRegistry: liveActivityRemoteTargetRegistry,
-                    });
+                    if (snapshot.sessionId !== null) {
+                        rememberLiveActivityBackgroundWakeSnapshot(snapshot);
+                        reconcileLiveActivityRemoteTargetRegistration({
+                            handle: nextHandle,
+                            snapshot,
+                            accountSettings: resolveAccountSettings(snapshot.serverId),
+                            localSettings,
+                            serverFeaturesSnapshot,
+                            pushTokenSubscriptions: liveActivityPushTokenSubscriptions,
+                            remoteTargetRegistry: liveActivityRemoteTargetRegistry,
+                        });
+                    }
                 } catch {
                     liveActivityStartFailuresRef.current.set(activityKey, Date.now());
                 }
@@ -1119,6 +1132,16 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
         let subscription: { remove: () => void };
         try {
             subscription = addUserInteractionListener((event: IosActivityInteractionEvent) => {
+                if (event.target.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
+                    const live = event.source === HAPPIER_FOCUS_LIVE_ACTIVITY_NAME;
+                    const itemKey = live
+                        ? liveSnapshotsRef.current.find(snapshot => snapshot.sessionId === null
+                            && snapshot.item.openTarget === event.target)?.activityInstanceKey
+                        : widgetSnapshotRef.current.items?.find(item => item.interactionTarget === event.target)?.key;
+                    const route = resolveActivityItemOpenRoute(itemKey, live ? liveActivityAdmission.items : widgetAdmission.items);
+                    if (route) router.push(route);
+                    return;
+                }
                 const interactionData = buildActivityInteractionData({
                     source: event.source,
                     target: event.target,
@@ -1219,6 +1242,8 @@ export function ActivitySurfacesRuntime(): React.ReactElement | null {
     }, [
         liveActivityPolicy,
         previewableLiveActivityKeys,
+        liveActivityAdmission.items,
+        widgetAdmission.items,
         previewableWidgetAddressKeys,
         sourceOverview,
     ]);

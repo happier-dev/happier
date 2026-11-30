@@ -1,5 +1,6 @@
 import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfaceSessionViewModel } from '@/activity/presentation/activitySurfaceViewModels';
+import type { ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { WorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import type { NotchBotFaces, PinnedDesktopOverlayConversation } from '../notchBotTypes';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
@@ -104,6 +105,7 @@ export type DesktopActivityOverlaySnapshot = Readonly<{
     }>;
     primary: DesktopActivityOverlaySessionSnapshot | null;
     sessions: readonly DesktopActivityOverlaySessionSnapshot[];
+    items?: readonly ActivitySurfaceItemViewModel[];
     bots: NotchBotFaces;
     conversation: PinnedDesktopOverlayConversation | null;
     permissionRequests: readonly DesktopActivityOverlayRequestSnapshot[];

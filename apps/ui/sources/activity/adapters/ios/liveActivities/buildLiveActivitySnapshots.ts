@@ -1,4 +1,5 @@
-import { projectHappierFocusLiveActivityContent } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, projectHappierFocusLiveActivityContent, projectLocalActivityItemContent,
+    type LocalActivityItemDescriptor } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 import { buildActivityOverviewSnapshot } from '@/activity/attention/buildActivityOverviewSnapshot';
 import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
@@ -49,7 +50,14 @@ export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<
     titleKey?: 'liveActivity.state';
 }>;
 
-export function buildLiveActivitySnapshots(params: Readonly<{
+export type LiveActivityItemSnapshot = Omit<LiveActivitySnapshot, 'sessionId'> & Readonly<{
+    sessionId: null;
+    item: LocalActivityItemDescriptor;
+}>;
+
+export type LiveActivityPresentationSnapshot = LiveActivitySnapshot | LiveActivityItemSnapshot;
+
+type BuildLiveActivitySnapshotsParams = Readonly<{
     sessions: readonly Session[];
     overview?: ActivityOverviewSnapshot;
     policy: ActivitySurfacePolicy;
@@ -57,11 +65,16 @@ export function buildLiveActivitySnapshots(params: Readonly<{
     staleAfterMs?: number;
     preferredPrimaryAddress?: SessionAddress | null;
     previousPrimaryAddress?: ActivityInstanceAddress | null;
+    previousPrimaryActivityInstanceKey?: string | null;
     previousPrimaryChangedAtMs?: number | null;
     dwellMs?: number;
     resolveCandidatePrivacyMode?: ActivitySurfaceCandidatePrivacyModeResolver;
     readPendingAction?: (candidate: SessionActivityAttention, requestId: string) => LiveActivityPendingAction | null;
-}>): readonly (LiveActivitySnapshot & LiveActivitySessionFacts)[] {
+}>;
+
+export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsParams & { includeItems: true }): readonly LiveActivityPresentationSnapshot[];
+export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsParams): readonly (LiveActivitySnapshot & LiveActivitySessionFacts)[];
+export function buildLiveActivitySnapshots(params: BuildLiveActivitySnapshotsParams & { includeItems?: true }): readonly LiveActivityPresentationSnapshot[] {
     const nowMs = params.nowMs ?? Date.now();
     const staleAfterMs = typeof params.staleAfterMs === 'number' && Number.isFinite(params.staleAfterMs)
         ? Math.max(0, params.staleAfterMs)
@@ -72,16 +85,37 @@ export function buildLiveActivitySnapshots(params: Readonly<{
     });
     const selection = createLiveActivitySelectionSpec(params.policy);
     const slots = resolveActivitySurfaceSlots({
-        overview,
+        overview: params.includeItems ? overview : { ...overview, items: undefined },
         selection: selection.selectionReason === 'dynamic_primary'
             ? { ...selection, dwellMs: params.dwellMs, staleAfterMs }
             : selection,
         preferredPrimaryAddress: params.preferredPrimaryAddress,
         previousPrimaryAddress: params.previousPrimaryAddress,
+        previousPrimaryActivityInstanceKey: params.previousPrimaryActivityInstanceKey,
         previousPrimaryChangedAtMs: params.previousPrimaryChangedAtMs,
         nowMs,
     });
-    return slots.selectedSessions.flatMap((candidate, index) => {
+    return slots.selectedCandidates.flatMap<LiveActivityPresentationSnapshot>((candidate, index) => {
+        if (candidate.kind === 'item') {
+            // The same native props are readable on the Lock Screen. Send status and a local
+            // lookup token with no private title, detail, progress counts or destination operands.
+            const card = buildActivitySurfaceViewModel({ candidate, policy: params.policy, privacyMode: 'status_only' });
+            const budget = resolveLiveActivityUpdateBudget({
+                attentionState: candidate.attentionState, runtimeVisibility: 'foreground_unlocked',
+            });
+            const snapshot = projectLocalActivityItemContent({
+                version: 1, generatedAt: nowMs, staleAt: nowMs + staleAfterMs,
+                activityName: HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, activityInstanceKey: card.key,
+                serverId: null, sessionId: null, item: { kind: card.subjectKind, template: card.template, openTarget: card.interactionTarget },
+                title: '', subtitle: null, previewText: null, statusText: card.workStatus.word,
+                attentionState: candidate.attentionState, presentationTemplate: budget.template,
+                apnsPriority: budget.apnsPriority, relevanceScore: resolveLiveActivityRelevanceScore(candidate.attentionState),
+                work: { bucket: card.workStatus.bucket, tone: card.workStatus.tone },
+                defaultTarget: card.interactionTarget, sessionTarget: card.interactionTarget,
+                overflowCount: slots.overflowCount, totalAttentionCount: overview.counts.totalAttention, allowActionButtons: false,
+            } satisfies LiveActivityItemSnapshot);
+            return snapshot ? [snapshot] : [];
+        }
         const card = buildActivitySurfaceViewModel({
             candidate,
             policy: params.policy,
@@ -130,7 +164,7 @@ export function buildLiveActivitySnapshots(params: Readonly<{
     });
 }
 
-export function buildStableLiveActivitySnapshotFingerprint(snapshot: LiveActivitySnapshot): string {
+export function buildStableLiveActivitySnapshotFingerprint(snapshot: LiveActivityPresentationSnapshot): string {
     const { generatedAt: _generatedAt, staleAt: _staleAt, ...stableSnapshot } = snapshot;
     return JSON.stringify(stableSnapshot);
 }

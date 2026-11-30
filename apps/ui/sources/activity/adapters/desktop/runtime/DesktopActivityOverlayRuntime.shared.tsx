@@ -16,7 +16,9 @@ import {
     type ActivityInteractionTargetContext,
 } from '@/activity/actions/resolveActivityInteractionCommand';
 import { resolveActivitySurfacePolicy, type ActivitySurfacePrivacyMode } from '@/activity/attention/resolveActivitySurfacePolicy';
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityAttentionItem, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { ACTIVITY_ITEM_OPEN_TARGET_PREFIX, resolveActivityItemOpenRoute } from '@/activity/actions/resolveActivityItemOpenRoute';
+import { useActivityDeliveryScopes } from '@/activity/delivery/useActivityDeliveryScopes';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import {
     resolveActivitySurfaceDeliveryAdmission,
@@ -310,6 +312,7 @@ const DESKTOP_OVERLAY_SETTING_KEYS = [
 
 type ProducerContext = Readonly<{
     snapshot: DesktopActivityOverlaySnapshot;
+    admittedItems?: readonly ActivityAttentionItem[];
     source: ReturnType<typeof useDesktopActivityOverlaySource>;
     admitPinnedTarget: (target: DesktopOverlayPresentationTarget, session: Session | null) => PinnedTargetAdmission | null;
 }>;
@@ -361,7 +364,6 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
     const [quotaSummaries, setQuotaSummaries] = React.useState<readonly ConnectedServiceQuotaSummary[]>([]);
     const source = useDesktopActivityOverlaySource({ detailDemanded, detailAddresses: detailAddresses ?? undefined, quotaSummaries });
     const isSessionVisible = useSessionRecordingVisibility();
-    const resolveAccountSettings = useExactHomeAccountSettings(source.audienceScopes);
     const localSettings = storage(useShallow(state => Object.fromEntries(
         DESKTOP_OVERLAY_SETTING_KEYS.map(key => [key, (state.localSettings as Readonly<Record<string, unknown>>)[key]]),
     )), { localSettings: DESKTOP_OVERLAY_SETTING_KEYS });
@@ -389,25 +391,28 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
         }),
         [source],
     );
+    const deliveryScopes = useActivityDeliveryScopes(source.audienceScopes, unfilteredOverview.items, source.accountDeliveryMutesByServerId);
+    const resolveAccountSettings = useExactHomeAccountSettings(deliveryScopes);
     // The overlay is an Account-policy delivery channel like any other: each exact
     // Home decides whether its Sessions appear here and how much they may say. The
     // device visibility preference below remains an additional device-global gate.
     const deliveryAdmission = React.useMemo(() => resolveActivitySurfaceDeliveryAdmission({
         candidates: unfilteredOverview.candidates,
+        items: unfilteredOverview.items,
         surface: 'desktop_overlay',
         resolveAccountSettings,
         accountDeliveryMutesByServerId: source.accountDeliveryMutesByServerId,
-        audienceScopes: source.audienceScopes,
+        audienceScopes: deliveryScopes,
         localSettings: (localSettings ?? {}) as Record<string, unknown>,
         now: new Date(),
-    }), [localSettings, resolveAccountSettings, source.accountDeliveryMutesByServerId, source.audienceScopes, unfilteredOverview]);
+    }), [deliveryScopes, localSettings, resolveAccountSettings, source.accountDeliveryMutesByServerId, unfilteredOverview]);
     // Recording privacy may withhold an ambient identity while preserving an explicitly opened conversation.
     const ambientAdmission = React.useMemo(() => ({
         ...deliveryAdmission,
         candidates: deliveryAdmission.candidates.filter(candidate => isSessionVisible(candidate.address ?? candidate)),
     }), [deliveryAdmission, isSessionVisible]);
     const sourceOverview = React.useMemo(
-        () => buildActivityOverviewFromCandidates(ambientAdmission.candidates),
+        () => buildActivityOverviewFromCandidates(ambientAdmission.candidates, ambientAdmission.items),
         [ambientAdmission],
     );
     const admitPinnedTarget = React.useCallback((target: DesktopOverlayPresentationTarget, session: Session | null): PinnedTargetAdmission | null => {
@@ -473,6 +478,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
             activityPolicy,
             desktopPolicy,
             resolveCandidatePrivacyMode,
+            resolveItemPrivacyMode: deliveryAdmission.privacyModeFor,
             bots,
             conversation,
             pinnedCandidate: visiblePinnedCandidate,
@@ -485,7 +491,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
                 : null,
             previousPrimaryChangedAtMs: previousPrimaryRef.current.changedAtMs,
         }),
-        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, source, sourceOverview, bots, conversation, visiblePinnedCandidate, machineDisplaysByServerId],
+        [activityPolicy, desktopPolicy, resolveCandidatePrivacyMode, deliveryAdmission, source, sourceOverview, bots, conversation, visiblePinnedCandidate, machineDisplaysByServerId],
     );
     const snapshotPrimarySessionId = snapshot.primary?.sessionId ?? null;
     const snapshotPrimaryServerId = snapshot.primary?.serverId ?? null;
@@ -499,7 +505,7 @@ function DesktopActivityOverlayProducer({ detailAddresses, contextRef, published
             changedAtMs: snapshotPrimarySessionId ? snapshot.generatedAt : null,
         };
     }
-    contextRef.current = { snapshot, source, admitPinnedTarget };
+    contextRef.current = { snapshot, source, admitPinnedTarget, admittedItems: ambientAdmission.items };
     const model = React.useMemo(
         () => qaModel ? { ...qaModel, generatedAt: snapshot.generatedAt } : buildDesktopActivityOverlayModel({
             snapshot,
@@ -639,6 +645,12 @@ export function DesktopActivityOverlayRuntimeShared(): React.ReactElement | null
             const context = contextRef.current;
             if (!context) return;
             const currentSnapshot = context.snapshot;
+            if (actionIdentifier.startsWith(ACTIVITY_ITEM_OPEN_TARGET_PREFIX)) {
+                const itemKey = currentSnapshot.items?.find(item => item.interactionTarget === actionIdentifier)?.key;
+                const route = resolveActivityItemOpenRoute(itemKey, context.admittedItems);
+                if (route) router.push(route);
+                return;
+            }
             const sharedCommand = resolveActivityInteractionCommand({
                 actionIdentifier,
                 defaultActionIdentifier: currentSnapshot.defaultTarget,

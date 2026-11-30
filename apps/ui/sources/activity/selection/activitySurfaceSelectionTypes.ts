@@ -1,4 +1,4 @@
-import type { ActivityOverviewSnapshot, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import type { ActivityOverviewSnapshot, ActivitySurfaceCandidate, SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
 import type { ActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 import type { ActivityInstanceAddress, SessionAddress } from '@/sync/domains/session/sessionAddress';
 export type ActivitySurfaceSelectionMode = 'focused' | 'attention' | 'running' | 'summary';
@@ -44,6 +44,7 @@ export type ActivitySurfaceSlots = Readonly<{
     overview: ActivityOverviewSnapshot;
     eligibleSessions: readonly SessionActivityAttention[];
     selectedSessions: readonly SessionActivityAttention[];
+    selectedCandidates: readonly ActivitySurfaceCandidate[];
     primarySession: SessionActivityAttention | null;
     overflowCount: number;
     selectionReason: ActivitySurfaceSelectionReason;

@@ -1,6 +1,6 @@
 import { createLiveActivity } from 'expo-widgets';
 
-import type { LiveActivitySnapshot } from './buildLiveActivitySnapshots';
+import type { LiveActivityPresentationSnapshot } from './buildLiveActivitySnapshots';
 
 /**
  * Starts and updates the Focus Live Activity with its JSON snapshot. The activity is drawn natively by
@@ -8,7 +8,7 @@ import type { LiveActivitySnapshot } from './buildLiveActivitySnapshots';
  * plugin option compiles into the widget extension in place of the JavaScript-rendered layout, so this
  * factory registers no layout of its own.
  */
-export default createLiveActivity<LiveActivitySnapshot>('HappierFocusLiveActivity', () => {
+export default createLiveActivity<LiveActivityPresentationSnapshot>('HappierFocusLiveActivity', () => {
     'widget';
     return { banner: null };
 });

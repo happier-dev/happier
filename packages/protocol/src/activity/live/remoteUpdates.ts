@@ -183,6 +183,25 @@ export function fitLiveActivityContent<T extends Readonly<{
   return project(low);
 }
 
+export type LocalActivityItemTemplate = 'status' | 'progress' | 'needs_you';
+export type LocalActivityItemDescriptor = Readonly<{
+  kind: 'workflow_run' | 'execution_run' | 'account_notice';
+  template: LocalActivityItemTemplate;
+  openTarget: string;
+  progress?: Readonly<{ completed: number; total: number }>;
+}>;
+
+/** Local ActivityKit state uses the same encoder and size budget as Session state. */
+export function projectLocalActivityItemContent<T extends Readonly<{
+  item: LocalActivityItemDescriptor;
+  title: string;
+  subtitle: string | null;
+  previewText: null;
+  statusText: string | null;
+}>>(content: T) {
+  return fitLiveActivityContent(content, encodeHappierFocusLiveActivityContent);
+}
+
 function addPayloadSizeIssue(
   value: unknown,
   ctx: z.core.$RefinementCtx,

@@ -21,12 +21,14 @@ import { useWorkflowRunWindow } from '@/components/workflows/library/workflowLib
 import { exactWorkflowRunWindowId } from '@/sync/domains/workflows/workflowRunListActions';
 import { useInboxWorkflowOccurrenceRunIds, useWorkflowAttentionSource } from './useWorkflowAttentionSource';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
+import type { ActivityNonSessionSource } from '@/activity/source/activityAttentionSourceTypes';
 
 type RunWorkNotificationSource = Extract<OtherFollowSourceRefV1, { kind: 'execution_run' | 'workflow_run' }>;
 type RunFollow = OtherAccountFollowV1 & Readonly<{ source: RunWorkNotificationSource }>;
 type Source = Readonly<{
     entries: readonly InboxExecutionRun[];
     workflowFollows: readonly RunFollow[];
+    activityWork?: ActivityNonSessionSource;
     loading: boolean;
     failed: boolean;
     count: number;
@@ -167,6 +169,10 @@ function useCreateSource(detailsDemanded: boolean): Source {
     const workflowFollows = React.useMemo(() => workflowAttention.available
         ? follows?.filter(follow => follow.source.kind === 'workflow_run' && follow.onceDeliveries?.length) ?? EMPTY_FOLLOWS : EMPTY_FOLLOWS,
     [follows, workflowAttention.available]);
+    const activityFollows = React.useMemo(() => workflowAttention.available && detailsDemanded
+        ? new Map((follows ?? EMPTY_FOLLOWS).flatMap(follow => follow.source.kind === 'workflow_run'
+            && ((follow.following && follow.persistent) || follow.onceDeliveries?.length) ? [[follow.source.runId, follow] as const] : []))
+        : null, [workflowAttention.available, detailsDemanded, follows]);
     const publishSource = React.useRef<() => void>(() => {});
     const sessionAddresses = React.useMemo(() => {
         const addresses = new Map<string, SessionAddress>();
@@ -199,8 +205,9 @@ function useCreateSource(detailsDemanded: boolean): Source {
     }]), [executionFollows, detailsDemanded]);
     const headerReads = useExecutionRunHeaders(lifetime, headerReferences);
     React.useEffect(() => publishSource.current(), [headerReads.revision]);
-    const workflowWindowId = React.useMemo(() => exactWorkflowRunWindowId(workflowFollows.map(follow => follow.source.runId)), [workflowFollows]);
-    const workflowWindow = useWorkflowRunWindow(workflowWindowId, { enabled: workflowFollows.length > 0,
+    const workflowWindowId = React.useMemo(() => exactWorkflowRunWindowId(activityFollows
+        ? [...activityFollows.keys()] : workflowFollows.map(follow => follow.source.runId)), [activityFollows, workflowFollows]);
+    const workflowWindow = useWorkflowRunWindow(workflowWindowId, { enabled: (activityFollows?.size ?? workflowFollows.length) > 0,
         demanded: detailsDemanded, readMode: 'complete' });
     const workflowFailed = React.useCallback((runId: string) => workflowWindow.status === 'failed'
         || workflowWindow.knownAt !== null && !workflowWindow.runIds.includes(runId), [workflowWindow.status, workflowWindow.knownAt, workflowWindow.runIds]);
@@ -295,9 +302,12 @@ function useCreateSource(detailsDemanded: boolean): Source {
             return type !== null && inboxItemView(type) === 'needs_you';
         }).length;
         return { entries, workflowFollows: availableWorkflowFollows, count: countable.size, needsYouCount, markOpened, retry,
+            ...(activityFollows ? { activityWork: {
+                scope: lifetime.scope, workflowRuns: workflowWindow.rows, workflowFollows: activityFollows,
+            } } : {}),
             loading: census?.lifetime !== lifetime || census.loading || Boolean(follows && (projection?.follows !== follows || projection.loading)),
             failed: census?.lifetime === lifetime && (census.failed || Boolean(projection?.follows === follows && projection.failed)) };
-    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed]);
+    }, [enabled, lifetime, follows, projection, census, workflowFollows, workflowAttention.available, workflowAttention.runIds, occurrenceRunIds, markOpened, retry, headerReads, workflowFailed, activityFollows, workflowWindow.rows]);
 }
 
 function SourceProvider(props: Readonly<{ children: React.ReactNode }>) {
@@ -317,10 +327,10 @@ export function InboxExecutionRunSourceBoundary(props: Readonly<{ children: Reac
     const existing = React.useContext(SourceContext);
     return existing ? <>{props.children}</> : <SourceProvider>{props.children}</SourceProvider>;
 }
-export function useInboxExecutionRunSource(): Source {
+export function useInboxExecutionRunSource(active = true): Source {
     const source = React.useContext(SourceContext);
-    React.useEffect(() => source?.acquireDetails(), [source?.acquireDetails]);
-    return source ?? EMPTY_SOURCE;
+    React.useEffect(() => active ? source?.acquireDetails() : undefined, [active, source?.acquireDetails]);
+    return active ? source ?? EMPTY_SOURCE : EMPTY_SOURCE;
 }
 export function useInboxExecutionRunCount(): number { return React.useContext(CountContext); }
 export function useInboxExecutionRunNeedsYouCount(): number { return React.useContext(NeedsYouCountContext); }

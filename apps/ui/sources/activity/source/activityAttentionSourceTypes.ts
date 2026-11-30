@@ -12,10 +12,22 @@ import type { WorkspacePathDisplayModeV1 } from '@/sync/domains/workspaces/works
 import type { SessionFollowRulesSnapshot } from '@/sync/api/session/sessionFollowRulesApi';
 import type { ActivityPersonalSessionMembership } from './activityPersonalSessionMembership';
 import type { SessionFollowPersonRuleEvaluationProjection } from '@/components/sessions/follow/sessionFollowSourcePresentation';
+import type { ActivityWorkflowRunRow } from './buildWorkflowActivityItem';
+import type { OtherAccountFollowV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
+import type { AccountNoticeArtifact } from '@/sync/domains/artifacts/usageNoticeArtifacts';
+
+export type ActivityNonSessionSource = Readonly<{
+    scope: ServerAccountScope;
+    workflowRuns?: readonly ActivityWorkflowRunRow[];
+    workflowFollows?: ReadonlyMap<string, OtherAccountFollowV1>;
+    accountNotices?: readonly AccountNoticeArtifact[];
+}>;
 
 export type ActivityReceiverRuleEvaluationByServerId = Readonly<Record<string, SessionFollowPersonRuleEvaluationProjection>>;
 
 export type ActivityAttentionSource = Readonly<{
+    nonSession?: ActivityNonSessionSource;
+    openedWork?: readonly ActivityNonSessionSource[];
     audienceScopes?: ReadonlyMap<string, ServerAccountScope>;
     audiencePresentationsBySessionKey?: ReadonlyMap<string, SessionAudiencePresentation | null>;
     isDataReady: boolean;

@@ -1,7 +1,10 @@
 import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
+import { buildWorkflowActivityItem } from './buildWorkflowActivityItem';
+import { buildAccountNoticeActivityItem } from './buildAccountNoticeActivityItem';
 import { buildSessionActivityAttention } from '@/activity/attention/buildSessionActivityAttention';
 import { isSessionAdmittedToPersonalActivity } from '@/activity/attention/isSessionAdmittedToPersonalActivity';
 import type {
+    ActivityAttentionItem,
     ActivityOverviewSnapshot,
     ActivitySurfaceTimingBySurface,
     ActivitySurfaceTimingFacts,
@@ -47,7 +50,7 @@ import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDispla
 import { sessionFollowSourceRuntimeStateLabel } from '@/components/sessions/follow/sessionFollowSourcePresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 
-import type { ActivityAttentionSource } from './activityAttentionSourceTypes';
+import type { ActivityAttentionSource, ActivityNonSessionSource } from './activityAttentionSourceTypes';
 import { readActivitySessionRuleMatches } from './readActivitySessionRulePolicies';
 import { collectActivitySourceSessionAddresses } from './activitySourceSessionAddresses';
 
@@ -460,7 +463,29 @@ export function buildActivityOverviewFromSource(params: Readonly<{
             nowMs: params.nowMs,
         }));
 
-    return buildActivityOverviewFromCandidates(candidates);
+    const items = params.source.isDataReady
+        ? buildActivityItemsFromSource(params.source.nonSession, params.nowMs, params.source.openedWork) : undefined;
+    return buildActivityOverviewFromCandidates(candidates, items);
+}
+
+export function buildActivityItemsFromSource(
+    input: ActivityNonSessionSource | undefined,
+    nowMs: number,
+    openedWork: readonly ActivityNonSessionSource[] = [],
+) {
+    if (!input && !openedWork.length) return undefined;
+    const items = new Map<string, ActivityAttentionItem>();
+    for (const source of input ? [...openedWork, input] : openedWork) {
+        for (const row of source.workflowRuns ?? []) {
+            const item = buildWorkflowActivityItem(row, source.scope, source.workflowFollows?.get(row.id));
+            if (item) items.set(item.activityInstanceKey, item);
+        }
+        for (const row of source.accountNotices ?? []) {
+            const item = buildAccountNoticeActivityItem(row, source.scope, nowMs);
+            if (item) items.set(item.activityInstanceKey, item);
+        }
+    }
+    return [...items.values()];
 }
 
 /** One personal, user-facing session as the summary owner classified it. */

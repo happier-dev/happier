@@ -11,8 +11,14 @@ import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 import type { SessionContextPresentation } from '@/sync/domains/session/presentation/sessionContextPresentation';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import type { SessionFollowPersonRulePendingState } from '@/components/sessions/follow/sessionFollowSourcePresentation';
+import type { InboxItemFocus } from '@/components/inbox/inboxItemFocus';
+import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import type { FollowSourceRefV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
+import type { ResolveFollowDeliveryV1Params } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { LocalActivityItemTemplate } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 export type SessionActivityAttention = Readonly<{
+    kind?: 'session';
     session: SessionPresentationRecord;
     presentationSource?: SessionListPresentationSource;
     meaningfulActivityAt?: number;
@@ -60,6 +66,35 @@ export type SessionActivityAttention = Readonly<{
     }>;
 }>;
 
+export type ActivityAttentionItem = Readonly<{
+    kind: 'item';
+    scope: ServerAccountScope;
+    subject: Extract<FollowSourceRefV1, { kind: 'workflow_run' | 'execution_run' }>
+        | Readonly<{ kind: 'account_notice'; artifactId: string; pluginId: string; itemId: string }>;
+    sourceKey: string;
+    occurrenceKey: string;
+    activityInstanceKey: string;
+    meaningfulActivityAt: number;
+    active: boolean;
+    hasAttention: boolean;
+    priority: number;
+    workStatus: WorkStatusPresentation;
+    attentionState: SessionAwarenessPresentationStateV1;
+    title: string;
+    subtitle: string | null;
+    openTarget: InboxItemFocus;
+    openRoute: string;
+    follow?: ResolveFollowDeliveryV1Params;
+    template: LocalActivityItemTemplate;
+    progress?: Readonly<{ completed: number; total: number }>;
+}>;
+
+export type ActivitySurfaceCandidate = SessionActivityAttention | ActivityAttentionItem;
+
+export function isSessionActivityCandidate(candidate: ActivitySurfaceCandidate): candidate is SessionActivityAttention {
+    return candidate.kind !== 'item';
+}
+
 export type ActivitySurfaceTimingFacts = Readonly<{
     staleAfterMs: number;
     dwellMs: number;
@@ -82,6 +117,7 @@ export type ActivityOverviewCounts = Readonly<{
 export type ActivityOverviewSnapshot = Readonly<{
     counts: ActivityOverviewCounts;
     candidates: readonly SessionActivityAttention[];
+    items?: readonly ActivityAttentionItem[];
     fingerprint?: string;
 }>;
 

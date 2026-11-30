@@ -1,4 +1,4 @@
-import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
+import { isSessionActivityCandidate, type ActivitySurfaceCandidate } from '@/activity/attention/activityAttentionTypes';
 import { sessionRuntimeObservations } from '@/sync/domains/session/sessionRuntimeObservation';
 
 import type { ActivitySurfaceSelectionSpec } from './activitySurfaceSelectionTypes';
@@ -26,7 +26,7 @@ function normalizeNonNegativeNumber(value: number | null | undefined): number | 
 }
 
 function candidateMatchesPrevious(
-    candidate: SessionActivityAttention,
+    candidate: ActivitySurfaceCandidate,
     previous: ActivitySelectionPreviousPrimary,
 ): boolean {
     const previousActivityInstanceKey = normalizeString(previous.activityInstanceKey);
@@ -34,7 +34,7 @@ function candidateMatchesPrevious(
         return normalizeString(candidate.activityInstanceKey) === previousActivityInstanceKey;
     }
 
-    if (previous.address) {
+    if (previous.address && isSessionActivityCandidate(candidate)) {
         const address = candidate.address
             ?? normalizeSessionAddress(candidate.serverId ?? candidate.session.serverId, candidate.sessionId);
         return (address?.serverId ?? null) === previous.address.serverId
@@ -45,24 +45,25 @@ function candidateMatchesPrevious(
 }
 
 function isCandidateFresh(
-    candidate: SessionActivityAttention,
+    candidate: ActivitySurfaceCandidate,
     nowMs: number,
     staleAfterMs: number | null,
 ): boolean {
     if (staleAfterMs === null) {
         return true;
     }
+    if (!isSessionActivityCandidate(candidate)) return nowMs - candidate.meaningfulActivityAt < staleAfterMs;
     const observation = candidate.address ? sessionRuntimeObservations.read(candidate.address) : undefined;
     return nowMs - Math.max(candidate.presentationSource?.lifecycle.updatedAt ?? candidate.session.updatedAt, observation?.activeAt ?? 0) < staleAfterMs;
 }
 
-export function applyActivitySelectionDwell(params: Readonly<{
-    eligibleSessions: readonly SessionActivityAttention[];
-    selectedSessions: readonly SessionActivityAttention[];
+export function applyActivitySelectionDwell<T extends ActivitySurfaceCandidate>(params: Readonly<{
+    eligibleSessions: readonly T[];
+    selectedSessions: readonly T[];
     selection: Pick<ActivitySurfaceSelectionSpec, 'dwellMs' | 'staleAfterMs'>;
     previousPrimary: ActivitySelectionPreviousPrimary;
     nowMs?: number;
-}>): readonly SessionActivityAttention[] {
+}>): readonly T[] {
     if (params.selectedSessions.length === 0 || params.eligibleSessions.length === 0) {
         return params.selectedSessions;
     }
@@ -85,18 +86,15 @@ export function applyActivitySelectionDwell(params: Readonly<{
         return params.selectedSessions;
     }
 
-    if (
-        params.selectedSessions[0] === previous
-        || areSessionAddressesEqual(params.selectedSessions[0]?.address, previous.address)
-    ) {
+    const matchesPrevious = (candidate: ActivitySurfaceCandidate) => candidate === previous
+        || (isSessionActivityCandidate(candidate) && isSessionActivityCandidate(previous)
+            && areSessionAddressesEqual(candidate.address, previous.address));
+    if (matchesPrevious(params.selectedSessions[0]!)) {
         return params.selectedSessions;
     }
 
     return [
         previous,
-        ...params.selectedSessions.filter((candidate) => (
-            candidate !== previous
-            && !areSessionAddressesEqual(candidate.address, previous.address)
-        )),
+        ...params.selectedSessions.filter(candidate => !matchesPrevious(candidate)),
     ].slice(0, params.selectedSessions.length);
 }

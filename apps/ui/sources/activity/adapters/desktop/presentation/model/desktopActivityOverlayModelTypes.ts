@@ -1,4 +1,5 @@
 import type { BotActivity } from '@/components/sessions/bots/botActivity';
+import type { ActivitySurfaceItemViewModel } from '@/activity/presentation/buildActivitySurfaceViewModel';
 import type { DesktopActivityOverlayRequestSubject, DesktopActivityOverlaySessionIdentity } from '../snapshot/desktopActivityOverlaySnapshotTypes';
 import type { NotchBotFaces, PinnedDesktopOverlayConversation } from '../notchBotTypes';
 import type { SessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
@@ -141,6 +142,7 @@ export type DesktopActivityOverlayModel = Readonly<{
         activity: BotActivity;
     }>;
     expanded: Readonly<{
+        items?: readonly ActivitySurfaceItemViewModel[];
         title: string;
         rows: readonly DesktopActivityOverlaySessionRowModel[];
         cards?: readonly DesktopActivityOverlayExpandedCard[];

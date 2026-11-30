@@ -163,3 +163,10 @@ export function useInboxArtifactItems(): InboxArtifactItems {
     if (!value) throw new Error('Inbox Artifact source boundary is required');
     return value;
 }
+
+/** Passive activity surfaces consume the published rows without extending the inventory read. */
+export function usePublishedInboxAccountNotices() {
+    const scope = useOptionalInboxArtifactSource()?.scope;
+    const notices = React.useContext(ItemsContext)?.openAccountNotices;
+    return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices]);
+}

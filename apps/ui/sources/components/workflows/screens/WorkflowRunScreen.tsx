@@ -6,6 +6,7 @@ import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolv
 import { View } from 'react-native';
 import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { useDestinationInstanceKey, useDestinationParams, useDestinationRouter, useDestinationVisibility } from '@/components/appShell/workspace/DestinationInstanceHost';
+import { usePublishOpenWorkflowActivityRun } from '@/activity/source/openWorkflowActivityRuns';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { NavigationBackChromeProvider, useNavigationBackControl } from '@/components/ui/layout/NavigationBackChrome';
 import { useAppShellColumn } from '@/components/navigation/shell/appRail/appShellColumnContext';
@@ -464,6 +465,7 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: R
     // and combined with the next Run's already-cached lifecycle row, which is
     // how Run A's steps and actions appeared under Run B's status.
     const cachedRow = useWorkflowRun(runId, { enabled: accountLifetime?.isCurrent() === true, scope: activeAccountScope });
+    usePublishOpenWorkflowActivityRun(activelyViewed ? cachedRow : null, accountLifetime);
     const contentIdentity = `${accountScopeKey ?? ''}\u0000${runId ?? ''}`;
     const contentIdentityRef = React.useRef(contentIdentity);
     contentIdentityRef.current = contentIdentity;

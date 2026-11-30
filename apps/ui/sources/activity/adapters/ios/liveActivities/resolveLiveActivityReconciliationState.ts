@@ -4,14 +4,15 @@ import type { ActivityOverviewSnapshot } from '@/activity/attention/activityAtte
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import { normalizeSessionAddress, type ActivityInstanceAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 
-import { buildLiveActivitySnapshots, type LiveActivitySnapshot } from './buildLiveActivitySnapshots';
+import { buildLiveActivitySnapshots, type LiveActivityPresentationSnapshot } from './buildLiveActivitySnapshots';
 
 const LIVE_ACTIVITY_DYNAMIC_PRIMARY_DWELL_MS = 90_000;
 
 export type LiveActivityReconciliationState = Readonly<{
-    snapshots: readonly LiveActivitySnapshot[];
+    snapshots: readonly LiveActivityPresentationSnapshot[];
     preferredPrimaryAddress: SessionAddress | null;
     primaryAddress: ActivityInstanceAddress | null;
+    primaryItemKey: string | null;
     preferredPrimaryChangedAtMs: number | null;
 }>;
 
@@ -21,6 +22,7 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
     policy: ActivitySurfacePolicy;
     currentPreferredPrimaryAddress?: SessionAddress | null;
     previousPrimaryAddress?: ActivityInstanceAddress | null;
+    previousPrimaryItemKey?: string | null;
     currentPreferredPrimaryChangedAtMs?: number | null;
     dwellMs?: number;
     staleAfterMs?: number;
@@ -33,11 +35,13 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
         ? Math.max(0, params.dwellMs)
         : LIVE_ACTIVITY_DYNAMIC_PRIMARY_DWELL_MS;
     const snapshots = buildLiveActivitySnapshots({
+        includeItems: true,
         sessions: params.sessions,
         overview: params.overview,
         policy: params.policy,
         preferredPrimaryAddress: params.currentPreferredPrimaryAddress,
         previousPrimaryAddress: params.previousPrimaryAddress,
+        previousPrimaryActivityInstanceKey: params.previousPrimaryItemKey,
         previousPrimaryChangedAtMs: params.currentPreferredPrimaryChangedAtMs,
         dwellMs,
         staleAfterMs: params.staleAfterMs,
@@ -46,17 +50,20 @@ export function resolveLiveActivityReconciliationState(params: Readonly<{
         readPendingAction: params.readPendingAction,
     });
     const primary = snapshots[0];
-    const primaryAddress = primary ? { serverId: primary.serverId, sessionId: primary.sessionId } : null;
-    const keptPrimary = primaryAddress && params.previousPrimaryAddress
+    const primaryAddress = primary?.sessionId ? { serverId: primary.serverId, sessionId: primary.sessionId } : null;
+    const primaryItemKey = primary?.sessionId === null ? primary.activityInstanceKey : null;
+    const keptPrimary = primaryItemKey ? primaryItemKey === params.previousPrimaryItemKey
+        : primaryAddress && params.previousPrimaryAddress
         && primaryAddress.serverId === params.previousPrimaryAddress.serverId
         && primaryAddress.sessionId === params.previousPrimaryAddress.sessionId;
 
     return {
         snapshots,
-        preferredPrimaryAddress: params.policy.liveActivities.strategy === 'pinned_primary' && primary
-            ? normalizeSessionAddress(primary.serverId, primary.sessionId)
+        preferredPrimaryAddress: params.policy.liveActivities.strategy === 'pinned_primary' && primaryAddress
+            ? normalizeSessionAddress(primaryAddress.serverId, primaryAddress.sessionId)
             : null,
         primaryAddress,
+        primaryItemKey,
         preferredPrimaryChangedAtMs: primary ? (keptPrimary ? params.currentPreferredPrimaryChangedAtMs ?? nowMs : nowMs) : null,
     };
 }
