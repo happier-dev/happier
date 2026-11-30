@@ -1,4 +1,6 @@
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
+import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
 import { resolvePluginLocalizedStringV2Text as displayText } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { projectTargetedContributionActionDefinition } from '@happier-dev/cli-common/plugins/registration';
@@ -21,7 +23,6 @@ import type {
   PluginWorkflowContributionV1,
   PluginInputTypeContributionV1,
   PluginAtmospherePictureContributionV1,
-  PluginSoundContributionV1,
   PluginThemeContributionV1,
   PluginRegistrySourceContributionV1,
   PluginSkillContributionV1,
@@ -198,7 +199,7 @@ export type PluginContributionRegistry = Readonly<{
   backupDestinations: readonly PluginOwnedContribution<import('@happier-dev/protocol').BackupDestinationContributionV1>[];
   machineRoles: readonly PluginOwnedContribution<import('@happier-dev/protocol/machines/roles/machineRolesV1').MachineRoleDeclarationV1>[];
   deploymentTargets: readonly PluginOwnedContribution<import('@happier-dev/protocol').DeploymentTargetContributionV1>[];
-  subjectKinds: readonly PluginOwnedContribution<import('@happier-dev/protocol').PluginSubjectKindContributionV1>[];
+  subjectKinds: readonly PluginOwnedContribution<PluginSubjectKindContributionV1>[];
   healthCheckKinds: readonly PluginOwnedContribution<import('@happier-dev/protocol').HealthCheckKindContributionV1>[];
   storeKinds: readonly PluginOwnedContribution<import('@happier-dev/protocol').PluginStoreKindContributionV1>[];
   machineRecipes: readonly PluginOwnedContribution<import('@happier-dev/protocol').MachineRecipeV1>[];
@@ -436,7 +437,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
   const backupDestinations: PluginOwnedContribution<import('@happier-dev/protocol').BackupDestinationContributionV1>[] = [];
   const machineRoles: PluginOwnedContribution<import('@happier-dev/protocol/machines/roles/machineRolesV1').MachineRoleDeclarationV1>[] = [];
   const deploymentTargets: PluginOwnedContribution<import('@happier-dev/protocol').DeploymentTargetContributionV1>[] = [];
-  const subjectKinds: PluginOwnedContribution<import('@happier-dev/protocol').PluginSubjectKindContributionV1>[] = [];
+  const subjectKinds: PluginOwnedContribution<PluginSubjectKindContributionV1>[] = [];
   const healthCheckKinds: PluginOwnedContribution<import('@happier-dev/protocol').HealthCheckKindContributionV1>[] = [];
   const storeKinds: PluginOwnedContribution<import('@happier-dev/protocol').PluginStoreKindContributionV1>[] = [];
   const machineRecipes: PluginOwnedContribution<import('@happier-dev/protocol').MachineRecipeV1>[] = [];
@@ -1137,7 +1138,7 @@ export function projectPluginContributionRegistry(params: Readonly<{
         sourceSpec: plugin.sourceSpec, definition,
       });
     }
-    for (const definition of readSemanticDefinitions<import('@happier-dev/protocol').PluginSubjectKindContributionV1>('subjectKinds')) {
+    for (const definition of readSemanticDefinitions<PluginSubjectKindContributionV1>('subjectKinds')) {
       subjectKinds.push({
         pluginId: plugin.pluginId, pluginVersion: plugin.manifest.version,
         identity: createPluginContributionIdentity({ pluginId: plugin.pluginId, localId: definition.id }),

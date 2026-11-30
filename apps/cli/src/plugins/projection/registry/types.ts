@@ -1,4 +1,6 @@
 import type { PluginWorkItemsContributionV1 } from '@happier-dev/protocol/plugins/contributions/workItems';
+import type { PluginSubjectKindContributionV1 } from '@happier-dev/protocol/plugins/contributions/subjectKinds';
+import type { PluginSoundContributionV1 } from '@happier-dev/protocol/plugins/contributions/v2';
 import type { ParsedPluginEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 import type { PluginWebhookEndpointAuthoringSetupV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import type { PluginBotTemplateContributionV1 } from '@happier-dev/protocol/plugins/contributions/botTemplates';
@@ -32,7 +34,6 @@ import type {
   PluginWorkflowContributionV1,
   PluginInputTypeContributionV1,
   PluginAtmospherePictureContributionV1,
-  PluginSoundContributionV1,
   PluginThemeContributionV1,
   PluginDragSourceContributionV1,
   PluginDropTargetContributionV1,
@@ -142,7 +143,7 @@ export type ResolvedBackupDestinationContribution = ResolvedTargetUiContribution
 /** Machine roles a plugin adds or (`partOf`) joins; the daemon roles runtime resolves them with core roles. */
 export type ResolvedMachineRoleContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol/machines/roles/machineRolesV1').MachineRoleDeclarationV1>;
 export type ResolvedDeploymentTargetContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').DeploymentTargetContributionV1>;
-export type ResolvedSubjectKindContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginSubjectKindContributionV1>;
+export type ResolvedSubjectKindContribution = ResolvedTargetUiContribution<PluginSubjectKindContributionV1>;
 export type ResolvedHealthCheckKindContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').HealthCheckKindContributionV1>;
 export type ResolvedStoreKindContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').PluginStoreKindContributionV1>;
 export type ResolvedMachineRecipeContribution = ResolvedTargetUiContribution<import('@happier-dev/protocol').MachineRecipeV1>;
