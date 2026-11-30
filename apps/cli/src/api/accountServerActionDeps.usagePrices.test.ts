@@ -7,7 +7,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions/action
 import { ActionSurfaceSchema } from '@happier-dev/protocol/actions/metadata';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fastify from 'fastify';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { normalizeUsageQuery } from '@happier-dev/protocol/inputs/usageQuery';
@@ -128,6 +128,7 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
     let raw: Record<string, unknown> = {};
     let version = 1;
     let current = true;
+    const checkCredential = vi.fn(() => current);
     app.post('/v2/usage/query-batch', async request => {
       expect(JSON.stringify(request.body)).not.toContain('private-model');
       const { queries } = UsageAnalyticsQueryBatchRequestSchema.parse(request.body);
@@ -150,14 +151,16 @@ describe('CLI and MCP model prices through captured Account Actions', () => {
     const credentials = { token: 'owner-token', encryption: null };
     const executor = createActionExecutor({
     readActionsSettings: (context: ActionExecutorContext) => ActionsSettingsV1Schema.parse({ v: 1, ...context.actionsSettings, approvalWaivedSurfaces: {"usage.query": Object.keys(ActionSurfaceSchema.shape), "settings.set": Object.keys(ActionSurfaceSchema.shape), "settings.get": Object.keys(ActionSurfaceSchema.shape), ...context.actionsSettings?.approvalWaivedSurfaces} }), ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({ token: credentials.token, credentials,
-      serverId: 'home', serverHttpBaseUrl: 'http://usage.test', isCredentialCurrent: () => current }),
+      serverId: 'home', serverHttpBaseUrl: 'http://usage.test', isCredentialCurrent: checkCredential }),
       settingsDeclarationAction: createCliSettingsDeclarationAction({ credentials, serverHttpBaseUrl: 'http://usage.test' }),
 
     });
     const query = { queries: [normalizeUsageQuery({ period: { startMs: 100, endMs: 200 } })] };
     const read = async () => {
+      checkCredential.mockClear();
       const result = await executor.execute('usage.query', query, { surface: 'mcp', serverId: 'home' });
       expect(result.ok, JSON.stringify(result)).toBe(true);
+      expect(checkCredential).toHaveBeenCalledTimes(1);
       return UsageQueryBatchResultSchema.parse(result.ok ? result.result : undefined).results[0]!;
     };
     const overrides = { 'private-model': { kind: 'rates', inputUsdPerMillion: 2, outputUsdPerMillion: 4 } };

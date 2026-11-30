@@ -103,7 +103,7 @@ function Publication(props: Readonly<{ retireOnSelection?: boolean; initialLayou
     const page = useUsageWidgetPageContext({ authority, ...(props.visitMetric ? { initialFilters: { metric: 'tokens' } } : {}) });
     const [selected, setSelected] = React.useState(props.initialLayout ?? 'overview');
     const published = usePublishUsageWidgetPageContext({ authority, page, costBasisOptions: NO_COST_BASES,
-        selectVisitMetric: page.visitMetric === undefined ? undefined : page.setVisitMetric,
+        selectMetric: page.visitMetric === undefined ? undefined : page.setVisitMetric,
         active: !props.retireOnSelection || selected === 'overview', layoutId: selected,
         layouts: [{ id: 'costs', name: 'Costs' }, { id: 'work', name: 'Work' }],
         selectLayout: async layoutId => { setSelected(layoutId); await Promise.resolve(); return true; },
@@ -421,10 +421,27 @@ it.each(['page', 'sheet'] as const)('exposes model price disclosure and its edit
             machineId: null, projectKey: null, workspaceId: null, source: null, tokens,
             cost: { reportedUsd: 0, estimatedUsd: 0, currency: 'USD' },
         }] } }] });
-    const { screen } = await mount(entry === 'sheet'
-        ? <UsageModelPricesLine slice={props.slice} serverId="home" testID="price-controls" />
-        : <UsageModelPricesEditor slice={props.slice} serverId="home" testID="price-controls" />, false, entry === 'sheet');
+    let refreshes = 0;
+    function PriceControls() {
+        const { serverId } = useActiveServerAccountScope()!;
+        return entry === 'sheet'
+            ? <UsageModelPricesLine slice={props.slice} serverId={serverId} testID="price-controls" />
+            : <UsageModelPricesEditor slice={props.slice} serverId={serverId} testID="price-controls" />;
+    }
+    const { screen } = await mount(<PriceControls />, false, entry === 'sheet', undefined, request => {
+            if (request.method !== 'POST' || request.path !== '/v1/account/usage/prices/refresh') return undefined;
+            refreshes++;
+            return Response.json(bundledUsageModelPriceCatalog);
+        });
     if (entry === 'sheet') await screen.pressByTestIdAsync('price-controls.open');
+    const refresh = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('usage.board.page.pricesRefresh'));
+    expect(refresh).toBeDefined();
+    await act(async () => {
+        const result = await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+            input: { commandId: refresh!.id }, context: { surface: 'agent' } });
+        expect(result.ok, JSON.stringify(result)).toBe(true);
+    });
+    expect(refreshes).toBe(1);
     const rowId = `${entry === 'sheet' ? 'price-controls.editor' : 'price-controls'}.model.parity-private-model`;
     await screen.pressByTestIdAsync(`${rowId}.set`);
     expect(screen.findByTestId(`${rowId}.input`)).not.toBeNull();

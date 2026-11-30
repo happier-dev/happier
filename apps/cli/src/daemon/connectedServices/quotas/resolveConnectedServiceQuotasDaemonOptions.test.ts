@@ -13,8 +13,10 @@ describe('resolveConnectedServiceQuotasDaemonOptions', () => {
 
   it('retains the existing quota acquisition cadence independently of persistence freshness', () => {
     expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '12345' }).probeIntervalMs).toBe(12_345);
-    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '-1' }).probeIntervalMs).toBe(5_000);
-    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '99999999' }).probeIntervalMs).toBe(30 * 60_000);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '-1' }).probeIntervalMs).toBe(60_000);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '1234' }).probeIntervalMs).toBe(1_234);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '99999999' }).probeIntervalMs).toBe(99_999_999);
+    expect(resolveConnectedServiceQuotasDaemonOptions({ HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS: '2147483648' }).probeIntervalMs).toBe(60_000);
   });
 
   it('uses provided fetch timeout when valid', () => {

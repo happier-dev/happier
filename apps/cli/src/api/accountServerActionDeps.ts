@@ -558,25 +558,24 @@ export function createAccountServerActionDeps(input: Readonly<{
     const parsed = UsageModelPriceCatalogSchema.safeParse(dispatched.response.data);
     return parsed.success ? parsed.data : failure(refresh ? 'outcome_unknown' : 'usage_price_catalog_invalid');
   };
+  const admitUsageAccountRead = async (context: ActionExecutorContext): Promise<ActionExecuteFailure | null> => {
+    const mismatch = await accountServerTargetMismatch(context);
+    if (mismatch) return mismatch;
+    if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+      return { ok: false, errorCode: 'credential_scope_retired', error: 'credential_scope_retired' };
+    }
+    return null;
+  };
   const createQuotaReader = (requirePublishedQuotaSource?: true): NonNullable<NonNullable<ActionExecutorDeps['usageActions']>['readQuota']> => async (request, context) => {
-        const mismatch = await accountServerTargetMismatch(context);
-        if (mismatch) return mismatch;
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
-        const check = async () => {
-          context.signal?.throwIfAborted();
-          if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-            throw Object.assign(new Error('Captured Usage credential retired'), { code: 'scope-retired' });
-          }
-        };
         try {
-          await check();
+          context.signal?.throwIfAborted();
           const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
-          await check();
           const quotaAction = createCliConnectedServiceAction({
             ...(requirePublishedQuotaSource ? { requirePublishedQuotaSource } : {}),
             credentials: input.credentials?.token === input.token ? input.credentials : { token: input.token, encryption: null },
             serverId, serverHttpBaseUrl,
-            ...(input.isCredentialCurrent ? { isCredentialCurrent: input.isCredentialCurrent } : {}),
             resolveHeaders: (caller, actionId, read) => {
               const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
               return requireExternalActionHeaders(authorization);
@@ -586,16 +585,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           });
           const result = await quotaAction({ actionId: 'connectedServices.quota.get', input: request,
             context, ...(context.signal ? { signal: context.signal } : {}) });
-          await check();
+          context.signal?.throwIfAborted();
           const parsed = ConnectedServiceQuotaGetResultV1Schema.safeParse(result);
           const refused = ActionExecuteFailureSchema.safeParse(result);
           if (refused.success) return refused.data;
           return parsed.success ? parsed.data : failure('usage_quota_result_invalid');
         } catch (error) {
           if (context.signal?.aborted || axios.isCancel(error)) return failure('cancelled');
-          const code = error instanceof Error && 'code' in error ? error.code : undefined;
-          if (code === 'scope-retired' || input.isCredentialCurrent && !await input.isCredentialCurrent()) return failure('credential_scope_retired');
           const typedFailure = parseActionExecuteFailure(error);
+          if (typedFailure?.errorCode === 'scope-retired') return failure('credential_scope_retired');
           if (typedFailure) return typedFailure;
           if (isAuthenticationError(error)) return homeAuthenticationRefused();
           if (error instanceof QualifiedProviderAccountUsageOwnershipError) return failure(error.code);
@@ -618,6 +616,7 @@ export function createAccountServerActionDeps(input: Readonly<{
     };
     return { read: async () => (await open()).read(), edit: async request => (await open()).edit(request) };
   };
+  const standaloneQuotaRead = createQuotaReader();
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
   const deps: AccountServerActionDeps = {
     privateLabelPrepare: async (request, context) => {
@@ -649,7 +648,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     },
     usageActions: {
       coachSuppressions,
-      readQuota: createQuotaReader(),
+      readQuota: async (request, context) =>
+        await admitUsageAccountRead(context) ?? await standaloneQuotaRead(request, context),
       readPublicProfile: async (context) => {
         const failure = (errorCode: string): ActionExecuteFailure => ({ ok: false, errorCode, error: errorCode });
         const mismatch = await accountServerTargetMismatch(context);
@@ -683,10 +683,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         refresh: context => readPrices(true, context),
       },
       query: async (request, context, readChild) => {
-        const mismatch = await accountServerTargetMismatch(context);
-        if (mismatch) return mismatch;
-        const retired = (): ActionExecuteFailure => ({ ok: false, errorCode: 'credential_scope_retired', error: 'credential_scope_retired' });
-        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
+        const admissionFailure = await admitUsageAccountRead(context);
+        if (admissionFailure) return admissionFailure;
         const [{ resolveUsagePageAggregation, resolveUsagePageAccountingReads, resolveUsageQuotaPageAggregation,
           USAGE_COACH_PREFERENCES_READ_SOURCE }, { getUsageQueryKey, usageQueryToAnalyticsRequest },
           { readUsageAccountingSnapshots }, { readUsageAppCallsAccounting, readUsageAppCallsEnvironmentIds }] = await Promise.all([
@@ -727,11 +725,9 @@ export function createAccountServerActionDeps(input: Readonly<{
           post: async (path, body, accept) => {
             const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'POST', path, body });
             if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-            if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
             const dispatched = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'POST', path, body,
               signal: context.signal, sideEffectClass: 'read', accept });
             if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-            if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
             if (!dispatched.ok) return { sourceFailure: dispatched };
             const refusal = readUsageHomeHttpFailure(dispatched.response.status, dispatched.response.data);
             if (refusal) return { sourceFailure: refusal };
@@ -740,20 +736,15 @@ export function createAccountServerActionDeps(input: Readonly<{
           },
         });
         if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
         const refusal = snapshots.find((snapshot): snapshot is ActionExecuteFailure => 'ok' in snapshot);
         if (refusal) return refusal;
-        const check = async () => {
-          context.signal?.throwIfAborted();
-          if (input.isCredentialCurrent && !await input.isCredentialCurrent()) throw Object.assign(new Error('Usage scope retired'), { code: 'scope-retired' });
-        };
         const read = async (path: string) => {
-          await check();
+          context.signal?.throwIfAborted();
           const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', method: 'GET', path });
           if (!authorization.ok) throw Object.assign(new Error('Action authorization unavailable'), { code: 'action_authorization_unavailable' });
           const result = await dispatchAccountServerActionHttpRequest({ headers: authorization.headers, method: 'GET', path,
             signal: context.signal, sideEffectClass: 'read' });
-          await check();
+          context.signal?.throwIfAborted();
           if (!result.ok) throw createActionExecuteFailureError(result);
           const { status, data } = result.response;
           const refusal = readUsageHomeHttpFailure(status, data);
@@ -783,12 +774,12 @@ export function createAccountServerActionDeps(input: Readonly<{
             authorizationHeaders: authorization.headers, signal: context.signal });
           accountEncryptionMode = storage.mode;
           accountStorage = storage;
-          await check();
+          context.signal?.throwIfAborted();
           const settings = await readAccountSettingsV2Raw({ credentials, signal: context.signal, deps: {
             resolveAccountEncryptionMode: async () => storage.mode,
             fetchSettings: async () => AccountSettingsV2GetResponseSchema.parse(await read('/v2/account/settings')),
           } });
-          await check();
+          context.signal?.throwIfAborted();
           const parsedSettings = accountSettingsParse(settings.raw);
           accountSettings = parsedSettings;
           preferences = parsedSettings.usageCoachPreferencesV1;
@@ -802,20 +793,19 @@ export function createAccountServerActionDeps(input: Readonly<{
               let selection: UsageQueryPoolSnapshot['selection'] = { status: 'unsupported', errorCode: 'machine_context_unavailable' };
               if (machineId && !context.externalActionCredential && !context.externalActionExecutionAuthorization) {
                 try {
-                  await check();
+                  context.signal?.throwIfAborted();
                   const { createCliConnectedServiceAction } = await import('@/session/actions/connectedServiceActionDeps');
                   const action = createCliConnectedServiceAction({ credentials, serverId, serverHttpBaseUrl,
-                    ...(input.isCredentialCurrent ? { isCredentialCurrent: input.isCredentialCurrent } : {}),
                     resolveHeaders: (caller, actionId, read) => {
                       const authorization = resolveRequestHeaders({ context: caller, effectActionId: actionId, ...read });
                       return requireExternalActionHeaders(authorization);
                     },
                     callMachineAction: async request => {
-                      await check();
+                      context.signal?.throwIfAborted();
                       const { callExactMachineRpc } = await import('@/session/transport/rpc/machineRpc');
                       const result = await callExactMachineRpc({ credentials, serverUrl: serverHttpBaseUrl,
                         ...request, requireCurrentMachine: true });
-                      await check();
+                      context.signal?.throwIfAborted();
                       return result;
                     },
                   });
@@ -823,7 +813,7 @@ export function createAccountServerActionDeps(input: Readonly<{
                     actionId: 'connectedServices.pools.selection.get', input: { machineId, group: group.ref }, context,
                     ...(context.signal ? { signal: context.signal } : {}),
                   }));
-                  await check();
+                  context.signal?.throwIfAborted();
                   selection = 'group' in value ? { status: 'available', machineId, value, asOfMs: value.observedAtMs }
                     : { status: value.code === 'unsupported' ? 'unsupported' : 'unknown', machineId, errorCode: value.code };
                 } catch { selection = { status: 'unknown', machineId, errorCode: 'pool_selection_unavailable' }; }
@@ -836,7 +826,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           const quotaReads = await readCliUsageQuota({ queries: request.queries.filter(query => !appEnvironments(query)), nowMs: accountingNowMs, context,
             readQuota: readPublishedUsageQuota, accounts: profile.connectedAccountsV4,
           });
-          await check();
+          context.signal?.throwIfAborted();
           quotaByQuery = quotaReads;
         } catch (error) {
           const code = error instanceof Error && 'code' in error ? error.code : undefined;
@@ -846,7 +836,6 @@ export function createAccountServerActionDeps(input: Readonly<{
         }
         const { readCliUsageDetail } = await import('@/usage/readCliUsageDetail');
         if (context.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
-        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) return retired();
         const accounting = snapshots.filter((snapshot): snapshot is UsageAccountingSourceSnapshot => !('ok' in snapshot));
         const appAccounting = await Promise.all(appReads.map(async (plan): Promise<UsageAccountingSourceSnapshot> => {
           const { query, period, environmentIds } = plan;
@@ -879,7 +868,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               const { errorCode, details, failureCause } = refusal;
               return { query, period, status: 'error', errorCode, details, failureCause };
             }
-            await check();
+            context.signal?.throwIfAborted();
             return { query, period, status: 'error',
               errorCode: error instanceof Error && 'code' in error && typeof error.code === 'string' ? error.code : 'usage_query_failed' };
           }
@@ -889,13 +878,13 @@ export function createAccountServerActionDeps(input: Readonly<{
           accounting, credentials, serverId, serverHttpBaseUrl, accountEncryptionMode, accountStorageErrorCode,
           recipientEnvelopeReadiness: accountStorage?.recipientEnvelopeReadiness,
           allowPrivateRead: !context.externalActionCredential && !context.externalActionExecutionAuthorization,
-          nowMs: accountingNowMs, signal: context.signal, assertCurrent: check,
+          nowMs: accountingNowMs, signal: context.signal,
           resolveHeaders: request => {
             const authorization = resolveRequestHeaders({ context, effectActionId: 'usage.query', ...request });
             return requireExternalActionHeaders(authorization);
           },
         });
-        await check();
+        context.signal?.throwIfAborted();
         const coachQueryKeys = new Set(request.queries
           .filter(query => query.includeAccounting && query.includeSessionEvidence && query.includeCoach !== false)
           .map(getUsageQueryKey));
@@ -918,7 +907,7 @@ export function createAccountServerActionDeps(input: Readonly<{
               });
             }
           }
-          await check();
+          context.signal?.throwIfAborted();
         }
         let mcpCatalog: McpServerCatalogSnapshotV1 | undefined;
         if (accountStorage && !coachFailure && detail.howYouWork.some(row => row.detail.coach?.detail?.mcpUsage?.length)) {
@@ -927,7 +916,7 @@ export function createAccountServerActionDeps(input: Readonly<{
           ]);
           mcpCatalog = await loadMcpServerCatalogV1({ ...accountStorage, signal: context.signal,
             readRow: async () => McpServerCatalogRowReadResponseV1Schema.parse(await read(MCP_SERVER_CATALOG_ROWS_ROUTE_V1)) });
-          await check();
+          context.signal?.throwIfAborted();
         }
         const aggregation = { queries: request.queries, accountSettings, quota, quotaByQuery, pools, pricingOverrides, coachPreferences: preferences ?? null, nowMs: accountingNowMs,
           accounting, work: detail.work, howYouWork: detail.howYouWork, howYouWorkProgress: detail.howYouWorkProgress,

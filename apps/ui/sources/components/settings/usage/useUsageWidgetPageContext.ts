@@ -6,6 +6,7 @@ import { UsageQuerySchema, getUsageQueryKey, type UsageAccountingMetric, type Us
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { useOptionalCurrentUiContextReader, usePublishCurrentUiContext } from '@/components/appShell/currentUiContext/CurrentUiContextProvider';
 import type { CurrentUiContextMountedEnrichment, CurrentUiContextMountedCommand } from '@/components/appShell/currentUiContext/currentUiContextModel';
+import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
 import { executeMountedCurrentUiContextCommand, projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useCurrentUiContextComposedCommands, useCurrentUiContextLocalCommandDefinitions, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
@@ -137,7 +138,7 @@ export type UsageWidgetPagePublicationInput = Readonly<{
     active?: boolean;
     layoutId?: string;
     layouts?: readonly Readonly<{ id: string; name: string }>[];
-    selectVisitMetric?: UsageWidgetPageContextState['setVisitMetric'];
+    selectMetric?: (metric: UsageAccountingMetric, callerContext?: ActionExecutorContext) => boolean | Promise<boolean | CurrentUiContextVoiceInvocationOutcome>;
     /** Incumbent analytics availability; an unknown inventory is supplied as []. */
     costBasisOptions: readonly UsageWidgetPageScope['costBasis'][];
     /** The existing area Action has no cancellation port; true means acknowledged success. */
@@ -215,9 +216,9 @@ export function usePublishUsageWidgetPageContext(input: UsageWidgetPagePublicati
     const definitions = useCurrentUiContextLocalCommandDefinitions([
         ...USAGE_PERIODS.map(period => ({ key: pageCommandKey('period', period),
             title: t(getUsagePeriodDefinition(period).translationKey), invoke: (_input?: unknown, context?: ActionExecutorContext) => page.setPeriod(period, context) })),
-        ...(input.selectVisitMetric ? usageTokensCostMetricOptions().map(({ id, label }) => ({
+        ...(input.selectMetric ? usageTokensCostMetricOptions().map(({ id, label }) => ({
             key: pageCommandKey('metric', id), title: label,
-            invoke: (_input?: unknown, context?: ActionExecutorContext) => latest.current.selectVisitMetric?.(id, context) ?? false,
+            invoke: (_input?: unknown, context?: ActionExecutorContext) => latest.current.selectMetric?.(id, context) ?? false,
         })) : []),
         ...input.costBasisOptions.map(costBasis => ({ key: pageCommandKey('cost', costBasis),
             title: describeUsageWidgetSlotValue('costBasis', costBasis, page.period), invoke: (_input?: unknown, context?: ActionExecutorContext) => page.setScope({ costBasis }, context) })),

@@ -5,7 +5,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageAnalyticsQueryResponse } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import type { UsageQueryResultSlice } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
-import { ActionsSettingsV1Schema} from '@happier-dev/protocol/actions/actionSettings';
+import { ActionsSettingsV1Schema, setActionApprovalOverride } from '@happier-dev/protocol/actions/actionSettings';
 import { UsageAnalyticsQueryRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { aggregateUsageContributionCosts } from '@happier-dev/protocol/usage/usageAggregation';
 import { projectUsageContributionTotals } from '@happier-dev/protocol/usage/usageActivityProjectionFacts';
@@ -1962,7 +1962,7 @@ describe('mounted Usage page scope commands', () => {
         const screen = await renderMeasuredPage(<React.Profiler id="metric-retention" onRender={() => observe?.()}>
             <InjectedAuthProvider credentials={credentials}>
                 <MainAppTabStateProvider><AppPaneProvider><CurrentUiContextProvider>
-                    <UsageWidgetPage initialFilters={{ layoutId: 'costs', period: 'all', costMode: 'auto', focus: null }} />
+                    <CurrentContextPort /><UsageWidgetPage initialFilters={{ layoutId: 'costs', period: 'all', costMode: 'auto', focus: null }} />
                 </CurrentUiContextProvider></AppPaneProvider></MainAppTabStateProvider>
             </InjectedAuthProvider>
         </React.Profiler>);
@@ -1981,8 +1981,20 @@ describe('mounted Usage page scope commands', () => {
             expect(bar().props.metricPending).toBe(false);
             expect(bar().props.metric).toBe('tokens');
         });
+        const state = getStorage().getState();
+        const scope = { serverId: server.id, accountId: 'account-a' };
+        await act(async () => state.applySettingsForScope(scope, { ...state.settings,
+            actionsSettingsV1: setActionApprovalOverride({ settings: state.settings.actionsSettingsV1,
+                actionId: 'widgets.item.inputs.set', surface: 'agent', approvalRequired: false }),
+        }, 2));
         observe = () => frames.push(bar().props.metric);
-        act(() => bar().props.onMetricChange('cost'));
+        const cost = reader!.readCurrentUiContext()!.commands.find(command => command.title === t('usage.cost'));
+        expect(cost).toBeDefined();
+        await act(async () => {
+            const result = await executeCurrentUiContextAction({ actionId: 'ui.current_context.command.invoke',
+                input: { commandId: cost!.id }, context: { surface: 'agent' } });
+            expect(result.ok, JSON.stringify(result)).toBe(true);
+        });
         await waitForHomeGovernance(() => {
             expect(bar().props.metricPending).toBe(false);
             expect(bar().props.metric).toBe('cost');

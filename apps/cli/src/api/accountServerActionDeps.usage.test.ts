@@ -1470,9 +1470,15 @@ describe('CLI and MCP personal usage Account transport', () => {
   });
   it('exports selected retained quota dates through the real MCP calendar Action without accounting or provider refresh', async () => {
     const app = fastify();
-    let state: 'current' | 'unpublished' | 'denied' | 'retired' | 'cancelled' = 'current';
+    let state: 'current' | 'unpublished' | 'denied' | 'account_switched' | 'cancelled' = 'current';
     const controller = new AbortController();
     let current = true;
+    const publishAccount = (token: string) => setActiveAccountSettingsSnapshot({
+      source: 'network', settings: accountSettingsParse({}), rawSettings: {},
+      settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+      scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }),
+    });
+    publishAccount('owner-token');
     const source = { bindingKind: 'account' as const, ref: { service: { pluginId: 'happier.agent.claude', localId: 'claude-subscription' }, accountId: 'work' } };
     const recordKey = { providerId: 'test', accountSubjectId: 'subject', subjectKind: 'account' as const, quotaScope: 'account' as const };
     const snapshot = ProviderAccountUsageSnapshotV1Schema.parse({ v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey,
@@ -1488,7 +1494,7 @@ describe('CLI and MCP personal usage Account transport', () => {
     app.get('/v4/connect/qualified/provider-account-usage/sources/resolve', async (_request, reply) => {
       if (state === 'unpublished') return reply.code(404).send({ error: 'provider_account_usage_source_not_found' });
       if (state === 'denied') return reply.code(403).send({ error: 'denied' });
-      if (state === 'retired') current = false;
+      if (state === 'account_switched') publishAccount('other-account-token');
       if (state === 'cancelled') controller.abort();
       return { source, recordId: snapshot.recordId, providerAccountId: 'subject', fetchedAt: 100, staleAfterMs: 1000 };
     });
@@ -1522,17 +1528,21 @@ describe('CLI and MCP personal usage Account transport', () => {
         details: { authorizationRefusalReason: 'external_credential_without_authorization' },
         failureCause: { phase: 'execution_authorization' } });
     expect(paths).toHaveLength(beforeUnadmitted);
-    for (const next of ['unpublished', 'denied', 'retired', 'cancelled'] as const) {
+    for (const next of ['unpublished', 'denied', 'account_switched', 'cancelled'] as const) {
       state = next;
       const result = await executor.execute('usage.calendar.export', input, { surface: 'mcp', serverId: 'home',
         ...(next === 'cancelled' ? { signal: controller.signal } : {}) });
       expect(result.ok).toBe(false);
       expect(result).not.toHaveProperty('result');
       if (next === 'unpublished') expect(result).toMatchObject({ errorCode: 'usage_calendar_fact_unavailable' });
-      if (next === 'retired') expect(result).toMatchObject({ errorCode: 'credential_scope_retired' });
+      if (next === 'account_switched') expect(result).toMatchObject({ errorCode: 'credential_scope_retired' });
       if (next === 'cancelled') expect(result).toMatchObject({ errorCode: 'cancelled' });
-      current = true;
     }
+    current = false;
+    const beforeRetired = paths.length;
+    expect(await executor.execute('usage.calendar.export', input, { surface: 'mcp', serverId: 'home' }))
+      .toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
+    expect(paths).toHaveLength(beforeRetired);
     expect(paths).not.toContain('/v2/usage/query');
     expect(paths.every(path => !path.includes('refresh'))).toBe(true);
     await app.close();
@@ -1627,14 +1637,23 @@ describe('CLI and MCP personal usage Account transport', () => {
     expect(await executor.execute('usage.query', { queries: [{}] }, { surface: 'cli', serverId: 'other' }))
       .toMatchObject({ ok: false, errorCode: 'server_target_mismatch' });
   });
-  it('drops returned private facts when the captured credential retires during the HTTP read', async () => {
+  it.each([false, true])('lets admitted Usage reads settle unless locally cancelled (cancelled: %s)', async cancelled => {
     const app = fastify();
+    const controller = new AbortController();
     let current = true;
-    registerAccountingRoutes(app, async () => { current = false; return response; });
+    registerAccountingRoutes(app, async () => {
+      current = false;
+      if (cancelled) controller.abort();
+      return response;
+    });
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
-    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({ token: 'owner-token', serverId: 'home',
-      serverHttpBaseUrl: 'http://usage.test', isCredentialCurrent: () => current }) });
-    expect(await executor.execute('usage.query', { queries: [{}] }, { surface: 'mcp', serverId: 'home' }))
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), ...createAccountServerActionDeps({ token: 'owner-token',
+      serverId: 'home', serverHttpBaseUrl: 'http://usage.test', isCredentialCurrent: () => current }) });
+    const input = { queries: [{}] };
+    const result = await executor.execute('usage.query', input, { surface: 'mcp', serverId: 'home', signal: controller.signal });
+    if (cancelled) expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
+    else expect(result).toMatchObject({ ok: true, result: { results: [expect.objectContaining({ accounting: expect.any(Object) })] } });
+    expect(await executor.execute('usage.query', input, { surface: 'mcp', serverId: 'home' }))
       .toMatchObject({ ok: false, errorCode: 'credential_scope_retired' });
     await app.close();
   });

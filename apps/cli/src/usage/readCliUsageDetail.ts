@@ -51,7 +51,6 @@ export async function readCliUsageDetail(input: Readonly<{
     allowPrivateRead: boolean;
     nowMs: number;
     signal?: AbortSignal;
-    assertCurrent: () => Promise<void>;
     resolveHeaders: (request: Readonly<{ method: 'GET' | 'POST'; path: string; body?: unknown }>) => Readonly<Record<string, string>> | null;
 }>) {
     const accounting = new Map(input.accounting.map(row => [getUsageQueryKey(row.query), row.value?.contributions]));
@@ -105,7 +104,7 @@ export async function readCliUsageDetail(input: Readonly<{
     };
     if (admitted && plans.length) {
         try {
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             const body = UsageSessionEvidenceRequestSchema.parse({ nowMs: input.nowMs,
                 requests: plans.map(({ evidence: _evidence, ...request }) => request) });
             const headers = input.resolveHeaders({ method: 'POST', path: USAGE_SESSION_EVIDENCE_PATH, body });
@@ -118,7 +117,7 @@ export async function readCliUsageDetail(input: Readonly<{
             });
             let value: UsageSessionEvidenceResponse;
             try {
-                await input.assertCurrent();
+                input.signal?.throwIfAborted();
                 if (response.status === 404) {
                     const details: OperationUpdateRequiredV1 = { kind: 'update_required', operation: 'usage.query',
                         component: 'server', reason: 'usage_session_evidence_unsupported' };
@@ -151,7 +150,7 @@ export async function readCliUsageDetail(input: Readonly<{
                 const last = utf8.end();
                 if (decoder) { decoder.write(last); decoder.finish(); value = streamed; }
                 else { json.push(last); value = UsageSessionEvidenceResponseSchema.parse(JSON.parse(json.join(''))); }
-                await input.assertCurrent();
+                input.signal?.throwIfAborted();
             } finally { response.data.destroy(); }
             if (value.requests.length !== plans.length) throw new Error('Invalid Usage Session evidence response');
             const expected = new Set<string>();
@@ -181,7 +180,7 @@ export async function readCliUsageDetail(input: Readonly<{
             if (expected.size) throw new Error('Invalid Usage Session evidence response');
             parts = value.results;
         } catch (error) {
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             const { kind } = classifyServerEndpointError(error, { featureAbsentStatusCodes: [404] });
             const requirement = OperationUpdateRequiredV1Schema.safeParse(
                 error !== null && typeof error === 'object' && 'details' in error ? error.details : undefined);
@@ -199,7 +198,7 @@ export async function readCliUsageDetail(input: Readonly<{
         const includeTurns = intervalSessionIds.has(sessionId);
         const includeMessages = transcriptSessionIds.has(sessionId);
         try {
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             const sessionParts = [part.detail, ...(includeTurns ? [part.turns] : [])];
             const requirement = sessionParts.flatMap(read => read?.status !== 200 && read?.body
                 && 'kind' in read.body && read.body.kind === 'update_required' ? [read.body] : [])[0];
@@ -253,7 +252,7 @@ export async function readCliUsageDetail(input: Readonly<{
             const agentState = AgentStateSchema.safeParse(intervalSessionIds.has(sessionId)
                 ? readSessionAgentState({ rawSession, ...crypto }) : null);
             const sessionTurns = turns?.status === 200 ? turns.body : null;
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             let messages: OpenedUsageMessage[] | undefined;
             let messagesComplete = false;
             const messageEvidence = includeMessages && crypto.mode === 'plain' ? part.messageEvidence : undefined;
@@ -267,7 +266,7 @@ export async function readCliUsageDetail(input: Readonly<{
                     if (!messagePart) throw Object.assign(new Error('Session messages unavailable'), { code: 'session_read_batch_invalid_response' });
                     if (messagePart.status !== 200) throw createHttpStatusError(messagePart.status, 'Session messages unavailable');
                     const page = messagePart.body;
-                    await input.assertCurrent();
+                    input.signal?.throwIfAborted();
                     const opened = page.messages.flatMap(message => {
                             const content = openSessionMessageContent({ ...crypto, content: message.content });
                             const resolution = readStoredSessionMessageDeliveryResolutionV1(message.deliveryResolution);
@@ -280,7 +279,7 @@ export async function readCliUsageDetail(input: Readonly<{
                     messagesComplete = page.hasMore === false && opened.length === page.messages.length;
                 }
             } catch (error) {
-                await input.assertCurrent();
+                input.signal?.throwIfAborted();
                 const failed = messagePart && messagePart.status !== 200 ? classifySessionEvidencePartRead(messagePart.status, messagePart.body)
                     : { errorCode: error instanceof SessionStoredContentError ? error.code : 'session_read_batch_invalid_response', retryable: false };
                 const status = messagePart?.status;
@@ -303,12 +302,12 @@ export async function readCliUsageDetail(input: Readonly<{
                 workTarget: resolveUsageWorkSessionTarget(ownerMetadata),
                 canReadWork: role === 'owner' || rawSession.effectiveAccess?.capabilities.submitAgentInput === true });
         } catch (error) {
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             const { kind } = classifyServerEndpointError(error);
             activityFailures.set(sessionId, { errorCode: kind });
         }
     }
-    await input.assertCurrent();
+    input.signal?.throwIfAborted();
     const remedySessionIds = new Set<string>();
     const openedByQuery = new Map<string, readonly Detail[]>();
     for (const query of input.queries) {
@@ -330,7 +329,7 @@ export async function readCliUsageDetail(input: Readonly<{
         for (const row of opened) remedySessionIds.add(row.session.id);
     }
     // Work admits accounting turns and resolves them from the opened Session metadata.
-    const work = await collectUsageWorkSources({ queries: workQueries, accounting: input.accounting, assertCurrent: input.assertCurrent, now: Date.now,
+    const work = await collectUsageWorkSources({ queries: workQueries, accounting: input.accounting, assertCurrent: () => input.signal?.throwIfAborted(), now: Date.now,
         resolveSession: async sessionId => {
             const session = sessions.get(sessionId);
             if (!session) {
@@ -340,15 +339,15 @@ export async function readCliUsageDetail(input: Readonly<{
             return session.workTarget;
         },
         readMachine: async (machineId, request) => {
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             const response = await callExactMachineRpc({ credentials: input.credentials, serverUrl: input.serverHttpBaseUrl,
                 machineId, method: RPC_METHODS.SCM_WORK_EVIDENCE_READ, request, timeoutMs: null,
                 authorization: { kind: 'scm.workEvidence', sessionIds: request.sessions.map(session => session.sessionId) }, signal: input.signal });
-            await input.assertCurrent();
+            input.signal?.throwIfAborted();
             return response;
         },
     });
-    await input.assertCurrent();
+    input.signal?.throwIfAborted();
     const howYouWorkProgress = new Map<string, { pending: boolean; sources: readonly UsageQuerySourceState[] }>();
     const howYouWork = evidenceQueries.map(query => {
         const key = getUsageQueryKey(query);

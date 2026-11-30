@@ -15,6 +15,10 @@ import { HappierUiTypographyProvider } from '@happier-dev/plugin-ui/environment'
 import { readPluginUiHostTypography } from '@/components/plugins/surfaces/pluginUiThemeProjection';
 import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
 import { CurrentUiContextCommandsProvider, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+import { isDeferredApprovalResult } from '@happier-dev/protocol/actions/executor/resultProjection';
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
+import type { CurrentUiContextVoiceInvocationOutcome } from '@/components/appShell/currentUiContext/currentUiContextVoiceToolPort';
+import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { publishPresentationNotice, retirePresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import {
@@ -382,45 +386,50 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     const retired = props.authority?.onRetire(() => controller.abort());
     return () => { retired?.dispose(); controller.abort(); };
   }, [metricLifetime, props.authority]);
-  const onMetricChange = React.useCallback(
-    (next: 'tokens' | 'cost') => {
-      if (!ready) return;
-      if (page.visitMetric !== undefined) {
-        selectVisitMetric?.(next);
-        return;
-      }
-      if (metricLifetime.running || metricLifetime.controller.signal.aborted) return;
+  const setMetric = React.useCallback(
+    async (next: 'tokens' | 'cost', callerContext?: ActionExecutorContext): Promise<boolean | CurrentUiContextVoiceInvocationOutcome> => {
+      if (!ready || callerContext?.signal?.aborted) return false;
+      if (page.visitMetric !== undefined) return selectVisitMetric?.(next, callerContext) ?? false;
+      if (!ready.canEdit || metricWidgets.length === 0 || metricLifetime.running || metricLifetime.controller.signal.aborted) return false;
+      const cancellation = mergeAbortSignals([metricLifetime.controller.signal, callerContext?.signal]);
       metricLifetime.running = true;
       setPendingMetric({ lifetime: metricLifetime, metric: next, writing: true });
       let acknowledged = false;
       const key = `usage-metric:${JSON.stringify(ready.surface)}`;
-      void setUsageWidgetMetric({
-        port: props.port,
-        target: { surface: ready.surface, context: ready.context },
-        targets: metricWidgets.map(({ instance, paths }) => ({ instanceId: instance.id, paths })),
-        metric: next,
-        signal: metricLifetime.controller.signal,
-        onApprovalPending: registration => {
-          publishPresentationNotice({ key, severity: 'info', message: t('widgetAdd.areaApprovalPending') });
-          metricApproval.requestApproval(registration);
-        },
-      }).then(writes => {
-        acknowledged = !metricLifetime.controller.signal.aborted && writes.every(write => write.result.ok);
+      try {
+        const writes = await setUsageWidgetMetric({
+          port: props.port,
+          target: { surface: ready.surface, context: ready.context, callerContext },
+          targets: metricWidgets.map(({ instance, paths }) => ({ instanceId: instance.id, paths })),
+          metric: next,
+          signal: cancellation.signal,
+          onApprovalPending: registration => {
+            publishPresentationNotice({ key, severity: 'info', message: t('widgetAdd.areaApprovalPending') });
+            metricApproval.requestApproval(registration);
+          },
+        });
+        const unsettled = writes.find(({ result }) => !result.ok || isDeferredApprovalResult(result));
+        acknowledged = writes.length === metricWidgets.length && !unsettled;
         retirePresentationNotice(key);
-        if (!metricLifetime.controller.signal.aborted && writes.some(write => !write.result.ok))
+        if (!cancellation.signal.aborted && !acknowledged)
           publishPresentationNotice({ key, severity: 'error', message: t('widgetAdd.saveFailed') });
-      }, () => {
-        if (!metricLifetime.controller.signal.aborted)
+        return unsettled ? projectActionResultForCurrentUiCommand(unsettled.result) : acknowledged;
+      } catch {
+        if (!cancellation.signal.aborted)
           publishPresentationNotice({ key, severity: 'error', message: t('widgetAdd.saveFailed') });
-      }).finally(() => {
+        return false;
+      } finally {
+        cancellation.dispose();
         metricLifetime.running = false;
         setPendingMetric(current => current?.lifetime === metricLifetime
           ? acknowledged ? { ...current, writing: false } : null
           : current);
-      });
+      }
     },
     [metricApproval.requestApproval, metricLifetime, page.visitMetric, props.port, ready, metricWidgets, selectVisitMetric],
   );
+  const metricEditable = Boolean(ready && (selectVisitMetric
+    || (page.visitMetric === undefined && metricWidgets.length > 0 && ready.canEdit)));
   // Cost bases are named by the displayed accounting reads; until they answer (or fail) the toolbar holds the chip's
   // room. The choices' owner decides both, so the row never drops before its choices arrive (Plans at 1440: −40, +40).
   const costBasis = useUsageWidgetBatchCostBasis();
@@ -454,7 +463,7 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     layouts: publishedLayouts,
     costBasisOptions,
     filterCommands,
-    selectVisitMetric,
+    selectMetric: metricEditable ? setMetric : undefined,
     selectLayout: selectAreaLayout,
     retryRead: facts.failure?.retryable && pageReadRetry ? pageReadRetry : undefined,
     retryLayouts: homeUnavailable ? undefined : bar.readFailure?.retry,
@@ -503,8 +512,8 @@ function UsagePageDocumentContent(props: UsagePageDocumentProps & Readonly<{
     [],
   );
   const metricPending = layoutLoading || (page.visitMetric === undefined && visiblePendingMetric?.writing === true);
-  const changeMetric = layoutLoading || selectVisitMetric
-    || (page.visitMetric === undefined && metricWidgets.length > 0 && ready?.canEdit) ? onMetricChange : null;
+  const onMetricChange = React.useCallback((next: 'tokens' | 'cost') => { void setMetric(next); }, [setMetric]);
+  const changeMetric = layoutLoading || metricEditable ? onMetricChange : null;
   const metricOptions = React.useMemo(() => usageTokensCostMetricOptions(), []);
   const openScopeFilter = React.useRef<((field: UsageWidgetPageFilter['field']) => void) | null>(null);
   const canChangeScope = facts.failure?.scopeRefusal?.canChangePageScope && !page.scope.session;

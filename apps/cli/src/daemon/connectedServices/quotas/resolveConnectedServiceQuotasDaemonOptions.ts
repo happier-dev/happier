@@ -26,10 +26,7 @@ export function resolveConnectedServiceQuotasDaemonOptions(env: NodeJS.ProcessEn
   );
 
   const discoveryEnabled = parseOptionalBooleanEnv(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_ENABLED);
-  // Preserve the daemon's existing externally acquired quota tick policy at its option owner.
-  const probeIntervalRaw = Number.parseInt((env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS ?? '').trim(), 10);
-  const probeIntervalMs = Number.isFinite(probeIntervalRaw)
-    ? Math.min(30 * 60_000, Math.max(5_000, probeIntervalRaw)) : 60_000;
+  const probeIntervalMs = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_TICK_MS) ?? 60_000;
   const discoveryIntervalParsed = parsePositiveInt(env.HAPPIER_CONNECTED_SERVICES_QUOTAS_DISCOVERY_INTERVAL_MS);
   const discoveryIntervalMs =
     discoveryIntervalParsed ?? 15 * 60_000;

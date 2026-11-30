@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { Typography } from '@/constants/Typography';
 import { useSetting } from '@/sync/domains/state/storage';
+import { USAGE_PRICE_ACTION_IDS } from '@happier-dev/protocol/usage/usageActionIdsV1';
 import { isActionApprovalDeclinedErrorCode } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { resolveActionExecutionErrorMessage, resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -37,6 +38,8 @@ import { Modal, type CustomModalInjectedProps } from '@/modal';
 import { usePlanText } from './plans/UsagePlanParts';
 import type { ItemAction } from '@/components/ui/lists/itemActions';
 import { useCurrentUiContextCommandBridge, useCurrentUiContextLocalCommands, type CurrentUiContextCommandInvocation } from '@/components/appShell/currentUiContext/CurrentUiContextCommands';
+
+import { projectActionResultForCurrentUiCommand } from '@/components/appShell/currentUiContext/currentUiContextActionRuntime';
 
 type RateField = 'input' | 'output' | 'cacheRead' | 'cacheWrite';
 const RATE_FIELDS: readonly RateField[] = [
@@ -188,22 +191,28 @@ function UsagePriceProvenance(
       : typeof state === 'object'
         ? state.failureMessage
         : props.provenance.fetchStatus === 'error' ? fallback : null;
-  const { execute, isCurrent } = useMountedActionExecution(props.serverId);
-  const refresh = async () => {
-    if (!isCurrent()) return;
-    setState('refreshing');
-    try {
-      const executed = await execute('usage.prices.refresh', {});
-      if (!isCurrent()) return;
-      if (executed.ok || isActionApprovalDeclinedErrorCode(executed.errorCode)) {
-        setState('idle');
-        return;
+  const execution = useMountedActionExecution(props.serverId);
+  const refreshTitle = t('usage.board.page.pricesRefresh');
+  const refresh = useCurrentUiContextLocalCommands(props.provenance.fetchStatus === 'disabled' || state === 'refreshing' ? [] : [{
+    key: 'refresh',
+    title: refreshTitle,
+    invoke: async (_input, _context, invocation) => {
+      if (!execution.isCurrent()) return false;
+      setState('refreshing');
+      try {
+        const result = await invocation.execute(execution, USAGE_PRICE_ACTION_IDS.refresh, {});
+        if (execution.isCurrent()) {
+          setState(result.ok || isActionApprovalDeclinedErrorCode(result.errorCode)
+            ? 'idle'
+            : { failureMessage: resolveActionExecutionFailureMessage(result, fallback) ?? fallback });
+        }
+        return projectActionResultForCurrentUiCommand(result);
+      } catch (error) {
+        if (execution.isCurrent()) setState({ failureMessage: resolveActionExecutionErrorMessage(error, fallback) });
+        return false;
       }
-      setState({ failureMessage: resolveActionExecutionFailureMessage(executed, fallback) ?? fallback });
-    } catch (error) {
-      if (isCurrent()) setState({ failureMessage: resolveActionExecutionErrorMessage(error, fallback) });
-    }
-  };
+    },
+  }], { foregroundOverlay: true, unbound: 'local' });
   return (
     <View style={[styles.provenance, rowInset]}>
       <Text style={[styles.quiet, text.detail, styles.grow]}>
@@ -213,13 +222,11 @@ function UsagePriceProvenance(
         <RoundButton
           size="small"
           display="inverted"
-          title={t('usage.board.page.pricesRefresh')}
+          title={refreshTitle}
           loading={state === 'refreshing'}
           disabled={state === 'refreshing'}
           testID={`${props.testID}.refresh`}
-          onPress={() => {
-            void refresh();
-          }}
+          onPress={() => { void refresh.invoke('refresh'); }}
         />
       )}
     </View>

@@ -1017,12 +1017,13 @@ export class ConnectedServiceQuotasCoordinator {
       typeof params.fetchTimeoutMs === 'number' && Number.isFinite(params.fetchTimeoutMs)
         ? Math.max(1, Math.trunc(params.fetchTimeoutMs))
         : null;
-    this.discoveryEnabled = typeof params.discoveryEnabled === 'boolean' ? params.discoveryEnabled : true;
-    this.probeIntervalMs = params.probeIntervalMs ?? resolveConnectedServiceQuotasDaemonOptions({}).probeIntervalMs;
+    const defaults = resolveConnectedServiceQuotasDaemonOptions({});
+    this.discoveryEnabled = params.discoveryEnabled ?? defaults.discoveryEnabled;
+    this.probeIntervalMs = params.probeIntervalMs ?? defaults.probeIntervalMs;
     this.discoveryIntervalMs =
       typeof params.discoveryIntervalMs === 'number' && Number.isFinite(params.discoveryIntervalMs)
         ? Math.max(1, Math.trunc(params.discoveryIntervalMs))
-        : 60_000;
+        : defaults.discoveryIntervalMs;
     this.runtimeQuotaSnapshots = params.runtimeQuotaSnapshots ?? null;
     this.accountUsageStore = params.accountUsageStore ?? null;
     this.authGroupSwitchCoordinator = params.authGroupSwitchCoordinator ?? null;

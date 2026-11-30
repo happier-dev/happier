@@ -12,6 +12,7 @@ import { captureActiveServerAccountScopeLifetime, getActiveServerAccountScope } 
 import { areServerAccountScopesEqual, readServerAccountScopeOwnerLifetime, type ServerAccountScope, type ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import type { WidgetEntityMovementPort } from '@/sync/ops/actions/widgetEntityMovement';
 import type { WidgetSurfaceContext } from '@/components/widgets/surface/widgetSurfaceSetup';
 
@@ -27,7 +28,7 @@ export type WidgetAreaPort = Readonly<{
     surface?: WidgetSurfaceRefV1;
     /** Writes name the still-displayed admission, not a different selection awaiting its read. */
     execute(operation: PluginUiWidgetAreaOperationV1, signal?: AbortSignal,
-        target?: Readonly<{ surface: WidgetSurfaceRefV1; context: WidgetSurfaceContext }>): Promise<PluginUiWidgetAreaResultV1>;
+        target?: Readonly<{ surface: WidgetSurfaceRefV1; context: WidgetSurfaceContext; callerContext?: ActionExecutorContext }>): Promise<PluginUiWidgetAreaResultV1>;
     /** Only the host that already binds the layout owner may bind its existing movement owner. */
     movement?: WidgetEntityMovementPort;
 }>;

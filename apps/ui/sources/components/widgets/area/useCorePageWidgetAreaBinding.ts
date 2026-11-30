@@ -80,8 +80,14 @@ export function useCorePageWidgetAreaBinding(input: Readonly<{
             const current = admitted && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation) ? isSelectionCurrent : isCurrent;
             const offered = operation.actionId === 'widgets.item.list' && (admitted?.context ?? input.context) === input.context
                 ? readHandoff.take(target, handoffBinding, signal) : null;
-            const result = await offered ?? await execute(operation.actionId,
-                buildWidgetAreaActionInputV1(operation, target), signal, admitted?.context, current);
+            const args = buildWidgetAreaActionInputV1(operation, target);
+            const caller = admitted?.callerContext;
+            const result = await offered ?? (caller?.executeOrdinaryChildAction
+                ? await caller.executeOrdinaryChildAction(operation.actionId, args, {
+                    serverId: target.serverId, expectedAccountId: target.accountId, signal,
+                    execute: (actionId, input, context) => execute(actionId, input, signal, admitted?.context, current, context),
+                })
+                : await execute(operation.actionId, args, signal, admitted?.context, current, caller));
             if ((!current() || signal?.aborted) && !(result.ok && pluginUiWidgetAreaOperationHasOutwardEffectV1(operation))) return failed();
             const parsed = PluginUiWidgetAreaResultV1Schema.safeParse(result);
             return parsed.success ? parsed.data : { ok: false, errorCode: 'invalid_widget_area_result', error: 'invalid_widget_area_result' };
