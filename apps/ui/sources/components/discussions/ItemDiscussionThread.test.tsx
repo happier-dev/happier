@@ -214,6 +214,30 @@ function composerInput(screen: Awaited<ReturnType<typeof renderScreen>>) {
 }
 
 describe('ItemDiscussionThread', () => {
+  it('keeps a draft on the mounted editor when changing destination and sends it only to the chosen source', async () => {
+    discussionApi.list.mockImplementation(() => listed([]));
+    const onSend = vi.fn(async () => true);
+    const externalComment = { placeholder: 'Write a public comment', sendLabel: 'Publish comment', pending: false, disabled: false, onSend };
+    const { screen, scope } = await mount({ audience: 'internal', externalComment });
+    const input = composerInput(screen);
+    await act(async () => { changeTextTestInstance(input, 'Keep this draft'); });
+    const changeAudience = (external: boolean) => screen.update(<AppPaneProvider>
+      <ItemDiscussionThread serverId={scope.serverId} anchor={TASK} audience="internal"
+        externalComment={external ? externalComment : undefined} />
+    </AppPaneProvider>);
+    await changeAudience(false);
+    expect(composerInput(screen)).toBe(input);
+    expect(composerInput(screen).props.value).toBe('Keep this draft');
+    await changeAudience(true);
+    expect(composerInput(screen)).toBe(input);
+    expect(composerInput(screen).props.value).toBe('Keep this draft');
+    await screen.pressByTestIdAsync('new-session-composer-send');
+    await flushHookEffects(4);
+    expect(onSend).toHaveBeenCalledExactlyOnceWith('Keep this draft');
+    expect(discussionApi.create).not.toHaveBeenCalled();
+    expect(composerInput(screen).props.value).toBe('');
+  });
+
   it('finds the item’s one thread through the exact item filter and draws the Discussion page', async () => {
     discussionApi.list.mockImplementation(() => listed([thread('thread-1')]));
     const { screen } = await mount();

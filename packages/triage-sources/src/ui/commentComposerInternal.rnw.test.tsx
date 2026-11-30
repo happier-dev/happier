@@ -96,6 +96,30 @@ describe('TriageSourceCommentComposer Internal switch', () => {
     ).toBeUndefined();
   });
 
+  it('keeps the same input and draft across both audience changes', async () => {
+    const fixture = await mount(
+      <TriageSourceCommentComposer
+        action={ACTION}
+        sourceName="GitHub"
+        buildInput={(body) => ({ body })}
+        internal={{ anchor: ISSUE }}
+      />,
+    );
+    const input = document.querySelector<HTMLInputElement | HTMLTextAreaElement>('[role="textbox"], textarea, input')!;
+    expect(input).not.toBeNull();
+    await act(async () => {
+      const prototype = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+      Object.getOwnPropertyDescriptor(prototype, 'value')!.set!.call(input, 'Keep this draft');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    for (const checked of [true, false]) {
+      await act(async () => fixture.press(await fixture.getByRole('switch', { name: 'Internal' })));
+      expect((await fixture.getByRole('switch', { name: 'Internal' })).state?.checked).toBe(checked);
+      expect(document.querySelector('[role="textbox"], textarea, input')).toBe(input);
+      expect(input.value).toBe('Keep this draft');
+    }
+  });
+
   it('offers no switch where the source names no entry for private comments', async () => {
     const fixture = await mount(
       <TriageSourceCommentComposer

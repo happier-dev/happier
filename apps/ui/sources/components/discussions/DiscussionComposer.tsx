@@ -1,6 +1,7 @@
 import type { DiscussionParticipantRoster } from './useDiscussionParticipantManagement';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import * as React from 'react';
+import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -131,6 +132,8 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 /** A document's card shares its section's left and right edges: no seat gutter, no conversation column cap. */
+const noExternalSuggestions = async () => [];
+
 const DOCUMENT_COLUMN = Object.freeze({ contentPaddingHorizontal: 0, maxWidthCap: null });
 
 /**
@@ -143,6 +146,7 @@ const DOCUMENT_COLUMN = Object.freeze({ contentPaddingHorizontal: 0, maxWidthCap
 export type DiscussionComposerPresentation = Readonly<{
     placeholder?: string;
     panelPresentation?: 'document' | 'embedded';
+    externalComment?: AnchoredDiscussionThreadProps['externalComment'];
 }>;
 
 export function DiscussionComposer(props: Readonly<{
@@ -179,8 +183,9 @@ export function DiscussionComposer(props: Readonly<{
     /** Opened for writing (a comment just started): the field takes the caret once, when it can. */
     focusOnOpen?: boolean;
 } & DiscussionComposerPresentation>): React.ReactElement {
-    const { scope, availability, disabled, accountLifetime } = props;
-    const controlsDisabled = disabled || props.isSendDisabled === true;
+    const { scope, availability, accountLifetime, externalComment } = props;
+    const disabled = externalComment === undefined && props.disabled;
+    const controlsDisabled = disabled || (externalComment?.disabled ?? props.isSendDisabled === true);
     const recordingVisibility = useSessionRecordingVisibility(availability === 'available' && !disabled);
     const currentContext = React.useRef({ accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited });
     currentContext.current = { accountLifetime, discussionId: props.discussionId, disabled, availability, roster: props.roster, invited: props.invited };
@@ -238,9 +243,10 @@ export function DiscussionComposer(props: Readonly<{
         onPickedDrafts: insertPickedTokens, onRemoveDraft: removeAttachmentToken });
     const { filePickerRef, prepareSubmission, settleSubmission, getDraftsSnapshot, pasteClipboardImage } = attachments;
 
-    const presenceTarget = React.useMemo(() => props.discussionId
+    const internal = externalComment === undefined;
+    const presenceTarget = React.useMemo(() => internal && props.discussionId
         ? { serverId: props.address.serverId, discussionId: props.discussionId }
-        : null, [props.address.serverId, props.discussionId]);
+        : null, [internal, props.address.serverId, props.discussionId]);
     React.useEffect(() => {
         if (disabled && presenceTarget) stopDiscussionTyping(presenceTarget, accountLifetime);
     }, [accountLifetime, disabled, presenceTarget]);
@@ -406,6 +412,17 @@ export function DiscussionComposer(props: Readonly<{
         const hasFiles = getDraftsSnapshot().length > 0;
         if (disabled || (active?.accountLifetime === accountLifetime && active.discussionId === props.discussionId)
             || !accountLifetime.isCurrent()) return;
+        if (externalComment) {
+            // A source receives only the person's plain comment. Keep private references and files in the draft.
+            if (externalComment.disabled || externalComment.pending || !inputText.trim() || hasFiles
+                || latest.mentions.length > 0 || (latest.attachments?.length ?? 0) > 0) return;
+            const revision = revisionRef.current;
+            if (await externalComment.onSend(inputText) && mounted.current && accountLifetime.isCurrent()
+                && currentContext.current.accountLifetime === accountLifetime && revisionRef.current === revision) {
+                write({ text: '', mentions: [] });
+            }
+            return;
+        }
         const entryParts = projectDiscussionEntryParts(latest.attachments, scope.accountId);
         if (!entryParts || (inputText.trim().length === 0 && !hasFiles && entryParts.length === 0)) return;
         const text = inputText.trim() ? inputText : '';
@@ -459,9 +476,9 @@ export function DiscussionComposer(props: Readonly<{
             }
             onSendProp(content, { sources: submission.sources, settle: (status, errorCode) => settleSubmission(submission.drafts, status, errorCode) });
         } finally { if (sending.current === attempt) sending.current = null; }
-    }, [accountLifetime, disabled, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, settleSubmission]);
+    }, [accountLifetime, disabled, externalComment, getDraftsSnapshot, onSendProp, prepareSubmission, presenceTarget, prepareParticipantMentions, props.discussionId, scope.accountId, settleSubmission, write]);
 
-    const placeholder = props.placeholder ?? t('session.collaboration.discussion.messagePlaceholder');
+    const placeholder = externalComment?.placeholder ?? props.placeholder ?? t('session.collaboration.discussion.messagePlaceholder');
     // `@` as a control and the one-line addressing rule beside send (lab T2-A): the trigger is written into
     // the document and the field focused, so the composer's own suggestions open on it.
     const focusRequestRef = React.useRef<(() => void) | null>(null);
@@ -497,8 +514,8 @@ export function DiscussionComposer(props: Readonly<{
         onPickFile: () => openAttachmentFilePickerFiles(filePickerRef.current),
         onPickImage: () => openAttachmentFilePickerImages(filePickerRef.current),
         onPasteImage: pasteClipboardImage,
-        disabled: controlsDisabled || availability !== 'available',
-    }), [availability, controlsDisabled, filePickerRef, pasteClipboardImage]);
+        disabled: externalComment !== undefined || controlsDisabled || availability !== 'available',
+    }), [availability, controlsDisabled, externalComment, filePickerRef, pasteClipboardImage]);
     const mentionChips = React.useMemo(() => {
         const recipientChip = recipients ? createRecipientMultiSelectActionChip({ isReadOnly: controlsDisabled, model: recipients }) : undefined;
         // The Session order: Send to, then the paperclip, then the page's own controls.
@@ -535,6 +552,7 @@ export function DiscussionComposer(props: Readonly<{
     // A host's own placeholder already tells the person how to address someone.
     const documentPanel = props.panelPresentation === 'document';
     const addressingHint = phone || !hintFits || !props.discussionId || props.placeholder !== undefined ? undefined : <Text testID="session-discussion-composer-hint" style={styles.hint} numberOfLines={1}>{t('session.collaboration.discussion.composer.mentionHint')}</Text>;
+    const externalDraftHasPrivateContent = composerMentions.length > 0 || hasEntryDrafts || attachments.agentInputAttachments.length > 0;
     const readDocument = React.useCallback(() => ({ ...latestRef.current, revision: revisionRef.current }), []);
     const renderInput = (binding: Partial<React.ComponentProps<typeof AgentInput>> = {}, focusChanged?: (focused: boolean) => void) => {
         return (
@@ -544,24 +562,25 @@ export function DiscussionComposer(props: Readonly<{
                 extraActionChips={binding.extraActionChips ?? mentionChips}
                 trailingAccessory={addressingHint}
                 attachmentRowItems={attachmentRowItems}
-                onAttachmentsAdded={availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
-                hasSendableAttachments={attachments.hasSendableAttachments || (entries?.length ?? 0) > 0}
+                onAttachmentsAdded={externalComment === undefined && availability === 'available' && !controlsDisabled ? attachments.addWebFiles : undefined}
+                hasSendableAttachments={externalComment === undefined && (attachments.hasSendableAttachments || (entries?.length ?? 0) > 0)}
                 value={props.value.text}
                 placeholder={placeholder}
                 inputAccessibilityLabel={placeholder}
                 panelPresentation={props.panelPresentation}
                 {...(documentPanel ? DOCUMENT_COLUMN : {})}
-                submitAccessibilityLabel={t('common.send')}
+                submitAccessibilityLabel={externalComment?.sendLabel ?? t('common.send')}
+                submitTooltipLabel={externalComment?.sendLabel ?? (documentPanel ? t('common.send') : undefined)}
                 onChangeText={onChangeText}
                 structuredInputMentions={composerMentions}
                 onStructuredInputMentionsChange={onMentionsChange}
                 onComposerFocusChange={(focused) => { onFocusChange(focused); focusChanged?.(focused); }}
                 onSend={send}
                 disabled={disabled}
-                isSendDisabled={props.isSendDisabled || entries === null}
-                isSending={props.isSending}
+                isSendDisabled={externalComment ? externalComment.disabled || externalDraftHasPrivateContent : props.isSendDisabled || entries === null}
+                isSending={externalComment?.pending ?? props.isSending}
                 autocompleteKinds={DISCUSSION_COMPOSER_SUGGESTION_KINDS}
-                autocompleteSuggestions={binding.autocompleteSuggestions ?? suggestParticipants}
+                autocompleteSuggestions={externalComment ? noExternalSuggestions : binding.autocompleteSuggestions ?? suggestParticipants}
                 engineControls="none"
                 voiceAffordance="dictation"
                 messageHistory="none"
@@ -576,10 +595,10 @@ export function DiscussionComposer(props: Readonly<{
             onLayout={(event) => { const width = Math.round(event.nativeEvent.layout.width); setComposerWidth(current => current === width ? current : width); }}>
             <DiscussionComposerMount
                 composer={composer} scope={scope} lifetime={accountLifetime}
-                available={availability === 'available'} disabled={disabled}
+                available={externalComment === undefined && availability === 'available'} disabled={disabled}
                 attachmentCatalog={attachmentCatalog} readDocument={readDocument} writeDocument={write}
             >{(binding, focusChanged) => <DiscussionComposerPluginContributions
-                composer={composer} lifetime={accountLifetime} enabled={availability === 'available'}
+                composer={composer} lifetime={accountLifetime} enabled={externalComment === undefined && availability === 'available'}
             >{slots => <DiscussionComposerInput suggestParticipants={suggestParticipants} suggestReferences={slots.suggestReferences}
                 render={suggest => <>
                 {/* A plugin's line sits in the composer's column, as in a Session (one auxiliary frame owner). */}

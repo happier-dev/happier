@@ -117,6 +117,7 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     appearance?: Theme;
     sessionId?: string;
     submitAccessibilityLabel?: string;
+    submitTooltipLabel?: string;
     disabled: boolean;
     isSending?: boolean;
     isStopping?: boolean;
@@ -294,6 +295,9 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
     }
 
     if (armedSubmit && !sendMenuEnabled) return armedSubmit;
+    const tooltipLabel = sendMenuEnabled
+        ? (props.sendMenuItems ?? []).map(item => item.shortcut ? `${item.title} (${item.shortcut})` : item.title).join('\n')
+        : hasSendIntent ? props.submitTooltipLabel : undefined;
 
     return (
         <View
@@ -355,12 +359,10 @@ export const AgentInputSubmitButton = React.memo(function AgentInputSubmitButton
             hitReach={SUBMIT_HIT_REACH}
             onPress={submitPress}
                 onLongPress={sendMenuEnabled ? openSendMenu : undefined}
-            overlay={sendMenuEnabled ? ({ hovered, focused }) => (
+            overlay={tooltipLabel ? ({ hovered, focused }) => (
                 Platform.OS === 'web' && (hovered || focused) && !sendMenuOpen ? (
                     <DeferredAnchoredTooltip activationKey={`${hovered}:${focused}`} anchorRef={sendMenuAnchorRef} placement="top"
-                        label={(props.sendMenuItems ?? []).map((item) => (
-                            item.shortcut ? `${item.title} (${item.shortcut})` : item.title
-                        )).join('\n')} />
+                        label={tooltipLabel} />
                 ) : null
             ) : undefined}
             accessibilityActions={sendMenuEnabled ? [{ name: 'longpress', label: t('agentInput.sendOptions.title') }] : undefined}

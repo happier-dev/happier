@@ -142,12 +142,26 @@ function renderSemanticWorkerUpdateCard(input: WorkerUpdateCardProps): ReactNode
 }
 
 function renderSemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadProps, 'fallback'>): ReactNode {
-  const name = `Comments on ${input.anchor.entryId}${input.audience === 'internal' ? ', internal' : ''}${input.readOnly ? ', read only' : ''}`;
+  return <SemanticAnchoredDiscussionThread {...input} />;
+}
+
+function SemanticAnchoredDiscussionThread(input: Omit<AnchoredDiscussionThreadProps, 'fallback'>): ReactElement {
+  const [draft, setDraft] = useState('');
+  const external = input.externalComment;
+  const name = `Comments on ${input.anchor.entryId}${input.audience === 'internal' && !external ? ', internal' : ''}${input.readOnly ? ', read only' : ''}`;
+  const sendLabel = external?.sendLabel ?? 'Send';
   return (
     <View role="group" aria-label={name}>
       {input.readOnly ? null : <>
-        <TextInput aria-label="Comment" />
-        <Pressable role="button" aria-label="Send" onPress={() => input.onPosted?.()}><NativeText>Send</NativeText></Pressable>
+        <TextInput aria-label="Comment" placeholder={external?.placeholder} value={draft} onChangeText={setDraft} />
+        <Pressable role="button" aria-label={sendLabel} disabled={external?.disabled || external?.pending} onPress={() => {
+          if (external) {
+            void external.onSend(draft).then(sent => { if (sent) setDraft(''); });
+          } else {
+            setDraft('');
+            input.onPosted?.();
+          }
+        }}><NativeText>{sendLabel}</NativeText></Pressable>
       </>}
     </View>
   );

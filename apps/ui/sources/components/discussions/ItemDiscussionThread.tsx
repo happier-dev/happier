@@ -1,6 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
+import type { AnchoredDiscussionThreadProps } from '@happier-dev/plugin-ui/components';
 import { HAPPIER_PAGE_METRICS } from '@happier-dev/plugin-ui/presentation';
 import type { TriageEntryRefV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import type { DiscussionOpenedSummaryV1 } from '@happier-dev/protocol/discussions/actions';
@@ -24,6 +25,7 @@ export type ItemDiscussionThreadProps = Readonly<{
   anchor: TriageEntryRefV1;
   audience?: 'thread' | 'internal';
   sourceName?: string;
+  externalComment?: AnchoredDiscussionThreadProps['externalComment'];
   readOnly?: boolean;
   onPosted?: () => void;
   testID?: string;
@@ -56,7 +58,9 @@ export function ItemDiscussionThread(
   const binding =
     [...useServerCredentialAccountScopeBindings(serverIds).values()][0] ?? null;
   const availability = useSessionCollaborationAvailabilityState(props.serverId);
-  if (availability === 'loading' || !binding) return null;
+  if (availability === 'loading') return null;
+  if (props.externalComment && (!binding || availability !== 'available')) return <>{props.externalComment.fallback}</>;
+  if (!binding) return null;
   if (availability !== 'available') {
     return (
       <SurfaceStateCard
@@ -128,7 +132,8 @@ function ItemDiscussionThreadContent(
   const refused = React.useCallback((errorCode: string | undefined) => {
     if (errorCode === 'discussion_task_thread_exists') refresh();
   }, []);
-  const internal = props.audience === 'internal';
+  const { externalComment } = props;
+  const internal = props.audience === 'internal' && externalComment === undefined;
   const draftAddress = React.useMemo(
     () =>
       lookup.kind === 'found'
@@ -141,8 +146,8 @@ function ItemDiscussionThreadContent(
   // and its empty line says what a comment here can do.
   const placeholder = t('session.collaboration.discussion.controls.itemCommentPlaceholder');
   const composerPresentation = React.useMemo(
-    () => ({ panelPresentation: 'document' as const, placeholder }),
-    [placeholder],
+    () => ({ panelPresentation: 'document' as const, placeholder, externalComment }),
+    [externalComment, placeholder],
   );
   return (
     <View testID={testID} style={styles.root}>
@@ -165,7 +170,7 @@ function ItemDiscussionThreadContent(
           testID={testID}
         />
       ) : null}
-      {lookup.kind === 'resolving' ? null : lookup.kind === 'failed' ? (
+      {lookup.kind === 'resolving' ? null : lookup.kind === 'failed' ? externalComment ? externalComment.fallback : (
         <SurfaceStateCard
           size="line"
           kind="warning"

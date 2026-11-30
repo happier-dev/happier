@@ -70,14 +70,14 @@ export function DiscussionInlineCreateComposer(
       mutation.status === 'approval_pending');
   return (
     <>
-      {create.createUnavailableLabel ? (
+      {!props.presentation?.externalComment && create.createUnavailableLabel ? (
         <SurfaceStateCard
           size="line"
           kind="warning"
           title={create.createUnavailableLabel}
         />
       ) : null}
-      {needsPerson ? (
+      {needsPerson && !props.presentation?.externalComment ? (
         <View testID={`${props.testID}.needsPerson`} style={styles.needsPerson}>
           <Text variant="meta" style={styles.needsPersonText}>
             {mutation.status === 'failed'

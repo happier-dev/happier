@@ -359,6 +359,7 @@ export function DiscussionDetailsView(props: Readonly<{
         /></DiscussionPhoneChrome>;
     }
     if (!enabled || availability !== 'available' || !binding) {
+        if (props.composerPresentation?.externalComment) return <>{props.composerPresentation.externalComment.fallback}</>;
         return <DiscussionPhoneChrome enabled={phoneChrome} onBack={props.onClose}><SurfaceStateCard
             testID="session-discussion-details-empty-state"
             kind="unavailable"
@@ -415,13 +416,14 @@ function DiscussionSurfaceFrame(props: DiscussionSurfacePresentation & Readonly<
         if (next > 0) setWidth((current) => (current === next ? current : next));
     }, []);
     const composerBottomGap = useSessionViewContentBottomSpacing(width ?? windowWidth);
+    const externalComment = props.composer?.externalComment;
     return <TranscriptMessageSelectionBoundary sessionId={props.dataKey} eligibleMessageIdsInOrder={props.eligibleMessageIds}>
         {props.beforeSurface}
         <View style={styles.root} testID={props.drafting ? 'session-discussion-new-details' : 'session-discussion-details'} onLayout={onLayout}>
             <PaneHeaderScrollScope>
-                {props.header}
-                <AgentContentView bottomInsetPx={composerBottomGap} content={props.content} input={<>
-                    {props.banners}
+                {externalComment ? null : props.header}
+                <AgentContentView bottomInsetPx={externalComment ? 0 : composerBottomGap} content={externalComment ? null : props.content} input={<>
+                    {externalComment ? null : props.banners}
                     {props.composer ? <DiscussionDraftComposer key="editor" {...props.composer} /> : null}
                 </>} />
             </PaneHeaderScrollScope>
@@ -702,10 +704,11 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const presenceTarget = React.useMemo(() => discussionId ? ({ serverId: props.target.address.serverId, discussionId }) : null, [props.target.address.serverId, discussionId]);
     // Data stays active for a covering phone panel. Seen/presentation work also
     // requires the layout owner to say the retained thread is actually shown.
-    const threadViewed = !drafting && props.active && hostViewed && layoutPresented && (props.standaloneSurface || surfaceVisible);
+    const internalComposer = props.composerPresentation?.externalComment === undefined;
+    const threadViewed = internalComposer && !drafting && props.active && hostViewed && layoutPresented && (props.standaloneSurface || surfaceVisible);
     // The covering Participants panel still consumes live room presence; its
     // data demand is distinct from reading messages in the hidden thread.
-    const presenceEligible = !drafting && props.active && hostViewed && (props.standaloneSurface || surfaceVisible) && !accessRevoked;
+    const presenceEligible = internalComposer && !drafting && props.active && hostViewed && (props.standaloneSurface || surfaceVisible) && !accessRevoked;
     const presence = useDiscussionHumanPresence(presenceEligible ? presenceTarget : null, props.accountLifetime);
     React.useEffect(() => presenceEligible && presenceTarget ? registerDiscussionHumanPresence(presenceTarget, props.accountLifetime) : undefined, [presenceEligible, presenceTarget, props.accountLifetime]);
     // The one presence-name owner, as in the facepile and Viewing now: a retained
@@ -1347,7 +1350,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
         managedRuns.retry();
     } }), [managedRuns.retry, retryDiscussion]);
     const phoneChrome = useDiscussionPhoneChrome(props.standaloneSurface);
-    const stateChrome = (node: React.ReactElement) => <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>;
+    const externalComment = props.composerPresentation?.externalComment;
+    const stateChrome = (node: React.ReactElement) => externalComment
+        ? <>{externalComment.fallback}</>
+        : <DiscussionPhoneChrome enabled={phoneChrome} onBack={closeSurface}>{node}</DiscussionPhoneChrome>;
     // Beside the column the page has its own rail (Participants, Agents, Details), as a Session does, and a
     // cockpit phone shows the same tabs as surfaces of its bar; the header then keeps only Invite. A phone
     // without that bar keeps them in its navigation band.
@@ -1356,7 +1362,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     const lentMenuRows = useLentHeaderMenuRows() ?? [];
     const discussionTitle = discussion?.title ?? t('session.collaboration.discussion.encryptedTitle');
     const canManageParticipants = discussion !== null && discussion.capabilities.manageAccess && discussion.archivedAt === null;
-    usePublishDiscussionRightSidebarPanels(railHosted && discussion && discussionId ? {
+    usePublishDiscussionRightSidebarPanels(internalComposer && railHosted && discussion && discussionId ? {
         discussionParticipants: <DiscussionParticipantsPanel
             scope={props.scope}
             accountLifetime={props.accountLifetime}
@@ -1717,7 +1723,7 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
                     </>
                     : <View style={[styles.stateLine, threadColumn, styles.threadTextLine]}><SurfaceStateCard testID="session-discussion-read-only" size="line" kind="denied" title={t('session.collaboration.discussion.locked')} /></View>}
                 </>}
-        composer={discussion.archivedAt === null && discussion.capabilities.postMessages ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
+        composer={externalComment || (discussion.archivedAt === null && discussion.capabilities.postMessages) ? { scope: props.scope, accountLifetime: props.accountLifetime, address: props.target.address, discussionId,
             roster, onRefreshParticipants: refreshRoster, availability: 'available', disabled: composerBlocked || mutationsDisabled,
             onSend: (content, attachments) => void send(content, attachments), draftAddress,
             prepareParticipantMentions, extraActionChips: runChips, recipients: recipientChoices, contextItems, ...props.composerPresentation } : null}

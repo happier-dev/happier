@@ -813,6 +813,7 @@ export function HappierToggle(props: Readonly<{
   /** How far the switch's hit area may reach past it on each side (see `HappierSwitchProps.hitReach`). */
   hitReach?: HappierSwitchProps['hitReach'];
   controlRef?: HappierSwitchProps['controlRef'];
+  size?: HappierSwitchProps['size'];
   theme: HappierUiTheme;
   testID?: string;
 }>) {
@@ -829,6 +830,7 @@ export function HappierToggle(props: Readonly<{
   const SwitchHost = Platform.OS === 'ios' || Platform.OS === 'android' ? HappierSwitchNative : HappierSwitch;
   return (
     <SwitchHost
+      size={props.size}
       value={props.value}
       onValueChange={props.onChange}
       disabled={props.disabled}

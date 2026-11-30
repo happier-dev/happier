@@ -18,6 +18,16 @@ export type AnchoredDiscussionThreadProps = Readonly<{
    * decided. The thread then offers no composer. The host still decides every post.
    */
   readOnly?: boolean;
+  /** An external item's public destination for the same editor. The source owns its write and result. */
+  externalComment?: Readonly<{
+    placeholder: string;
+    sendLabel: string;
+    pending: boolean;
+    disabled: boolean;
+    onSend: (text: string) => Promise<boolean>;
+    /** The public editor when this host cannot provide a Discussion composer. */
+    fallback?: ReactNode;
+  }>;
   /** A comment was committed (an Internal switch turns itself off after a send). */
   onPosted?: () => void;
   testID?: string;

@@ -18,6 +18,7 @@ import {
   Text,
   TextField,
   Toggle,
+  useExecutePluginAction,
   usePluginHostApi,
   usePluginTranslation,
 } from '@happier-dev/plugin-ui';
@@ -168,7 +169,7 @@ export function TriageSourceWrites({
   sourceUrl,
   onSettled,
   children,
-  placeControls,
+  renderControls = true,
 }: Readonly<{
   writes: readonly TriageSourceWriteV1[];
   /** The provider's name, as the outcome line names it ("Sentry"). */
@@ -181,13 +182,10 @@ export function TriageSourceWrites({
    */
   children?: (group: Readonly<{
     held: boolean;
+    controls: React.ReactElement | null;
     settle: (id: string, execution: SourceWriteExecution) => TriageSourceWriteSettlementV1 | null;
   }>) => React.ReactNode;
-  /**
-   * Seats the group's host controls inside the caller's own frame (a comment card's toolbar). The group's outcome
-   * line still follows the frame, so a settlement never reshapes the card.
-   */
-  placeControls?: (controls: React.ReactElement) => React.ReactNode;
+  renderControls?: boolean;
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const host = usePluginHostApi();
@@ -356,23 +354,15 @@ export function TriageSourceWrites({
 
   return (
     <>
-      {children?.({ held, settle })}
-      {controls === null || placeControls === undefined ? controls : placeControls(controls)}
+      {children?.({ held, settle, controls })}
+      {renderControls ? controls : null}
       {notice}
       {transportFailure === undefined ? null : <TriageSourceReadFailureDetails failures={[transportFailure]} />}
     </>
   );
 }
 
-/**
- * A comment on the entry, published by the source's own comment Action through the host control: the one comment
- * box every source ends its Activity with (lab c7: one line that grows as the comment does). The field is the
- * author's; the Publish button is the host's, so a draft is never sent without a person's press. A published
- * comment clears the draft; any other outcome keeps it. *
- * With `internal`, an Internal switch (off by default) moves the box to the entry's private Happier thread: the
- * host's Discussion composer, never the source. Who can read it and that agents asked there reply only there are
- * the host's to say. The switch turns itself off after an Internal comment is sent, so the next one is public again.
- */
+/** The source's public comment Action and the item's private thread share the host's composer. */
 export function TriageSourceCommentComposer({
   action,
   buildInput,
@@ -399,6 +389,7 @@ export function TriageSourceCommentComposer({
 }>): React.ReactElement {
   const text = usePluginTranslation();
   const [draft, setDraft] = React.useState('');
+  const { execution, execute } = useExecutePluginAction(action);
   const [internalOn, setInternalOn] = React.useState(false);
   const turnInternalOff = React.useCallback(() => setInternalOn(false), []);
   const body = draft.trim();
@@ -433,58 +424,47 @@ export function TriageSourceCommentComposer({
       <Toggle
         testID="triage-source-comment-internal"
         label={text('plugins.triage.sourceWrite.comment.internal', 'Internal')}
+        size="compact"
         value={internalOn}
         onChange={setInternalOn}
       />
       <Text variant="meta" tone="secondary" valueKey="plugins.triage.sourceWrite.comment.internal" fallback="Internal" />
     </Row>
   );
-  if (internal !== undefined && internalOn) {
-    // Internal: the host's own Discussion composer, drawn as the same flat card; the switch stays at its start edge
-    // under it, so turning Internal off is where turning it on was.
-    return (
-      <Stack gap="small">
-        <AnchoredDiscussionThread anchor={internal.anchor} audience="internal" sourceName={sourceName}
-          onPosted={turnInternalOff} testID="triage-source-comment-internal-thread" />
-        {internalSwitch}
-      </Stack>
-    );
-  }
-  if (unavailableReason !== undefined && unavailableReason !== null) {
-    return internalSwitch === null ? <Text variant="micro" tone="neutral" value={unavailableReason} /> : (
-      <Stack gap="small">{internalSwitch}<Text variant="micro" tone="neutral" value={unavailableReason} /></Stack>
-    );
-  }
-  // Public: one flat hairline card (work-loop R3 external-act): the comment written in place, then one toolbar with
-  // the Internal switch at its start and the host's Publish at its end. The outcome line follows the card.
+  const placeholder = text('plugins.triage.sourceWrite.comment.placeholder', 'Write a comment');
+  const sendLabel = text('plugins.triage.sourceWrite.comment.publish', 'Publish comment');
+  const unavailable = unavailableReason == null ? null : <Text variant="micro" tone="neutral" value={unavailableReason} />;
   return (
-    <TriageSourceWrites
-      writes={writes}
-      sourceName={sourceName}
-      {...(sourceUrl === undefined ? {} : { sourceUrl })}
-      onSettled={onSettled}
-      placeControls={(controls) => (
-        <Card padding="small" testID="triage-source-comment-card">
-          <Stack gap="small">
-            <TextField
-              presentation="document"
-              multiline
-              minLines={1}
-              label={text('plugins.triage.sourceWrite.comment.label', 'Comment')}
-              value={draft}
-              onChange={setDraft}
-              placeholder={text(
-                'plugins.triage.sourceWrite.comment.placeholder',
-                'Write a comment',
-              )}
-            />
-            <Row gap="small" align="center" justify="space-between">
-              {internalSwitch ?? <Row />}
-              {controls}
-            </Row>
-          </Stack>
-        </Card>
-      )}
-    />
+    <TriageSourceWrites writes={writes} sourceName={sourceName} sourceUrl={sourceUrl} onSettled={onSettled}
+      renderControls={false}>
+      {({ held, settle, controls }) => {
+        const fallback = unavailable ?? (
+          <Card padding="small" testID="triage-source-comment-card">
+            <Stack gap="small">
+              <TextField presentation="document" multiline minLines={1}
+                label={text('plugins.triage.sourceWrite.comment.label', 'Comment')}
+                value={draft} onChange={setDraft} placeholder={placeholder} />
+              <Row justify="flex-end">{controls}</Row>
+            </Stack>
+          </Card>
+        );
+        if (internal === undefined) return fallback;
+        const onSend = async (comment: string) => {
+          if (held || unavailableReason != null || comment.trim() === '') return false;
+          const input = buildInput(comment);
+          if (input === null) return false;
+          return settle('comment', await execute(input))?.kind === 'applied';
+        };
+        return <Stack gap="small">
+          <AnchoredDiscussionThread anchor={internal.anchor} audience="internal" sourceName={sourceName}
+            onPosted={turnInternalOff} testID="triage-source-comment-internal-thread"
+            externalComment={internalOn ? undefined : {
+              placeholder, sendLabel, disabled: held || unavailableReason != null, pending: execution.status === 'pending', onSend, fallback,
+            }}
+            fallback={internalOn ? null : fallback} />
+          {internalSwitch}
+        </Stack>;
+      }}
+    </TriageSourceWrites>
   );
 }

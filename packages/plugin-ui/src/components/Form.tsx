@@ -1,4 +1,4 @@
-import { useState, type ReactElement, type ReactNode } from 'react';
+import { useState, type ComponentProps, type ReactElement, type ReactNode } from 'react';
 import { View } from 'react-native';
 import type { PluginUiActionBinding } from '@happier-dev/plugin-sdk/ui';
 
@@ -302,6 +302,7 @@ function CommittingFieldTextField(props: Omit<TextFieldProps, 'dictation' | 'lab
 }
 
 type ToggleCommonProps = Readonly<{
+  size?: ComponentProps<typeof HappierToggle>['size'];
   label: string;
   accessibilityLabel?: string;
   value: boolean;

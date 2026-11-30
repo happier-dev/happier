@@ -504,6 +504,7 @@ interface AgentInputProps {
     /** The Session submit owner admits reset-bound text for its current recipient. */
     resetStartEnabled?: boolean;
     submitAccessibilityLabel?: string;
+    submitTooltipLabel?: string;
     sendIcon?: React.ReactNode;
     permissionMode?: PermissionMode;
     /** Resolved launch preview; running Sessions report this through metadata. */
@@ -4360,6 +4361,7 @@ export const AgentInput = React.memo(React.forwardRef<MultiTextInputHandle, Agen
             testID={isConversation ? AGENT_INPUT_TEST_IDS.sessionSend : AGENT_INPUT_TEST_IDS.newSessionSend}
             sessionId={props.sessionId}
             submitAccessibilityLabel={submitAccessibilityLabel}
+            submitTooltipLabel={props.submitTooltipLabel}
             disabled={submitButtonDisabled}
             isSending={props.isSending}
             isStopping={isAborting}
