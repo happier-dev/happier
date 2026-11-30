@@ -262,7 +262,7 @@ export function useDatabaseConsole(targetKey: string) {
         language: 'sql', resetKey: targetKey } satisfies CodeEditorProps), [controller, onSelection, completionSource, targetKey, text.sql]);
     return useMemo(() => ({ text: text.sql, history: text.history, selection, parameterInputs, parameterSlots, ...execution,
         setText: controller.setText, setSelection: controller.setSelection, setMode: controller.setMode, setParameters: controller.setParameters, setParameterInputs: controller.setParameterInputs,
-        run: controller.run, explain: controller.explain, cancel: controller.cancel, clearHistory: controller.clearHistory,
+        run: controller.run, explain: controller.explain, cancel: controller.cancel,
         editorProps }), [controller, text, selection, parameterInputs, parameterSlots, execution, editorProps]);
 }
 export function useWorkbenchCellState(rowKey: string, column: string) {

@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1, databaseActionLocalIdV1 } from '@happier-dev/database-protocol';
 import type { DatabaseOperationResultV1, DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import {
   Action,
@@ -14,6 +15,7 @@ import {
   Stack,
   Text,
   usePluginTranslation,
+  useSurfaceContext,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
@@ -22,7 +24,7 @@ import {
   useHappierCollection,
   type CodeEditorHandle,
 } from '@happier-dev/plugin-ui/components';
-import { usePluginHostApi } from '@happier-dev/plugin-ui/hostApi';
+import { isPluginActionConfirmationDeclined, projectPluginActionControlExecutionV1, type PluginActionExecution } from '@happier-dev/plugin-ui/hostApi';
 import { useDatabaseAccess, useDatabaseConsole, useDatabaseTargets, useWorkbenchInstance } from '../hooks.js';
 import type { WorkbenchLaunchInput } from './mount.js';
 import { projectColumn } from '../projections.js';
@@ -162,18 +164,21 @@ function HistoryMenu(
   props: Readonly<{
     history: readonly Readonly<{ sql: string }>[];
     onPick: (sql: string) => void;
-    onClear: () => Promise<void>;
   }>,
 ) {
   const translate = usePluginTranslation();
-  const host = usePluginHostApi();
+  const { mountId } = useSurfaceContext();
   const [open, setOpen] = React.useState(false);
+  const [execution, setExecution] = React.useState<PluginActionExecution>({ status: 'idle' });
   if (props.history.length === 0) return null;
   const label = translate('plugins.database.console.history', 'History');
   return (
     <Popover
       open={open}
-      onOpenChange={setOpen}
+      onOpenChange={(next) => {
+        setOpen(next);
+        setExecution({ status: 'idle' });
+      }}
       trigger={label}
       triggerAccessibilityLabel={label}
       triggerAppearance="text"
@@ -195,29 +200,30 @@ function HistoryMenu(
           />
         ))}
       </ItemGroup>
-      <Button
-        variant="plain"
-        size="small"
-        title={translate(
-          'plugins.database.console.clearHistory',
-          'Clear history',
-        )}
-        onPress={async () => {
-          try {
-            const confirmed = await host.confirm(
-              translate('plugins.database.console.clearHistoryBody', 'Remove past statements from this device? The current draft will stay.'),
-              { title: translate('plugins.database.console.clearHistoryTitle', 'Clear SQL history?') },
-            );
-            if (!confirmed) return;
-          } catch (error) {
-            await host.notify(error instanceof Error ? error.message
-              : translate('plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.'), { severity: 'error' });
-            return;
-          }
-          await props.onClear();
-          setOpen(false);
-        }}
-      />
+      {mountId ? (
+        <Action.Control
+          action={databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1)}
+          variant="plain"
+          title={translate('plugins.database.console.clearHistory', 'Clear history')}
+          controller={{
+            prepare: () => ({ input: { address: { mountId } } }),
+            onSettled(result) {
+              const settled = projectPluginActionControlExecutionV1(result, translate);
+              if (isPluginActionConfirmationDeclined(settled)) return;
+              if (settled.status === 'success' && settled.result && typeof settled.result === 'object'
+                && 'status' in settled.result && settled.result.status === 'cleared') {
+                setOpen(false);
+                return;
+              }
+              setExecution(settled);
+            },
+          }}
+        />
+      ) : null}
+      {execution.status === 'success' ? <Text tone="secondary" value={translate(
+        'plugins.database.console.clearHistoryUnavailable', 'History could not be cleared.',
+      )} /> : null}
+      <Action.Failure execution={execution} />
     </Popover>
   );
 }
@@ -291,7 +297,6 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           <HistoryMenu
             history={sql.history}
             onPick={sql.setText}
-            onClear={sql.clearHistory}
           />
         }
       />

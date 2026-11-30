@@ -149,7 +149,6 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string)
             cancellation = new AbortController();
             running.abort();
         },
-        clearHistory: () => text.clearHistory().catch(instance.client.presentDeviceStorageError),
         close() { closed = true; void flushDraft(); parameterInputs.set('parameters', []); execution.set('run', { mode: 'read', running: false }); },
     };
 }

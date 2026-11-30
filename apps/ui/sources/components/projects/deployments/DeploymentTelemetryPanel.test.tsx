@@ -25,6 +25,8 @@ import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceSto
 import { clearBrowserRecords } from '@/sync/domains/state/browserRecordStorage';
 import { readWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
 
 const viewport = vi.hoisted(() => ({ width: 1440, height: 950, scale: 1, fontScale: 1 }));
 vi.mock('react-native', async () =>
@@ -1288,6 +1290,37 @@ describe('Environment Telemetry capability views', () => {
       await act(async () => transport.invalidate());
       await settle();
       expect(llmCostReads()).toBe(2);
+    } finally { await screen.unmount(); }
+  });
+
+  it('reprices the open LLM tab when the viewer saves their model prices without rereading collector data', async () => {
+    const viewer = { ...lifetime, scope: { ...lifetime.scope, accountId: 'pricing-preference-viewer' } };
+    const { invoke, calls } = collector(capabilityAnswers({ metrics: null, appLlmCost: now, exceptions: null }));
+    const transport = createTelemetryCaptureFixtureTransport(invoke);
+    const readPrices = vi.spyOn(transport, 'readPrices');
+    saveAccountSettings(viewer.scope, settingsDefaults, 1);
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true, lifetime: viewer }, transport));
+    try {
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
+      await settle();
+      expect(screen.getTextContent()).toContain('$0.0028');
+      const unrelated = { ...settingsDefaults, wrapLinesInDiffs: !settingsDefaults.wrapLinesInDiffs };
+      const changed = { ...unrelated,
+        usageModelPriceOverridesV1: { 'gpt-5-mini': { kind: 'rates' as const, inputUsdPerMillion: 10, outputUsdPerMillion: 20 } },
+      };
+      await act(async () => {
+        saveAccountSettings({ ...viewer.scope, accountId: 'other-pricing-viewer' }, changed, 1);
+        saveAccountSettings(viewer.scope, unrelated, 2);
+      });
+      await settle();
+      expect(screen.getTextContent()).toContain('$0.0028');
+      expect(readPrices).toHaveBeenCalledTimes(1);
+      await act(async () => { saveAccountSettings(viewer.scope, changed, 3); });
+      await settle();
+      expect(screen.getTextContent()).toContain('$0.0326');
+      expect(readPrices).toHaveBeenCalledTimes(2);
+      expect(calls.filter(read => read.actionId.endsWith('/capture/costs/read'))).toHaveLength(1);
     } finally { await screen.unmount(); }
   });
 

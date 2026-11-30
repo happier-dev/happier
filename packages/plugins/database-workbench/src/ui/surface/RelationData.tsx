@@ -1,4 +1,6 @@
 import * as React from 'react';
+import { UI_DATABASE_NAVIGATE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
 import type {
     DatabaseCellV1,
     DatabaseIncomingForeignKeyV1,
@@ -6,7 +8,9 @@ import type {
     DatabaseRelationV1,
     DatabaseValueV1,
 } from '@happier-dev/plugin-sdk/database';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import {
+  Action,
   Button,
   CodeBlock,
   EmptyState,
@@ -21,7 +25,9 @@ import {
   Stack,
   Text,
   TextField,
+  useExecutePluginAction,
   usePluginTranslation,
+  useSurfaceContext,
   type PluginTranslate,
 } from '@happier-dev/plugin-ui';
 import {
@@ -521,6 +527,8 @@ export function RelationData(
   props: Readonly<{ relation: DatabaseRelationV1 }>,
 ) {
   const translate = usePluginTranslation();
+  const { mountId } = useSurfaceContext();
+  const navigate = useExecutePluginAction(databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
   const instance = useWorkbenchInstance();
   const location = useWorkbenchLocation();
   const page = useRelationPage(location);
@@ -556,6 +564,7 @@ export function RelationData(
   const [previous, setPrevious] = React.useState<
     readonly WorkbenchLocation['page'][]
   >([]);
+  React.useEffect(() => { setPrevious(pages => pages.length ? [] : pages); }, [location.conditions]);
   const renderCell = React.useCallback((row: PageRow, column: PageColumn, index: number) => (
     <StagedCell row={row} column={column} index={index} translate={translate} />
   ), [translate]);
@@ -752,14 +761,17 @@ export function RelationData(
         <RelationHeader
           targetKey={location.targetKey}
           filters={
-            <RowFilters
-              columns={page.columns}
-              conditions={location.conditions}
-              onChange={(conditions) => {
-                setPrevious([]);
-                void location.navigate({ conditions, page: { rows: location.page.rows, offset: 0 } });
-              }}
-            />
+            <Stack gap="xsmall">
+              {mountId ? <RowFilters
+                columns={page.columns}
+                conditions={location.conditions}
+                onChange={(filters) => void navigate.execute(projectNativeJsonValueForTransport({
+                  address: { mountId }, mode: 'data', relation: props.relation,
+                  ...(filters ? { filters } : {}),
+                }))}
+              /> : null}
+              <Action.Failure execution={navigate.execution} />
+            </Stack>
           }
           trailing={
             <Row gap="small">

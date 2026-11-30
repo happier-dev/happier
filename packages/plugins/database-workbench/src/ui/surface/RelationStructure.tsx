@@ -1,5 +1,8 @@
 import * as React from 'react';
 import type { DatabaseRelationV1 } from '@happier-dev/plugin-sdk/database';
+import { UI_DATABASE_NAVIGATE_ACTION_ID_V1 } from '@happier-dev/database-protocol';
+import { databaseActionLocalIdV1 } from '@happier-dev/plugin-sdk/actions';
+import { projectNativeJsonValueForTransport } from '@happier-dev/plugin-sdk/protocol';
 import type { SessionInputHandoffInputV1 } from '@happier-dev/plugin-sdk/sessions';
 import {
   Action,
@@ -12,6 +15,7 @@ import {
   Row,
   Stack,
   Text,
+  useExecutePluginAction,
   usePluginTranslation,
   useSurfaceContext,
 } from '@happier-dev/plugin-ui';
@@ -143,7 +147,8 @@ export function RelationStructure(
   props: Readonly<{ relation: DatabaseRelationV1 }>,
 ) {
   const translate = usePluginTranslation();
-  const instance = useWorkbenchInstance();
+  const { mountId } = useSurfaceContext();
+  const navigate = useExecutePluginAction(databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
   const structure = useStructure(props.relation);
   const keyed = React.useMemo(() => new Set(structure.primaryKey), [structure.primaryKey]);
   const references = React.useMemo(() => new Map(
@@ -219,13 +224,14 @@ export function RelationStructure(
               key={`${key.columns.join(',')}>${key.target.schema}.${key.target.name}`}
               title={key.columns.join(', ')}
               subtitle={`${key.target.schema}.${key.target.name} (${key.targetColumns.join(', ')})`}
-              onPress={() =>
-                void instance.navigate({ relation: key.target, mode: 'data' })
-              }
+              onPress={mountId ? () => void navigate.execute(projectNativeJsonValueForTransport({
+                address: { mountId }, relation: key.target, mode: 'data',
+              })) : undefined}
             />
           ))}
         </ItemGroup>
       ) : null}
+      <Action.Failure execution={navigate.execution} />
       {structure.indexes.length > 0 ? (
         <ItemGroup
           title={translate('plugins.database.structure.indexes', 'Indexes')}

@@ -28,9 +28,9 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { SelectionListFilterChip } from '@/components/ui/selectionList/SelectionListFilterChips';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
-import { readUsageAppCallsPriceOverrides } from '@/sync/api/account/usageAppCallsAccounting';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { appCallsUsageSlice, usageAppCallsSourceId } from '@/sync/domains/usage/usageAppCallsSource';
+import { usePersistedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { t } from '@/text';
 import { readAccountProviderDeclarations } from '@/providers/catalog/accountProviderDeclarations';
 import { usageModelLabel } from '@/sync/domains/usage/usageLabels';
@@ -68,12 +68,13 @@ const appCallModelLabel = (id: string) => usageModelLabel(id).label;
 type Pricing = Readonly<{ catalog: UsageModelPriceCatalog; viewerOverrides: UsageModelPriceOverridesV1 }>;
 
 /**
- * The viewer's Usage prices for the models in the window, read once per set of models through Usage's own pricing
- * owner. The last settled prices stay while a new model appears, so the cards never flash empty.
+ * Reprice for the viewer's saved overrides or a new set of models. Keep the last settled prices while the
+ * shared catalog read settles, so the cards never flash empty.
  */
 function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | null, readPrices: TelemetryUsagePricesRead) {
   const modelIds = React.useMemo(() => totals ? appCallsPricingModelIds([totals]).sort() : null, [totals]);
   const key = scope && modelIds ? JSON.stringify([scope.serverId, scope.accountId, modelIds]) : null;
+  const overrides = usePersistedAccountSettingsValues(key ? scope : null, ['usageModelPriceOverridesV1'])?.usageModelPriceOverridesV1;
   const [attempt, setAttempt] = React.useState(0);
   const [settled, setSettled] = React.useState<Readonly<{ key: string; pricing: Pricing | null; failure: string | null }> | null>(null);
   // A pushed window with the same models keeps the same key: the prices are not read again for it.
@@ -81,18 +82,18 @@ function useAppCallsPricing(scope: ServerAccountScope | null, totals: Totals | n
   demand.current = { scope, modelIds };
   React.useEffect(() => {
     const { scope: current, modelIds: ids } = demand.current;
-    if (!key || !current || !ids) return;
+    if (!key || !current || !ids || !overrides) return;
     const abort = new AbortController();
     readAppCallsPricingV1({
       modelIds: ids,
-      readOverrides: () => readUsageAppCallsPriceOverrides(current),
+      readOverrides: () => overrides,
       readCatalog: catalogIds => readPrices({ scope: current, modelIds: catalogIds, signal: abort.signal }),
     }).then(
       pricing => { if (!abort.signal.aborted) setSettled({ key, pricing, failure: null }); },
       error => { if (!abort.signal.aborted) setSettled(previous => ({ key, pricing: previous?.pricing ?? null, failure: telemetryCaptureFailureCode(error) })); },
     );
     return () => abort.abort();
-  }, [key, attempt, readPrices]);
+  }, [key, attempt, readPrices, overrides]);
   const retry = React.useCallback(async () => { setAttempt(value => value + 1); }, []);
   return { pricing: settled?.pricing ?? null, failure: settled?.key === key ? settled.failure : null, retry };
 }
@@ -129,7 +130,7 @@ export function TelemetryAppLlmCalls(
   const calls = useMachineServiceResource({ ...demand, reference: callsReference, projection: CALLS_PROJECTION });
   const scope = lifetime?.scope ?? null;
   const totals = costs?.value ?? null;
-  const { pricing, failure: pricingFailure, retry: retryPricing } = useAppCallsPricing(scope, totals, props.readPrices);
+  const { pricing, failure: pricingFailure, retry: retryPricing } = useAppCallsPricing(active ? scope : null, totals, props.readPrices);
   const granularity = telemetryCostsGranularity(windowMs);
 
   const priced = React.useMemo(() => {

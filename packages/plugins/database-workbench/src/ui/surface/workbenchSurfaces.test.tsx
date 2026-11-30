@@ -57,7 +57,7 @@ import { activate, openWorkbenchPage, renderSurface as renderPage } from './Work
 import type { PluginUiHostApi, RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { WorkbenchProvider } from '../hooks.js';
 import { DatabaseConsole } from './DatabaseConsole.js';
-import { databaseTargetKey, useWorkbenchMount } from './mount.js';
+import { databaseTargetKey, useMountedWorkbenchAddress, useWorkbenchMount } from './mount.js';
 import { WorkbenchRailList } from './WorkbenchRail.js';
 import { RelationHeader } from './RelationHeader.js';
 import { RowFilters } from './RowFilters.js';
@@ -131,10 +131,9 @@ function connectionResourceHandlers(connected = descriptor) {
   };
 }
 
-it.each(['app page', 'Session details'] as const)('addresses one mounted Workbench on the %s and scopes device history clearing', async (placement) => {
-  const inDetails = placement === 'Session details';
+function createMountedTestScope(): PluginEphemeralSharedScope {
   const entries = new Map<string, { value: unknown; refs: number; dispose(): void }>();
-  const sharedScope: PluginEphemeralSharedScope = {
+  return {
     acquire<T>(key: string, create: () => { value: T; dispose(): void }) {
       let entry = entries.get(key);
       if (!entry) { entry = { ...create(), refs: 0 }; entries.set(key, entry); }
@@ -144,6 +143,11 @@ it.each(['app page', 'Session details'] as const)('addresses one mounted Workben
       } };
     },
   };
+}
+
+it.each(['app page', 'Session details'] as const)('addresses one mounted Workbench on the %s and scopes device history clearing', async (placement) => {
+  const inDetails = placement === 'Session details';
+  const sharedScope = createMountedTestScope();
   const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
     target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
   const navigate = registration.registration('actions', databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
@@ -358,12 +362,41 @@ async function settle(rounds = 10) {
 describe('Database workbench surfaces', () => {
   it('opens the referenced relation in Data without subscribing Structure to paging', async () => {
     const targetKey = databaseTargetKey(descriptor);
+    const mountId = 'structure-reference';
+    const sharedScope = createMountedTestScope();
+    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+    const navigate = registration.registration('actions', databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1));
+    if (!navigate) throw new Error('Mounted Workbench navigation Action was not registered');
+    const navigateRef = { address: { mountId }, mode: 'data', relation: { schema: 'public', name: 'customers' } } as const;
+    const accepted = { status: 'accepted', mode: navigateRef.mode, relation: navigateRef.relation };
+    let mountedContext: RenderContext;
+    const actionContext = (invocationSurface: 'ui' | 'agent', signal: AbortSignal): Parameters<PluginClientActionHandler>[1] => {
+      const { hostApi, plugin } = mountedContext;
+      return {
+        plugin, signal, invocationSurface, ephemeralSharedScope: sharedScope,
+        contribution: { id: databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1), qualifiedId: UI_DATABASE_NAVIGATE_ACTION_ID_V1 },
+        ui: { ...hostApi, context: async options => {
+          const current = await hostApi.context(options);
+          return { accountScope: current.accountScope, targetedContributions: current.targetedContributions ?? null };
+        } },
+      };
+    };
+    const daemon = daemonAnswers([descriptor], true);
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => {
+      if (request.action !== databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1)) return daemon(request);
+      const result = await navigate(request.input ?? null, actionContext('ui', mountedContext.signal));
+      expect(result).toEqual(accepted);
+      return result;
+    });
     const commits = vi.fn();
     const mounted: { instance: ReturnType<typeof useWorkbenchMount> } = { instance: null };
     function MountedStructure(context: RenderContext) {
+      mountedContext = context;
       const instance = useWorkbenchMount(context, { scope, descriptor }, {
         targetKey, relation: invoices, mode: 'structure', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
+      useMountedWorkbenchAddress(context, instance, targetKey);
       useEffect(() => { mounted.instance = instance; }, [instance]);
       return instance && <WorkbenchProvider instance={instance}>
         <Profiler id="Structure" onRender={commits}>
@@ -374,8 +407,9 @@ describe('Database workbench surfaces', () => {
     const fixture = await createPluginUiTestkit({
       identity: { instanceId: 'structure-reference', mountNonce: 'structure-reference' },
       authorPlugin: { id: 'happier.database', version: '0.0.0' }, surface: defineUiSurface(MountedStructure),
-      surfaceContext: createSurfaceContextFixture(), adapter: createPluginUiRnwSemanticSurfaceAdapter(),
-      handlers: { ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor], true) },
+      surfaceContext: createSurfaceContextFixture({ mountId }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: sharedScope }),
+      handlers: { ...connectionResourceHandlers(), executeAction },
     });
     try {
       const reference = await vi.waitFor(async () => {
@@ -394,10 +428,18 @@ describe('Database workbench surfaces', () => {
       expect(commits).toHaveBeenCalledTimes(0);
 
       await fixture.press(reference);
+      expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+        action: databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1), input: navigateRef,
+      }));
       expect(instance.local.get('location')).toMatchObject({
         relation: { schema: 'public', name: 'customers' }, mode: 'data',
       });
-    } finally { await fixture.dispose(); }
+      await act(async () => {
+        await instance.navigate({ relation: invoices, mode: 'structure' });
+        await expect(navigate(navigateRef, actionContext('agent', mountedContext.signal))).resolves.toEqual(accepted);
+      });
+      expect(instance.local.get('location')).toMatchObject({ relation: navigateRef.relation, mode: navigateRef.mode });
+    } finally { await fixture.dispose(); await registration.dispose(); }
   });
 
   it('opens the existing export chooser from the selection bar and saves only the selected loaded rows', async () => {
@@ -669,6 +711,60 @@ describe('Database workbench surfaces', () => {
       await fixture.press(trigger);
       expect(prepareOperator.mock.calls.length).toBeGreaterThan(closedPreparations);
     } finally { await fixture.dispose(); }
+  });
+
+  it('applies and removes grid filters through the same addressed Action an agent calls', async () => {
+    const mountId = 'grid-filter-navigation';
+    const sharedScope = createMountedTestScope();
+    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+    const action = databaseActionLocalIdV1(UI_DATABASE_NAVIGATE_ACTION_ID_V1);
+    const navigate = registration.registration('actions', action);
+    if (!navigate) throw new Error('Mounted Workbench navigation Action was not registered');
+    let mounted: RenderContext | undefined;
+    const invoke = (input: Parameters<PluginClientActionHandler>[0], invocationSurface: 'ui' | 'agent') => {
+      if (!mounted) throw new Error('Workbench page was not mounted');
+      const { hostApi, plugin, signal } = mounted;
+      return navigate(input, {
+        plugin, signal, invocationSurface, ephemeralSharedScope: sharedScope,
+        contribution: { id: action, qualifiedId: UI_DATABASE_NAVIGATE_ACTION_ID_V1 },
+        ui: { ...hostApi, context: async options => {
+          const current = await hostApi.context(options);
+          return { accountScope: current.accountScope, targetedContributions: current.targetedContributions ?? null };
+        } },
+      });
+    };
+    const daemon = daemonAnswers([descriptor]);
+    const executeAction = vi.fn(async (request: PluginUiTestkitExecuteActionInput) => (
+      request.action === action ? await invoke(request.input ?? null, 'ui') : daemon(request)
+    ));
+    const fixture = await createPluginUiTestkit({
+      identity: { instanceId: mountId, mountNonce: mountId },
+      authorPlugin: { id: 'happier.database', version: '0.0.0' },
+      surface: context => {
+        mounted = context;
+        return renderPage(context);
+      },
+      launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'data/public/invoices',
+      surfaceContext: createSurfaceContextFixture({ mountId, mount: { kind: 'destination', destination: {
+        pluginId: 'happier.database', localId: WORKBENCH_PAGE_VIEW_ID }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope: sharedScope, overlays: true }),
+      handlers: { ...connectionResourceHandlers(), executeAction, replacePageLocation: async ({ subPath }) => subPath },
+    });
+    try {
+      const filters = { kind: 'comparison', column: 'number', operator: 'eq', value: { type: 'text', value: 'INV-2026-04812' } };
+      const place = { mode: 'data', relation: { schema: 'public', name: 'invoices' } };
+      await fixture.findByRole('button', { name: 'Filter' });
+      await act(async () => {
+        await expect(invoke({ address: { mountId }, ...place, filters }, 'agent'))
+          .resolves.toEqual({ status: 'accepted', ...place, filters });
+      });
+      await fixture.press(await fixture.findByRole('button', { name: 'Remove number filter' }));
+      expect(executeAction).toHaveBeenCalledWith(expect.objectContaining({
+        action, input: { address: { mountId }, ...place },
+      }));
+      expect(await fixture.queryByRole('button', { name: 'Remove number filter' })).toBeUndefined();
+    } finally { await fixture.dispose(); await registration.dispose(); }
   });
 
   it('prepares the insert form only when the grid opens New row', async () => {
@@ -2049,17 +2145,28 @@ describe('Database workbench surfaces', () => {
     type Control = Parameters<NonNullable<PluginUiTestkitHostHandlers['actionControl']>>[0];
     let run: Control | undefined;
     let explain: Control | undefined;
+    let clear: Control | undefined;
     const sql = 'SELECT id, customer_id, invoice_key, total FROM invoices';
-    const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const review = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const registration = await createPluginClientTestkit({ manifest: PLUGIN_MANIFEST, activate,
+      target: { artifactId: WORKBENCH_PAGE_ARTIFACT_ID, exportName: 'activate', platform: 'web' } });
+    const clearAction = registration.registration('actions', databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1));
+    if (!clearAction) throw new Error('Mounted Workbench history Action was not registered');
+    const mountId = 'console-run';
+    const sharedScope = createMountedTestScope();
+    let consoleContext: RenderContext | undefined;
+    const daemon = daemonAnswers([descriptor]);
     const renderResult = vi.fn();
     const deviceState = vi.fn<NonNullable<PluginUiTestkitHostHandlers['deviceState']>>(request => ({
       status: 'ready', value: request.operation === 'read' && request.key?.includes('database-console') ? { sql, history: [] } : null,
     }));
     function MountedConsole(context: RenderContext) {
+      consoleContext = context;
       const targetKey = databaseTargetKey(descriptor);
       const instance = useWorkbenchMount(context, { scope, descriptor }, {
         targetKey, mode: 'console', sort: [], columns: [], page: { rows: 50, offset: 0 }, fkTrail: [],
       }, { pageLocation: false });
+      useMountedWorkbenchAddress(context, instance, targetKey);
       const environment = projectHappierUiEnvironment(context.surface);
       const measuredEnvironment = { ...environment, localization: {
         ...environment.localization,
@@ -2079,17 +2186,38 @@ describe('Database workbench surfaces', () => {
       authorPlugin: { id: 'happier.database', version: '0.0.0' },
       surface: defineUiSurface(MountedConsole),
       launchInput: projectNativeJsonValueForTransport({ scope, descriptor }), subPath: 'console',
-      surfaceContext: createSurfaceContextFixture({ mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
-      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true }),
+      surfaceContext: createSurfaceContextFixture({ mountId, mount: { kind: 'destination', destination: { pluginId: 'happier.database', localId: 'database-workbench' }, container: 'appPage' }, target: { kind: 'app' } }),
+      adapter: createPluginUiRnwSemanticSurfaceAdapter({ overlays: true, ephemeralSharedScope: sharedScope }),
       handlers: {
-        ...connectionResourceHandlers(), executeAction: daemonAnswers([descriptor]), replacePageLocation: async ({ subPath }) => subPath,
+        ...connectionResourceHandlers(), executeAction: request => request.action === databaseActionLocalIdV1(DATABASE_ACCESS_READ_ACTION_ID_V1)
+          ? { setBy: 'machine', agentAccess: 'read', access: { canRead: true, canWrite: false } }
+          : daemon(request),
+        replacePageLocation: async ({ subPath }) => subPath,
         deviceState,
-        confirm,
-        actionControl(control) {
+        notify: () => {},
+        async actionControl(control) {
           const { request } = control;
           if (request.kind === 'bind' && request.presentation.title === 'Run') run = control;
           if (request.kind === 'bind' && request.presentation.title === 'Explain') explain = control;
+          if (request.kind === 'bind' && request.presentation.title === 'Clear history') clear = control;
           if (request.kind !== 'prepared') return;
+          if (request.requestId.startsWith('clear-console-')) {
+            if (!consoleContext) throw new Error('Console context was not mounted');
+            const { hostApi, plugin } = consoleContext;
+            expect(request.preparation?.input).toEqual({ address: { mountId } });
+            if (!review()) return { ok: false, errorCode: 'approval_rejected', error: 'Approval declined' };
+            const result = await clearAction(request.preparation?.input ?? null, {
+              plugin,
+              contribution: { id: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1), qualifiedId: UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1 },
+              invocationSurface: 'ui', signal: control.signal, ephemeralSharedScope: sharedScope,
+              ui: { ...hostApi, context: async options => {
+                const surface = await hostApi.context(options);
+                return { accountScope: surface.accountScope, targetedContributions: surface.targetedContributions ?? null };
+              } },
+            });
+            expect(result).toEqual({ status: 'cleared' });
+            return { ok: true, result };
+          }
           if (request.requestId === 'run-invalid-console') {
             expect(request.preparation?.input).toMatchObject({ statement: { sql } });
             return { ok: true, result: { ok: false, status: 'failed', code: 'database_engine_error', cause: {
@@ -2144,13 +2272,14 @@ describe('Database workbench surfaces', () => {
       }).toEqual({ writes: 1, resultRenders: 0 });
       await editDraft(sql);
       await fixture.press(await fixture.getByRole('button', { name: 'History' }));
+      expect(clear?.request).toMatchObject({ action: databaseActionLocalIdV1(UI_DATABASE_HISTORY_CLEAR_ACTION_ID_V1) });
       deviceState.mockClear();
-      await fixture.press(await fixture.getByRole('button', { name: 'Clear history' }));
+      await act(async () => { clear?.publish({ kind: 'prepare', requestId: 'clear-console-decline' }); });
       await settle();
       expect(deviceState.mock.calls.map(([request]) => request.operation)).not.toContain('write');
       expect(await fixture.queryByRole('button', { name: 'History' })).toBeTruthy();
 
-      await fixture.press(await fixture.getByRole('button', { name: 'Clear history' }));
+      await act(async () => { clear?.publish({ kind: 'prepare', requestId: 'clear-console-confirm' }); });
       await settle();
       expect(await fixture.queryByRole('button', { name: 'History' })).toBeFalsy();
       expect(deviceState.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
@@ -2167,7 +2296,7 @@ describe('Database workbench surfaces', () => {
       await settle();
       expect(await fixture.queryByText('Connection reset during COMMIT')).toBeTruthy();
       expect(await fixture.queryByText('Nothing was changed.')).toBeFalsy();
-    } finally { await fixture.dispose(); }
+    } finally { await fixture.dispose(); await registration.dispose(); }
   });
   it('replaces the dotenv row in mounted Dev servers when the worktree bindings change', async () => {
     const dotenv: DatabaseDescriptorV1 = {
