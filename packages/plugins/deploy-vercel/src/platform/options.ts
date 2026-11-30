@@ -62,7 +62,12 @@ async function options(input: OptionsInput, context: PluginAccountActionContext)
     if (!url) throw new PluginError({ code: 'invalid_parameters' });
     const page = decodeVercelProjectsPage(await read(url, context), input.providerAccountId);
     if (!page) return invalid();
-    return { options: page.choices.map(project => ({ value: project.id, label: project.name })),
+    return { options: page.choices.map(project => {
+      const latest = project.latestDeployment;
+      const description = [latest?.domain, project.framework,
+        latest ? `Last deploy ${new Date(latest.createdAt).toISOString()}` : undefined].filter(text).join(' · ');
+      return { value: project.id, label: project.name, ...(description ? { description } : {}) };
+    }),
       ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}) };
   }
   if (!input.providerResourceId) {
@@ -89,7 +94,8 @@ export const targetOptionsAction: PluginActionDefinition<Extract<PluginActionDec
     providerResourceId: { type: 'string', minLength: 1 }, gitBranch: { type: 'string', minLength: 1 }, query: { type: 'string' }, cursor: { type: 'string' } },
   required: ['credentialRef', 'credentialPrincipal', 'fieldPath'] },
   resultSchema: { type: 'object', additionalProperties: false, properties: { options: { type: 'array', items: {
-    type: 'object', properties: { value: {}, label: { type: 'string' } }, required: ['value', 'label'], additionalProperties: false } },
+    type: 'object', properties: { value: {}, label: { type: 'string' }, description: { type: 'string' } },
+    required: ['value', 'label'], additionalProperties: false } },
   nextCursor: { type: 'string' } }, required: ['options'] },
   run: (input: JsonValue, context: PluginAccountActionContext) => options(input as unknown as OptionsInput, context),
 };

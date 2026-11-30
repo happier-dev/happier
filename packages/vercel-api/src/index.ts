@@ -1,4 +1,5 @@
-export type VercelProjectChoice = Readonly<{ id: string; name: string }>;
+export type VercelProjectChoice = Readonly<{ id: string; name: string; framework?: string;
+  latestDeployment?: Readonly<{ domain?: string; createdAt: number }> }>;
 type ProjectPage = Readonly<{ choices: readonly VercelProjectChoice[]; nextCursor?: string }>;
 
 /** Both forms of continuation documented by the Vercel v10 projects endpoint. */
@@ -36,7 +37,20 @@ export function decodeVercelProjectsPage(value: unknown, accountId: string): Pro
       || typeof project.id !== 'string' || !project.id || /\s/u.test(project.id)
       || project.id === '.' || project.id === '..'
       || typeof project.name !== 'string' || !project.name.trim()) return null;
-    choices.push({ id: project.id, name: project.name });
+    let latestDeployment: VercelProjectChoice['latestDeployment'];
+    if (Array.isArray(project.latestDeployments)) {
+      for (const deploy of project.latestDeployments) {
+        if (!record(deploy) || typeof deploy.createdAt !== 'number'
+          || !Number.isFinite(new Date(deploy.createdAt).getTime())
+          || (latestDeployment && deploy.createdAt <= latestDeployment.createdAt)) continue;
+        const alias: unknown = Array.isArray(deploy.alias) ? deploy.alias[0] : undefined;
+        const domain = typeof alias === 'string' && alias ? alias : typeof deploy.url === 'string' ? deploy.url : undefined;
+        latestDeployment = { createdAt: deploy.createdAt, ...(domain ? { domain } : {}) };
+      }
+    }
+    choices.push({ id: project.id, name: project.name,
+      ...(typeof project.framework === 'string' && project.framework.trim() ? { framework: project.framework } : {}),
+      ...(latestDeployment ? { latestDeployment } : {}) });
   }
 
   if (Array.isArray(value)) return { choices };

@@ -113,11 +113,14 @@ it.each([{ portable: false, status: 200 }, { portable: true, status: 403 }])
 });
 
 it('reads only the selected account project page with provider search and continuation', async () => {
-  const h = await host(() => ({ projects: [{ id: 'prj_exact', name: 'app', accountId: 'team_exact', env: [{ value: 'provider-secret' }] }],
+  const h = await host(() => ({ projects: [{ id: 'prj_exact', name: 'app', accountId: 'team_exact', framework: 'nextjs',
+    latestDeployments: [{ alias: ['app.example.com'], createdAt: Date.parse('2026-11-29T23:00:00.000Z') }],
+    env: [{ value: 'provider-secret' }] }],
     pagination: { next: 456, count: 1 } }));
   try {
     expect(await h.read('projectId', { ...draftInput, providerAccountId: 'team_exact' }, 'app', 'until:123'))
-      .toEqual({ options: [{ value: 'prj_exact', label: 'app' }], nextCursor: 'until:456' });
+      .toEqual({ options: [{ value: 'prj_exact', label: 'app',
+        description: 'app.example.com · nextjs · Last deploy 2026-11-29T23:00:00.000Z' }], nextCursor: 'until:456' });
     expect(h.requests).toHaveLength(1);
     const url = new URL(h.requests[0].url);
     expect(url.pathname).toBe('/v10/projects');
