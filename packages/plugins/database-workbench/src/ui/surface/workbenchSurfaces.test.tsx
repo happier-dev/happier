@@ -666,7 +666,7 @@ describe('Database workbench surfaces', () => {
     try {
       await fixture.findByRole('button', { name: 'invoices' });
       const input = document.querySelector<HTMLInputElement>('input[aria-label="Find a table"]')!;
-      const typed = [];
+      const typed: string[] = [];
       for (const term of ['i', 'in', 'inv']) {
         await act(async () => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, term);
