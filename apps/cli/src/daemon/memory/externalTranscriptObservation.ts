@@ -4,7 +4,8 @@ import type { MemorySettingsV1 } from '@happier-dev/protocol/memory/memorySettin
 import { configuration } from '@/configuration';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import type { StoredCredentials } from '@/persistence';
-import { getActiveAccountSettingsSnapshot, subscribeActiveAccountConfiguredExternalSessionSourceRevision } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { subscribeActiveAccountConfiguredExternalSessionSourceRevision } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { readConfiguredExternalSessionSettings, subscribeConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import type { NativeUsageSourceBoundary, discoverNativeUsageSourceMetadata as DiscoverNativeUsageSourceMetadata } from '@/usage/collector/nativeUsageSourceDiscovery';
 import type { createExternalSessionObservationDaemonProjection } from '@/api/session/external/leases/createExternalSessionObservationDaemonProjection';
 
@@ -122,15 +123,30 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
       return;
     }
     await watchRegistry();
-    const { tryAcquireAuthoritativePluginRuntimeRegistryLease } = await import('@/plugins/runtime/reload/runtimeLease');
+    const { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritativePluginRuntimeRegistryLease } = await import('@/plugins/runtime/reload/runtimeLease');
     const lease = tryAcquireAuthoritativePluginRuntimeRegistryLease();
     if (!lease) return;
     try {
-      const declarations = lease.registry.contributes.agents.filter(agent => selected.includes(agent.id))
-        .flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession?.sources ?? []);
+      const agents = lease.registry.contributes.agents.filter(agent => selected.includes(agent.id));
+      const declarations = agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession?.sources ?? []);
       if (declarations.length === 0) return;
-      unsubscribeAccountSources = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
-        () => { refreshAllSources = true; input.onChange(true); }, declarations, configuration.activeServerId);
+      const onChange = () => { refreshAllSources = true; input.onChange(true); };
+      const unsubscribeLegacy = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
+        onChange, declarations, configuration.activeServerId, true,
+      );
+      const pluginSettings = subscribeConfiguredExternalSessionSettings({
+        readAgents: () => agents,
+        async readSettings(signal) {
+          const current = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
+          try {
+            const currentAgents = current.registry.contributes.agents.filter(agent => selected.includes(agent.id));
+            return await readConfiguredExternalSessionSettings({ agents: currentAgents, registry: current.registry, signal });
+          } finally { await current.release(); }
+        },
+        onChange,
+      });
+      unsubscribeAccountSources = () => { unsubscribeLegacy(); pluginSettings.dispose(); };
+      pluginSettings.observe(await readConfiguredExternalSessionSettings({ agents, registry: lease.registry, signal: lifetime.signal }));
     } finally { await lease.release(); }
   };
 
@@ -164,9 +180,9 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
       import('@/usage/collector/nativeUsageSourceDiscovery'),
     ]);
     const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
-    const agents = lease.registry.contributes.agents;
-    await lease.release();
-    const selected = agents.filter(agent => settings.conversationSearch.indexExternal.agents.includes(agent.id));
+    const selected = lease.registry.contributes.agents.filter(agent => settings.conversationSearch.indexExternal.agents.includes(agent.id));
+    const configuredSettings = await readConfiguredExternalSessionSettings({ agents: selected, registry: lease.registry, signal: operationSignal })
+      .finally(() => lease.release());
     const account = configuredExternalSessionSourcesUseConnectedProfiles(selected)
       ? await fetchAccountProfile({ token: input.credentials.token, signal: operationSignal }) : { connectedServicesV2: [] };
     const fullRefresh = refreshAllSources;
@@ -180,7 +196,7 @@ export function createMemoryExternalTranscriptObservation(input: Readonly<{
     const next: typeof records[number][] = [];
     try {
       const { descriptors, configuredSourceKeys: nextConfiguredSourceKeys } = await discoverMemoryExternalTranscriptSources({ agents: selected, account,
-        agentSettings: getActiveAccountSettingsSnapshot()?.settings,
+        configuredSettings,
         activeServerId: configuration.activeServerId, activeServerDir: configuration.activeServerDir,
         resolveBoundary: acquire, signal: operationSignal });
       operationSignal.throwIfAborted();

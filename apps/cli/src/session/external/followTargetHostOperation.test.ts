@@ -122,7 +122,7 @@ describe('external-session provider-session follow target host operation', () =>
             machineId: 'machine-1',
             dependencies: {
                 readAccount: async () => { throw new Error('private Account token and source path'); },
-                readAgentSettings: () => ({}),
+                readConfiguredSettings: async () => new Map(),
                 readActiveServerId: () => 'cloud',
             },
         });
@@ -185,7 +185,7 @@ describe('external-session provider-session follow target host operation', () =>
             machineId: 'machine-1',
             dependencies: {
                 readAccount,
-                readAgentSettings: () => getActiveAccountSettingsSnapshot()?.settings,
+                readConfiguredSettings: async () => new Map(),
                 readActiveServerId: () => 'cloud',
             },
         });
@@ -238,7 +238,7 @@ describe('external-session provider-session follow target host operation', () =>
             machineId: 'machine-1',
             dependencies: {
                 readAccount: async () => ({ connectedServicesV2: [] }),
-                readAgentSettings: () => ({}),
+                readConfiguredSettings: async () => new Map(),
                 readActiveServerId: () => 'cloud',
             },
         });
@@ -295,7 +295,7 @@ describe('external-session provider-session follow target host operation', () =>
                     accountSignal = signal;
                     return await pendingAccount.promise;
                 },
-                readAgentSettings: () => ({}),
+                readConfiguredSettings: async () => new Map(),
                 readActiveServerId: () => 'cloud',
             },
         });

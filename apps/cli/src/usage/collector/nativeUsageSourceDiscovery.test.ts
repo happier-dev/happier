@@ -308,7 +308,7 @@ describe('native source metadata discovery', () => {
             createInvocationExec: async () => createUnavailablePluginServices().exec,
         });
         const request = {
-            agents, account: { connectedServicesV2: [] }, agentSettings: { claudeConfigDir: '/configured/claude' },
+            agents, account: { connectedServicesV2: [] }, configuredSettings: new Map([['claude', { claudeConfigDir: '/configured/claude' }]]),
             activeServerId: 'home', activeServerDir: '/happier/home', signal: new AbortController().signal,
             resolveBoundary: async () => ({ catalogEntry: null, externalSessions: bounded, occurrenceId: 'current', retirementSignal: retirement.signal,
                 isCurrent: () => !retirement.signal.aborted }),

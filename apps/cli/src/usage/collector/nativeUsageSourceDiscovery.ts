@@ -8,6 +8,7 @@ import {
 } from '@/session/external/configuredSourceMaterializer';
 import { resolveExternalSessionSourceFromAgentProjection } from '@/plugins/projection/registry/externalSessionSources';
 import type { BoundedAgentExternalSessionsContribution } from '@/session/external/agentExternalSessionsInvocation';
+import type { ConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import type { AgentCatalogEntry } from '@/agent/catalog/types';
 
 export type NativeUsageSourceDescriptor = Pick<NativeUsageCaptureSource, 'agent' | 'source' | 'sourceKey' | 'root' | 'supported' | 'accountingSources' | 'rootKind'> & Readonly<{
@@ -72,7 +73,7 @@ export async function resolveNativeUsageSourceMetadata(input: Readonly<{
 export async function discoverNativeUsageSourceMetadata(input: Readonly<{
     agents: readonly ConfiguredExternalSessionSourceAgentContribution[];
     account: ConfiguredExternalSessionSourceAccountProjection;
-    agentSettings?: unknown;
+    configuredSettings?: ConfiguredExternalSessionSettings;
     activeServerId: string;
     activeServerDir: string;
     resolveBoundary(agentId: string): Promise<NativeUsageSourceBoundary | null>;

@@ -16364,7 +16364,7 @@ export async function startDaemonSessionControlRuntime(
               ...request,
               accountContext: context ? {
                 credentials: context.bootstrap.credentials,
-                agentSettings: context.readAccountSettingsSnapshot().settings,
+                pluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap: context.bootstrap, signal: request.options.signal }),
                 serverId: context.bootstrap.attribution.serverId,
                 activeServerDir: context.activeServerDir,
               } : undefined,
@@ -16376,7 +16376,7 @@ export async function startDaemonSessionControlRuntime(
               ...request,
               accountContext: context ? {
                 credentials: context.bootstrap.credentials,
-                agentSettings: context.readAccountSettingsSnapshot().settings,
+                pluginSettingsSource: createRequesterPluginSettingsSource({ bootstrap: context.bootstrap, signal: request.signal }),
                 serverId: context.bootstrap.attribution.serverId,
                 activeServerDir: context.activeServerDir,
               } : undefined,

@@ -13,7 +13,8 @@ import { createAccountMachineSourceDeclarationReader } from './invocation/action
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createProductionPluginSettingsHostFactory } from './invocation/services/settingsHost';
 import { createStablePluginEventsBroker } from './invocation/services/events';
-import { resolveAgentPluginSettingsFromService } from './agentPluginSettings';
+import { resolveAgentAccountSettingsApplicationContext } from './agentPluginSettings';
+import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import { prepareAgentAuxiliaryNativeOperation } from './agentAuxiliaryNativeOperation';
 
 import type { ManagedExecutableRef } from '@happier-dev/protocol';
@@ -2296,6 +2297,8 @@ export async function resolveExecutablePluginRuntimeRegistry(
     const refreshCurrentGlobalExternalSessionsAuthorUnlocked = async (): Promise<void> => {
         if (scopedActionRuntime) return;
         if (!sessionCredentials) return;
+        const runtimeRegistry = resolvedRuntimeRegistryOwner;
+        if (!runtimeRegistry) return;
         const activeAgents = authoritativeContributes.agents.flatMap((agent) => {
             const lease = agentRuntimesByAgentId.get(agent.id);
             if (
@@ -2358,6 +2361,9 @@ export async function resolveExecutablePluginRuntimeRegistry(
         try {
             const next = await createCurrentGlobalExternalSessionsAuthorService({
                 agents,
+                readConfiguredSettings: signal => readConfiguredExternalSessionSettings({
+                    agents, registry: runtimeRegistry, signal, readAmbientReleasedSettings: readAmbientReleasedAgentSettings,
+                }),
                 // activeAgents already holds current activated runtime leases;
                 // project their executable facts without re-entering publication.
                 resolveCatalogEntry: async (agentId) => projectActivatedAgentContributions(
@@ -6672,23 +6678,26 @@ export async function resolveExecutablePluginRuntimeRegistry(
         return createCapturedPluginInvocationServices(seed, binding);
     };
 
+    const readAmbientReleasedAgentSettings = () => capturedSavedSecretOperationContext
+        ? capturedSavedSecretOperationContext.readSnapshot()?.rawSettings ?? null
+        : params?.accountExecution || scopedActionRuntime
+            ? null : getActiveAccountSettingsSnapshot()?.rawSettings ?? null;
+
+    const createAmbientPluginSettingsService: NonNullable<ResolvedExecutablePluginRuntimeRegistry['createPluginSettingsService']> =
+        (settingsParams) => {
+            const services = createProjectionPluginServices(settingsParams);
+            return services?.availability('settings').status === 'available'
+                ? services.settings.forScope(settingsParams.scope)
+                : null;
+        };
+
     resolveAgentPluginSettings = async ({ pluginId, localAgentId, includeDefaults = true, signal }) => {
-        const { ACCOUNT_SETTING_ARTIFACTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
-        return await resolveAgentPluginSettingsFromService({
-            pluginId, localAgentId, includeDefaults, signal,
-            declarations: authoritativeContributes.settings ?? [],
-            releasedAccountSettings: {
-                settings: capturedSavedSecretOperationContext
-                    ? capturedSavedSecretOperationContext.readSnapshot()?.rawSettings ?? null
-                    : params?.accountExecution || scopedActionRuntime
-                        ? null : getActiveAccountSettingsSnapshot()?.rawSettings ?? null,
-                hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults,
-            },
-            resolveSettingsService: () => {
-                const services = createProjectionPluginServices({ pluginId });
-                return services?.availability('settings').status === 'available' ? services.settings : null;
-            },
+        const context = await resolveAgentAccountSettingsApplicationContext({
+            mode: 'ambient', identity: { pluginId, localId: localAgentId }, includeDefaults, signal,
+            registry: { contributes: authoritativeContributes, createPluginSettingsService: createAmbientPluginSettingsService },
+            readReleasedAccountSettings: readAmbientReleasedAgentSettings,
         });
+        return context?.pluginSettings ?? null;
     };
 
     async function prepareAgentInvocationServiceOperation(agentParams: Parameters<CreateAgentInvocationServices>[0]) {
@@ -7464,10 +7473,7 @@ export async function resolveExecutablePluginRuntimeRegistry(
                     ? [{ pluginId: entry.pluginId, contribution: entry.definition }] : []));
                 return host.bind(seed)?.forScope(settingsParams.scope) ?? null;
             }
-            const services = createProjectionPluginServices(settingsParams);
-            return services?.availability('settings').status === 'available'
-                ? services.settings.forScope(settingsParams.scope)
-                : null;
+            return createAmbientPluginSettingsService(settingsParams);
         },
         createPluginSecretsService(secretParams) {
             const services = createProjectionPluginServices(secretParams);

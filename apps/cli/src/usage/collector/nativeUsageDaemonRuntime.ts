@@ -9,8 +9,8 @@ import { acquireAuthoritativePluginRuntimeRegistryLease, tryAcquireAuthoritative
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { readRegistryCatalogHook } from '@/agent/catalog/runtimeEntry';
-import { configuredExternalSessionSourceSettingsKeys, getActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsKeys } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { configuredExternalSessionSourcesUseConnectedProfiles } from '@/session/external/configuredSourceMaterializer';
+import { readConfiguredExternalSessionSettings, subscribeConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
+import { configuredExternalSessionSourcesUseConnectedProfiles, type ConfiguredExternalSessionSourceAgentContribution } from '@/session/external/configuredSourceMaterializer';
 import { expandHomeDirPath } from '@/utils/path/expandHomeDirPath';
 import type { DeviceLocalSecretStorage } from '@/daemon/deviceLocalSecretStorage';
 import type { ExecutionBudgetRegistry } from '@/daemon/executionBudget/ExecutionBudgetRegistry';
@@ -57,15 +57,11 @@ export async function readNativeUsageAccountingAtAdmission(input: Parameters<typ
 export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeInput) {
     const lifetime = new AbortController();
     let discovered = false;
-    let sourceSettingsKeys: readonly string[] = [];
+    let sourceAgents: readonly ConfiguredExternalSessionSourceAgentContribution[] = [];
     // Capture private Account material once for Project reads. Every HTTP call
     // uses this Machine lifetime's bearer; the server owns token revocation.
     const capturedCredentials = input.readCredentials().then(value => value && readAccountIdFromToken(value.token) === input.authority.accountId
         ? { ...value, token: input.token } : null).catch(() => null);
-    const rememberSourceSettingsKeys = (agents: ResolvedExecutablePluginRuntimeRegistry['contributes']['agents']) => {
-        sourceSettingsKeys = configuredExternalSessionSourceSettingsKeys(agents.flatMap(agent =>
-            agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []));
-    };
     const resolveBoundary = async (registry: ResolvedExecutablePluginRuntimeRegistry, agentId: string): Promise<NativeUsageSourceBoundary | null> => {
         const catalogEntry = await readRegistryCatalogHook(registry, agentId, entry => entry);
         const runtime = registry.agentRuntimesByAgentId.get(agentId);
@@ -79,7 +75,7 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         try {
             const agents = lease.registry.contributes.agents;
             // Restored consent resumes through this boundary without a discovery request.
-            rememberSourceSettingsKeys(agents);
+            sourceAgents = agents;
             const selected = agents.find(candidate => candidate.identity?.pluginId === agent.pluginId && candidate.identity.localId === agent.localId);
             if (!selected) return null;
             const boundary = await resolveBoundary(lease.registry, selected.id);
@@ -124,12 +120,14 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             try {
                 const { registry } = lease;
                 const agents = registry.contributes.agents;
-                rememberSourceSettingsKeys(agents);
+                sourceAgents = agents;
+                const configuredSettings = await readConfiguredExternalSessionSettings({ agents, registry, signal });
+                pluginSettings.observe(configuredSettings);
                 const account = configuredExternalSessionSourcesUseConnectedProfiles(agents)
                     ? await fetchAccountProfile({ token: input.token, signal })
                     : { connectedServicesV2: [] };
                 return await discoverNativeUsageSourceMetadata({ agents, account,
-                    agentSettings: getActiveAccountSettingsSnapshot()?.settings,
+                    configuredSettings,
                     activeServerId: input.authority.serverId, activeServerDir: input.activeServerDir,
                     signal, resolveBoundary: agentId => resolveBoundary(registry, agentId),
                 });
@@ -224,11 +222,9 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
             return UsageSourceDeleteResultV1Schema.parse(response.data);
         },
     });
-    const initialized = collector.initialize();
     const report = (error: unknown) => logger.warn('[USAGE] Native accounting source update failed', {
         code: error instanceof Error ? error.name : 'usage_source_failed',
     });
-    void initialized.catch(report);
     const refresh = () => {
         void initialized.then(async () => {
             if (lifetime.signal.aborted) return;
@@ -237,7 +233,20 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
         }).catch(report);
     };
     const unsubscribeRegistry = pluginReloadController.subscribe(refresh);
-    const unsubscribeSettings = subscribeActiveAccountSettingsKeys(() => ({ settings: sourceSettingsKeys }), refresh);
+    const pluginSettings = subscribeConfiguredExternalSessionSettings({
+        readAgents: () => sourceAgents,
+        async readSettings(signal) {
+            const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
+            try {
+                return await readConfiguredExternalSessionSettings({ agents: lease.registry.contributes.agents, registry: lease.registry, signal });
+            } finally {
+                await lease.release().catch(report);
+            }
+        },
+        onChange: refresh,
+    });
+    const initialized = collector.initialize();
+    void initialized.catch(report);
     return {
         owner: { serverId: input.authority.serverId, machineId: input.authority.machineId,
             installationId: input.installationId, custodianAccountId: input.authority.accountId,
@@ -250,6 +259,6 @@ export function createNativeUsageDaemonRuntime(input: NativeUsageDaemonRuntimeIn
                 deleteHistory: collector.deleteHistory,
             } },
         flushPending: collector.flushPending,
-        async dispose() { lifetime.abort(); unsubscribeRegistry(); unsubscribeSettings(); await collector.dispose(); },
+        async dispose() { lifetime.abort(); unsubscribeRegistry(); pluginSettings.dispose(); await collector.dispose(); },
     };
 }

@@ -446,11 +446,11 @@ describe('configured external-session source materializer', () => {
   it('materializes independent Pi-family roots and changes only the configured Agent', () => {
     const pi = agent(readManifestAgentContribution(PI_PLUGIN_MANIFEST, 'pi'));
     const ohmypi = agent(readManifestAgentContribution(OHMYPI_PLUGIN_MANIFEST, 'ohmypi'));
-    const materialize = (agentSettings: Readonly<Record<string, unknown>>) =>
+    const materialize = (settings: Readonly<Record<string, Readonly<Record<string, unknown>>>>) =>
       materializeConfiguredExternalSessionSourceCandidates({
         agents: [pi, ohmypi],
         account: { connectedServicesV2: [] },
-        agentSettings,
+        configuredSettings: new Map(Object.entries(settings)),
       });
 
     expect(materialize({})).toEqual([
@@ -458,13 +458,13 @@ describe('configured external-session source materializer', () => {
       { agentId: 'ohmypi', source: { kind: 'ohMyPiAgentDir' } },
     ]);
     expect(materialize({
-      piAgentDir: '/isolated/pi',
-      ohMyPiAgentDir: '/isolated/omp',
+      pi: { piAgentDir: '/isolated/pi' },
+      ohmypi: { ohMyPiAgentDir: '/isolated/omp' },
     })).toEqual([
       { agentId: 'pi', accountScopeKey: null, source: { kind: 'piAgentDir', agentDir: '/isolated/pi' } },
       { agentId: 'ohmypi', accountScopeKey: null, source: { kind: 'ohMyPiAgentDir', agentDir: '/isolated/omp' } },
     ]);
-    expect(materialize({ piAgentDir: '/changed/pi' })).toEqual([
+    expect(materialize({ pi: { piAgentDir: '/changed/pi' } })).toEqual([
       { agentId: 'pi', accountScopeKey: null, source: { kind: 'piAgentDir', agentDir: '/changed/pi' } },
       { agentId: 'ohmypi', source: { kind: 'ohMyPiAgentDir' } },
     ]);
@@ -3949,7 +3949,7 @@ describe('configured external-session source materializer', () => {
     const lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
       agents: [agent(declaration)],
       readAccount: async () => ({ connectedServicesV2: [] }),
-      readAgentSettings: () => ({ configuredHome: `/${revision}` }),
+      readConfiguredSettings: async () => new Map([[declaration.id, { configuredHome: `/${revision}` }]]),
       readAccountRevision: () => revision,
       readAccountScopeKey: () => scopeKey,
       subscribeAccountRevision: (listener) => {
@@ -4042,7 +4042,8 @@ describe('configured external-session source materializer', () => {
         agents: [agent(definition)],
         activeServerDir,
         readAccount: async () => account,
-        readAgentSettings: () => profiles && settingsScope ? { configuredHome: '/settings-a' } : undefined,
+        readConfiguredSettings: async () => profiles && settingsScope
+          ? new Map([[definition.id, { configuredHome: '/settings-a' }]]) : new Map(),
         readAccountScopeKey: () => settingsScope,
         readAccountRevision: () => 'stable',
         subscribeAccountRevision: () => () => {},

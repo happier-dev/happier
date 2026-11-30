@@ -2,6 +2,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { PLUGIN_MANIFEST as OPENCODE_MANIFEST } from '@happier-dev/plugins-opencode/manifest';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { readConfiguredExternalSessionSettings } from './configuredSourceSettings';
+import { publishPluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 import {
   ExternalSessionAgentIdSchema,
@@ -9,6 +14,7 @@ import {
   PluginAgentContributionV2Schema,
   resolveExternalSessionOperationTimelineV1,
   accountSettingsParse,
+  ingestPluginManifestV2,
 } from '@happier-dev/protocol';
 
 import {
@@ -1435,6 +1441,115 @@ describe('current-global External Sessions takeover durability without sources',
 });
 
 describe('current-global External Sessions follow lifecycle', () => {
+  it('keeps a live follower through a failed settings reread and retires it on a confirmed source change', async () => {
+    const manifest = ingestPluginManifestV2(OPENCODE_MANIFEST);
+    if (!manifest.ok) throw new Error('OpenCode manifest unavailable');
+    const definition = manifest.manifest.contributes.agents.find(agent => agent.id === 'opencode');
+    const external = definition?.surfaces?.externalSession;
+    if (!definition || !external) throw new Error('Expected the OpenCode source declaration');
+    const agent = {
+      id: 'opencode', identity: { pluginId: OPENCODE_MANIFEST.id, localId: 'opencode' },
+      richDefinition: { provenance: 'first_party' as const, definition: {
+        ...definition, surfaces: { externalSession: { ...external, sources: external.sources.map(source => ({
+          ...source, terminalFollow: { userRowClassification: 'explicitV1' as const },
+        })) } },
+      } },
+    };
+    const accountRecord = { opencodeServerBaseUrl: 'http://127.0.0.1:41011', opencodeCliGeneration: 'stable' };
+    let recordUnavailable = false;
+    const recordAdapter = createAccountPluginSettingsRecordStorage({
+      readCredentials: async () => ({ token: 'token', encryption: null }),
+      isCurrentAccount: () => true,
+      resolveBaseUrl: () => 'https://follow-settings.test',
+      holdReads: true,
+      http: {
+        get: async (url: string) => {
+          if (url.endsWith('/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+          if (recordUnavailable) return { status: 503, data: {} };
+          return { status: 200, data: {
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: { ...accountRecord } } },
+          } };
+        },
+        post: async () => { throw new Error('Follow must only read Settings'); },
+      },
+    });
+    const runtime = await createAdmittedPluginRuntimeFixture({
+      runtimeOptions: { pluginIds: [OPENCODE_MANIFEST.id], accountSettingsRecordAdapter: recordAdapter },
+    });
+    const readConfiguredSettings = vi.fn((signal: AbortSignal) =>
+      readConfiguredExternalSessionSettings({ agents: [agent], registry: runtime.registry, signal }),
+    );
+    const hostOwner = createExternalSessionHostOperationOwner();
+    const follower: { signal?: AbortSignal; isCurrent?: () => boolean } = {};
+    const installation = await hostOwner.install({ followOperation: { execute: async request => {
+      follower.signal = request.retirementSignal;
+      follower.isCurrent = request.isCurrent;
+      return { status: 'following', startingCursor: 'cursor-1', subscription: { dispose: async () => {} } };
+    } } });
+    const surface: ExternalSessionExecutionSurface = {
+      validateSource: async ({ source }) => ({ ok: true, source }),
+      listCandidates: async () => ({ candidates: [{ remoteSessionId: 'remote-1', updatedAtMs: 1 }], nextCursor: null }),
+      resolveLinkIdentity: async ({ source, remoteSessionId }) => ({ source, remoteSessionId }),
+      pageTranscript: async () => ({ items: [], nextCursor: null, tailCursor: 'cursor-1', hasMore: false, truncated: false }),
+      readAfterTranscript: async () => ({ outcome: 'already_current' }),
+    };
+    mocks.ensureExternalSessionLink.mockResolvedValue({ sessionId: 'linked-session-1' });
+    const retirement = new AbortController();
+    let service: CurrentGlobalExternalSessionsAuthorService | undefined;
+    try {
+      setActiveAccountSettingsSnapshot({
+        source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+        loadedAtMs: 1, settingsSecretsReadKeys: [],
+      });
+      const initialSettings = await readConfiguredSettings(new AbortController().signal);
+      expect(initialSettings.get(agent.id)?.opencodeServerBaseUrl).toBe(accountRecord.opencodeServerBaseUrl);
+      service = await createCurrentGlobalExternalSessionsAuthorService({
+        agents: [agent], resolveCatalogEntry: async () => null, readConfiguredSettings,
+        readCredentials: async () => ({ token: 'token', encryption: null }), resolveMachineId: () => 'machine-1',
+        resolveAgentRuntime: () => ({ occurrenceId: 'occurrence-1', retirementSignal: retirement.signal,
+          sourceCustody: { kind: 'development', registeredRootId: 'configured-source-root' }, surface, isCurrent: () => true }),
+        externalSessionHostOperationOwner: hostOwner, isCurrent: () => true,
+      });
+      const author = service.bindCallerAuthorService({ pluginId: 'synthetic.non-bundled' });
+      const ref = (await author.list()).items[0]?.ref;
+      if (!ref) throw new Error('Expected the configured candidate');
+      const follow = await author.followTranscript(ref, {}, vi.fn());
+      expect(follow.status).toBe('following');
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      const settlingReads = readConfiguredSettings.mock.calls.length;
+
+      accountRecord.opencodeCliGeneration = 'v2';
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: agent.identity.pluginId, revision: 2 });
+      await vi.waitFor(() => expect(readConfiguredSettings.mock.calls.length).toBeGreaterThan(settlingReads));
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      const afterRecordHint = readConfiguredSettings.mock.calls.length;
+
+      recordUnavailable = true;
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'full' });
+      await vi.waitFor(() => expect(readConfiguredSettings.mock.calls.length).toBeGreaterThan(afterRecordHint));
+      const failedRead = await readConfiguredSettings.mock.results.at(-1)?.value.catch((error: unknown) => error);
+      // Let the subscriber finish processing the read before checking the admitted follower.
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(follower.signal?.aborted).toBe(false);
+      expect(follower.isCurrent?.()).toBe(true);
+      expect(failedRead).toMatchObject({ code: 'plugin_settings_record_http_error' });
+
+      recordUnavailable = false;
+      accountRecord.opencodeServerBaseUrl = 'http://127.0.0.1:41012';
+      publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: agent.identity.pluginId, revision: 3 });
+      await vi.waitFor(() => expect(follower.signal?.aborted).toBe(true));
+      await vi.waitFor(async () => expect((await author.list()).items[0]?.ref.sourceId).not.toBe(ref.sourceId));
+    } finally {
+      service?.dispose();
+      await installation.dispose();
+      await hostOwner.retire();
+      resetActiveAccountSettingsSnapshotForTests();
+      await runtime.dispose();
+    }
+  });
+
   it('retains physical cleanup custody while explicit close fences event delivery', async () => {
     mocks.ensureExternalSessionLink.mockResolvedValue({
       sessionId: 'linked-session-1',

@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import type { ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 import { lstat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { resolveVerifiedNativeHomePath } from '@happier-dev/plugin-sdk/fs';
@@ -149,7 +150,7 @@ export function agentDeclaresExplicitTerminalFollow(
 export function materializeConfiguredExternalSessionSourceCandidates(params: Readonly<{
   agents: readonly ConfiguredExternalSessionSourceAgentContribution[];
   account: ConfiguredExternalSessionSourceAccountProjection;
-  agentSettings?: unknown;
+  configuredSettings?: ConfiguredExternalSessionSettings;
   accountSettingsScopeKey?: string;
   activeServerId?: string | null;
 }>): readonly ConfiguredExternalSessionSourceCandidate[] {
@@ -169,7 +170,7 @@ export function materializeConfiguredExternalSessionSourceCandidates(params: Rea
       const materialized = materializeExternalSessionSourceInstances({
         declaration,
         connectedServices: params.account.connectedServicesV2,
-        agentSettings: params.agentSettings,
+        agentSettings: params.configuredSettings?.get(agent.id),
         activeServerId: params.activeServerId ?? null,
       });
       const malformedProfileIssue = materialized.issues.find(
@@ -309,7 +310,7 @@ export async function resolveConfiguredExternalSessionFollowTarget(params: Reado
   /** Acquired from the same registry occurrence as the provider operations. */
   resolveCatalogEntry: (agentId: string) => Promise<AgentCatalogEntry | null>;
   account: ConfiguredExternalSessionSourceAccountProjection;
-  agentSettings?: unknown;
+  configuredSettings?: ConfiguredExternalSessionSettings;
   activeServerId?: string | null;
   activeServerDir?: string;
   basis: ConfiguredExternalSessionSourceSnapshotBasis;
@@ -381,7 +382,7 @@ export async function resolveConfiguredExternalSessionFollowTarget(params: Reado
           candidates: materializeConfiguredExternalSessionSourceCandidates({
             agents: params.agents,
             account: params.account,
-            agentSettings: params.agentSettings,
+            configuredSettings: params.configuredSettings,
             activeServerId: params.activeServerId ?? null,
           }),
           resolveSource: async (agentId, source) => resolveConfiguredExternalSessionSourceAtAdmission({
@@ -826,7 +827,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
   /** Acquired from the same registry occurrence as the provider operations. */
   resolveCatalogEntry: (agentId: string) => Promise<AgentCatalogEntry | null>;
   account: ConfiguredExternalSessionSourceAccountProjection;
-  agentSettings?: unknown;
+  configuredSettings?: ConfiguredExternalSessionSettings;
   accountSettingsScopeKey?: string;
   activeServerId?: string | null;
   basis: ConfiguredExternalSessionSourceSnapshotBasis;
@@ -864,7 +865,7 @@ export async function createConfiguredPluginExternalSessionsAdapter(params: Read
   const candidates = materializeConfiguredExternalSessionSourceCandidates({
     agents: params.agents,
     account: params.account,
-    agentSettings: params.agentSettings,
+    configuredSettings: params.configuredSettings,
     accountSettingsScopeKey: params.accountSettingsScopeKey,
     activeServerId: params.activeServerId ?? null,
   });
@@ -1538,7 +1539,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
   agents: readonly ConfiguredExternalSessionSourceAgentContribution[];
   resolveCatalogEntry: (agentId: string) => Promise<AgentCatalogEntry | null>;
   readAccount: () => Promise<ConfiguredExternalSessionSourceAccountProjection>;
-  readAgentSettings?: () => unknown;
+  readConfiguredSettings?(signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
   activeServerId?: string | null;
   readAccountRevision: () => string;
   readAccountScopeKey?: () => string | undefined;
@@ -1598,6 +1599,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
   );
   const rebuild = async (accountRevision: string, revision: number): Promise<void> => {
     const account = await params.readAccount();
+    const configuredSettings = params.readConfiguredSettings && await params.readConfiguredSettings(lifecycleRetirement.signal);
     if (!lifecycleIsCurrent(revision, accountRevision)) return;
     const basis = Object.freeze({
       accountSettingsRevision: accountRevision,
@@ -1607,7 +1609,7 @@ export async function createLiveConfiguredPluginExternalSessionsAdapter(params: 
       agents: params.agents,
       resolveCatalogEntry: params.resolveCatalogEntry,
       account,
-      agentSettings: params.readAgentSettings?.(),
+      configuredSettings,
       accountSettingsScopeKey: params.readAccountScopeKey?.(),
       activeServerId: params.activeServerId ?? null,
       basis,

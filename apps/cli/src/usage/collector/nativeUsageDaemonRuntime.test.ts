@@ -21,10 +21,62 @@ import { createProjectAccountRowsHttpBoundary } from '@/workspaces/projectAccoun
 import { withdrawActiveProjectAccountRowsSnapshot } from '@/workspaces/projectAccountRows';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
+import { publishPluginAccountSettingsWatchInvalidation } from '@/plugins/runtime/context/pluginAccountSettingsChangeBroker';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { resolveBuiltInContributions } from '@/plugins/projection/registry/resolveBuiltInContributions';
 
 describe('native usage daemon lifetime', () => {
+    it('discovers a fresh OpenCode source from the Account plugin settings record for this Home', async () => {
+        const directory = await mkdtemp(join(tmpdir(), 'happier-native-opencode-settings-'));
+        const serverId = configuration.activeServerId;
+        const token = `header.${Buffer.from(JSON.stringify({ sub: 'account' })).toString('base64url')}.signature`;
+        const credentials = { token, encryption: null };
+        let endpoint = 'http://127.0.0.1:41011';
+        let revision = 2;
+        setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), settingsVersion: 1,
+            loadedAtMs: 1, settingsSecretsReadKeys: [] });
+        const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
+            readCredentials: async () => credentials,
+            isCurrentAccount: () => true,
+            resolveBaseUrl: () => 'https://native-opencode.test',
+            http: {
+                get: vi.fn(async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
+                    ? { mode: 'plain', updatedAt: 1 }
+                    : { status: 'present', revision, content: { t: 'plain', v: { v: 1, values: {
+                        opencodeServerBaseUrl: 'http://127.0.0.1:41010',
+                        opencodeServerBaseUrlByServerIdV1: { [serverId]: endpoint },
+                    } } } } })),
+                post: vi.fn(),
+            },
+        });
+        const admitted = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+            runtimeOptions: { pluginIds: ['happier.agent.opencode'], accountSettingsRecordAdapter } });
+        const observation = createExternalSessionObservationDaemonProjection({ publishField: async () => {} });
+        let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
+        try {
+            const settings = admitted.registry.createPluginSettingsService?.({ pluginId: 'happier.agent.opencode', scope: { kind: 'account' } });
+            expect((await settings?.snapshot())?.values.opencodeServerBaseUrlByServerIdV1).toEqual({ [serverId]: 'http://127.0.0.1:41011' });
+            runtime = createNativeUsageDaemonRuntime({ authority: { serverId, accountId: 'account', machineId: 'machine' },
+                installationId: 'installation', activeServerDir: directory, serverHttpBaseUrl: 'https://native-opencode.test', token,
+                storage: await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') }), observation,
+                readCredentials: async () => credentials, budgetRegistry: new ExecutionBudgetRegistry() });
+            const sources = (await runtime.owner.service.discover()).filter(row => row.agent.pluginId === 'happier.agent.opencode');
+            expect(sources).toEqual([expect.objectContaining({ consent: 'disabled', root: { kind: 'configured', path: null },
+                externalSessionSource: { kind: 'opencodeServer', baseUrl: 'http://127.0.0.1:41011' } })]);
+            endpoint = 'http://127.0.0.1:41012';
+            revision++;
+            publishPluginAccountSettingsWatchInvalidation({ kind: 'record', pluginId: 'happier.agent.opencode', revision });
+            await vi.waitFor(async () => expect(await runtime!.owner.service.get()).toContainEqual(expect.objectContaining({
+                consent: 'disabled', externalSessionSource: { kind: 'opencodeServer', baseUrl: endpoint },
+            })));
+        } finally {
+            await runtime?.dispose(); await observation.dispose(); await admitted.dispose();
+            resetActiveAccountSettingsSnapshotForTests();
+            await rm(directory, { recursive: true, force: true });
+        }
+    });
+
     it('releases parsed Codex records after publishing while the consented capture stays active', async () => {
         // Match the observation memory checks: GC runs in the test worker only.
         setFlagsFromString('--expose_gc');
@@ -308,7 +360,8 @@ describe('native usage daemon lifetime', () => {
         });
         resetActiveAccountSettingsSnapshotForTests();
         setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: 'native-reload-account', settingsVersion: 1,
-            loadedAtMs: 1, settings: accountSettingsParse({ piAgentDir: agentDir }), settingsSecretsReadKeys: [] });
+            loadedAtMs: 1, rawSettings: { piAgentDir: agentDir },
+            settings: accountSettingsParse({ piAgentDir: agentDir }), settingsSecretsReadKeys: [] });
         const profileRead = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             if (new URL(url).pathname !== '/v1/account/profile') throw new Error('Unexpected native discovery HTTP read');
             return { status: 200, data: AccountProfileResponseSchema.parse({ id: 'account' }) };
@@ -418,8 +471,9 @@ describe('native usage daemon lifetime', () => {
         });
         let runtime: ReturnType<typeof createNativeUsageDaemonRuntime> | undefined;
         resetActiveAccountSettingsSnapshotForTests();
+        const rawSettings = { piAgentDir: join(directory, 'pi') };
         const base = { source: 'network' as const, scopeKey: 'native-settings-account', settingsVersion: 1,
-            loadedAtMs: 1, settings: accountSettingsParse({ piAgentDir: join(directory, 'pi') }), settingsSecretsReadKeys: [] };
+            loadedAtMs: 1, settings: accountSettingsParse(rawSettings), rawSettings, settingsSecretsReadKeys: [] };
         setActiveAccountSettingsSnapshot(base);
         // HTTP is the external boundary; discovery still reads the real Account projection.
         const profileRead = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -450,8 +504,9 @@ describe('native usage daemon lifetime', () => {
                 settingsVersion: index + 2, settings: accountSettingsParse({ ...base.settings, analyticsOptOut: index % 2 === 0 }) });
             await new Promise<void>(resolve => setImmediate(resolve));
             expect(readCredentials).toHaveBeenCalledTimes(reads);
+            const replacement = { piAgentDir: join(directory, 'replacement-pi') };
             setActiveAccountSettingsSnapshot({ ...base, settingsVersion: 27,
-                settings: accountSettingsParse({ ...base.settings, piAgentDir: join(directory, 'replacement-pi') }) });
+                settings: accountSettingsParse(replacement), rawSettings: replacement });
             await vi.waitFor(async () => expect((await runtime!.owner.service.get()).some(source =>
                 source.externalSessionSource?.agentDir === join(directory, 'replacement-pi'))).toBe(true));
             expect(readCredentials).toHaveBeenCalledTimes(reads);

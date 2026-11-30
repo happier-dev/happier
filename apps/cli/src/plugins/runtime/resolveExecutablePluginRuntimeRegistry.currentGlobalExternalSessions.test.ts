@@ -78,7 +78,8 @@ vi.mock('@/api/accountProfile', () => ({
     fetchAccountProfile: boundaries.fetchAccountProfile,
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock(import('@/persistence'), async importOriginal => ({
+    ...await importOriginal(),
     readStoredCredentials: boundaries.readStoredCredentials,
 }));
 

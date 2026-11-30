@@ -3,6 +3,7 @@ import { ExternalSessionTakeoverTargetDirectoryV1Schema } from '@happier-dev/pro
 import { readNonAuthoritativeLinkedExternalSessionV1FromMetadata } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { ExternalSessionsSource, PluginAgentExternalLinkedTakeoverWriterSafetyV1, PluginSourceCustodyV1 } from '@happier-dev/protocol';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
+import { configuredExternalSessionSettingsRevision, subscribeConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { ensureExternalSessionLink } from '@/api/session/external/linking/ensureExternalSessionLink';
@@ -67,6 +68,7 @@ export type CurrentGlobalExternalSessionsAuthorServiceParams = Readonly<{
   activeServerDir?: string;
   activeServerId?: string;
   readCredentials(): Promise<StoredCredentials | null>;
+  readConfiguredSettings?(signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
   resolveMachineId(): string | null;
   resolveAgentRuntime(agentId: string): CurrentAgentRuntime | null;
   onSourceRefusalsChanged?(
@@ -636,6 +638,16 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
 
   const readsConnectedProfiles =
     configuredExternalSessionSourcesUseConnectedProfiles(params.agents);
+  const declarations = params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []);
+  const readConfiguredSettings = params.readConfiguredSettings;
+  const initialSettings = readConfiguredSettings ? await readConfiguredSettings(new AbortController().signal) : new Map();
+  let pluginSettingsRevision = configuredExternalSessionSettingsRevision(initialSettings);
+  const readAccountRevision = () => JSON.stringify([
+    resolveActiveAccountConfiguredExternalSessionSourceRevision(
+      getActiveAccountSettingsSnapshot(), declarations, params.activeServerId ?? null, true,
+    ),
+    pluginSettingsRevision,
+  ]);
   lifecycle = await createLiveConfiguredPluginExternalSessionsAdapter({
     agents: params.agents,
     resolveCatalogEntry: params.resolveCatalogEntry,
@@ -646,19 +658,22 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
       const { connectedServicesV2 } = await fetchAccountProfile({ token: credentials.token });
       return Object.freeze({ connectedServicesV2, accountScopeKey: resolveAccountSettingsScopeKey(credentials) });
     },
-    readAgentSettings: () => getActiveAccountSettingsSnapshot()?.settings,
+    readConfiguredSettings,
     ...(params.activeServerId ? { activeServerId: params.activeServerId } : {}),
-    readAccountRevision: () => resolveActiveAccountConfiguredExternalSessionSourceRevision(
-      getActiveAccountSettingsSnapshot(),
-      params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []),
-      params.activeServerId ?? null,
-    ),
+    readAccountRevision,
     readAccountScopeKey: () => getActiveAccountSettingsSnapshot()?.scopeKey,
-    subscribeAccountRevision: (listener) => subscribeActiveAccountConfiguredExternalSessionSourceRevision(
-      listener,
-      params.agents.flatMap(agent => agent.richDefinition?.definition.surfaces?.externalSession.sources ?? []),
-      params.activeServerId ?? null,
-    ),
+    subscribeAccountRevision(listener) {
+      const unsubscribeLegacy = subscribeActiveAccountConfiguredExternalSessionSourceRevision(
+        () => listener(readAccountRevision()), declarations, params.activeServerId ?? null, true,
+      );
+      const pluginSettings = readConfiguredSettings && subscribeConfiguredExternalSessionSettings({
+        readAgents: () => params.agents,
+        readSettings: readConfiguredSettings,
+        onChange(revision) { pluginSettingsRevision = revision; listener(readAccountRevision()); },
+      });
+      pluginSettings?.observe(initialSettings);
+      return () => { unsubscribeLegacy(); pluginSettings && pluginSettings.dispose(); };
+    },
     isCurrent: params.isCurrent,
     resolveAgentOccurrence: (agentId) => {
       const runtime = params.resolveAgentRuntime(agentId);
@@ -697,12 +712,7 @@ export async function createCurrentGlobalExternalSessionsAuthorService(
               occurrenceId: runtime.occurrenceId,
               sessionId: linked.sessionId,
               machineId: requireMachineId(params),
-              readAccountRevision: () =>
-                resolveActiveAccountConfiguredExternalSessionSourceRevision(
-                  getActiveAccountSettingsSnapshot(),
-                  agent.richDefinition?.definition.surfaces?.externalSession.sources,
-                  params.activeServerId ?? null,
-                ),
+              readAccountRevision,
               occurrenceRetirementSignal: runtime.retirementSignal,
               isOccurrenceCurrent: () => params.isCurrent() && runtime.isCurrent(),
               agentContribution: agent,

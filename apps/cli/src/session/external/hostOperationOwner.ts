@@ -3,6 +3,7 @@ import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/ext
 import { PluginAgentExternalSessionLinkDataSchema } from '@happier-dev/protocol/plugins/contributions/agentExternalSessions';
 import type { ExternalSessionsSource } from '@happier-dev/protocol';
 import type { StoredCredentials } from '@/persistence';
+import type { AgentPluginAccountSettingsSource } from '@/plugins/runtime/agentPluginSettings';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk';
 
 import { settleFollowListener } from './followListenerSettlement';
@@ -24,7 +25,7 @@ import type {
 /** Captured by the installed daemon host from the exact Session's private custody; never runner wire data. */
 export type ExternalSessionHostAccountContext = Readonly<{
     credentials: StoredCredentials;
-    agentSettings: unknown;
+    pluginSettingsSource: AgentPluginAccountSettingsSource;
     serverId: string;
     activeServerDir: string;
 }>;

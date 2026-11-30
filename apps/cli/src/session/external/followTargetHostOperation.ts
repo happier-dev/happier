@@ -3,9 +3,8 @@ import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaq
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { configuration } from '@/configuration';
 import { readStoredCredentials } from '@/persistence';
-import {
-    getActiveAccountSettingsSnapshot,
-} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
+import { acquireAuthoritativePluginRuntimeRegistryLease } from '@/plugins/runtime/reload/runtimeLease';
+import { readConfiguredExternalSessionSettings, type ConfiguredExternalSessionSettings } from './configuredSourceSettings';
 
 import {
     configuredExternalSessionSourcesUseConnectedProfiles,
@@ -26,7 +25,7 @@ type FollowTargetHostOperationDependencies = Readonly<{
         agent: ConfiguredExternalSessionSourceAgentContribution,
         signal: AbortSignal,
     ): Promise<ConfiguredExternalSessionSourceAccountProjection>;
-    readAgentSettings(): unknown;
+    readConfiguredSettings(agent: ConfiguredExternalSessionSourceAgentContribution, signal: AbortSignal): Promise<ConfiguredExternalSessionSettings>;
     readActiveServerId(): string | null;
 }>;
 
@@ -62,7 +61,12 @@ function createDefaultDependencies(accountContext?: ExternalSessionHostAccountCo
                 signal,
             });
         },
-        readAgentSettings: () => accountContext ? accountContext.agentSettings : getActiveAccountSettingsSnapshot()?.settings,
+        async readConfiguredSettings(agent, signal) {
+            const lease = await acquireAuthoritativePluginRuntimeRegistryLease({ signal });
+            try {
+                return await readConfiguredExternalSessionSettings({ agents: [agent], registry: lease.registry, source: accountContext?.pluginSettingsSource, signal });
+            } finally { await lease.release(); }
+        },
         readActiveServerId: () => accountContext ? accountContext.serverId : configuration.activeServerId,
     });
 }
@@ -108,10 +112,10 @@ export function createExternalSessionFollowTargetHostOperation(params: Readonly<
                     if (admissionSignal.aborted) {
                         throw admissionSignal.reason;
                     }
-                    const account = await dependencies.readAccount(
-                        agent,
-                        admissionSignal,
-                    );
+                    const [account, configuredSettings] = await Promise.all([
+                        dependencies.readAccount(agent, admissionSignal),
+                        dependencies.readConfiguredSettings(agent, admissionSignal),
+                    ]);
                     if (admissionSignal.aborted) {
                         throw admissionSignal.reason;
                     }
@@ -120,7 +124,7 @@ export function createExternalSessionFollowTargetHostOperation(params: Readonly<
                         resolveCatalogEntry: async agentId => agentId === request.contributionId
                             ? agent.catalogEntry ?? null : null,
                         account,
-                        agentSettings: dependencies.readAgentSettings(),
+                        configuredSettings,
                         activeServerId: dependencies.readActiveServerId(),
                         activeServerDir: request.accountContext ? request.accountContext.activeServerDir : configuration.activeServerDir,
                         basis,

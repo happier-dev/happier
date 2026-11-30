@@ -15,6 +15,7 @@ import {
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAccountPluginSettingsRecordStorage } from '@/plugins/runtime/context/accountPluginSettingsRecordStorage';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 
 import { validateExternalMachineSource } from './validateExternalMachineSource';
@@ -22,10 +23,29 @@ import { validateExternalMachineSource } from './validateExternalMachineSource';
 describe('validateExternalMachineSource', () => {
   let runtime: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>>;
 
+  let scopedOpenCodeEndpoint: string | undefined;
+
   beforeAll(async () => {
+    const accountSettingsRecordAdapter = createAccountPluginSettingsRecordStorage({
+      readCredentials: async () => ({ token: 'fixture-account-token', encryption: null }),
+      isCurrentAccount: () => true,
+      resolveBaseUrl: () => 'https://external-admission.test',
+      http: {
+        get: async (url: string) => ({ status: 200, data: url.endsWith('/encryption')
+          ? { mode: 'plain', updatedAt: 1 }
+          : scopedOpenCodeEndpoint
+            ? { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, values: {
+              opencodeServerBaseUrlByServerIdV1: { [configuration.activeServerId]: scopedOpenCodeEndpoint },
+            } } } }
+            : { status: 'absent' },
+        }),
+        post: vi.fn(),
+      },
+    });
     runtime = await createAdmittedPluginRuntimeFixture({
       controller: pluginReloadController,
       runtimeOptions: {
+        accountSettingsRecordAdapter,
         pluginIds: [
           'happier.agent.claude',
           'happier.agent.codex',
@@ -47,6 +67,7 @@ describe('validateExternalMachineSource', () => {
   });
 
   afterEach(() => {
+    scopedOpenCodeEndpoint = undefined;
     vi.unstubAllEnvs();
     resetActiveAccountSettingsSnapshotForTests();
   });
@@ -89,6 +110,7 @@ describe('validateExternalMachineSource', () => {
     setActiveAccountSettingsSnapshot({
       source: 'network',
       settings: accountSettingsParse(settings),
+      rawSettings: settings,
       settingsVersion: 1,
       loadedAtMs: 1,
       settingsSecretsReadKeys: [],
@@ -459,6 +481,31 @@ describe('validateExternalMachineSource', () => {
       })).resolves.toMatchObject({ ok: false, errorCode: 'agent_unavailable', error: 'candidate_delete_not_supported' });
       expect(configured.received.some(request => request.startsWith('DELETE '))).toBe(false);
     } finally { await configured.close(); }
+  });
+
+  it('admits the scoped OpenCode endpoint saved for this Home and refuses a different endpoint', async () => {
+    const configured = await listenOnLoopback();
+    const other = await listenOnLoopback();
+    try {
+      publishAgentSettings({});
+      scopedOpenCodeEndpoint = configured.baseUrl;
+      const settings = runtime.registry.createPluginSettingsService?.({
+        pluginId: 'happier.agent.opencode', scope: { kind: 'account' },
+      });
+      expect((await settings?.snapshot())?.values.opencodeServerBaseUrlByServerIdV1)
+        .toEqual({ [configuration.activeServerId]: configured.baseUrl });
+      await expect(validateExternalMachineSource({
+        agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: configured.baseUrl }, env: {},
+      })).resolves.toMatchObject({
+        ok: true, source: { kind: 'opencodeServer', baseUrl: configured.baseUrl },
+      });
+      await expect(validateExternalMachineSource({
+        agentId: 'opencode', source: { kind: 'opencodeServer', baseUrl: other.baseUrl }, env: {},
+      })).rejects.toMatchObject({ code: 'source_invalid', operation: 'resolveSource' });
+    } finally {
+      await configured.close();
+      await other.close();
+    }
   });
 
   /**

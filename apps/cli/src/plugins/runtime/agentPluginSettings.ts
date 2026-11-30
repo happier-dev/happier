@@ -4,6 +4,7 @@ import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 import type { AgentCliSessionCommandPluginSettingsV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { ResolvedSettingsContribution } from '@/plugins/projection/registry/types';
 import type { ResolvedExecutablePluginRuntimeRegistry } from './resolveExecutablePluginRuntimeRegistry';
+import { readReleasedFlatPluginSettingValue } from '@happier-dev/protocol/account/settings/releasedFlatPluginSettings';
 import { readPluginSettingsValuesWithDefaults } from './invocation/services/settings';
 
 /** Read custody for an explicitly admitted Account; no host-global settings fallback. */
@@ -19,6 +20,7 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
     declarations: readonly Pick<ResolvedSettingsContribution, 'pluginId' | 'definition'>[];
     resolveSettingsService(): Pick<SettingsService, 'forScope'> | null;
     includeDefaults?: boolean;
+    requireReadableAccountRecord?: boolean;
     releasedAccountSettings?: NonNullable<Parameters<typeof readPluginSettingsValuesWithDefaults>[1]>['releasedAccountSettings'];
     signal?: AbortSignal;
 }>): Promise<AgentCliSessionCommandPluginSettingsV1 | null> {
@@ -47,7 +49,8 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
                 })
                 : (await scoped.snapshot({ signal: params.signal })).values;
         } catch (error) {
-            if (params.includeDefaults === false && (!(error instanceof PluginError) || error.code !== 'plugin_settings_scope_unavailable')) throw error;
+            const readRequired = params.includeDefaults === false || (scope === 'account' && params.requireReadableAccountRecord);
+            if (readRequired && (!(error instanceof PluginError) || error.code !== 'plugin_settings_scope_unavailable')) throw error;
             // One unavailable scope cannot be substituted with or merged
             // into the other. The exact available record remains useful.
         }
@@ -56,30 +59,55 @@ export async function resolveAgentPluginSettingsFromService(params: Readonly<{
     return snapshot.account || snapshot.daemon ? Object.freeze(snapshot) : null;
 }
 
-/** Resolve the explicit Account source used by every home materialization owner. */
+/** Resolve the Agent's Account setting record under explicit or ambient custody. */
 export async function resolveAgentAccountSettingsApplicationContext(params: Readonly<{
     registry: Pick<ResolvedExecutablePluginRuntimeRegistry, 'contributes' | 'createPluginSettingsService'>;
     identity: Readonly<{ pluginId: string; localId: string }>;
-    source?: AgentPluginAccountSettingsSource;
-    allowNativeAccountState: boolean;
+    releasedAccountKeys?: readonly string[];
+    includeDefaults?: boolean;
+    requireReadableAccountRecord?: boolean;
     signal?: AbortSignal;
-}>): Promise<Readonly<{ pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null }> | undefined> {
-    const source = params.source;
-    if (!source) return params.allowNativeAccountState ? undefined : { pluginSettings: null };
+}> & (
+    | Readonly<{ mode: 'ambient'; readReleasedAccountSettings?(): Readonly<Record<string, unknown>> | null }>
+    | Readonly<{ mode?: 'requester'; source?: AgentPluginAccountSettingsSource; allowNativeAccountState: boolean }>
+)): Promise<Readonly<{
+    pluginSettings: AgentCliSessionCommandPluginSettingsV1 | null;
+    releasedAccountValues?: Readonly<Record<string, unknown>>;
+}> | undefined> {
+    const source = params.mode === 'ambient' ? undefined : params.source;
+    if (params.mode !== 'ambient' && !source) return params.allowNativeAccountState ? undefined : { pluginSettings: null };
     const { ACCOUNT_SETTING_ARTIFACTS } = await import('@happier-dev/protocol/account/settings/accountSettings');
+    const settings = params.mode === 'ambient'
+        ? params.readReleasedAccountSettings
+            ? params.readReleasedAccountSettings()
+            : (await import('@/settings/accountSettings/activeAccountSettingsSnapshot')).getActiveAccountSettingsSnapshot()?.rawSettings ?? null
+        : source?.readReleasedAccountSettings() ?? null;
+    const releasedAccountSettings = { settings, hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults };
     const pluginSettings = await resolveAgentPluginSettingsFromService({
         pluginId: params.identity.pluginId, localAgentId: params.identity.localId,
         declarations: params.registry.contributes.settings ?? [],
+        includeDefaults: params.includeDefaults,
+        requireReadableAccountRecord: params.requireReadableAccountRecord,
         signal: params.signal,
-        releasedAccountSettings: { settings: source.readReleasedAccountSettings(), hostDefaults: ACCOUNT_SETTING_ARTIFACTS.defaults },
+        releasedAccountSettings,
         resolveSettingsService: () => ({ forScope: scope => {
             const service = params.registry.createPluginSettingsService?.({
-                pluginId: params.identity.pluginId, scope, accountSettingsRecordAdapter: source.recordAdapter,
+                pluginId: params.identity.pluginId, scope, accountSettingsRecordAdapter: source?.recordAdapter,
                 signal: params.signal,
             });
-            if (!service) throw new Error('Requester Agent Account settings are unavailable');
+            if (!service) throw new PluginError({
+                code: 'plugin_settings_scope_unavailable',
+                message: 'Agent settings scope is unavailable',
+                details: { scope: scope.kind },
+            });
             return service;
         } }),
     });
-    return { pluginSettings };
+    if (pluginSettings?.account || !params.releasedAccountKeys?.length) return { pluginSettings };
+    // A retained flat value is usable only from the same Account's released snapshot.
+    const releasedAccountValues = Object.fromEntries(params.releasedAccountKeys.flatMap(localId => {
+        const value = readReleasedFlatPluginSettingValue({ localId, ...releasedAccountSettings });
+        return value === undefined ? [] : [[localId, value]];
+    }));
+    return { pluginSettings, releasedAccountValues };
 }

@@ -1024,9 +1024,10 @@ export function resolveActiveAccountConfiguredExternalSessionSourceRevision(
   snapshot: ActiveAccountSettingsSnapshot | null,
   sources: readonly ExternalSessionSourceDeclarationInput[] = [],
   activeServerId: string | null = null,
+  settingsFromPluginRecords = false,
 ): string {
   const slot = snapshot?.scopeKey ? slotFor(snapshot.scopeKey) : currentSlot();
-  const sourceSettings = sources.filter(source => source.instances?.some(instance =>
+  const sourceSettings = settingsFromPluginRecords ? [] : sources.filter(source => source.instances?.some(instance =>
     instance.kind === 'agentSetting' || instance.kind === 'agentSettingOverride')).map(declaration =>
     materializeExternalSessionSourceInstances({ declaration, agentSettings: snapshot?.settings, activeServerId }));
   // Key withdrawal must still fence retained source reads. Private source
@@ -1092,17 +1093,18 @@ export function subscribeActiveAccountConfiguredExternalSessionSourceRevision(
   listener: (revision: string) => void,
   sources: readonly ExternalSessionSourceDeclarationInput[] = [],
   activeServerId: string | null = null,
+  settingsFromPluginRecords = false,
 ): () => void {
   const services = configuredExternalSessionSourceServiceIds(sources);
-  const notify = () => listener(resolveActiveAccountConfiguredExternalSessionSourceRevision(currentSlot().active, sources, activeServerId));
+  const notify = () => listener(resolveActiveAccountConfiguredExternalSessionSourceRevision(currentSlot().active, sources, activeServerId, settingsFromPluginRecords));
   const onProjection = (serviceIds?: ReadonlySet<string>) => {
     if (services.size > 0 && (serviceIds === undefined || Array.from(serviceIds).some(serviceId => services.has(serviceId)))) notify();
   };
-  const unsubscribe = subscribeActiveAccountSettingsKeys({ settings: configuredExternalSessionSourceSettingsKeys(sources) }, (previous, next) => {
+  const unsubscribe = subscribeActiveAccountSettingsKeys({ settings: settingsFromPluginRecords ? [] : configuredExternalSessionSourceSettingsKeys(sources) }, (previous, next) => {
     if (previous === next) return;
     if (!previous || !next || !belongsToSameAccount(previous, next)
-      || resolveActiveAccountConfiguredExternalSessionSourceRevision(previous, sources, activeServerId)
-        !== resolveActiveAccountConfiguredExternalSessionSourceRevision(next, sources, activeServerId)) notify();
+      || resolveActiveAccountConfiguredExternalSessionSourceRevision(previous, sources, activeServerId, settingsFromPluginRecords)
+        !== resolveActiveAccountConfiguredExternalSessionSourceRevision(next, sources, activeServerId, settingsFromPluginRecords)) notify();
   });
   const unsubscribeProjection = subscribeInCurrentSlot(slot => slot.connectedServiceProjectionListeners, onProjection);
   return () => { unsubscribe(); unsubscribeProjection(); };

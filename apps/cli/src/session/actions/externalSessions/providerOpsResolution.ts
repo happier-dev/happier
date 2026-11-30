@@ -18,6 +18,7 @@ import {
     type ResolvedExternalSessionSourceProjection,
 } from '@/plugins/projection/registry/externalSessionSources';
 import { resolveConfiguredExternalSessionSourceAtAdmission } from '@/session/external/configuredSourceMaterializer';
+import { readConfiguredExternalSessionSettings } from '@/session/external/configuredSourceSettings';
 import {
     ExternalSessionFollowFailureError,
 } from '@/session/external/externalSessionFollowFailure';
@@ -70,6 +71,7 @@ export async function resolveExternalSessionSourceSurface(
         ok: true;
         source: ExternalSessionsSource;
         declaration: Extract<ResolvedExternalSessionSourceProjection, { ok: true }>['declaration'];
+        configuredAgentSettings: Readonly<Record<string, unknown>> | undefined;
         providerOps: ExternalSessionExecutionSurface;
         currentAgent: NonNullable<ReturnType<typeof readCurrentExternalSessionAgentIdentity>>;
         /** Durable authority for persisted per-Agent host state. */
@@ -137,10 +139,15 @@ export async function resolveExternalSessionSourceSurface(
         if (!runtimeLease?.sourceCustody || !runtimeLease.isCurrent()) {
             return { ok: false, code: 'agent_unavailable' };
         }
+        const agent = runtimeRegistryLease.registry.contributes.agentDefinitionsById.get(agentId);
+        const configuredSettings = agent && await readConfiguredExternalSessionSettings({
+            agents: [agent], registry: runtimeRegistryLease.registry, signal: runtimeLease.retirementSignal,
+        });
         return Object.freeze({
             ok: true,
             source: materialized.source,
             declaration: materialized.declaration,
+            configuredAgentSettings: configuredSettings?.get(agentId),
             providerOps: Object.freeze({ ...providerOps, contentSearch: materialized.declaration.contentSearch === true }),
             currentAgent,
             agentSourceCustody: runtimeLease.sourceCustody,
