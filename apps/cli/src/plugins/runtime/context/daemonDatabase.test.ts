@@ -658,11 +658,51 @@ describe('plugin daemon database owner', () => {
             // Warm worker stays alive across back-to-back queries within the idle TTL.
             expect(observedWorkers.live.size).toBe(1);
 
-            const repliesBeforeRead = observedWorkerResponses.length;
-            await expect(database.query('SELECT value FROM entries')).resolves.toEqual([
-                { value: 'retained' },
-            ]);
-            expect(observedWorkerResponses.length - repliesBeforeRead).toBe(4);
+            // Match Capture's two SQLite writes per ingested event and ten committed batches.
+            const repliesBeforeIngest = observedWorkerResponses.length;
+            for (let batch = 0; batch < 10; batch += 1) {
+                await database.transaction(async (transaction) => {
+                    for (let event = 0; event < 100; event += 1) {
+                        await transaction.execute('INSERT INTO entries (value) VALUES (?)', ['summary']);
+                        await transaction.execute('INSERT INTO entries (value) VALUES (?)', ['detail']);
+                    }
+                });
+            }
+            const ingestReplies = observedWorkerResponses.slice(repliesBeforeIngest) as readonly Readonly<{
+                ok: boolean;
+                result?: { kind: string; row?: { page_count?: unknown; page_size?: unknown } };
+            }>[];
+            const writeStatements = ingestReplies.filter((response) => response.result?.kind === 'run').length;
+            const controlStatements = ingestReplies.filter((response) => response.result?.kind === 'void').length;
+            const quotaPragmas = 2 * ingestReplies.filter((response) => (
+                response.result?.row?.page_count !== undefined && response.result.row.page_size !== undefined
+            )).length;
+            expect.soft(ingestReplies.every((response) => response.ok)).toBe(true);
+            expect.soft({ writeStatements, controlStatements, quotaPragmas }).toEqual({
+                writeStatements: 2_000, controlStatements: 20, quotaPragmas: 20,
+            });
+
+            const externalWriter = openSqliteDatabaseSync(join(
+                paths.storageDir, 'acme.indexer', 'databases', 'alpha.sqlite',
+            ));
+            try {
+                externalWriter.exec('BEGIN IMMEDIATE');
+                externalWriter.prepare('UPDATE entries SET value = ? WHERE value = ?').run('pending', 'retained');
+                const repliesBeforeRead = observedWorkerResponses.length;
+                await expect(database.query('SELECT value FROM entries WHERE value = ?', ['retained']))
+                    .resolves.toEqual([{ value: 'retained' }]);
+                expect(observedWorkerResponses.length - repliesBeforeRead).toBe(1);
+                expect(observedWorkerResponses.at(-1)).toMatchObject({
+                    ok: true, result: { kind: 'rows', changes: null },
+                });
+                await expect(database.query(
+                    'WITH retained AS (SELECT value FROM entries WHERE value = ?) SELECT value FROM retained',
+                    ['retained'],
+                )).resolves.toEqual([{ value: 'retained' }]);
+                externalWriter.exec('ROLLBACK');
+            } finally {
+                externalWriter.close();
+            }
             expect(observedWorkers.started - preparedStarts).toBe(1);
             expect(observedWorkers.live.size).toBe(1);
 
@@ -675,7 +715,7 @@ describe('plugin daemon database owner', () => {
             await host.close();
             await rm(happyHomeDir, { recursive: true, force: true });
         }
-    });
+    }, sequentialWorkerTestTimeoutMs);
 
     it('counts every retained plugin database file, including undeclared ones written while quiesced', async () => {
         const happyHomeDir = await makeHappyHome();

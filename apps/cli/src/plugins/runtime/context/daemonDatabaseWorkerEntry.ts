@@ -61,6 +61,7 @@ function parseRequest(value: unknown): DaemonDatabaseWorkerRequest | null {
                 : null;
         case 'all':
             return typeof value.sql === 'string' && Array.isArray(value.values) && isResultLimits(value.resultLimits)
+                && typeof value.includeChanges === 'boolean'
                 ? value as unknown as DaemonDatabaseWorkerRequest
                 : null;
         case 'readPageAccounting':
@@ -175,16 +176,18 @@ export async function runDaemonDatabaseWorkerChild(): Promise<void> {
                         rows.push(row);
                         encodedBytes += separatorBytes + rowBytes;
                     }
-                    const changesRow = database.prepare('SELECT changes() AS changes').get() as Readonly<{
-                        changes: Parameters<typeof encodeDaemonDatabaseWorkerValue>[0];
-                    }>;
+                    const changesRow = request.includeChanges
+                        ? database.prepare('SELECT changes() AS changes').get() as Readonly<{
+                            changes: Parameters<typeof encodeDaemonDatabaseWorkerValue>[0];
+                        }>
+                        : undefined;
                     write({
                         id: request.id,
                         ok: true,
                         result: {
                             kind: 'rows',
                             rows,
-                            changes: encodeDaemonDatabaseWorkerValue(changesRow.changes),
+                            changes: changesRow ? encodeDaemonDatabaseWorkerValue(changesRow.changes) : null,
                         },
                     });
                     return;

@@ -314,12 +314,18 @@ export function createDaemonDatabaseWorkerClient(
     };
 
     const leaseFor = (session: WorkerSession): DaemonDatabaseWorkerLease => {
-        const allWithChanges: DaemonDatabaseWorkerLease['allWithChanges'] = async (sql, values, options) => {
+        const readRows = async (
+            sql: string,
+            values: readonly DaemonDatabaseValue[],
+            options: DaemonDatabaseWorkerAllRequestOptions,
+            includeChanges: boolean,
+        ) => {
             const result = await request(session, {
                 kind: 'all',
                 sql,
                 values: values.map(encodeDatabaseValue),
                 resultLimits: options.resultLimits,
+                includeChanges,
             }, options);
             if (result.kind !== 'rows') throw workerProtocolError();
             return Object.freeze({
@@ -347,9 +353,9 @@ export function createDaemonDatabaseWorkerClient(
                 if (result.kind !== 'row') throw workerProtocolError();
                 return result.row === null ? undefined : decodeDatabaseRow(result.row);
             },
-            allWithChanges,
+            allWithChanges: async (sql, values, options) => await readRows(sql, values, options, true),
             all: async (sql, values, options) => (
-                await allWithChanges(sql, values, options)
+                await readRows(sql, values, options, false)
             ).rows,
             run: async (sql, values = [], options) => {
                 const result = await request(session, {

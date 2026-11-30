@@ -27,6 +27,7 @@ export type WorkerRequest =
         sql: string;
         values: readonly WireDatabaseValue[];
         resultLimits: DaemonDatabaseWorkerResultLimits;
+        includeChanges: boolean;
     }>
     | Readonly<{ id: string; kind: 'run'; sql: string; values: readonly WireDatabaseValue[] }>
     | Readonly<{ id: string; kind: 'close' }>;

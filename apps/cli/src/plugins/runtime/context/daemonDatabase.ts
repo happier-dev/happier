@@ -2,6 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { lstat, mkdir, readdir, realpath } from 'node:fs/promises';
 import { basename, join, relative, resolve, sep } from 'node:path';
 
+import { raceWithAbort } from '@happier-dev/cli-common/plugins/http';
 import { PluginDaemonDatabaseContributionV1Schema } from '@happier-dev/protocol/plugins/contributions/daemonDatabases';
 import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/contribution-identity';
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
@@ -102,6 +103,7 @@ type DatabaseEntry = {
     tail: Promise<void>;
     initialized: Promise<void> | null;
     pageBytes: number | null;
+    readPendingPageBytes: (() => Promise<number>) | null;
     /** Connection-local SQLite policy is reapplied only when the child changes. */
     configuredWorkerSessionId: number | null;
     closed: boolean;
@@ -469,13 +471,11 @@ function containsReservedSchemaEnumerationPragma(source: string): boolean {
 }
 
 /**
- * Fixture callbacks receive the read-only transaction surface, but plugins can
- * still call it from untyped runtime code. A CTE is read-only only when its
- * top-level statement is SELECT; `WITH … INSERT`, `UPDATE`, and `DELETE` must
- * remain unavailable to incumbent fixtures.
+ * A CTE can wrap a write. Only the top-level statement determines whether
+ * it can run without a write transaction or is eligible for an incumbent fixture.
  */
-function isReadOnlyFixtureStatement(executableSource: string, keyword: string): boolean {
-    if (keyword === 'SELECT') return true;
+function isReadOnlyStatement(executableSource: string, keyword: string, allowValues: boolean): boolean {
+    if (keyword === 'SELECT' || (allowValues && keyword === 'VALUES')) return true;
     if (keyword !== 'WITH') return false;
 
     let quote: 'plain' | 'double' | 'backtick' | 'bracket' = 'plain';
@@ -550,7 +550,7 @@ function isReadOnlyFixtureStatement(executableSource: string, keyword: string): 
         index = wordEnd - 1;
 
         if (depth !== 0) continue;
-        if (completedCte) return word === 'SELECT';
+        if (completedCte) return word === 'SELECT' || (allowValues && word === 'VALUES');
         if (word === 'AS') awaitingCteBody = true;
     }
 
@@ -603,16 +603,17 @@ function assertClassifiedPluginStatement(params: Readonly<{
         ))) {
         fail('daemon_database_reserved_schema', 'SQLite host schema is not visible to plugins');
     }
-    if (params.mode === 'fixture' && !isReadOnlyFixtureStatement(executableSource, keyword)) {
+    const isReadOnly = isReadOnlyStatement(executableSource, keyword, params.mode !== 'fixture');
+    if (params.mode === 'fixture' && !isReadOnly) {
         fail('daemon_database_fixture_not_read_only', 'Incumbent query fixtures may execute only read-only SQLite statements');
     }
     return Object.freeze({
-        mayMutate: !isExplain && !isReadOnlyFixtureStatement(executableSource, keyword),
+        mayMutate: !isExplain && !isReadOnly,
         mutatesRows: !isExplain && (keyword === 'INSERT'
             || keyword === 'UPDATE'
             || keyword === 'DELETE'
             || keyword === 'REPLACE'
-            || (keyword === 'WITH' && !isReadOnlyFixtureStatement(executableSource, keyword))),
+            || (keyword === 'WITH' && !isReadOnly)),
     });
 }
 
@@ -1049,17 +1050,25 @@ function createTransactionDeadline(params: Readonly<{
     });
 }
 
-async function withHostTransaction<T>(params: Readonly<{
+type HostDatabaseAccess = Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
-    readAggregateBytes: () => Promise<number>;
-    assertQuota: (baselineBytes: number) => Promise<void>;
     signal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     operationSignal?: AbortSignal;
-    operation: (context: HostTransactionContext) => Promise<T>;
-}>): Promise<T> {
-    // The elapsed budget applies to the admitted SQL transaction. Opening a
+}>;
+
+type ReserveDatabaseQuota = (
+    entry: DatabaseEntry,
+    pageBytes: number,
+    context: HostTransactionContext,
+) => Promise<void>;
+
+async function withHostDatabase<T>(
+    params: HostDatabaseAccess,
+    operation: (context: HostTransactionContext, beginCommit: () => void) => Promise<T>,
+): Promise<T> {
+    // The elapsed budget applies to admitted SQL. Opening a
     // cold worker remains cancellable without charging process startup to SQL.
     const worker = await params.entry.worker.acquire({
         signal: composeDatabaseOperationSignal(params.signal, params.operationSignal),
@@ -1069,43 +1078,60 @@ async function withHostTransaction<T>(params: Readonly<{
         worker,
         ...deadline.context,
     });
-    let began = false;
-    let committed = false;
     try {
         context.assertUsable();
         await configureHostDatabase(params.entry, worker, params.limits, context.requestOptionsFor());
-        await worker.exec('BEGIN IMMEDIATE', context.requestOptionsFor());
-        began = true;
-        // A plugin already over its plugin-wide budget must still be able to
-        // read and shrink, so the commit gate refuses growth rather than the
-        // pre-existing size it inherited.
-        const baselineBytes = await params.readAggregateBytes();
-        context.assertUsable();
-        const result = await params.operation(context);
-        context.assertUsable();
-        params.entry.pageBytes = await assertDatabaseQuota(
-            worker,
-            params.limits,
-            context.requestOptionsFor(),
-        );
-        await params.assertQuota(baselineBytes);
-        deadline.beginCommit();
-        await worker.exec('COMMIT');
-        committed = true;
-        return result;
-    } catch (error) {
-        if (began && !committed && !worker.isRetired()) {
-            try {
-                await worker.exec('ROLLBACK');
-                params.entry.pageBytes = await assertDatabaseQuota(worker, params.limits);
-            } catch {
-                // The original transaction failure is the actionable result.
-            }
-        }
-        throw error;
+        return await operation(context, deadline.beginCommit);
     } finally {
         deadline.dispose();
     }
+}
+
+async function withHostTransaction<T>(params: HostDatabaseAccess & Readonly<{
+    reserveQuota: ReserveDatabaseQuota;
+    operation: (context: HostTransactionContext) => Promise<T>;
+}>): Promise<T> {
+    return await withHostDatabase(params, async (context, beginCommit) => {
+        const { worker } = context;
+        const committedPageBytes = params.entry.pageBytes;
+        const requestOptions = context.requestOptionsFor();
+        await worker.exec('BEGIN IMMEDIATE', requestOptions);
+        let finalPageBytes: Promise<number> | undefined;
+        params.entry.readPendingPageBytes = async () => {
+            try {
+                if (!worker.isRetired() && !requestOptions.signal?.aborted) {
+                    return await (finalPageBytes ?? assertDatabaseQuota(worker, params.limits, requestOptions));
+                }
+            } catch (error) {
+                if (!worker.isRetired() && !requestOptions.signal?.aborted) throw error;
+            }
+            return params.entry.pageBytes ?? 0;
+        };
+        try {
+            const result = await params.operation(context);
+            context.assertUsable();
+            finalPageBytes = assertDatabaseQuota(worker, params.limits, requestOptions);
+            const pageBytes = await finalPageBytes;
+            await params.reserveQuota(params.entry, pageBytes, context);
+            context.assertUsable();
+            beginCommit();
+            await worker.exec('COMMIT');
+            params.entry.pageBytes = pageBytes;
+            return result;
+        } catch (error) {
+            if (!worker.isRetired()) {
+                try {
+                    await worker.exec('ROLLBACK');
+                    params.entry.pageBytes = committedPageBytes;
+                } catch {
+                    // Keep the reservation when the transaction outcome could not be observed.
+                }
+            }
+            throw error;
+        } finally {
+            params.entry.readPendingPageBytes = null;
+        }
+    });
 }
 
 function queueEntry<T>(params: Readonly<{
@@ -1196,21 +1222,17 @@ function createTransactionHandle(params: Readonly<{
         const classification = assertClassifiedPluginStatement({ sql, mode: params.mode, limits: params.limits });
         assertParameters(values, params.limits.maximumInputBytes, sql);
         try {
-            const result = await params.worker.allWithChanges(
-                sql,
-                values,
-                workerResultOptions(params.limits, params.requestOptionsFor(options?.signal)),
-            );
+            const workerOptions = workerResultOptions(params.limits, params.requestOptionsFor(options?.signal));
+            let rows: readonly unknown[];
             if (classification.mutatesRows) {
+                const result = await params.worker.allWithChanges(sql, values, workerOptions);
                 normalizeExecutionResult({ changes: result.changes }, params.limits.maximumAffectedRows);
-                params.entry.pageBytes = await assertDatabaseQuota(
-                    params.worker,
-                    params.limits,
-                    params.requestOptionsFor(options?.signal),
-                );
+                rows = result.rows;
+            } else {
+                rows = await params.worker.all(sql, values, workerOptions);
             }
             assertUsable(options?.signal);
-            return cloneResultRows<TRow>(result.rows);
+            return cloneResultRows<TRow>(rows);
         } catch (error) {
             markRollbackOnly(classification.mayMutate, error);
             throw error;
@@ -1232,11 +1254,6 @@ function createTransactionHandle(params: Readonly<{
                 await runStatement(params.worker, sql, values, params.requestOptionsFor(options?.signal)),
                 params.limits.maximumAffectedRows,
             );
-            params.entry.pageBytes = await assertDatabaseQuota(
-                params.worker,
-                params.limits,
-                params.requestOptionsFor(options?.signal),
-            );
             assertUsable(options?.signal);
             return result;
         } catch (error) {
@@ -1257,8 +1274,7 @@ function createTransactionHandle(params: Readonly<{
 function createPublicDatabaseHandle(params: Readonly<{
     entry: DatabaseEntry;
     limits: PluginDaemonDatabaseLimits;
-    readAggregateBytes: () => Promise<number>;
-    assertQuota: (baselineBytes: number) => Promise<void>;
+    reserveQuota: ReserveDatabaseQuota;
     ownerSignal: AbortSignal;
     isOccurrenceCurrent: () => boolean;
     assertOwnerUsable?: () => void;
@@ -1268,8 +1284,8 @@ function createPublicDatabaseHandle(params: Readonly<{
             fail('daemon_database_transaction_reentry', 'Use the active daemon database transaction handle');
         }
     };
-    const executeExclusive = async <T>(
-        operation: (transaction: DatabaseTransaction) => Promise<T>,
+    const queueOperation = async <T>(
+        operation: (access: HostDatabaseAccess) => Promise<T>,
         options?: DatabaseCancellation,
     ): Promise<T> => {
         params.assertOwnerUsable?.();
@@ -1280,58 +1296,75 @@ function createPublicDatabaseHandle(params: Readonly<{
             isOccurrenceCurrent: params.isOccurrenceCurrent,
             ...(params.assertOwnerUsable ? { assertOwnerUsable: params.assertOwnerUsable } : {}),
             ...(options?.signal ? { operationSignal: options.signal } : {}),
-            operation: async () => await withHostTransaction({
+            operation: async () => await operation({
                 entry: params.entry,
                 limits: params.limits,
-                readAggregateBytes: params.readAggregateBytes,
-                assertQuota: params.assertQuota,
                 signal: params.ownerSignal,
                 isOccurrenceCurrent: params.isOccurrenceCurrent,
                 ...(options?.signal ? { operationSignal: options.signal } : {}),
-                operation: async (context) => {
-                    const transaction = createTransactionHandle({
-                        entry: params.entry,
-                        limits: params.limits,
-                        worker: context.worker,
-                        requestOptionsFor: context.requestOptionsFor,
-                        assertHostTransactionUsable: context.assertUsable,
-                        mode: 'ordinary',
-                    });
-                    try {
-                        const result = await databaseOperationContext.run(
-                            new Set([params.entry]),
-                            async () => await operation(transaction),
-                        );
-                        transaction.assertCommittable();
-                        return result;
-                    } finally {
-                        transaction.end();
-                    }
-                },
             }),
         });
     };
+    const runTransaction = async <T>(
+        access: HostDatabaseAccess,
+        operation: (transaction: DatabaseTransaction) => Promise<T>,
+    ): Promise<T> => await withHostTransaction({
+        ...access,
+        reserveQuota: params.reserveQuota,
+        operation: async (context) => {
+            const transaction = createTransactionHandle({
+                entry: params.entry,
+                limits: params.limits,
+                worker: context.worker,
+                requestOptionsFor: context.requestOptionsFor,
+                assertHostTransactionUsable: context.assertUsable,
+                mode: 'ordinary',
+            });
+            try {
+                const result = await databaseOperationContext.run(
+                    new Set([params.entry]),
+                    async () => await operation(transaction),
+                );
+                transaction.assertCommittable();
+                return result;
+            } finally {
+                transaction.end();
+            }
+        },
+    });
     return Object.freeze({
         query: async <TRow extends DatabaseRow = DatabaseRow>(
             sql: string,
             values: readonly DatabaseValue[] = [],
             options?: DatabaseCancellation,
-        ): Promise<readonly TRow[]> => await executeExclusive(
-            async (transaction) => await transaction.query<TRow>(sql, values, options),
-            options,
-        ),
+        ): Promise<readonly TRow[]> => await queueOperation(async (access) => {
+            const classification = assertClassifiedPluginStatement({ sql, mode: 'ordinary', limits: params.limits });
+            if (classification.mayMutate) {
+                return await runTransaction(access, async (transaction) => await transaction.query<TRow>(sql, values, options));
+            }
+            assertParameters(values, params.limits.maximumInputBytes, sql);
+            return await withHostDatabase(access, async (context) => {
+                const rows = await context.worker.all(
+                    sql,
+                    values,
+                    workerResultOptions(params.limits, context.requestOptionsFor()),
+                );
+                context.assertUsable();
+                return cloneResultRows<TRow>(rows);
+            });
+        }, options),
         execute: async (
             sql: string,
             values: readonly DatabaseValue[] = [],
             options?: DatabaseCancellation,
-        ): Promise<DatabaseExecutionResult> => await executeExclusive(
-            async (transaction) => await transaction.execute(sql, values, options),
+        ): Promise<DatabaseExecutionResult> => await queueOperation(
+            async (access) => await runTransaction(access, async (transaction) => await transaction.execute(sql, values, options)),
             options,
         ),
         transaction: async <T>(
             operation: (transaction: DatabaseTransaction) => Promise<T>,
             options?: DatabaseCancellation,
-        ): Promise<T> => await executeExclusive(operation, options),
+        ): Promise<T> => await queueOperation(async (access) => await runTransaction(access, operation), options),
     });
 }
 
@@ -1368,17 +1401,38 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     const invalidatePersistedCensus = (): void => {
         persistedFileBytes = null;
     };
-    const readAggregateBytes = async (): Promise<number> => {
-        persistedFileBytes ??= await readPersistedPluginDatabaseFileBytes({
-            pluginId: params.pluginId,
-            paths: params.paths,
-        });
-        return aggregatePluginDatabaseBytes(entries.values(), persistedFileBytes);
-    };
-    const assertQuota = async (baselineBytes: number): Promise<void> => {
-        const totalBytes = await readAggregateBytes();
-        if (totalBytes <= limits.maximumDatabaseBytes || totalBytes <= baselineBytes) return;
-        fail('daemon_database_quota_exceeded', 'Plugin daemon databases exceed the aggregate byte budget');
+    const reserveQuota: ReserveDatabaseQuota = async (entry, pageBytes, context) => {
+        // A plugin already at its limit must still be able to delete and shrink.
+        const previousPageBytes = entry.pageBytes ?? 0;
+        if (pageBytes <= previousPageBytes) return;
+        const { signal } = context.requestOptionsFor();
+        try {
+            const census = persistedFileBytes ??= await raceWithAbort(readPersistedPluginDatabaseFileBytes({
+                pluginId: params.pluginId,
+                paths: params.paths,
+            }), signal);
+            // A concurrent writer may have grown a different database. Count its
+            // pages while it remains active, without accounting after each statement.
+            const peers = await raceWithAbort(Promise.all(Array.from(entries.values(), async (peer) => {
+                const probe = peer.readPendingPageBytes;
+                return peer !== entry && probe ? { peer, probe, pageBytes: await probe() } : null;
+            })), signal);
+            context.assertUsable();
+            let totalBytes = aggregatePluginDatabaseBytes(entries.values(), census) + pageBytes - previousPageBytes;
+            for (const captured of peers) {
+                if (!captured || captured.peer.readPendingPageBytes !== captured.probe) continue;
+                totalBytes += Math.max(0, captured.pageBytes - (captured.peer.pageBytes ?? 0));
+            }
+            if (totalBytes > limits.maximumDatabaseBytes) {
+                fail('daemon_database_quota_exceeded', 'Plugin daemon databases exceed the aggregate byte budget');
+            }
+            // Publish growth before yielding. Reclaim it after observed rollback
+            // or after configuring a reopened connection.
+            entry.pageBytes = pageBytes;
+        } catch (error) {
+            context.assertUsable();
+            throw error;
+        }
     };
     // Publish one pending entry before awaiting path validation so all callers
     // share its initialization and operation queue.
@@ -1420,6 +1474,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
             initialized: null,
             pageBytes: null,
             configuredWorkerSessionId: null,
+            readPendingPageBytes: null,
             closed: false,
         };
     };
@@ -1483,8 +1538,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
         await withHostTransaction({
             entry,
             limits,
-            readAggregateBytes,
-            assertQuota,
+            reserveQuota,
             signal: params.signal,
             isOccurrenceCurrent: params.isOccurrenceCurrent,
             ...(options.signal ? { operationSignal: options.signal } : {}),
@@ -1508,11 +1562,6 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
                                 context.worker,
                                 `INSERT INTO ${LEDGER_TABLE} (version, id) VALUES (?, ?)`,
                                 [migration.version, migration.id],
-                                context.requestOptionsFor(),
-                            );
-                            entry.pageBytes = await assertDatabaseQuota(
-                                context.worker,
-                                limits,
                                 context.requestOptionsFor(),
                             );
                         }
@@ -1570,7 +1619,7 @@ export function createPluginDaemonDatabaseOwner(params: Readonly<{
     };
 
     const publicHandle = (entry: DatabaseEntry): DatabaseHandle => createPublicDatabaseHandle({
-        entry, limits, readAggregateBytes, assertQuota,
+        entry, limits, reserveQuota,
         ownerSignal: params.signal,
         isOccurrenceCurrent: params.isOccurrenceCurrent,
         assertOwnerUsable: () => assertOwnerUsable(),

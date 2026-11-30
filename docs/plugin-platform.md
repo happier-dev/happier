@@ -3609,6 +3609,13 @@ that database, and closes it when the queue drains. The child enters the SQLite
 stdin protocol directly before CLI bootstrap. The database file and its prepared
 migration contract survive that close.
 
+A standalone read-only `query()` reads the committed SQLite snapshot without
+reserving a write lock. An explicit `transaction()` may read and write on its
+own connection. The native per-file growth limit applies throughout a write
+transaction. The host checks the resulting page count and aggregate plugin
+budget before admitting a growing commit, including growth observed in
+concurrent writes to the plugin's other database files.
+
 When the daemon prepares a retained database without a running incumbent, it
 uses the SQLite migration ledger to identify the applied migration prefix.
 Matching migrations already in the ledger are skipped. A retained schema
