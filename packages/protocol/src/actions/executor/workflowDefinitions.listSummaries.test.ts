@@ -348,4 +348,99 @@ describe('workflow definition library summary read', () => {
     const result = await owner.list({});
     expect(result.definitions[0]).toMatchObject({ stepCount: 3, triggers: [], nextRunAt: 1_900_000_000_000 });
   });
+
+  it('batches legacy workflow definition body opens through artifactStore.readMany in one call instead of N individual reads', async () => {
+    const makeDef = (count: number) => WorkflowDefinitionV1Schema.parse({
+      version: 1,
+      defaults: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      blocks: Array.from({ length: count }, (_, i) => ({
+        kind: 'wait' as const,
+        id: `step-${i + 1}`,
+        document: { text: `Step ${i + 1}`, references: [], attachments: [] },
+      })),
+    });
+    const legacyIds = [
+      'aaaaaaaa-aaaa-4aaa-8aaa-000000000001',
+      'aaaaaaaa-aaaa-4aaa-8aaa-000000000002',
+      'aaaaaaaa-aaaa-4aaa-8aaa-000000000003',
+    ];
+    const modernId = 'aaaaaaaa-aaaa-4aaa-8aaa-000000000004';
+    const bodies = new Map<string, string>([
+      [legacyIds[0]!, JSON.stringify({ kind: 'workflow-definition.v1', definition: makeDef(1) })],
+      [legacyIds[1]!, JSON.stringify({ kind: 'workflow-definition.v1', definition: makeDef(2) })],
+      [legacyIds[2]!, JSON.stringify({ kind: 'workflow-definition.v1', definition: makeDef(3) })],
+    ]);
+    const rows = [
+      ...legacyIds.map((artifactId, index) => ({
+        artifactId, headerVersion: 1, bodyVersion: 1, updatedAt: index + 1,
+        ownerAccountId: 'account', access: 'owner' as const,
+        header: { kind: 'workflow-definition.v1', definitionId: artifactId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: `Legacy ${index + 1}` } },
+      })),
+      {
+        artifactId: modernId, headerVersion: 1, bodyVersion: 1, updatedAt: 4,
+        ownerAccountId: 'account', access: 'owner' as const,
+        header: { kind: 'workflow-definition.v1', definitionId: modernId, revision: { headerVersion: 1, bodyVersion: 1 }, metadata: { title: 'Modern' }, previewSteps: ['Already summarized'] },
+      },
+    ];
+    const readCalls: string[] = [];
+    const readManyCalls: string[][] = [];
+    const store: WorkflowDefinitionArtifactOperations = {
+      list: async () => ({ items: rows }),
+      read: async (artifactId: string) => {
+        readCalls.push(artifactId);
+        const row = rows.find(item => item.artifactId === artifactId);
+        if (!row) return null;
+        return { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } };
+      },
+      readMany: async (artifactIds: readonly string[]) => {
+        readManyCalls.push([...artifactIds]);
+        return artifactIds.map(artifactId => {
+          const row = rows.find(item => item.artifactId === artifactId);
+          if (!row) return null;
+          return { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } };
+        });
+      },
+      create: async () => {},
+      update: async () => ({ ok: false, errorCode: 'unused', error: 'unused' }),
+      delete: async () => ({ ok: true }),
+    };
+    const owner = createWorkflowDefinitionActions({
+      artifactStore: store,
+      encodeListCursor: row => row.artifactId,
+      assertDefinitionWriteAllowed: () => {},
+      readWorkflowTriggerSummaries: async () => new Map(),
+    });
+    const result = WorkflowDefinitionListResultV1Schema.parse(await owner.list({}));
+    expect(result.definitions.map(row => [row.definitionId, row.contentStatus, row.stepCount])).toEqual([
+      [legacyIds[0], 'available', 1],
+      [legacyIds[1], 'available', 2],
+      [legacyIds[2], 'available', 3],
+      [modernId, 'available', 1],
+    ]);
+    expect(readManyCalls).toEqual([legacyIds]);
+    expect(readCalls).toEqual([]);
+
+    // Missing and malformed legacy rows returned by readMany stay isolated per row.
+    bodies.set(legacyIds[1]!, '{');
+    const partialOwner = createWorkflowDefinitionActions({
+      artifactStore: {
+        ...store,
+        readMany: async artifactIds => artifactIds.map(artifactId => {
+          if (artifactId === legacyIds[2]) return null;
+          const row = rows.find(item => item.artifactId === artifactId)!;
+          return { artifactId, header: row.header, body: bodies.get(artifactId) ?? null, ownerAccountId: 'account', access: 'owner' as const, revision: { headerVersion: 1, bodyVersion: 1 } };
+        }),
+      },
+      encodeListCursor: row => row.artifactId,
+      assertDefinitionWriteAllowed: () => {},
+      readWorkflowTriggerSummaries: async () => new Map(),
+    });
+    const partial = WorkflowDefinitionListResultV1Schema.parse(await partialOwner.list({}));
+    expect(partial.definitions.map(row => [row.definitionId, row.contentStatus, row.stepCount, row.contentStatus === 'unavailable' ? row.contentUnavailableReason : null])).toEqual([
+      [legacyIds[0], 'available', 1, null],
+      [legacyIds[1], 'unavailable', null, 'invalid_body'],
+      [legacyIds[2], 'unavailable', null, 'not_found'],
+      [modernId, 'available', 1, null],
+    ]);
+  });
 });

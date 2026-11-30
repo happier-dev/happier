@@ -44,9 +44,7 @@ export function createUiManagedMachineReferenceReader(account: LazyActionAccount
         const poolLabels = createMachinePoolPrivateLabelClientForAccount(account);
         const census = await readMachineReferenceCensusV1({ homeId: input.homeId,
             machineId: machine.enrolledMachineId ?? null, homeAliases: [account.serverId], signal }, {
-            artifacts: { ...account.workflowArtifacts,
-                readMany: async (artifactIds, options) => (await account.readArtifactContents(artifactIds, options))
-                    .map(result => result.status === 'fulfilled' ? result.value : null) },
+            artifacts: account.workflowArtifacts,
             readSettings: account.readRawSettings,
             readProfileCatalog: () => readProfileCatalogInContext(account, signal, { readSourceBaseline: true }),
             readPools: async () => {

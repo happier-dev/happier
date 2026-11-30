@@ -136,8 +136,8 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         };
         const unavailable = async (): Promise<never> => { throw new Error('Account content is unavailable in an embed Session'); };
         const artifactUnavailable = async (): Promise<never> => { assertCurrent(); throw artifactContentUnavailable(); };
-        const workflowArtifacts: WorkflowDefinitionArtifactOperations = {
-            read: artifactUnavailable, list: artifactUnavailable, create: artifactUnavailable,
+        const workflowArtifacts: WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> = {
+            read: artifactUnavailable, readMany: artifactUnavailable, list: artifactUnavailable, create: artifactUnavailable,
             update: artifactUnavailable, delete: artifactUnavailable,
         };
         const artifactAccessGrants: ArtifactAccessActionTransportV1 = {
@@ -821,7 +821,7 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
         const readArtifactContents = async (artifactIds: readonly string[], options?: ArtifactContentReadOptions) => {
             assertCurrent(); throwIfAborted(options?.signal);
             const results = await withArtifactReadSignal(options?.signal, async borrowerSignal =>
-                fetchArtifactsWithBodiesFromApi({ ...await artifactParams(), artifactIds, signal: borrowerSignal }));
+                fetchArtifactsWithBodiesFromApi({ ...await artifactParams(), artifactIds, fresh: options?.fresh, signal: borrowerSignal }));
             assertCurrent(); throwIfAborted(options?.signal);
             return Promise.allSettled(results.map(async result => {
                 if (result.status === 'rejected') throw result.reason;
@@ -839,13 +839,18 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal?: Abor
                 return projectArtifactDocument(result.value, options);
             }));
         };
-        const workflowArtifacts: WorkflowDefinitionArtifactOperations = {
+        const workflowArtifacts: WorkflowDefinitionArtifactOperations & Required<Pick<WorkflowDefinitionArtifactOperations, 'readMany'>> = {
             read: async (...args) => {
                 const content = await readArtifactDocument(true, ...args);
                 if (!content) return null;
                 const { artifact: _artifact, ...document } = content;
                 return document;
             },
+            readMany: async (artifactIds, options) => (await readArtifactContents(artifactIds, options)).map(result => {
+                if (result.status !== 'fulfilled' || !result.value) return null;
+                const { artifact: _artifact, ...document } = result.value;
+                return document;
+            }),
             list: async options => {
                 let bodyCoveragePartial = false;
                 const page = await listArtifactHeadersV1({ options,

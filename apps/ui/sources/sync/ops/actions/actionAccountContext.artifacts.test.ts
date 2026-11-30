@@ -2091,4 +2091,81 @@ describe('scoped Account workflow Artifact operations', () => {
             expect(requests.filter(request => request === 'POST /v1/artifacts/read' || /^GET \/v1\/artifacts\/[^/]+$/.test(request))).toEqual(['POST /v1/artifacts/read']);
         } finally { context.dispose(); }
     });
+
+    it('batches loadAiLaunchProfileArtifacts reads through workflowArtifacts.readMany into one POST /v1/artifacts/read', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://profile-catalog-batch-read.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token, secret: encodeBase64(new Uint8Array(32).fill(26), 'base64url') });
+        const rows = new Map<string, Artifact>();
+        const readBatchBodies: Array<{ artifactIds?: string[] }> = [];
+        const singleGetRequests: string[] = [];
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'e2ee', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts' && init?.method === 'POST') {
+                const body = JSON.parse(String(init.body)) as ArtifactCreateRequest;
+                const row: Artifact = { ...body, ...projectArtifactStoredKind(body.kind), ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'e2ee',
+                    publicAudience: 'none', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 10 + rows.size };
+                rows.set(row.id, row);
+                return json(row);
+            }
+            if (target.pathname === '/v1/artifacts') return createArtifactListHttpResponse(target, [...rows.values()]);
+            if (target.pathname === '/v1/artifacts/read') {
+                const parsed = JSON.parse(String(init?.body)) as { artifactIds?: string[] };
+                readBatchBodies.push(parsed);
+                return createArtifactReadBatchHttpResponse(parsed, id => {
+                    const row = rows.get(id);
+                    return row ? { artifactId: id, ok: true, artifact: row, recipientCensus: { artifactId: id, ownerAccountId: row.ownerAccountId,
+                        access: row.access, encryptionMode: row.encryptionMode, dataEncryptionKey: row.dataEncryptionKey,
+                        callerDataEncryptionKey: row.dataEncryptionKey, provenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
+                        callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey, recipients: [] } }
+                        : { artifactId: id, ok: false, error: 'artifact_not_found', status: 404, retryable: false };
+                });
+            }
+            if (/^\/v1\/artifacts\/[^/]+$/.test(target.pathname)) {
+                singleGetRequests.push(target.pathname);
+                const row = rows.get(target.pathname.slice('/v1/artifacts/'.length));
+                return row ? json(row) : json({ error: 'missing' }, 404);
+            }
+            throw new Error(`Unexpected route ${target.pathname}`);
+        });
+        const context = await captureLazyActionAccountContext(home.id);
+        try {
+            const ids = [1, 2, 3, 4, 5].map(index => `2222222${index}-2222-4222-8222-222222222222`);
+            for (const artifactId of ids) {
+                await context.workflowArtifacts.create({
+                    artifactId,
+                    header: { kind: 'launch-profile.v1', title: `Profile ${artifactId}` },
+                    body: JSON.stringify({ id: artifactId, name: `Profile ${artifactId}` }),
+                });
+            }
+            const { loadAiLaunchProfileArtifacts } = await import('@happier-dev/protocol/profiles/read');
+            const rawProfiles = ids.map((artifactId, index) => ({
+                v: 1,
+                id: `profile-${index + 1}`,
+                enabled: true,
+                promptStack: [],
+                secretBindings: {},
+                definition: { kind: 'artifact', artifactId },
+            }));
+            const readSpy = vi.spyOn(context.workflowArtifacts, 'read');
+            readBatchBodies.length = 0;
+            singleGetRequests.length = 0;
+            const loaded = await loadAiLaunchProfileArtifacts(rawProfiles, context.workflowArtifacts);
+            expect(loaded.size).toBe(5);
+            for (const id of ids) {
+                expect(loaded.get(id)?.artifactId).toBe(id);
+            }
+            expect(readSpy).toHaveBeenCalledTimes(0);
+            expect(singleGetRequests).toEqual([]);
+            expect(readBatchBodies).toHaveLength(1);
+            expect([...(readBatchBodies[0]?.artifactIds ?? [])].sort()).toEqual([...ids].sort());
+        } finally { context.dispose(); }
+    });
 });

@@ -53,16 +53,18 @@ export type WorkflowDefinitionArtifactHeaderRow = Readonly<{
   body?: ArtifactBodyV1 | null; bodyVersion?: number;
   provenance?: ArtifactRevisionProvenanceV1;
 }>;
+export type WorkflowDefinitionArtifactReadResult = Readonly<{
+  artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
+  ownerAccountId: string; access: ArtifactCallerAccessV1;
+  sharedTeamIds?: readonly string[];
+  shared?: boolean;
+  othersCanWrite?: boolean;
+  provenance?: ArtifactRevisionProvenanceV1;
+  updatedAt?: number;
+}>;
 export type WorkflowDefinitionArtifactOperations = Readonly<{
-  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<Readonly<{
-    artifactId: string; header: Readonly<Record<string, unknown>>; body: ArtifactBodyV1 | null; revision: WorkflowArtifactRevisionV1;
-    ownerAccountId: string; access: ArtifactCallerAccessV1;
-    sharedTeamIds?: readonly string[];
-    shared?: boolean;
-    othersCanWrite?: boolean;
-    provenance?: ArtifactRevisionProvenanceV1;
-    updatedAt?: number;
-  }> | null>;
+  read: (artifactId: string, options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<WorkflowDefinitionArtifactReadResult | null>;
+  readMany?: (artifactIds: readonly string[], options?: Readonly<{ signal?: AbortSignal; fresh?: boolean }>) => Promise<readonly (WorkflowDefinitionArtifactReadResult | null)[]>;
   list: (options: ArtifactListSelectionOptionsV1) => Promise<Readonly<{
     items: readonly WorkflowDefinitionArtifactHeaderRow[]; nextCursor?: string;
     coverage?: 'complete' | 'partial';
@@ -376,11 +378,30 @@ export function createWorkflowDefinitionActions(params: Readonly<{
           });
         // Every listed legacy body of the page is opened together, so the store's batch
         // owner answers them in one read instead of one round trip per row.
-        const legacyOpenings = new Map(exactArtifactId !== undefined ? [] : listedRows
+        const legacyIds = exactArtifactId !== undefined ? [] : listedRows
           .filter(({ artifact, readableHeader }) => readableHeader && artifact.bodyVersion !== undefined && readableHeader.previewSteps === undefined)
-          .map(({ artifact }) => [artifact.artifactId, read({ definitionId: artifact.artifactId }).then(
-            opened => ({ ok: true as const, definition: opened.definition }),
-            (error: unknown) => ({ ok: false as const, error }))] as const));
+          .map(({ artifact }) => artifact.artifactId);
+        const legacyOpenings = new Map<string, Readonly<{ ok: true; definition: WorkflowDefinitionV1 } | { ok: false; error: unknown }>>();
+        if (legacyIds.length > 0) {
+          if (params.artifactStore.readMany) {
+            const opened = await params.artifactStore.readMany(legacyIds);
+            if (opened.length !== legacyIds.length) throw new Error('artifact_read_batch_invalid');
+            legacyIds.forEach((definitionId, index) => {
+              const row = opened[index];
+              try {
+                if (!row || row.artifactId !== definitionId) throw contentUnavailable('not_found');
+                legacyOpenings.set(definitionId, { ok: true, definition: parseReadArtifact(definitionId, row).definition });
+              } catch (error: unknown) {
+                legacyOpenings.set(definitionId, { ok: false, error });
+              }
+            });
+          } else {
+            const opened = await Promise.all(legacyIds.map(definitionId => read({ definitionId }).then(
+              value => [definitionId, { ok: true as const, definition: value.definition }] as const,
+              (error: unknown) => [definitionId, { ok: false as const, error }] as const)));
+            for (const [definitionId, outcome] of opened) legacyOpenings.set(definitionId, outcome);
+          }
+        }
         for (const { artifact, parsed, readableHeader } of listedRows) {
           const identity = WorkflowDefinitionIdV1Schema.safeParse(artifact.artifactId);
           if (!identity.success) continue;
@@ -391,9 +412,9 @@ export function createWorkflowDefinitionActions(params: Readonly<{
             if (readableHeader.previewSteps !== undefined) stepCount = readableHeader.previewSteps.length;
             else {
               try {
-                // An exact read already carries its body; a listed legacy row opens it through `read`.
-                const opened = exactArtifactId !== undefined ? openDefinitionBody(artifact.body) : await (async () => {
-                  const legacy = await legacyOpenings.get(artifact.artifactId)!;
+                // An exact read already carries its body; a listed legacy row opens it through the batch owner.
+                const opened = exactArtifactId !== undefined ? openDefinitionBody(artifact.body) : (() => {
+                  const legacy = legacyOpenings.get(artifact.artifactId)!;
                   if (!legacy.ok) throw legacy.error;
                   return legacy.definition;
                 })();
