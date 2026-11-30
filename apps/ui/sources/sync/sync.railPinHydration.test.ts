@@ -46,6 +46,7 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         const accountId = 'warm-pin-refresh';
         const organization = createDeferred<void>();
         const requestPaths = new Set<string>();
+        let organizationReads = 0;
         const sessionId = 'retained-ordinary-session';
         await prepareWarmCacheEncryptionKey();
         saveSessionListWarmCacheEntries(serverId, accountId, {
@@ -66,7 +67,10 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
                     if (path === '/v1/features' || path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
                     if (path === '/v1/account/profile') return Response.json({ id: accountId });
                     if (path === '/v2/account/settings') return Response.json({ content: null, version: 0 });
-                    if (path === '/v2/session-organization') await organization.promise;
+                    if (path === '/v2/session-organization') {
+                        organizationReads++;
+                        await organization.promise;
+                    }
                     return createEmptyAccountBootstrapHttpResponse(path, init);
                 },
             });
@@ -81,6 +85,10 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         const { sync } = await import('@/sync/sync');
         await sync.refreshSessions();
         expect(storage.getState().sessionOrganizationSnapshotVersionByServerId[serverId]).toBe(0);
+        expect(storage.getState().sessionOrganizationFolderAssignmentsCompleteByServerId[serverId]).toBe(true);
+        expect(organizationReads).toBe(1);
+        await sync.refreshSessions({ awaitSessionListHydration: true });
+        expect(organizationReads).toBe(2);
     });
 
     it.each(['retained', 'new', 'new-listed', 'unlisted-batch-unavailable', 'batched', 'batched-reloaded', 'overtaken', 'list-only-newer', 'reloaded', 'reloaded-unavailable', 'reloaded-unrecognized', 'reloaded-removed', 'phone-pinned'] as const)('hydrates %s pinned Bots alongside list and dual-surface pins', async membership => {
@@ -123,6 +131,7 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         const nextPageRecord = SessionCurrentProjectionRecordV1Schema.parse({ ...ordinaryRecord, id: 'next-page' });
         const physicalBatches: string[][] = [];
         let ordinaryListReads = 0;
+        let removedReads = 0;
         let fullReadsAvailable = membership !== 'new-listed' && membership !== 'unlisted-batch-unavailable';
         const readSession = (path: string, method: string, body?: unknown): Response | undefined => {
             const sessionId = path.startsWith('/v2/sessions/') ? decodeURIComponent(path.slice('/v2/sessions/'.length)) : '';
@@ -161,6 +170,9 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
                 return Response.json({ error: 'unavailable' }, { status: 503 });
             }
             if (membership === 'reloaded-removed' && staleSnapshotAvailable && sessionId === 'rail-only') {
+                removedReads += 1;
+                // Bound the fixture if retiring a row starts another full refresh.
+                if (removedReads > 2) return Response.json({ error: 'unavailable' }, { status: 503 });
                 return Response.json(V2SessionByIdNotFoundSchema.parse({ error: 'Session not found' }), { status: 404 });
             }
             if (membership === 'reloaded-unrecognized' && staleSnapshotAvailable && sessionId === 'rail-only') {
@@ -324,6 +336,8 @@ describe('ordinary Session refresh hydrates every personal pin surface', () => {
         await sync.refreshSessions({ awaitSessionListHydration: true });
 
         if (membership === 'reloaded-removed') {
+            await sync.refreshSessions();
+            expect(removedReads).toBeLessThanOrEqual(2);
             expect(storage.getState().sessions['rail-only']).toBeUndefined();
             expect(storage.getState().sessionListRowsByServerId[serverId]['rail-only']).toBeUndefined();
             return;

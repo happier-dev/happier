@@ -21,6 +21,7 @@ import { resolveSessionListDocumentAdmissionScopes as resolveDocumentAdmissionSc
     type SessionListDocumentAdmissionScopes,
     admitOpenedSessionListDisplayMetadata, admitOpenedSessionListAgentState, mergeSessionListDocumentObservations,
     hasCurrentSessionListDisplayMetadata } from '@/sync/domains/session/sessionDocumentAdmission';
+import { readSessionDetailAccessProjectionVersion } from '@/sync/api/session/sessionDetailAccessProjection';
 import type { AgentStateOpenResult } from '@/sync/encryption/sessionEncryption';
 import { readSessionParts } from '@/sync/runtime/orchestration/serverScopedRpc/readSessionBatchForAuthority';
 import type { CapturedServerReadTransport } from '@/sync/runtime/orchestration/serverScopedRpc/capturedServerReadTransport';
@@ -1735,12 +1736,16 @@ export async function fetchAndApplySessions(params: {
     let snapshotObservationCursor: number | undefined;
     const fullRows = new Map<string, V2SessionRecord>();
     const fullReadObservationCursors = new Map<string, number>();
+    const currentProjectionReadIds = new Set<string>();
     const failedFullSessionReads = new Map<string, import('./sessionById').SessionByIdPrefetchedRead>();
     const buildFetchResult = (): SessionListFetchResult => ({
         prefetchedFullSessionReads: new Map([
             ...failedFullSessionReads,
             ...[...fullRows].map(([id, row]) => [id,
-                { detail: { status: 200 as const, body: { session: row, observationCursor: fullReadObservationCursors.get(id) } } }] as const),
+                {
+                    detail: { status: 200 as const, body: { session: row, observationCursor: fullReadObservationCursors.get(id) } },
+                    ...(currentProjectionReadIds.has(id) ? { accessProjectionVersion: 1 as const } : {}),
+                }] as const),
         ]),
         sessionIds: sessions.map((session) => session.id).filter(isSessionCurrent),
         isSessionCurrent,
@@ -2212,9 +2217,10 @@ export async function fetchAndApplySessions(params: {
                 isRequiredHydrationRow: requiredHydrationSessionIds.has(row.id) && !isListProjectionDemand,
                 fullDocumentDemand: !isListProjectionDemand, admissionScope, ownerMetadataDemand }))));
     if (compactDemand.length) {
+        const accessProjectionVersion = readSessionDetailAccessProjectionVersion(params.serverId);
         const parts = await readSessionParts({ request: (path, init) => request(path, { ...init,
             headers: { ...Object.fromEntries(new Headers(init.headers)), Authorization: `Bearer ${credentials.token}` } }),
-            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id),
+            readTransport: params.readTransport, sessionIds: compactDemand.map(row => row.id), accessProjectionVersion,
             includeSnapshot: true, includeTurns: false, includeMessages: false, signal: params.signal,
             assertCurrent: () => { if (!shouldContinue()) throw Object.assign(new Error('Session list read superseded'), { name: 'AbortError' }); },
         });
@@ -2222,10 +2228,11 @@ export async function fetchAndApplySessions(params: {
             const detail = parts.get(row.id)?.detail;
             if (!isSessionCurrent(row.id)) continue;
             if (detail?.status !== 200) {
-                if (detail) failedFullSessionReads.set(row.id, { detail });
+                if (detail) failedFullSessionReads.set(row.id, { detail, accessProjectionVersion });
                 continue;
             }
             fullRows.set(row.id, detail.body.session);
+            if (accessProjectionVersion === 1) currentProjectionReadIds.add(row.id);
             if (detail.body.observationCursor !== undefined) fullReadObservationCursors.set(row.id, detail.body.observationCursor);
         }
     }

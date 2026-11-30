@@ -1287,6 +1287,7 @@ function readOptionalSessionMetadataString(value: unknown): string | null {
 
 type FetchSessionsOptions = Readonly<{
     discoverMetadataUpgrades?: boolean;
+    refreshOrganization?: true;
     awaitSessionListHydration?: boolean;
     requiredHydrationSessionIds?: ReadonlyArray<string>;
     prioritizeSessionIds?: ReadonlyArray<string>;
@@ -1456,6 +1457,7 @@ class Sync {
       private readonly sessionDraftRuntimePreparationGate = new SessionDraftRuntimeHydrationGate();
       private readonly sessionSystemRecordRepositories = new Map<string, SessionSystemRecordRepository>();
     private sessionsSync: InvalidateSync;
+    private sessionOrganizationRecovery: Readonly<{ target: SyncServerTarget }> | null = null;
     private metadataUpgradeDiscovery = new SessionMetadataUpgradeDiscovery();
     private teamLabelEnvelopeSync: InvalidateSync;
     private teamResourceEnvelopeSync: InvalidateSync;
@@ -7672,7 +7674,14 @@ class Sync {
         const hasLastKnownOrganizationSnapshot = activeServerId
             ? typeof initialState.sessionOrganizationSnapshotVersionByServerId[activeServerId] === 'number'
             : false;
-        const organizationSnapshotRefresh = !isAppend && activeServerId
+        const organizationRecovery = this.sessionOrganizationRecovery;
+        const recoverOrganization = organizationRecovery !== null && this.isAppliedTransportTargetCurrent(organizationRecovery.target);
+        // The Account change feed refreshes organization independently of Session rows.
+        // Ordinary list refreshes only need the initial census or explicit recovery.
+        const needsOrganization = activeServerId
+            && (initialState.sessionOrganizationFolderAssignmentsCompleteByServerId[activeServerId] !== true
+                || recoverOrganization || options?.refreshOrganization);
+        const organizationSnapshotRefresh = !isAppend && activeServerId && needsOrganization
             ? fetchAndApplySessionOrganizationSnapshot({
                 credentials,
                 serverId: activeServerId,
@@ -7680,6 +7689,11 @@ class Sync {
                 requestAtEndpoint: sessionRequest,
                 request: createSessionListOrganizationSnapshotRequest(),
                 shouldContinue,
+                onSnapshotReceived: () => {
+                    if (recoverOrganization && this.sessionOrganizationRecovery === organizationRecovery) {
+                        this.sessionOrganizationRecovery = null;
+                    }
+                },
             })
             : null;
         // Organization recovers on the next refresh. Its additive snapshot must
@@ -7752,8 +7766,9 @@ class Sync {
                             } else if (result && result.error instanceof SessionSnapshotReadError && result.error.errorCode === 'not_found') {
                                 stagedSessionDataKeys.delete(sessionId);
                                 stagedSessionDataKeyEnvelopes.delete(sessionId);
-                                // Exact absence retires this Home's row and fences older snapshots.
-                                this.retireLocalSession(sessionId, activeServerId);
+                                // The row's retirement fence also protects concurrent list reads.
+                                // This census already knows the absence and can finish applying siblings.
+                                this.retireLocalSession(sessionId, activeServerId, { observedBySessionList: true });
                             } else {
                                 const teamAuthenticationRefused = result !== undefined && !result.ok
                                     && result.error instanceof SessionSnapshotReadError
@@ -9029,8 +9044,11 @@ class Sync {
           }
           if (isEmbedWindowContext()) return { status: 'error' };
           this.metadataUpgradeDiscovery.invalidate();
-          const refreshedServerId = this.getAppliedTransportTarget()?.serverId ?? '';
-          if (refreshedServerId) publishHomeAccountChange(refreshedServerId, undefined, { source: 'snapshot' });
+          const recoveryTarget = this.getAppliedTransportTarget();
+          if (recoveryTarget?.serverId) {
+              this.sessionOrganizationRecovery = { target: recoveryTarget };
+              publishHomeAccountChange(recoveryTarget.serverId, undefined, { source: 'snapshot' });
+          }
 
           const invalidateBounded = async (syncUnit: InvalidateSync, timeoutMs: number) => {
               if (!isCurrent()) return { status: 'stopped' } as const;
@@ -9140,7 +9158,7 @@ class Sync {
 
     public refreshSessions = async (options?: Readonly<{ awaitSessionListHydration?: boolean }>) => {
         if (options?.awaitSessionListHydration === true) {
-            return this.fetchSessions({ awaitSessionListHydration: true, discoverMetadataUpgrades: true });
+            return this.fetchSessions({ awaitSessionListHydration: true, discoverMetadataUpgrades: true, refreshOrganization: true });
         }
         this.metadataUpgradeDiscovery.requestRefresh();
         return this.sessionsSync.invalidateAndAwait();
@@ -13492,7 +13510,11 @@ class Sync {
        * `serverId` is the Home whose answer proved the absence. Omitting it retires the
        * id on every Home, which is only correct when the caller has no Home in hand.
        */
-      public retireLocalSession(sessionId: string, serverId?: string | null): void {
+      public retireLocalSession(
+          sessionId: string,
+          serverId?: string | null,
+          options?: Readonly<{ observedBySessionList?: true }>,
+      ): void {
           const normalizedServerId = String(serverId ?? '').trim() || null;
           handleDeleteSessionSocketUpdate({
               sessionId,
@@ -13505,7 +13527,9 @@ class Sync {
                   normalizedServerId,
                   retireActiveCarrier,
               ),
-              invalidateSessionHydration: this.invalidateDeletedSessionHydration,
+              invalidateSessionHydration: options?.observedBySessionList
+                  ? this.invalidateSessionByIdHydration
+                  : this.invalidateDeletedSessionHydration,
               resetSessionTranscriptState: (targetSessionId) => this.resetSessionTranscriptState(targetSessionId),
               deleteSession: (targetSessionId, targetServerId) => storage.getState().deleteSession(targetSessionId, targetServerId),
               removeSessionEncryption: (targetSessionId) => this.encryption?.removeSessionEncryption(targetSessionId),

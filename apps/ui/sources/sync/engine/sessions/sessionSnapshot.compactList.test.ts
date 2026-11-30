@@ -12,10 +12,54 @@ import { encodeBase64 } from '@/encryption/base64';
 import { createPlainSessionCurrentProjectionRecordFixture, createSessionAccessFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { createCompactSessionListRowFixture } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
+import { primeServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { readSessionByIdHttp } from './sessionByIdHttp';
 import { retainVisibleSessionListSurfaces } from '@/sync/domains/session/sessionSurfaceVisibility';
 
 const initialState = storage.getState();
 afterEach(() => { vi.restoreAllMocks(); storage.setState(initialState, true); });
+
+it('shares the ongoing compact-list Session parts with an exact reader using the Home’s access projection', async () => {
+    const serverId = 'compact-batch-sharing-home';
+    const credentials = { token: 'compact-batch-sharing-account' };
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready',
+        features: createRootLayoutFeaturesResponse({ features: { sharing: { session: { enabled: true } } } }) } });
+    const row = createPlainSessionCurrentProjectionRecordFixture({ id: 'compact-batch-shared' });
+    const sibling = createPlainSessionCurrentProjectionRecordFixture({ id: 'compact-batch-sibling' });
+    const rows = new Map([row, sibling].map(value => [value.id, value]));
+    let batchStarted!: () => void;
+    let releaseBatch!: () => void;
+    const started = new Promise<void>(resolve => { batchStarted = resolve; });
+    const gate = new Promise<void>(resolve => { releaseBatch = resolve; });
+    const requests: { sessionIds: string[]; accessProjectionVersion?: number }[] = [];
+    const request = async (path: string, init?: RequestInit) => {
+        if (path !== '/v2/sessions/read-batch') {
+            return Response.json({ sessions: [...rows.values()].map(createCompactSessionListRowFixture),
+                nextCursor: null, hasNext: false });
+        }
+        const input = JSON.parse(String(init?.body));
+        requests.push(input);
+        batchStarted();
+        await gate;
+        return Response.json({ results: input.sessionIds.map((sessionId: string) => ({
+            sessionId, detail: { status: 200, body: { session: rows.get(sessionId) } },
+        })) });
+    };
+    const readTransport = { serverId, key: serverId, async read<T>(path: string, init: RequestInit | undefined,
+        _options: unknown, consume: (response: Response) => Promise<T>) { return consume(await request(path, init)); } };
+    const list = fetchAndApplySessions({ serverId, credentials, accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(),
+        encryption: null, sessionDataKeys: new Map(), requiredHydrationSessionIds: [...rows.keys()], request, readTransport,
+        applySessions: () => {}, log: { log() {} } });
+    await started;
+    const exact = readSessionByIdHttp({ sessionId: row.id, serverId, token: credentials.token, request, readTransport,
+        accessProjectionVersion: 1 });
+    releaseBatch();
+    const [listResult, exactResult] = await Promise.all([list, exact]);
+    expect(exactResult.ok).toBe(true);
+    expect(requests).toEqual([expect.objectContaining({ sessionIds: [row.id, sibling.id], accessProjectionVersion: 1 })]);
+    expect(listResult.prefetchedFullSessionReads?.get(row.id)?.accessProjectionVersion).toBe(1);
+});
 
 it.each([
     { mode: 'e2ee', keyTransition: 'same-key', audience: 'shared' },
