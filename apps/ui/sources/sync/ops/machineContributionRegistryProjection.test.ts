@@ -1576,51 +1576,41 @@ describe('machine contribution registry projection ops', () => {
         }));
     });
 
-    it('reads one Action\'s schemas once per exact occurrence and re-reads after a plugin reload', async () => {
-        const inputSchema = { type: 'object', properties: { title: { type: 'string' } }, additionalProperties: false };
-        const reloadedInputSchema = { type: 'object', properties: { name: { type: 'string' } }, additionalProperties: false };
-        let answerFirst!: (value: unknown) => void;
+    it('reads Workbench Run and Explain schemas once each per exact occurrence', async () => {
+        const run = 'happier.database/statement/run';
+        const explain = 'happier.database/statement/explain';
+        const runSchema = { ok: true, inputSchema: { type: 'object', properties: { sql: { type: 'string' } } } };
+        const explainSchema = { ok: true, inputSchema: { type: 'object', properties: { analyze: { type: 'boolean' } } } };
+        const replacement = { ok: true, inputSchema: { type: 'object', properties: { statement: { type: 'string' } } } };
+        let answerRun!: (value: unknown) => void;
         machineRpcWithServerScopeMock
-            .mockImplementationOnce(async () => await new Promise((resolve) => { answerFirst = resolve; }))
-            .mockResolvedValueOnce({ ok: true, inputSchema: reloadedInputSchema });
+            .mockImplementationOnce(async () => await new Promise((resolve) => { answerRun = resolve; }))
+            .mockResolvedValueOnce(explainSchema)
+            .mockResolvedValueOnce(replacement);
         const { machinePluginActionSchemasRead } = await import('./machineContributionRegistryProjection');
-        const read = (expectedOccurrenceId: string) => machinePluginActionSchemasRead('machine-1', {
-            serverId: 'server-a',
-            expectedOccurrenceId,
-            qualifiedActionId: 'acme.preview/refresh',
+        const read = (qualifiedActionId: string, expectedOccurrenceId = 'occurrence-a') => machinePluginActionSchemasRead('machine-1', {
+            serverId: 'server-a', expectedOccurrenceId, qualifiedActionId,
         });
 
-        // Concurrent readers of the same Action occurrence share one request.
-        const first = read('occurrence-a');
-        const second = read('occurrence-a');
-        await vi.waitFor(() => expect(answerFirst).toBeTypeOf('function'));
-        answerFirst({ ok: true, inputSchema, outputSchema: { type: 'object' } });
-        const expected = {
-            supported: true,
-            result: { ok: true, inputSchema, outputSchema: { type: 'object' } },
-        };
-        await expect(first).resolves.toEqual(expected);
-        await expect(second).resolves.toEqual(expected);
-        // A settled answer is kept for that occurrence.
-        await expect(read('occurrence-a')).resolves.toEqual(expected);
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(1);
-        expect(machineRpcWithServerScopeMock).toHaveBeenCalledWith(expect.objectContaining({
-            machineId: 'machine-1',
-            serverId: 'server-a',
-            method: RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ,
-            payload: {
-                machineId: 'machine-1',
-                expectedOccurrenceId: 'occurrence-a',
-                qualifiedActionId: 'acme.preview/refresh',
-            },
-        }));
-
-        // A reloaded plugin is a new occurrence: its declaration is read again.
-        await expect(read('occurrence-b')).resolves.toEqual({
-            supported: true,
-            result: { ok: true, inputSchema: reloadedInputSchema },
-        });
+        const first = read(run);
+        const concurrent = read(run);
+        await vi.waitFor(() => expect(answerRun).toBeTypeOf('function'));
+        answerRun(runSchema);
+        const expectedRun = { supported: true, result: runSchema };
+        const expectedExplain = { supported: true, result: explainSchema };
+        await expect(first).resolves.toEqual(expectedRun);
+        await expect(concurrent).resolves.toEqual(expectedRun);
+        await expect(read(explain)).resolves.toEqual(expectedExplain);
+        await expect(read(run)).resolves.toEqual(expectedRun);
+        await expect(read(explain)).resolves.toEqual(expectedExplain);
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
+
+        await expect(read(run, 'occurrence-b')).resolves.toEqual({ supported: true, result: replacement });
+        expect(machineRpcWithServerScopeMock.mock.calls.map(([request]) => [request.method, request.payload])).toEqual(
+            [[run, 'occurrence-a'], [explain, 'occurrence-a'], [run, 'occurrence-b']].map(([qualifiedActionId, expectedOccurrenceId]) => [
+                RPC_METHODS.DAEMON_PLUGIN_ACTION_SCHEMAS_READ, { machineId: 'machine-1', qualifiedActionId, expectedOccurrenceId },
+            ]),
+        );
     });
 
     it('retains one admitted Action schema identity across invocations and replaces it on reload', async () => {
@@ -1628,7 +1618,8 @@ describe('machine contribution registry projection ops', () => {
         const { machinePluginActionSchemasRead } = await import('./machineContributionRegistryProjection');
         const inputSchema = { type: 'object', properties: { count: { type: 'integer', minimum: 1 } },
             required: ['count'], additionalProperties: false };
-        machineRpcWithServerScopeMock.mockImplementation(async () => structuredClone({ ok: true, inputSchema }));
+        machineRpcWithServerScopeMock.mockImplementationOnce(async () => structuredClone({ ok: true, inputSchema }))
+            .mockResolvedValueOnce({ ok: true, inputSchema: { ...inputSchema, properties: { count: { type: 'integer', minimum: 2 } } } });
         const read = (expectedOccurrenceId = 'identity-occurrence') => machinePluginActionSchemasRead('machine-1', {
             serverId: serverAId, expectedOccurrenceId, qualifiedActionId: 'acme.preview/refresh',
         });
@@ -1650,7 +1641,10 @@ describe('machine contribution registry projection ops', () => {
         const reloaded = await read('replacement-occurrence');
         if (!reloaded.supported || !reloaded.result.ok || !reloaded.result.inputSchema) throw new Error('Expected replacement schema');
         expect(reloaded.result.inputSchema).not.toBe(schemas[0]);
-        expect(preparePluginJsonSchema(reloaded.result.inputSchema).validate).not.toBe(validators[0]);
+        const reloadedValidator = preparePluginJsonSchema(reloaded.result.inputSchema).validate;
+        expect(reloadedValidator).not.toBe(validators[0]);
+        expect(reloadedValidator({ count: 1 })).toBe(false);
+        expect(reloadedValidator({ count: 2 })).toBe(true);
         expect(machineRpcWithServerScopeMock).toHaveBeenCalledTimes(2);
     });
 
