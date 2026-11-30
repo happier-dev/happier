@@ -4,6 +4,7 @@ import tweetnacl from 'tweetnacl';
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { db, initDbPostgres } from '@/storage/db';
 import type { Tx } from '@/storage/inTx';
+import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import { observePrismaRequests } from '@/testkit/observeSqliteRequests';
 import { storeOpaquePresetLaunch } from './managedRows';
@@ -60,7 +61,7 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         const controller = { id: randomUUID(), installationId: randomUUID() };
         await db.machine.create({ data: { ...controller, accountId: manager.id, metadata: 'opaque' } });
         const poolId = randomUUID();
-        await db.machinePool.create({ data: { id: poolId, teamId: team.id, accountId: manager.id, name: 'Owed Preset Pool',
+        await db.machinePool.create({ data: { id: poolId, teamId: team.id, accountId: manager.id, name: storedPlainPrivateLabel('Owed Preset Pool'),
             members: { create: { machineId: controller.id, priorityTier: 0 } } } });
         const owner = { kind: 'team' as const, teamId: team.id };
         const census = await readMachinePresetRecipientCensus({ accountId: manager.id, input: { homeId, owner } });
@@ -121,7 +122,7 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         expect(last.cursor).toBeUndefined();
     });
 
-    it('shares current controller and declaration reads across Account and delegated Team presets and observes withdrawal', async () => {
+    it('lists Account and Team presets without reading controller or provider state', async () => {
         const homeId = `srv_${'a'.repeat(32)}`;
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const member = await db.account.create({ data: { encryptionMode: 'plain' } });
@@ -137,11 +138,17 @@ describe('preset projection cost on disposable PostgreSQL', () => {
         await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: owner.id, role: 'admin' },
             { teamId: team.id, accountId: member.id, role: 'member' }] });
         for (const collective of [false, true]) {
-            await db.managedMachinePreset.createMany({ data: Array.from({ length: 128 }, () => ({
-                id: randomUUID(), homeId, name: 'Projected preset', launch,
-                ...(collective ? { teamId: team.id, teamAcquireDelegated: true } : { custodianAccountId: owner.id }),
-                controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
-            })) });
+            await db.managedMachinePreset.createMany({ data: Array.from({ length: 128 }, () => {
+                const id = randomUUID();
+                const preset = sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain',
+                    content: { v: 1, name: 'Projected preset', launch } });
+                return {
+                    id, homeId, name: '',
+                    launch: storeOpaquePresetLaunch({ contentEncryptionMode: 'plain', content: preset.content, recipients: [...preset.recipients] }),
+                    ...(collective ? { teamId: team.id, teamAcquireDelegated: true } : { custodianAccountId: owner.id }),
+                    controllerMachineId: controller.machineId, controllerInstallationId: controller.installationId,
+                };
+            }) });
         }
         const read = (collective: boolean) => measurePresetReads(() => listMachinePresets({
             accountId: collective ? member.id : owner.id, input: { homeId,
@@ -153,13 +160,11 @@ describe('preset projection cost on disposable PostgreSQL', () => {
             expect(result.value.kind).toBe('listed');
             if (result.value.kind !== 'listed') throw new Error('Expected listed presets');
             expect(result.value.presets).toHaveLength(128);
-            if (collective) expect(result.value.presets.every(preset => preset.delegatedAcquire?.kind === 'ready')).toBe(true);
-            expect(result.reads.get('machine') ?? 0).toBeLessThanOrEqual(3);
-            expect(result.reads.get('pluginMachineMaterialization')).toBe(1);
-            expect(result.reads.get('accountPluginIntent')).toBeLessThanOrEqual(2);
+            expect(result.reads.get('machine') ?? 0).toBe(0);
+            expect(result.reads.get('pluginMachineMaterialization') ?? 0).toBe(0);
+            expect(result.reads.get('accountPluginIntent') ?? 0).toBe(0);
         }
-        // A second phase fans the same declared provider out across many
-        // controller installations; cost follows sets, not unique row count.
+        // Distinct installations still require no controller reads for inventory.
         const controllerIds = [controller.machineId, ...Array.from({ length: 127 }, () => randomUUID())];
         const sample = await db.machine.findUniqueOrThrow({ where: { id: controller.machineId } });
         await db.machine.createMany({ data: controllerIds.slice(1).map(id => ({ id, accountId: owner.id, metadata: '{}', active: true,
@@ -179,21 +184,15 @@ describe('preset projection cost on disposable PostgreSQL', () => {
             const result = await read(collective);
             console.info('preset-projection-distinct-reads', JSON.stringify({ collective, ...Object.fromEntries(result.reads) }));
             expect(result.value.kind === 'listed' && result.value.presets.length).toBe(128);
-            if (collective) expect(result.value.kind === 'listed' && result.value.presets.every(preset => preset.delegatedAcquire?.kind === 'ready')).toBe(true);
-            expect(result.reads.get('machine') ?? 0).toBeLessThanOrEqual(3);
-            expect(result.reads.get('pluginMachineMaterialization')).toBe(1);
-            expect(result.reads.get('accountPluginIntent')).toBeLessThanOrEqual(2);
+            expect(result.reads.get('machine') ?? 0).toBe(0);
+            expect(result.reads.get('pluginMachineMaterialization') ?? 0).toBe(0);
+            expect(result.reads.get('accountPluginIntent') ?? 0).toBe(0);
         }
-        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: owner.id, pluginId: manifest.id } }, data: { enabled: false } });
-        const withdrawn = (await read(true)).value;
-        expect(withdrawn.kind === 'listed' && withdrawn.presets.every(preset => preset.delegatedAcquire?.kind === 'unavailable'
-            && preset.delegatedAcquire.code === 'provider_unavailable')).toBe(true);
-        await db.accountPluginIntent.update({ where: { accountId_pluginId: { accountId: owner.id, pluginId: manifest.id } }, data: { enabled: true } });
-        const restored = (await read(true)).value;
-        expect(restored.kind === 'listed' && restored.presets.every(preset => preset.delegatedAcquire?.kind === 'ready')).toBe(true);
         await db.machine.updateMany({ where: { id: { in: controllerIds } }, data: { revokedAt: new Date() } });
-        const retired = (await read(true)).value;
-        expect(retired.kind === 'listed' && retired.presets.every(preset => preset.delegatedAcquire?.kind === 'unavailable'
-            && preset.delegatedAcquire.code === 'controller_retired')).toBe(true);
+        const retired = await read(true);
+        expect(retired.value).toMatchObject({ kind: 'listed' });
+        if (retired.value.kind !== 'listed') throw new Error('Expected listed presets');
+        expect(retired.value.presets).toHaveLength(128);
+        expect(retired.reads.get('machine') ?? 0).toBe(0);
     }, 120_000);
 });

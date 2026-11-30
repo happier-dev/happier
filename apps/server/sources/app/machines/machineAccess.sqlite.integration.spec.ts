@@ -32,6 +32,7 @@ import type { Fastify } from '@/app/api/types';
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { FEATURE_ENV_KEYS } from '@/app/features/catalog/featureEnvSchema';
 import { NpmRegistryProfileActionOutputSchemasV1 } from '@happier-dev/protocol/actions/npmRegistryProfileActionFamily';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveExternalActionExecutionMachineAdmissionInTx } from '@/app/auth/externalActionExecutionAuthorization';
 import { storedPlainPrivateLabel } from '@/testkit/privateLabelFixture';
 import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
@@ -354,7 +355,7 @@ describe('Machine current access (real SQLite)', () => {
         const action = parseQualifiedPluginActionId(DATABASE_EDITS_APPLY_ACTION_ID_V1)!;
         const environmentTarget = { kind: 'deployment_service', environment: { serverId: 'home', projectSourceId: 'source',
             environmentId: 'environment' }, deploymentId: 'deployment', targetLinkId: 'link', serviceId: 'database', database: 'app' };
-        const admit = (actorAccountId: string, target: unknown) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+        const admit = (actorAccountId: string, target: JsonValue) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             actorAccountId, machineId: f.machine.id, actionId: 'action.invoke',
             envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
                 input: { action, input: { operation: 'edits.apply', target, relation: { schema: 'public', name: 'note' }, changes: [] } } },
@@ -369,7 +370,7 @@ describe('Machine current access (real SQLite)', () => {
         // The mounted Environment → Data page lists the Environment's databases first (sealed in E2EE;
         // its cleartext admission is what Home sees).
         const listAction = parseQualifiedPluginActionId(DATABASE_TARGETS_LIST_ACTION_ID_V1)!;
-        const list = (scope: unknown) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+        const list = (scope: JsonValue) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             actorAccountId: requester.id, machineId: f.machine.id, actionId: 'action.invoke',
             envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },
                 input: { action: listAction, input: { scope } } },
@@ -380,7 +381,7 @@ describe('Machine current access (real SQLite)', () => {
         expect(await list({ kind: 'worktree' })).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         // The Data page's per-service size read is the same Environment database's stats read; Home
         // places it on the controller itself. A backup read is no database target and keeps Manage.
-        const placed = (actionId: string, input: unknown) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
+        const placed = (actionId: string, input: JsonValue) => inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
             actorAccountId: requester.id, machineId: f.machine.id, actionId, carrier: 'home_relay',
             envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id }, input },
             authentication: { authenticationAuthority: 'present_user' },
@@ -391,7 +392,7 @@ describe('Machine current access (real SQLite)', () => {
             .toMatchObject({ kind: 'admitted', role: 'use', actorAccountId: requester.id });
         expect(await placed('deployments.backups.inventory', serviceRead)).toEqual({ kind: 'denied', code: 'access_denied', requiredRole: 'manage' });
         // Every mounted Workbench request on that Environment database names its target, so Use carries each.
-        const mounted: readonly (readonly [string, Readonly<Record<string, unknown>>])[] = [
+        const mounted: readonly (readonly [string, Readonly<Record<string, JsonValue>>])[] = [
             [DATABASE_DESCRIBE_ACTION_ID_V1, { operation: 'describe' }],
             [DATABASE_SCHEMAS_LIST_ACTION_ID_V1, { operation: 'schemas.list' }],
             [DATABASE_RELATIONS_LIST_ACTION_ID_V1, { operation: 'relations.list', schema: 'public' }],
@@ -423,7 +424,7 @@ describe('Machine current access (real SQLite)', () => {
         const foreign = await account();
         const project = { serverId: 'home', machineId: f.machine.id, projectId: 'capture-project' };
         const source = { kind: 'worktree', ...project, workspaceId: 'capture-worktree' };
-        const admit = (actorAccountId: string, targetActionId: string, input: unknown) =>
+        const admit = (actorAccountId: string, targetActionId: string, input: JsonValue) =>
             inTx(tx => resolveExternalActionExecutionMachineAdmissionInTx(tx, {
                 actorAccountId, machineId: f.machine.id, actionId: 'action.invoke', carrier: 'select',
                 envelope: { v: 1, requestId: crypto.randomUUID(), target: { kind: 'machine', machineId: f.machine.id },

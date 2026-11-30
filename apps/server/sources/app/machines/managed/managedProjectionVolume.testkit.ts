@@ -398,7 +398,8 @@ export async function exerciseManagedProjectionVolume() {
         await db.managedMachine.update({ where: { id: rows[0].id }, data: { launch: { ...launch, choices: { retainedUnavailableProvider: true } } } });
         const unavailable = await app.inject({ method: 'POST', url: '/v1/machines/managed/actions/list', payload: { homeId } });
         expect(unavailable.statusCode, unavailable.body).toBe(200);
-        expect(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse(unavailable.json()).machines.find(row => row.id === rows[0].id))
+        expect(ManagedMachineActionOutputSchemasV1['machines.managed.list'].parse(unavailable.json()).machines
+            .map(unwrapManagedMachineReadV1).find(row => row.id === rows[0].id))
             .toMatchObject({ launch: { choices: { retainedUnavailableProvider: true } } });
     } finally {
         await app.close();

@@ -65,6 +65,7 @@ describe('Plain Machine preset setup', () => {
                 presetContent: { content, recipientEnvelope: null } },
             { kind: 'direct', setup: {} },
         ] });
+        if (!('sources' in resolved)) throw new Error('Expected resolved setup sources');
         const source = resolved.sources[0];
         if (!source || source.kind !== 'accountPresetOpaque') throw new Error('Expected the admitted preset projection');
         expect(source).not.toHaveProperty('setup');

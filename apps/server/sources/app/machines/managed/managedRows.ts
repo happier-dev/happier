@@ -605,7 +605,7 @@ export async function readMachineDevcontainerWorkspaceSyncEndpointInTx(tx: Tx, i
         || !isMachineOperationSupportedForRequester({ ...input.operation, machine })) return null;
     // Machine.managedResource is the 1:1 inverse of ManagedMachine.enrolledMachineId (@unique):
     // when prefetched as null, hasCurrentMachineWorkspaceSyncStorageInTx is guaranteed to return true.
-    if (!(input.prefetchedMachine !== undefined && machine.managedResource === null)
+    if (input.prefetchedMachine?.managedResource !== null
         && !await hasCurrentMachineWorkspaceSyncStorageInTx(tx, input)) return null;
     return { custodianAccountId: machine.accountId, machineId: machine.id, installationId: machine.installationId };
 }

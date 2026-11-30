@@ -6,7 +6,7 @@ import Fastify from 'fastify';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import * as pluginJsonSchemaValidation from '@happier-dev/protocol/plugins/actions/json-schema-validation';
-import { ManagedAdmissionInputV1Schema, ManagedListInputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { ManagedAdmissionInputV1Schema, ManagedListInputV1Schema, managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { auth } from '@/app/auth/auth';
@@ -136,12 +136,12 @@ describe('managed list admission cost', () => {
         const retryInput = { homeId, managedId: created.machine.id, expectedIntentRevision: created.machine.intentRevision,
             guestCli: input.guestCli };
         const target = { kind: 'machine', machineId: controller.machineId } as const;
-        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: randomUUID(),
-            target, input: retryInput });
+        const requestId = randomUUID();
+        const envelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, target, input: retryInput });
         const retry = await auth.mintExternalActionExecutionAuthorization({ serverIdentityId: homeId,
             accountId: account.id, machineId: controller.machineId, target,
             authentication: { kind: 'account', tokenEpoch: account.tokenEpoch },
-            actionId: 'machines.managed.bootstrap.retry', requestId: envelope.requestId,
+            actionId: 'machines.managed.bootstrap.retry', requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
             managedAdmission: { actionId: 'machines.managed.bootstrap.retry', input: retryInput },
         }, { input: retryInput });
@@ -211,12 +211,12 @@ describe('managed list admission cost', () => {
             for (let read = 0; read < 3; read += 1) {
                 const result = await listManagedMachines({ actorAccountId: account.id, input: { homeId } });
                 expect(result.machines).toHaveLength(128);
-                expect(result.machines.find(machine => machine.id === created.machine.id)?.launch).toEqual(launch);
+                expect(result.machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === created.machine.id)).toHaveProperty('launch', launch);
                 expect(constructions).toHaveBeenCalledTimes(0);
             }
             await db.managedMachine.update({ where: { id: created.machine.id }, data: { desired: 'stop', intentRevision: 1 } });
             const changed = await listManagedMachines({ actorAccountId: account.id, input: { homeId } });
-            expect(changed.machines.find(machine => machine.id === created.machine.id)).toMatchObject({ desired: 'stop', intentRevision: 1 });
+            expect(changed.machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === created.machine.id)).toMatchObject({ desired: 'stop', intentRevision: 1 });
             expect(constructions).toHaveBeenCalledTimes(0);
         } finally { constructions.mockRestore(); }
     }, 120_000);

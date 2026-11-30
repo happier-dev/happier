@@ -1,3 +1,5 @@
+import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { ReusableRetentionV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { ManagedAcquireInputV1Schema, ManagedListOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
@@ -293,9 +295,10 @@ describe("Machine preset relational owner", () => {
         const input = { accountId, fromMode: 'plain' as const, toMode: 'e2ee' as const,
             ownerContentPublicKeyFingerprint: sealedSource.recipients[0]!.envelope.recipientContentPublicKeyFingerprint,
             directive: {
-                presets: [{ presetId, expectedRevision: 0, replacement: sealedSource }],
+                presets: [{ presetId, expectedRevision: 0, replacement: { ...sealedSource, recipients: [...sealedSource.recipients] } }],
                 snapshots: [{ managedId, presetId, expectedContentEncryptionMode: 'plain' as const,
-                    expectedContent: snapshotContent, expectedRecipientEnvelope: null, replacement: sealedSnapshot }],
+                    expectedContent: snapshotContent, expectedRecipientEnvelope: null,
+                    replacement: { ...sealedSnapshot, recipients: [...sealedSnapshot.recipients] } }],
             },
         };
         expect(await inTx(tx => migrateAccountManagedMachinePresetsForModeInTx(tx, input))).toEqual({ status: 'invalid_content' });
@@ -554,7 +557,7 @@ describe("Machine preset relational owner", () => {
         expect(read).toMatchObject({ machine: { id: admitted.machine.id, preset: { id, revision: 0 } },
             presetContent: { content: sealed.content, recipientEnvelope: sealed.recipients[0]!.envelope } });
         expect(read).not.toHaveProperty('recipients');
-        expect(read.machine).not.toHaveProperty('launch');
+        expect(read).not.toHaveProperty('machine.launch');
 
         const listed = await listManagedMachines({ actorAccountId: accountId, input: { homeId } });
         expect(listed.machines).toEqual(expect.arrayContaining([expect.objectContaining({
@@ -634,6 +637,7 @@ describe("Machine preset relational owner", () => {
             input: { homeId, managedId: admitted.machine.id } });
         expect(afterSnapshot).toMatchObject({ presetContent: { content: snapshotContent,
             recipientEnvelope: sealed.recipients[0]!.envelope } });
+        if (!('machine' in afterSnapshot)) throw new Error('Expected opaque snapshot');
         expect(afterSnapshot.machine).not.toHaveProperty('resource');
         expect(afterSnapshot.machine).not.toHaveProperty('nativeOperationRef');
         expect(afterSnapshot.machine).not.toHaveProperty('recovery');
@@ -1032,7 +1036,7 @@ describe("Machine preset relational owner", () => {
         privateFields: Readonly<Record<string, unknown>>;
         controller?: PresetController;
         controllerPoolId?: string;
-        retention?: { kind: 'until-delete' } | { kind: 'unused'; afterMs: number; effect: 'delete' };
+        retention?: ReturnType<typeof ReusableRetentionV1Schema.parse>;
         wakeOnAcceptedMessage?: boolean;
         teamAcquireDelegated?: boolean;
         simultaneousLimit?: { maximum: number };
@@ -1152,13 +1156,13 @@ describe("Machine preset relational owner", () => {
             randomBytes: tweetnacl.randomBytes });
         if (!recipients) throw new Error('Expected retained snapshot recipient envelopes');
         await expect(reportManagedAcquire({ ...correlation, result: { kind: 'bound' },
-            presetContent: original.content, presetRecipients: original.recipients })).rejects.toMatchObject({ code: 'credential_unavailable' });
+            presetContent: original.content, presetRecipients: [...original.recipients] })).rejects.toMatchObject({ code: 'credential_unavailable' });
         const formerRecipient = original.recipients.find(recipient => recipient.accountId === former);
         if (!formerRecipient) throw new Error('Expected former recipient fixture');
         await expect(reportManagedAcquire({ ...correlation, result: { kind: 'bound' },
             presetContent: original.content, presetRecipients: [...recipients, formerRecipient] })).rejects.toMatchObject({ code: 'credential_unavailable' });
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound' },
-            presetContent: original.content, presetRecipients: recipients });
+            presetContent: original.content, presetRecipients: [...recipients] });
         // An older controller can still report without replacing the repaired audience.
         await reportManagedAcquire({ ...correlation, result: { kind: 'bound' }, presetContent: original.content });
         const repaired = await getManagedMachine({ actorAccountId: member, input: { homeId, managedId: admission.machine.id } });
@@ -1652,15 +1656,15 @@ describe("Machine preset relational owner", () => {
         const customPolicy = { retention: { kind: 'unused' as const, afterMs: 17, effect: 'delete' as const }, wakeOnAcceptedMessage: true };
         const requested = scenario === 'member-omits' ? {} : scenario === 'member-matches' ? ownerPolicy
             : scenario === 'member-wake' ? { ...ownerPolicy, wakeOnAcceptedMessage: !ownerPolicy.wakeOnAcceptedMessage } : customPolicy;
-        const input = ManagedAcquireInputV1Schema.parse({ selection: { kind: 'preset', homeId, id: definition.id, revision: 0 },
-            controller, ...requested });
+        const actionInput = { selection: { kind: 'preset', homeId, id: definition.id, revision: 0 }, controller, ...requested };
+        const input = ManagedAcquireInputV1Schema.parse(actionInput);
         const requestId = `policy-request-${scenario}`;
         const presetPolicy = scenario === 'owner-customizes' ? customPolicy : ownerPolicy;
         const request = { custodianAccountId: owner, requesterAccountId: scenario === 'owner-customizes' ? owner : member,
             managedAcquireDelegation: true as const,
             requestEnvelopeDigest: requestId, input: { requestId, continuationPresent: false, input,
                 ...(scenario === 'member-unqualified' ? {} : { presetPolicy,
-                    originalActionEnvelope: { v: 1 as const, requestId, input } }) } };
+                    originalActionEnvelope: ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId, input: actionInput }) }) } };
         if (scenario === 'member-unqualified' || scenario === 'member-different' || scenario === 'member-wake') {
             await expect(admitManagedAcquire(request)).rejects.toMatchObject({ code: 'permission_denied' });
             expect(await db.managedMachine.count({ where: { admittedActionRequestId: requestId } })).toBe(0);

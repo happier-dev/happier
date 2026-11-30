@@ -28,7 +28,7 @@ export function createMachineAdmissionPersistenceBoundary(custodian: string | ((
                 const accountId = typeof custodian === 'string' ? custodian : custodian();
                 return {
                     id: where.id, kind: 'persistent', accountId, installationId: TEST_MACHINE_INSTALLATION_ID,
-                    active: true, revokedAt: availability === 'revoked' ? new Date(1) : null,
+                    active: true, lastActiveAt: new Date(0), revokedAt: availability === 'revoked' ? new Date(1) : null,
                     replacedByMachineId: availability === 'replaced' ? 'replacement-machine' : null,
                     metadata: encodePlainMachineStoredContent({ host: 'test-host', platform: 'linux', happyCliVersion: 'test', homeDir: '/home/test', happyHomeDir: '/home/test/.happier' }), metadataVersion: 1,
                     daemonState: null, daemonStateVersion: 0, dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')),

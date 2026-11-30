@@ -186,11 +186,12 @@ export async function exerciseManagedCreatorAccess() {
         bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' } } });
     for (const actor of [creator, stranger]) {
         expect(await inTx(tx => resolveEffectiveMachineRoleInTx(tx, { actorAccountId: actor.id, machineId: guest.id }))).toBe('manage');
-        const visible = await getManagedMachine({ actorAccountId: actor.id, input: { homeId, managedId: enrolled.id } });
-        expect(visible.launch).not.toHaveProperty('credentials');
+        const visible = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: actor.id, input: { homeId, managedId: enrolled.id } }));
+        expect(visible).not.toHaveProperty('launch.credentials');
         expect(visible).not.toHaveProperty('bootstrapCredentialRef');
-        const listed = (await listManagedMachines({ actorAccountId: actor.id, input: { homeId } })).machines.find(machine => machine.id === enrolled.id);
-        expect(listed?.launch).not.toHaveProperty('credentials');
+        const listed = (await listManagedMachines({ actorAccountId: actor.id, input: { homeId } })).machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === enrolled.id);
+        expect(listed).toBeDefined();
+        expect(listed).not.toHaveProperty('launch.credentials');
         expect(listed).not.toHaveProperty('bootstrapCredentialRef');
         for (const input of controlsFor(enrolled.id)) await expect(admitManagedControl({ actorAccountId: actor.id,
             custodianAccountId: custodian.id, input }))
@@ -246,19 +247,20 @@ export async function exerciseManagedCreatorControllerProjection() {
     await db.managedMachine.update({ where: { id: row.id }, data: { presetId: null, presetRevision: null, launch: { ...launch, credentials },
         bootstrapCredentialRef: { kind: 'shared_resource', resourceId: 'private-bootstrap' } } });
     const input = { homeId, managedId: row.id };
-    const visible = await getManagedMachine({ actorAccountId: creator.id, input });
+    const visible = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: creator.id, input }));
     expect(visible.controllerAccess).toEqual({ installationPublicKey: encodeBase64(installationPublicKey, 'base64url'),
         custodian: { accountId: custodian.id } });
-    expect(visible.launch).not.toHaveProperty('credentials');
+    expect(visible).not.toHaveProperty('launch.credentials');
     expect(visible).not.toHaveProperty('bootstrapCredentialRef');
-    const listed = (await listManagedMachines({ actorAccountId: creator.id, input: { homeId } })).machines.find(machine => machine.id === row.id);
-    expect(listed?.launch).not.toHaveProperty('credentials');
+    const listed = (await listManagedMachines({ actorAccountId: creator.id, input: { homeId } })).machines.map(unwrapManagedMachineReadV1).find(machine => machine.id === row.id);
+    expect(listed).toBeDefined();
+    expect(listed).not.toHaveProperty('launch.credentials');
     expect(listed).not.toHaveProperty('bootstrapCredentialRef');
-    const own = await getManagedMachine({ actorAccountId: custodian.id, input });
-    expect(own.launch.credentials).toEqual(credentials);
-    expect(own.bootstrapCredentialRef).toEqual({ kind: 'shared_resource', resourceId: 'private-bootstrap' });
-    expect((await listManagedMachines({ actorAccountId: custodian.id, input: { homeId } })).machines.find(machine => machine.id === row.id)?.launch.credentials)
-        .toEqual(credentials);
+    const own = unwrapManagedMachineReadV1(await getManagedMachine({ actorAccountId: custodian.id, input }));
+    expect(own).toHaveProperty('launch.credentials', credentials);
+    expect(own).toHaveProperty('bootstrapCredentialRef', { kind: 'shared_resource', resourceId: 'private-bootstrap' });
+    const ownList = (await listManagedMachines({ actorAccountId: custodian.id, input: { homeId } })).machines;
+    expect(ownList.map(unwrapManagedMachineReadV1).find(machine => machine.id === row.id)).toHaveProperty('launch.credentials', credentials);
     const canceled = await cancelManagedCreation({ actorAccountId: creator.id, input: { ...input, expectedIntentRevision: 0 } });
     expect(canceled.machine.launch).not.toHaveProperty('credentials');
     expect(canceled.machine).not.toHaveProperty('bootstrapCredentialRef');

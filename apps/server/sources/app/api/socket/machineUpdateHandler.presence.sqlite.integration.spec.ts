@@ -1066,8 +1066,10 @@ describe('Machine presence through current C41 recipients (real SQLite)', () => 
             await publish(payload);
             expect(updates(0)).toEqual([]);
             // The daemon reconnects under its restored, verified installation.
+            const installationId = machine.installationId;
+            if (!installationId) throw new Error('Expected an installed publisher Machine');
             await inTx(tx => updateMachineInstallationIdentityInTx(tx, { ...machine, installationId: 'replacement-installation' },
-                { installationId: machine.installationId }));
+                { installationId }));
             publisher.connected = true;
             await publish(payload);
             expect(updates(0)).toHaveLength(1);

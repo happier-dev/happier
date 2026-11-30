@@ -126,11 +126,11 @@ it('keeps exact controller context delivery work proportional to selected placem
 });
 
 it('excludes archived, stale and malformed Session placements without widening the publication audience', async () => {
-    const sessions = [];
-    const owners = [];
+    const sessionIds: string[] = [];
+    const ownerIds: string[] = [];
     for (let index = 0; index < 4; index++) {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
-        owners.push(owner);
+        ownerIds.push(owner.id);
         const machine = await db.machine.create({ data: {
             id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({ host: 'wake-census-eligibility' }),
@@ -150,11 +150,11 @@ it('excludes archived, stale and malformed Session placements without widening t
                 : index === 2 ? { ...target, installationId: randomUUID() } : target,
             ...(index === 1 ? { archivedAt: new Date() } : {}),
         } });
-        sessions.push(session);
+        sessionIds.push(session.id);
     }
     expect(await inReadSnapshot(tx => readManagedWakePublicationAccountIdsInTx(tx, {
-        sessionIds: sessions.map(session => session.id), machineTargets: [],
-    }))).toEqual([owners[0].id]);
+        sessionIds, machineTargets: [],
+    }))).toEqual([ownerIds[0]]);
 });
 
 it('includes a foreign guest controller custodian only for the eligible actor and current binding', async () => {

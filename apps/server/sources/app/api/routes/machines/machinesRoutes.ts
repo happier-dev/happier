@@ -60,7 +60,7 @@ import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
 import { MachineEnrollmentCorrelationV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { registerManagedMachineRoutes } from "@/app/machines/managed/managedRoutes";
 import { requireMachineEnrollmentInTx, linkMachineEnrollmentInTx } from "@/app/machines/machineEnrollment";
-import { ManagedMachineError, projectMachineDevcontainerChildrenInTx } from "@/app/machines/managed/managedRows";
+import { ManagedMachineError, projectMachineDevcontainerChildrenInTx, type StoredManagedMachine } from "@/app/machines/managed/managedRows";
 import { MachineContentKeyTransitionInputV1Schema, MachineContentKeyTransitionResultV1Schema, MachinePublishedRowV1Schema } from "@happier-dev/protocol/machines/machineContentKeyTransitionV1";
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MACHINE_PRESET_ARCHIVE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
@@ -188,7 +188,8 @@ function isMachineRevokedError(value: unknown): value is { error: 'machine_revok
 }
 
 type SerializableMachineRequestRow = Omit<MachineSerializationRow, 'managedResource'> & Readonly<{
-    managedResource?: MachineSerializationRow['managedResource'];
+    accountId: string;
+    managedResource?: StoredManagedMachine | null;
     deploymentAppDeploymentId?: string | null;
 }>;
 

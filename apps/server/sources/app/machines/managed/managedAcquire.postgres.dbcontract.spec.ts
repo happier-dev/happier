@@ -12,7 +12,7 @@ import { readDatabaseTransactionConfigFromEnv } from '@/config/databaseTransacti
 import { createDbMaintenanceClient } from '@/storage/prisma';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
-import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
+import { decodeBase64, encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER, signMachineInstallationProof } from '@happier-dev/protocol';
 import tweetnacl from 'tweetnacl';
 import { revokeMachineInTx } from '@/app/machines/machineMutations';
 import { markAccountChanged } from '@/app/changes/markAccountChanged';
@@ -224,8 +224,10 @@ async function characterizeAdmittedReplay(request: Parameters<typeof admitManage
     // same Account, then settle the original allocation through its report owner.
     let finishNative!: () => void;
     const native = new Promise<void>(resolve => { finishNative = resolve; });
+    const launch = admitted.machine.launch;
+    if (!launch) throw new Error('Expected an admitted native launch');
     const operation = native.then(() => reportManagedAcquire({ ...correlation, result: { kind: 'bound', resource: {
-        contributionRef: admitted.machine.launch.provider, schemaVersion: 1, value: { id: 'long-native-operation' },
+        contributionRef: launch.provider, schemaVersion: 1, value: { id: 'long-native-operation' },
     } } }));
     const operationOutcome = Promise.allSettled([operation]);
     try {
@@ -370,8 +372,11 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
         if (team && teamOwner) await db.teamMembership.create({ data: { teamId: team.id, accountId: teamOwner.id, role: 'owner' } });
         const membership = team ? await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: 'admin' } }) : null;
         const presetOwner = team ? { kind: 'team' as const, teamId: team.id } : { kind: 'account' as const, accountId: account.id };
-        const presetContent = (id: string, name: string) => sealManagedMachinePresetContentV1({ presetId: id,
-            mode: 'plain', content: { v: 1, name, launch: launchSnapshot } });
+        const presetContent = (id: string, name: string) => {
+            const sealed = sealManagedMachinePresetContentV1({ presetId: id,
+                mode: 'plain', content: { v: 1, name, launch: launchSnapshot } });
+            return { ...sealed, recipients: [...sealed.recipients] };
+        };
         if (selectionKind === 'preset') {
             expect(await createMachinePreset({ accountId: account.id, input: { id: presetId, homeId,
                 owner: presetOwner, controller, contentEncryptionMode: 'plain', ...presetContent(presetId, 'Contended preset'),
@@ -636,7 +641,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('m
                     expect((await db.managedMachine.findUniqueOrThrow({ where: { id: correlation.managedId } })).reviewedFacts).toBeNull();
                     const createPeer = async () => {
                         await db.machine.create({ data: { id: guestId, accountId: account.id, metadata: payload.metadata,
-                            dataEncryptionKey: payload.dataEncryptionKey, installationId: identity.installationId,
+                            dataEncryptionKey: decodeBase64(payload.dataEncryptionKey), installationId: identity.installationId,
                             installationPublicKey: Uint8Array.from(keys.publicKey) } });
                     };
                     if (registrationBodyBeforeFence === 'existing') await createPeer();

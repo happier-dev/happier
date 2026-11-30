@@ -96,7 +96,7 @@ describe('Account-owned managed control without a controller', () => {
                 completeActivitySnapshot: { state: 'idle', activeCount: 0 } })).toMatchObject({ status: 'registered' });
             return session.id;
         }
-        const stoppedSessionIds = [];
+        const stoppedSessionIds: string[] = [];
         for (const accountId of [test.owner.id, test.owner.id, test.owner.id, test.other.id]) {
             stoppedSessionIds.push(await publishSession(accountId, test.guest.id));
         }
@@ -377,7 +377,7 @@ describe('Account-owned managed control without a controller', () => {
             const presetId = randomUUID();
             const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: { v: 1, name: 'Portable cloud', launch } });
             const saved = await createMachinePreset({ accountId: owner.id, input: { id: presetId, homeId,
-                owner: { kind: 'account', accountId: owner.id }, contentEncryptionMode: 'plain', ...sealed } });
+                owner: { kind: 'account', accountId: owner.id }, contentEncryptionMode: 'plain', ...sealed, recipients: [...sealed.recipients] } });
             if (saved.kind !== 'saved') throw new Error('Expected the owner preset to save');
             const preset = { id: saved.preset.id, revision: saved.preset.revision };
             const presetContentOverride = createManagedMachinePresetAcquireOverrideV1({ presetId, mode: 'plain',
@@ -855,9 +855,10 @@ describe('Account-owned managed control without a controller', () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const other = await db.account.create({ data: { encryptionMode: 'plain' } });
         const id = randomUUID();
+        const sealed = sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content: { v: 1, name: 'Cloud preset',
+            launch: { provider: { pluginId: 'fixture.portable', localId: 'cloud' }, schemaVersion: 1, name: 'Cloud', choices: {} } } });
         const input = { id, homeId, owner: { kind: 'account' as const, accountId: owner.id }, contentEncryptionMode: 'plain' as const,
-            ...sealManagedMachinePresetContentV1({ presetId: id, mode: 'plain', content: { v: 1, name: 'Cloud preset',
-                launch: { provider: { pluginId: 'fixture.portable', localId: 'cloud' }, schemaVersion: 1, name: 'Cloud', choices: {} } } }) };
+            ...sealed, recipients: [...sealed.recipients] };
         const saved = await createMachinePreset({ accountId: owner.id, input });
         expect(saved).toMatchObject({ kind: 'saved', preset: input });
         expect(await getMachinePreset({ accountId: owner.id, input: { homeId, id: input.id } })).toMatchObject({ kind: 'found', preset: { id: input.id } });
@@ -879,7 +880,7 @@ describe('Account-owned managed control without a controller', () => {
         const presetId = randomUUID();
         const sealed = sealManagedMachinePresetContentV1({ presetId, mode: 'plain', content: { v: 1, name: 'Portable private setup', setup } });
         const saved = await createMachinePreset({ accountId: owner.id, input: { id: presetId, homeId,
-            owner: { kind: 'account', accountId: owner.id }, contentEncryptionMode: 'plain', ...sealed } });
+            owner: { kind: 'account', accountId: owner.id }, contentEncryptionMode: 'plain', ...sealed, recipients: [...sealed.recipients] } });
         if (saved.kind !== 'saved') throw new Error('Expected the owner setup preset to save');
         const sources = [{ kind: 'accountPresetOpaque' as const, presetId, presetRevision: saved.preset.revision, contentEncryptionMode: 'plain' as const },
             { kind: 'direct' as const, setup: {} }];
