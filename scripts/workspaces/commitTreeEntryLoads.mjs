@@ -8,12 +8,19 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isRuntimeImportProgressLine } from '../../apps/stack/scripts/utils/proc/runtimeImportProbe.mjs';
 import { readProcessJobScopeOomCount } from '../../apps/stack/scripts/utils/proc/admission_memory.mjs';
+import { COMMIT_GATE_DISK_LOW } from './commitGateScratch.mjs';
 
 const self = fileURLToPath(import.meta.url);
 const tooling = new URL('../../', import.meta.url);
 const ENTRY_LOAD_ADMISSION_CLASS = 'gate-entry-loads';
 const ENTRY_LOAD_RESULT = 'HAPPIER_COMMIT_ENTRY_LOAD_RESULT ';
 export const ROLLING_ENTRY_LOAD_RESULT = 'HAPPIER_ROLLING_ENTRY_LOAD_RESULT ';
+export function reportRollingEntryLoadDiskRefusal(error) {
+  if (error?.code !== COMMIT_GATE_DISK_LOW) return false;
+  console.log(ROLLING_ENTRY_LOAD_RESULT + JSON.stringify({ admissionBlocked: error.message }));
+  return true;
+}
+
 const ENTRY_LOAD_OOM = 'HAPPIER_COMMIT_ENTRY_LOAD_OOM ';
 const ENTRY_ACTIVE = 'ENTRY_ACTIVE ';
 // Twice the 2.672 GiB process-tree RSS peak on 2f4434a5bc0, rounded up
@@ -807,7 +814,8 @@ if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[
       process.exitCode = result.findings.length ? (args.includes('--post-commit') ? 10 : 1) : 0;
     } catch (error) {
       console.error(`commit tree entry loads unavailable: ${String(error?.stack ?? error).slice(0, 800)}`);
-      if (!args.includes('--rolling-runtime')) record({ verdict: 'unavailable', error: String(error?.message ?? error).slice(0, 400) });
+      if (args.includes('--rolling-runtime')) reportRollingEntryLoadDiskRefusal(error);
+      else record({ verdict: 'unavailable', error: String(error?.message ?? error).slice(0, 400) });
       process.exitCode = 75;
     }
   }

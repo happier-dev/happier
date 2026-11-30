@@ -1409,6 +1409,90 @@ test('the controller declaration gate admits and judges both Git trees with its 
   assert.deepEqual(await readdir(scratch), []);
 });
 
+test('rolling runtime loads publish one stall and recovery across newer HEADs', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };
+  const anchor = await commit('README.md', 'judged');
+  await commit('README.md', 'pending');
+  const first = await commit('README.md', 'first failed attempt');
+  const second = await commit('README.md', 'second failed attempt');
+  const recovered = await commit('README.md', 'worker back');
+  const nextStall = await commit('README.md', 'next incident');
+  const posted = [];
+  const run = (head, reason) => rollingRuntimeEntryLoads({ repo, head, env, log: () => {},
+    post: entry => posted.push(entry),
+    probe: async () => {
+      if (reason) throw new Error(reason);
+      return { findings: [], results: [] };
+    },
+  });
+
+  assert.equal(await run(anchor), 0);
+  assert.equal(await run(first, 'worker lost its connection'), 75);
+  assert.equal(await run(second, 'worker lost its connection'), 75);
+  assert.equal(posted.length, 1);
+  assert.match(posted[0], /URGENT — Runtime entry-load verdict stalled/u);
+  assert.ok(posted[0].includes(first));
+  assert.match(posted[0], /Backlog at onset: 2 commits/u);
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, anchor);
+
+  assert.equal(await run(recovered), 0);
+  assert.equal(await run(recovered), 0);
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /CLAIM — Runtime entry-load verdict recovered/u);
+  assert.ok(posted[1].includes(first) && posted[1].includes(recovered));
+  assert.equal(await run(nextStall, 'worker lost its connection'), 75);
+  assert.equal(posted.length, 3);
+  assert.ok(posted[2].includes(nextStall));
+});
+
+test('rolling runtime loads report admission refusal and try the next eligible Linux worker', async t => {
+  const { repo, commit } = await workspace(t);
+  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state'),
+    HAPPIER_COMMIT_TYPECHECK_WORKERS: 'nl3 windows2-linux',
+    HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: '' };
+  const base = await commit('apps/stack/scripts/perf/entry-graphs.mjs',
+    "export const ENTRY_GRAPHS = [{ id: 'cli', entry: 'apps/cli/src/index.ts' }];");
+  const recovered = await commit('apps/cli/src/index.ts', 'export const value = 2;');
+  const whileOnHold = await commit('apps/cli/src/index.ts', 'export const value = 3;');
+  const called = [];
+  const posted = [];
+  let windowsAvailable = false;
+  const transport = {
+    ssh: worker => worker === 'nl3' || windowsAvailable ? { alias: worker } : null,
+    listRefs: () => '',
+    push: () => ({ status: 0 }),
+    dispatch: async (worker, args) => {
+      called.push(worker);
+      assert.ok(args.includes('--graphs=["cli"]'));
+      const admissionBlocked = 'COMMIT_GATE_DISK_LOW: worker scratch is below the allocation floor';
+      return worker === 'nl3'
+        ? { status: 75, stdout: 'HAPPIER_ROLLING_ENTRY_LOAD_RESULT ' + JSON.stringify({ admissionBlocked }) }
+        : { status: 0, stdout: 'HAPPIER_ROLLING_ENTRY_LOAD_RESULT ' + JSON.stringify({
+          findings: [], results: [{ graph: 'cli', status: 'passed' }],
+        }) };
+    },
+  };
+  const run = (head, executionEnv) => rollingRuntimeEntryLoads({ repo, head, env: executionEnv, transport,
+    log: () => {}, post: entry => posted.push(entry) });
+  assert.equal(await run(base, env), 75);
+  assert.deepEqual(called, ['nl3']);
+  assert.match(posted[0], /blocked on worker admission\/HOLD/u);
+  assert.match(posted[0], /nl3: COMMIT_GATE_DISK_LOW/u);
+
+  windowsAvailable = true;
+  assert.equal(await run(recovered, env), 0);
+  assert.deepEqual(called, ['nl3', 'nl3', 'windows2-linux']);
+  assert.equal(posted.length, 2);
+  assert.match(posted[1], /verdict recovered/u);
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, recovered);
+
+  assert.equal(await run(whileOnHold, { ...env, HSTACK_EXEC_PRE_DISPATCH_EXCLUDED_TARGETS: 'nl3' }), 0);
+  assert.deepEqual(called, ['nl3', 'nl3', 'windows2-linux', 'windows2-linux']);
+  assert.equal(posted.length, 2);
+  assert.equal(readRollingRuntimeEntryVerdict({ repo, env }).revision, whileOnHold);
+});
+
 test('rolling runtime loads confirm the introducing commit, notify its lane once and allow a green fix forward', async t => {
   const { repo, commit } = await workspace(t);
   const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: join(repo, 'rolling-state') };

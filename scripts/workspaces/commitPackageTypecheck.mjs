@@ -48,7 +48,7 @@ import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from '
 import { BOARD_PATH, commitLane } from '../board/postBoardEntry.mjs';
 import packageExportMatch from '../../packages/cli-common/packageExportMatch.cjs';
 import { packageNameOfSpecifier, resolveWorkspaceSource, workspaceSourcePackageClosure } from '../../packages/cli-common/sourceRuntimeEntries.mjs';
-import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT } from './commitTreeEntryLoads.mjs';
+import { readCommitTreeWorkspacePackages, selectCommitTreeEntryGraphs, ROLLING_ENTRY_LOAD_RESULT, reportRollingEntryLoadDiskRefusal } from './commitTreeEntryLoads.mjs';
 import { collectPackageBuildOutputTargets } from '../../packages/cli-common/packageBuildOutputTargets.mjs';
 
 const EXACT_DECLARATION_DIRS = new Set(['packages/protocol', 'packages/plugin-sdk']);
@@ -1084,6 +1084,52 @@ function rollingBase(repo, recorded, head) {
 
 const runtimeEntryVerdictPath = state => join(state, 'rolling-runtime-entry-loads.json');
 
+class RollingEntryLoadAdmissionBlocked extends Error {}
+
+// Both notices share the runtime verdict owner's lock. The file survives commit-triggered kicks.
+async function publishRuntimeEntryLoadEpisode({ repo, state, head, baseline, error, env, post, log }) {
+  const path = join(state, 'runtime-entry-loads-stall.json');
+  let episode;
+  try { episode = JSON.parse(readFileSync(path, 'utf8')); }
+  catch (readError) { if (readError.code !== 'ENOENT') throw readError; }
+  const write = () => {
+    writeFileSync(`${path}.tmp`, JSON.stringify(episode));
+    renameSync(`${path}.tmp`, path);
+  };
+  if (!episode) {
+    if (!error) return;
+    const base = rollingBase(repo, baseline, head);
+    episode = {
+      firstHead: head,
+      backlog: Number(gitAt(repo)(['rev-list', '--count', '--first-parent', `${base}..${head}`]).trim()),
+      blocked: error instanceof RollingEntryLoadAdmissionBlocked,
+      detail: redactFailureDiagnostic(error.message, env).replace(/\s+/gu, ' ').slice(0, 600),
+      posted: false,
+    };
+    write();
+  }
+  const stamp = new Date().toISOString().replace('T', ' ').slice(0, 16);
+  const heading = `### ${stamp} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH`;
+  const { firstHead, backlog } = episode;
+  try {
+    if (!episode.posted) {
+      const subject = episode.blocked ? 'blocked on worker admission/HOLD' : 'stalled';
+      await post(`${heading} — URGENT — Runtime entry-load verdict ${subject} at ${firstHead.slice(0, 11)}\n\n`
+        + `First stalled revision: ${firstHead}. Backlog at onset: ${backlog} commit${backlog === 1 ? '' : 's'}. `
+        + `${episode.detail} See the rolling log.\n\n`);
+      episode.posted = true;
+      write();
+    }
+    if (!error) {
+      await post(`${heading} — CLAIM — Runtime entry-load verdict recovered at ${head.slice(0, 11)}\n\n`
+        + `The verifier recorded a verdict for ${head}. The stall began at ${firstHead}.\n\n`);
+      rmSync(path);
+    }
+  } catch (postError) {
+    log(`[rolling-entry-loads] could not synchronize the stall notice for ${firstHead}: ${postError.message}`);
+  }
+}
+
 export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
   try { return JSON.parse(readFileSync(runtimeEntryVerdictPath(commitPackageTypecheckStateDir(repo, env)), 'utf8')); }
   catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
@@ -1091,15 +1137,17 @@ export function readRollingRuntimeEntryVerdict({ repo, env = process.env }) {
 
 /** Verify the newest exact tree. On red, probe the introducing commit against its own parent. */
 export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, log = console.error,
-  post = entry => postBoardEntry(repo, entry), onAttribution, isCurrent = () => true, probe }) {
+  post = entry => postBoardEntry(repo, entry), onAttribution, isCurrent = () => true, probe, transport }) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const git = gitAt(repo);
   const prior = readRollingRuntimeEntryVerdict({ repo, env });
   const base = rollingBase(repo, prior?.status === 'RED' ? prior.base : prior?.revision, head);
   const headTree = git(['rev-parse', `${head}^{tree}`]).trim();
-  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree });
+  const run = probe ?? runtimeEntryLoadWorker({ repo, state, env, log, toolingTree: headTree, transport });
+  mkdirSync(state, { recursive: true });
+  const episode = error => publishRuntimeEntryLoadEpisode({ repo, state, head, env, error, log, post,
+    baseline: prior?.status === 'RED' && !prior.culprit ? prior.base : prior?.revision });
   const record = verdict => {
-    mkdirSync(state, { recursive: true });
     const path = runtimeEntryVerdictPath(state);
     writeFileSync(`${path}.tmp`, JSON.stringify(verdict));
     renameSync(`${path}.tmp`, path);
@@ -1152,9 +1200,11 @@ export async function rollingRuntimeEntryLoads({ repo, head, env = process.env, 
       }
     }
     record({ revision: head, base, ...(culprit ? { status: 'RED', culprit } : { status: 'GREEN' }) });
+    await episode();
     return culprit ? 10 : 0;
   } catch (error) {
     log(`[rolling-entry-loads] ${exactRed ? 'attribution incomplete' : 'incomplete'} ${head}: ${error.message}`);
+    await episode(error);
     return exactRed ? 10 : 75;
   }
 }
@@ -1778,26 +1828,51 @@ async function compileControllerDeclarations({ repo, trees, packages, sides, scr
 
 /** Worker side of workerTreeRows: compile the shipped tree in this host's warm worktree under its own broker. A lane
  * (`--lane=gate`) has its own worktree, lock and incremental state under the slug, beside the shared bare repository. */
-function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree }) {
+function runtimeEntryLoadWorker({ repo, state, env, log, toolingTree, transport }) {
   const git = gitAt(repo);
-  const workers = ['nl1', 'nl3'].map(worker => gitTreeWorker({ repo, state, env, log, workers: [worker],
-    entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', lane: RUNTIME_ENTRY_LANE }));
+  // These execution targets can run the entry-load payload under Linux's job scope.
+  const compatible = ['nl1', 'windows2-linux', 'mac3-linux', 'nl3'];
+  const preferred = env.HAPPIER_COMMIT_TYPECHECK_WORKERS?.split(/\s+/u) ?? compatible;
+  const workers = [...new Set(preferred)].filter(worker => compatible.includes(worker));
   return async (base, head, forcedGraphs) => {
     const plan = await selectCommitTreeEntryGraphs({ repo, base, tree: head, phase: 'commit',
       fullCommitScope: forcedGraphs === 'all' });
     const selected = Array.isArray(forcedGraphs) ? plan.graphs.filter(graph => forcedGraphs.includes(graph)) : plan.selected;
     if (!selected.length) return { findings: [], results: [] };
     const trees = git(['rev-parse', `${base}^{tree}`, `${head}^{tree}`]).trim().split('\n');
-    for (const dispatch of workers) {
-      const run = await dispatch([...new Set(trees)], { label: `entry loads ${head}`, unavailable: () => null, toolingTree,
+    const blocked = [];
+    const incomplete = [];
+    for (const worker of workers) {
+      const dispatch = gitTreeWorker({ repo, state, env, log, workers: [worker], transport,
+        entry: 'scripts/workspaces/commitPackageTypecheck.mjs', resourceClass: 'gate-entry-loads', lane: RUNTIME_ENTRY_LANE });
+      const run = await dispatch([...new Set(trees)], { label: `entry loads ${head}`, unavailable: code => code, toolingTree,
         args: ['--worker-runtime-entry-loads', `--base=${trees[0]}`, `--tree=${trees[1]}`, `--graphs=${JSON.stringify(selected)}`] });
-      const line = run?.status === 0 && run.stdout.split('\n').find(row => row.startsWith(ROLLING_ENTRY_LOAD_RESULT));
-      if (!line) continue;
-      const result = JSON.parse(line.slice(ROLLING_ENTRY_LOAD_RESULT.length));
-      const judged = new Map(result.results.map(row => [row.graph, row.status]));
-      if (selected.every(graph => ['passed', 'failed'].includes(judged.get(graph)))) return result;
+      if (run === 'worker-unavailable') continue;
+      if (typeof run === 'string') {
+        incomplete.push(`${worker}: ${run}`);
+        continue;
+      }
+      const line = run.stdout?.split('\n').find(row => row.startsWith(ROLLING_ENTRY_LOAD_RESULT));
+      try {
+        const result = line ? JSON.parse(line.slice(ROLLING_ENTRY_LOAD_RESULT.length)) : null;
+        if (run.status === 75 && typeof result?.admissionBlocked === 'string') {
+          blocked.push(`${worker}: ${result.admissionBlocked}`);
+          log(`[rolling-entry-loads] ${head} worker admission refused: ${blocked.at(-1)}`);
+          continue;
+        }
+        if (run.status === 0 && Array.isArray(result?.results)) {
+          const judged = new Map(result.results.map(row => [row.graph, row.status]));
+          if (selected.every(graph => ['passed', 'failed'].includes(judged.get(graph)))) return result;
+        }
+        incomplete.push(`${worker}: no complete verdict (exit ${run.status ?? run.signal})`);
+      } catch (error) {
+        incomplete.push(`${worker}: invalid verdict (${error.message})`);
+      }
     }
-    throw new Error('neither nl1 nor nl3 returned a verdict for every selected graph');
+    if (!incomplete.length) {
+      throw new RollingEntryLoadAdmissionBlocked(blocked.join(' | ') || 'No eligible Linux worker in the executor pool.');
+    }
+    throw new Error([...blocked, ...incomplete].join(' | '));
   };
 }
 
@@ -1819,6 +1894,13 @@ async function workerRuntimeEntryLoads(argv, entry) {
   const worktree = join(state, 'worktree');
   mkdirSync(state, { recursive: true });
   return await withWorkspaceBundleLock(async () => {
+    const { assertCommitGateDisk } = await import('./commitGateScratch.mjs');
+    try { assertCommitGateDisk(process.env, state); }
+    catch (error) {
+      if (!reportRollingEntryLoadDiskRefusal(error)) throw error;
+      console.error(error.message);
+      return 75;
+    }
     const prepare = treeDependencyPreparer({ repo, state, worktreeRev: ref });
     if (!prepare.prepared(controllerTree)) {
       const request = { repo, trees: [controllerTree], ref };
@@ -2018,35 +2100,39 @@ export async function runRollingVerdictRound({ scopes, head, recorded, run, log,
 }
 
 async function rollingEntryLoads(repo) {
-  const state = commitPackageTypecheckStateDir(repo);
+  const env = process.env;
+  const state = commitPackageTypecheckStateDir(repo, env);
   const head = () => gitAt(repo)(['rev-parse', 'HEAD']).trim();
-  let announced = false;
+  const log = console.error;
+  const post = entry => postBoardEntry(repo, entry);
   for (;;) {
     let attempted;
     try {
       await withWorkspaceBundleLock(async () => {
         attempted = head();
-        const verdict = readRollingRuntimeEntryVerdict({ repo });
-        if (verdict?.revision === attempted && (verdict.status === 'GREEN' || verdict.culprit)) return;
-        const status = await rollingRuntimeEntryLoads({
-          repo, head: attempted, isCurrent: () => head() === attempted,
-          onAttribution: graph => {
-            if (announced) return;
-            announced = true;
-            postRollingStall(repo, attempted, 'Runtime entry-load attribution pending',
-              `The ${graph} graph failed. Historical replay is still pending and this tree cannot advance the QA green pointer.`);
-          },
-        });
+        const verdict = readRollingRuntimeEntryVerdict({ repo, env });
+        if (verdict?.revision === attempted && (verdict.status === 'GREEN' || verdict.culprit)) {
+          await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post });
+          return;
+        }
+        let status;
+        try {
+          status = await rollingRuntimeEntryLoads({
+            repo, head: attempted, env, post, log, isCurrent: () => head() === attempted,
+            onAttribution: graph => log(`[rolling-entry-loads] ${attempted} attribution pending for ${graph}`),
+          });
+        } catch (error) {
+          await publishRuntimeEntryLoadEpisode({ repo, state, head: attempted, env, log, post, error,
+            baseline: verdict?.status === 'RED' && !verdict.culprit ? verdict.base : verdict?.revision });
+          throw error;
+        }
         if (status === 0) {
           const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
           console.error(await kickQaGreenCheck({ repoDir: repo }));
-        } else if (status === 75) {
-          postRollingStall(repo, attempted, 'Runtime entry-load verdict stalled', 'The runtime pass left no verdict.');
         }
       }, { lockPath: join(state, 'runtime-entry-loads.lock'), timeoutMs: null, wait: false });
     } catch (error) {
       if (error?.code === WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE) return 0;
-      postRollingStall(repo, attempted ?? head(), 'Runtime entry-load verdict stalled', 'The runtime pass exited before recording a verdict.');
       throw error;
     }
     // A commit can arrive while the previous lock holder is releasing the lock.
