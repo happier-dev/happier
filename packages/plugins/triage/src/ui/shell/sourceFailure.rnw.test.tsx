@@ -148,8 +148,9 @@ describe('source failure presentation', () => {
       expect(notices).toHaveLength(1);
       const refresh = document.querySelector('[aria-label="Refresh"]');
       expect(refresh).not.toBeNull();
-      expect(refresh?.parentElement?.contains(notices[0]!)).toBe(true);
-      expect(stage.contains(notices[0]!)).toBe(false);
+      expect(notices[0]!.parentElement?.querySelector('[aria-label="Manage sources"]')).toBeTruthy();
+      expect(notices[0]!.compareDocumentPosition(stage) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(stage.compareDocumentPosition(refresh!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     }
     const manage = await fixture.getByRole('button', { name: 'Manage sources' });
     await expect(fixture.queryByRole('button', { name: 'Try again' })).resolves.toBeUndefined();

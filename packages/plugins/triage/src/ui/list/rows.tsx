@@ -1,14 +1,12 @@
 import type { TriageListSortFieldV1 } from '@happier-dev/triage-protocol/v1';
 import * as React from 'react';
 import {
-  Badge,
   BrandMark,
   Button,
   DragSource,
   DropTarget,
   HAPPIER_WORK_STATUS_SEMANTIC_TONE,
   Icon,
-  isHappierIconName,
   resolveHappierIconSize,
   Row,
   Stack,
@@ -165,48 +163,15 @@ export function readTriageRowMarkV1(
   kindGlyph: TriageSourceKindGlyphV1 | null = null,
 ): Readonly<{ name: IconName; tone: TextTone }> {
   const name = readTriageEntryGlyphV1(row.lifecyclePresentation, workflowSubject, kindGlyph);
-  // The chip beside it is the row's one loud fact, so a request's glyph stays ink; a failure's mark says so too.
+  // The words beside it carry the request, so its glyph stays ink. A failure's mark signals danger.
   const tone: TextTone = row.detailKind === 'presence' && row.tone !== 'neutral'
     ? row.tone
     : row.detailDanger === true ? 'danger' : 'secondary';
   return { name, tone };
 }
 
-/**
- * The tone of the detail header's attention badge: a required reason is the
- * entry's one loud fact, a suggestion stays quiet.
- */
-export function readTriageAttentionBadgeToneV1(level: 'required' | 'suggested'): TextTone {
-  return level === 'required' ? HAPPIER_WORK_STATUS_SEMANTIC_TONE.attention : 'secondary';
-}
-
-/** The table row's reason chip (one per row; the list's row key scopes it). */
+/** The table row's reason text (one per row, scoped by the list's row key). */
 export const TRIAGE_ROW_REASON_TEST_ID_V1 = 'triage-row-reason';
-
-/**
- * An attention reason as a chip, led by its mark: the row's "Why it's here" cell and the detail header draw
- * this one component, so a reason reads the same wherever it appears. A required reason takes the attention
- * tint; a suggestion ("Mentioned") stays a neutral chip, because amber is reserved for needs-you.
- */
-export function TriageAttentionReasonChip(props: Readonly<{
-  level: 'required' | 'suggested';
-  /** The reason is a failure, not a request (a severe security finding): rose, never amber. */
-  danger?: boolean;
-  label: string;
-  icon: string | null;
-  testID?: string;
-}>): React.ReactElement {
-  const icon = props.icon !== null && isHappierIconName(props.icon) ? props.icon : undefined;
-  return (
-    <Badge
-      variant="tinted"
-      tone={props.danger === true ? 'danger' : readTriageAttentionBadgeToneV1(props.level)}
-      value={props.label}
-      {...(props.testID === undefined ? {} : { testID: props.testID })}
-      {...(icon === undefined ? {} : { icon })}
-    />
-  );
-}
 
 /**
  * The colour of the trailing detail. A required-attention reason is the row's

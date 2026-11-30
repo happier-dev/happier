@@ -13,7 +13,6 @@ import {
   readTriageRowBylinePlaceV1,
   readTriageRowBylinePartsV1,
   readTriageAgentCellMarkV1,
-  readTriageAttentionBadgeToneV1,
   readTriageRowMarkV1,
   readTriageSignalCellMarkV1,
   triageListRowItemProps,
@@ -262,9 +261,6 @@ describe('a PRs & Issues entry row', () => {
     expect(readTriageRowMarkV1(displayRow({ lifecyclePresentation: 'resolved' }))).toEqual({ name: 'check', tone: 'secondary' });
     expect(readTriageRowMarkV1(displayRow({ lifecyclePresentation: null, detailKind: 'presence', tone: 'warning' })))
       .toEqual({ name: 'info', tone: 'warning' });
-    // The detail header's badge: a required reason needs you, a suggestion stays quiet (never blue).
-    expect(readTriageAttentionBadgeToneV1('required')).toBe('attention');
-    expect(readTriageAttentionBadgeToneV1('suggested')).toBe('secondary');
   });
 
   it('names the place alone once the designation is said beside the title, and the source address otherwise', () => {

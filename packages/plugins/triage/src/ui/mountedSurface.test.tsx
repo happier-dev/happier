@@ -1719,7 +1719,8 @@ describe('the mounted PRs & Issues surface', () => {
         // that the live Account had this many entries.
         await visibleTexts(shell, ['Acme issue 0']);
         expect(snapshot().pending).toBe('idle');
-        expect(document.querySelector('[role="status"][aria-label="2 sources need attention."]')).not.toBeNull();
+        const attention = [...document.querySelectorAll('[role="status"]')].map(sourceStatusName);
+        expect(attention.filter(line => line.includes('2 sources need attention.'))).toHaveLength(1);
         expect(document.body.textContent).not.toContain('GitHub workspace');
         expect(document.body.textContent).not.toContain('Bitbucket workspace');
         await expect(shell.queryByText('Refreshing')).resolves.toBeUndefined();
@@ -1869,7 +1870,7 @@ describe('the mounted PRs & Issues surface', () => {
             expect(snapshot().pending).not.toBe('idle');
             await visibleTexts(shell, ['Replace the duplicated normalizer', 'Middle change']);
             const statusLines = [...document.querySelectorAll<HTMLElement>('[role="status"]')].map(sourceStatusName);
-            expect(statusLines.filter(line => line === '1 source needs attention.')).toHaveLength(1);
+            expect(statusLines.filter(line => line.includes('1 source needs attention.'))).toHaveLength(1);
         } finally {
             await act(async () => { release(); await refresh; });
         }
