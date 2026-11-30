@@ -255,6 +255,7 @@ describe('defineLiveActivityBackgroundWakeTask', () => {
         const result = await mod.applyLiveActivityBackgroundWakeTaskPayload({
             payload: createWakePayload(),
             stateStore: storage,
+            readNativeSessionTarget: () => 'open-session:session-1?serverId=server-a',
             liveActivityFactory: { getInstances: () => [{ update, end: vi.fn(async () => undefined) }] },
         });
 
@@ -264,6 +265,27 @@ describe('defineLiveActivityBackgroundWakeTask', () => {
             new Date(1_801_000),
         );
         expect(storage.read(liveActivityKey('server-a', 'session-1'))?.snapshotFingerprint).toBe('fingerprint-new');
+    });
+
+    it('ignores a wake for the previously focused Session when the only native activity belongs to another Session', async () => {
+        const mod = await import('./defineLiveActivityBackgroundWakeTask');
+        const storage = mod.createLiveActivityBackgroundWakeStateStore(createMemoryStorage());
+        storage.remember({
+            activityInstanceKey: liveActivityKey('server-a', 'session-1'),
+            generatedAt: 500,
+            snapshotFingerprint: 'fingerprint-previous-focus',
+        });
+        const update = vi.fn(async () => undefined);
+        const end = vi.fn(async () => undefined);
+
+        await expect(mod.applyLiveActivityBackgroundWakeTaskPayload({
+            payload: createWakePayload(),
+            stateStore: storage,
+            readNativeSessionTarget: () => 'open-session:session-2?serverId=server-a',
+            liveActivityFactory: { getInstances: () => [{ update, end }] },
+        })).resolves.toEqual({ action: 'ignore', reason: 'activity_mismatch' });
+        expect(update).not.toHaveBeenCalled();
+        expect(end).not.toHaveBeenCalled();
     });
 
     it('does not mark a background wake update applied when no native activity exists', async () => {

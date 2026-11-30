@@ -3078,6 +3078,11 @@ export class ApiSessionClient extends EventEmitter {
         return await this.transcriptApi.enqueueSessionUserMessageWithDisposition(params);
     }
 
+    getActiveTurnStartedAtMs(): number | null {
+        return isActiveLatestTurnStatus(this.materializationRuntime.getLatestTurnStatus())
+            ? this.materializationRuntime.getLatestTurnStatusObservedAt() ?? null : null;
+    }
+
     private readSessionFollowRuleSourceFacts() {
         const ownerAccountId = this.metadataAuthorityKind === 'owner' ? readAccountIdFromToken(this.token) : null;
         if (!ownerAccountId || this.closed) return null;

@@ -1,13 +1,11 @@
-import { buildAgentRequestSemanticSummary } from '@happier-dev/protocol/activity/agentRequestSummary';
+import { projectLiveActivityAsk, selectLiveActivityPermissionChoices, type LiveActivityAsk } from '@happier-dev/protocol/activity/live/remoteUpdates';
 import { readSessionAwarenessWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import type { AttentionPreviewBehavior } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
 import { selectOldestPendingRequest, type SessionPendingRequest } from '@happier-dev/session-core/pending';
 
 import type { SessionActivityAttention } from '@/activity/attention/activityAttentionTypes';
-import { createActivitySurfaceSessionTarget, createLiveActivityAskTarget } from '@/activity/actions/activitySurfaceTargets';
 import { resolveAgentIdForPermissionUi } from '@/agents/catalog/resolve';
 import { readSessionBotFaceFacts } from '@/components/sessions/bots/face/sessionBotFaceFacts';
-import { formatPermissionRequestDisplaySummary, resolveRequestToolLabel } from '@/components/tools/shell/permissions/presentation/permissionRequestDisplaySummary';
 import { readSessionTurnStartedAtMs } from '@/sync/domains/session/awareness/useSessionAwareness';
 import {
     listSessionListPresentationPendingRequests,
@@ -19,12 +17,8 @@ import { readSessionPresentationAgentId, readSessionRowPresentationAgentId } fro
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { resolveSessionPermissionBehavior } from '@/sync/ops/sessionPermissionAnswers';
 import {
-    getSessionPermissionChoiceKind,
     resolveSessionPermissionChoices,
-    resolveSessionPermissionChoiceShortLabels,
-    selectPrimaryPermissionChoice,
 } from '@/sync/ops/sessionPermissionChoices';
-import { t } from '@/text';
 import { deriveTranscriptInteractionFromSession } from '@/utils/sessions/deriveTranscriptInteraction';
 
 export type LiveActivityPendingAction = Readonly<{
@@ -36,21 +30,7 @@ export type LiveActivityPendingAction = Readonly<{
 export type LiveActivitySessionFacts = Readonly<{
     work: Readonly<Pick<ReturnType<typeof readSessionAwarenessWorkStatusV1>, 'bucket' | 'tone'>>;
     turnStartedAtMs: number | null;
-    ask: Readonly<{
-        kind: 'permission' | 'question';
-        requestId: string;
-        sinceMs: number | null;
-        summary: string | null;
-        choices: readonly Readonly<{
-            id: string;
-            kind: 'approve' | 'deny';
-            label: string;
-            accessibilityLabel: string;
-            primary: boolean;
-            target: string;
-        }>[];
-        replyTarget: string | null;
-    }> | null;
+    ask: LiveActivityAsk | null;
     identity: Readonly<{ kind: 'agent' | 'bot' | 'planet'; assetKey: string }>;
     pendingAction: LiveActivityPendingAction | null;
     requiresUnlock: true;
@@ -76,7 +56,7 @@ export function readLiveActivityAskRequest(candidate: SessionActivityAttention):
         : 'agentState' in session ? listPendingSessionRequests(session) : []);
 }
 
-export function readLiveActivityPermissionChoices(candidate: SessionActivityAttention, request: SessionPendingRequest) {
+function readPermissionOffers(candidate: SessionActivityAttention, request: SessionPendingRequest) {
     const { session, presentationSource } = candidate;
     if (!deriveTranscriptInteractionFromSession({
         access: session.access,
@@ -99,11 +79,11 @@ export function readLiveActivityPermissionChoices(candidate: SessionActivityAtte
         suggestions: request.permissionSuggestions,
         permissionBehavior,
         mcpTool: request.mcpTool,
-    }).filter(choice => {
-        if (choice.availability?.allowed === false) return false;
-        const kind = getSessionPermissionChoiceKind(choice);
-        return kind === 'approve' || kind === 'deny';
-    });
+    }).map(choice => ({ ...choice, decision: choice.decision ?? choice.response.decision }));
+}
+
+export function readLiveActivityPermissionChoices(candidate: SessionActivityAttention, request: SessionPendingRequest) {
+    return selectLiveActivityPermissionChoices(readPermissionOffers(candidate, request));
 }
 
 export function buildLiveActivitySessionFacts(params: Readonly<{
@@ -129,39 +109,17 @@ export function buildLiveActivitySessionFacts(params: Readonly<{
     if (!request) return { ...facts, ask: null };
 
     const kind = request.kind === 'permission' ? 'permission' : 'question';
-    const sessionTarget = createActivitySurfaceSessionTarget(
-        candidate.sessionId, candidate.serverId ?? candidate.session.serverId,
-    );
-    const choices = kind === 'permission' && params.allowActions ? readLiveActivityPermissionChoices(candidate, request) : [];
-    const primary = selectPrimaryPermissionChoice(choices);
-    const shortLabels = resolveSessionPermissionChoiceShortLabels(choices);
-    let summary: string | null = null;
-    if (params.showSummary) {
-        const toolLabel = resolveRequestToolLabel({ toolName: request.tool, toolInput: request.arguments, mcpTool: request.mcpTool });
-        summary = kind === 'permission'
-            ? formatPermissionRequestDisplaySummary({ toolName: request.tool, toolInput: request.arguments, toolLabel })
-            : buildAgentRequestSemanticSummary({ kind: request.kind, toolName: request.tool, toolInput: request.arguments, toolLabel }).firstQuestionText;
-    }
+    const choices = kind === 'permission' && params.allowActions ? readPermissionOffers(candidate, request) : [];
     return {
         ...facts,
-        ask: {
+        ask: projectLiveActivityAsk({
+            sessionId: candidate.sessionId,
+            serverId: candidate.serverId ?? candidate.session.serverId,
             kind,
             requestId: request.id,
             sinceMs: request.createdAt,
-            summary,
-            choices: choices.map(choice => {
-                const choiceKind = getSessionPermissionChoiceKind(choice) === 'deny' ? 'deny' : 'approve';
-                const fallbackLabel = choiceKind === 'deny' ? t('notifications.actions.deny') : t('settingsDesktop.overlay.notchAllowOnce');
-                return {
-                    id: choice.id,
-                    kind: choiceKind,
-                    label: params.showSummary ? shortLabels.get(choice.id) ?? choice.label : fallbackLabel,
-                    accessibilityLabel: params.showSummary ? choice.label : fallbackLabel,
-                    primary: choice.id === primary,
-                    target: createLiveActivityAskTarget(sessionTarget, request.id, choice.id),
-                };
-            }),
-            replyTarget: kind === 'question' ? createLiveActivityAskTarget(sessionTarget, request.id, null) : null,
-        },
+            ...(params.showSummary ? { tool: { name: request.tool, input: request.arguments } } : {}),
+            permissionChoices: choices,
+        }),
     };
 }

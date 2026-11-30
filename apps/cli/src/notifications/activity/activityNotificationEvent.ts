@@ -5,6 +5,18 @@ import type { MachineGuardActivityNotificationV1 } from '@happier-dev/protocol/a
 import type { MachineVitalsNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { SessionFollowUpdateNotificationV1, RunFollowUpdateNotificationV1, DiscussionFollowUpdateNotificationV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import type { AccountNoticeArtifactHeaderV1, ServiceHealthNoticeNotificationV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/nativeChoicesV1';
+
+export type LiveActivityRequestFacts = Readonly<{
+  cleared?: false;
+  sinceMs: number;
+  turnStartedAtMs: number | null;
+  nativeChoices?: NativePermissionChoicesV1 | null;
+  toolInput?: unknown;
+}> | Readonly<{
+  cleared: true;
+  turnStartedAtMs: number;
+}>;
 
 export type ActivityNotificationEvent =
   | ServiceHealthNoticeNotificationV1
@@ -51,6 +63,7 @@ export type ActivityNotificationEvent =
     toolName: string;
     toolInput?: unknown;
     toolDetails?: string | null;
+    liveActivityRequest?: LiveActivityRequestFacts;
   }>
   | Readonly<{
     topic: 'connected_service_account_switch';

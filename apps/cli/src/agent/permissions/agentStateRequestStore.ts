@@ -251,6 +251,7 @@ type SessionLike = Readonly<{
     updateAgentStateRequestSettlement: (updater: (state: AgentState) => AgentState) => Promise<void>;
     getAgentStateSnapshot?: () => AgentState | null | undefined;
     getMetadataSnapshot?: () => unknown;
+    getActiveTurnStartedAtMs?: () => number | null;
     subscribeToSessionConnectionState?: (listener: (state: Readonly<{ phase: string }>) => void) => () => void;
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
@@ -1727,7 +1728,11 @@ export class AgentStateRequestStore {
             }
         }
         try {
-            this.permissionRequestPushNotifier?.markCompleted(permissionId);
+            this.permissionRequestPushNotifier?.markCompleted(permissionId, () => {
+                const state = this.target.readState();
+                if (!state || this.isSessionArchived() || Object.keys(state.requests ?? {}).length > 0) return null;
+                return this.session?.getActiveTurnStartedAtMs?.() ?? null;
+            });
         } catch {
             // ignore
         }
@@ -1871,6 +1876,14 @@ export class AgentStateRequestStore {
                 const policies = contribution?.sourceSessionId === session.sessionId
                     ? contribution.requests?.find(candidate => candidate.requestId === requestId)?.policies : undefined;
                 return { isCurrent, ...(request.turnId ? { turnId: request.turnId } : {}),
+                    ...(typeof request.createdAt === 'number' ? {
+                        liveActivityRequest: {
+                            sinceMs: request.createdAt,
+                            turnStartedAtMs: session.getActiveTurnStartedAtMs?.() ?? null,
+                            nativeChoices: request.nativeChoices,
+                            toolInput: request.arguments,
+                        },
+                    } : {}),
                     ...(policies ? { admittedRulePolicies: policies } : {}),
                     onNotifiedAt: (notifiedAtMs: number) => {
                         updateAgentStateBestEffort(

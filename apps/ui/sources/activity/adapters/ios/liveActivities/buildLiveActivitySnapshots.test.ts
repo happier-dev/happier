@@ -326,7 +326,7 @@ describe('buildLiveActivitySnapshots', () => {
         });
 
         expect(snapshots[0]?.previewText).toBeNull();
-        expect(snapshots[0]?.statusText).toBeTruthy();
+        expect(snapshots[0]?.attentionState).toBe('permission_required');
     });
 
     it('adds a stale timestamp to live activity snapshots', () => {

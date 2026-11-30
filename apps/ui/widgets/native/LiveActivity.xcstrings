@@ -1,0 +1,261 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    "liveActivity.allowOnce": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Allow once" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permet una vegada" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Einmal erlauben" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permitir una vez" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autoriser une fois" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Consenti una volta" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "一度だけ許可" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zezwól raz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permitir uma vez" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешить один раз" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "仅允许一次" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "僅允許一次" } }
+      }
+    },
+    "liveActivity.deny": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Deny" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Denega" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Ablehnen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Denegar" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Refuser" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Nega" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "拒否" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odmów" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Negar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отклонить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "拒绝" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "拒絕" } }
+      }
+    },
+    "liveActivity.done": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Done" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Fet" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Erledigt" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Hecho" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Fatto" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Gotowe" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Feito" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Готово" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "完成" } }
+      }
+    },
+    "liveActivity.failed": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Failed" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Ha fallat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Fehlgeschlagen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Falló" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Échec" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non riuscito" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "失敗" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Niepowodzenie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Falhou" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ошибка" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "失败" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "失敗" } }
+      }
+    },
+    "liveActivity.finished": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Finished" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Acabat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Abgeschlossen" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Finalizado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Terminé" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Terminato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "完了" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Zakończono" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Concluído" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Завершено" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已完成" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已完成" } }
+      }
+    },
+    "liveActivity.idle": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Idle" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Inactiu" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Inaktiv" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Inactivo" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Inactif" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Inattivo" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "待機中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Bezczynna" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Inativo" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ожидание" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "空闲" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "閒置" } }
+      }
+    },
+    "liveActivity.moreNeedYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "More need you (%lld)" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Més sessions et necessiten (%lld)" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Weitere Sitzungen brauchen dich (%lld)" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Más sesiones te necesitan (%lld)" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autres sessions à traiter (%lld)" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Altre sessioni da seguire (%lld)" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "ほかに %lld 件の対応が必要" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Inne sesje wymagają uwagi (%lld)" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Mais sessões precisam de si (%lld)" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Другие сеансы требуют внимания (%lld)" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "另有 %lld 个会话需要处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "另有 %lld 個工作階段需要處理" } }
+      }
+    },
+    "liveActivity.needsYou": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Needs you" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Et necessita" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Braucht dich" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Te necesita" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Vous sollicite" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Ha bisogno di te" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "対応が必要" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wymaga uwagi" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Precisa de si" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Требуется ваше внимание" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "需要你处理" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "需要你處理" } }
+      }
+    },
+    "liveActivity.offline": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Fora de línia" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Sin conexión" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Hors ligne" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "オフライン" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Offline" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Не в сети" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "离线" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "離線" } }
+      }
+    },
+    "liveActivity.permission": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Permission" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Permís" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Berechtigung" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Permiso" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Autorisation" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Autorizzazione" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "権限" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Uprawnienie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Permissão" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Разрешение" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "权限" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "權限" } }
+      }
+    },
+    "liveActivity.question": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Frage" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Pregunta" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Question" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Domanda" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "質問" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pytanie" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Pergunta" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Вопрос" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "问题" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "問題" } }
+      }
+    },
+    "liveActivity.reply": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Reply" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Respon" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Antworten" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Responder" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Répondre" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Rispondi" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "返信" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Odpowiedz" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Responder" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Ответить" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "回复" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "回覆" } }
+      }
+    },
+    "liveActivity.sending": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Sending…" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "S’està enviant…" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Wird gesendet…" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Enviando…" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Envoi…" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Invio…" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "送信中…" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Wysyłanie…" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A enviar…" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Отправка…" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "正在发送…" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "正在傳送…" } }
+      }
+    },
+    "liveActivity.stale": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Out of date" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Desactualitzat" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Veraltet" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Desactualizado" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "Obsolète" } },
+        "it": { "stringUnit": { "state": "translated", "value": "Non aggiornato" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "未更新" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Nieaktualne" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "Desatualizado" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "Устарело" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "已过时" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "已過時" } }
+      }
+    },
+    "liveActivity.working": {
+      "extractionState": "manual",
+      "localizations": {
+        "en": { "stringUnit": { "state": "translated", "value": "Working" } },
+        "ca": { "stringUnit": { "state": "translated", "value": "Treballant" } },
+        "de": { "stringUnit": { "state": "translated", "value": "Arbeitet" } },
+        "es": { "stringUnit": { "state": "translated", "value": "Trabajando" } },
+        "fr": { "stringUnit": { "state": "translated", "value": "En cours" } },
+        "it": { "stringUnit": { "state": "translated", "value": "In corso" } },
+        "ja": { "stringUnit": { "state": "translated", "value": "作業中" } },
+        "pl": { "stringUnit": { "state": "translated", "value": "Pracuje" } },
+        "pt": { "stringUnit": { "state": "translated", "value": "A trabalhar" } },
+        "ru": { "stringUnit": { "state": "translated", "value": "В работе" } },
+        "zh-Hans": { "stringUnit": { "state": "translated", "value": "工作中" } },
+        "zh-Hant": { "stringUnit": { "state": "translated", "value": "工作中" } }
+      }
+    }
+  },
+  "version": "1.0"
+}

@@ -13,7 +13,6 @@ import { createLiveActivitySelectionSpec } from '@/activity/selection/activitySu
 import { resolveActivitySurfaceSlots } from '@/activity/selection/resolveActivitySurfaceSlots';
 import type { SessionPresentationRecord as Session } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
 import type { ActivityInstanceAddress, SessionAddress } from '@/sync/domains/session/sessionAddress';
-import { t } from '@/text';
 
 import {
     buildHappierFocusLiveActivityIdentity,
@@ -44,20 +43,10 @@ export type LiveActivitySnapshot = Partial<LiveActivitySessionFacts> & Readonly<
     relevanceScore: number;
     defaultTarget: string;
     sessionTarget: string;
-    overflowCount: number;
-    totalAttentionCount: number;
+    overflowCount: number | null;
+    totalAttentionCount: number | null;
     allowActionButtons: boolean;
-    labels: Readonly<{
-        title: string;
-        openLabel: string;
-        inboxLabel: string;
-        attentionLabel: string;
-        replyLabel?: string;
-        sendingLabel?: string;
-        doneLabel?: string;
-        failedLabel?: string;
-        stateWord?: string;
-    }>;
+    titleKey?: 'liveActivity.state';
 }>;
 
 export function buildLiveActivitySnapshots(params: Readonly<{
@@ -121,10 +110,11 @@ export function buildLiveActivitySnapshots(params: Readonly<{
             sessionId: card.sessionId,
             activityName: identity.activityName,
             activityInstanceKey: buildLiveActivityInstanceKey(identity),
-            title: card.title,
+            title: card.liveActivity.previewCeiling === 'status_only' ? '' : card.title,
+            ...(card.liveActivity.previewCeiling === 'status_only' ? { titleKey: 'liveActivity.state' as const } : {}),
             subtitle: card.contextLine ?? card.subtitle,
             previewText: card.previewText,
-            statusText: card.statusText,
+            statusText: null,
             attentionState: card.attentionState,
             presentationTemplate: budget.template,
             apnsPriority: budget.apnsPriority,
@@ -135,17 +125,6 @@ export function buildLiveActivitySnapshots(params: Readonly<{
             overflowCount: slots.overflowCount,
             totalAttentionCount: overview.counts.totalAttention,
             allowActionButtons: params.policy.liveActivities.allowActionButtons,
-            labels: {
-                title: 'Happier',
-                openLabel: t('common.open'),
-                inboxLabel: t('tabs.inbox'),
-                attentionLabel: t('settingsNotifications.activitySurfaces.widgets.attentionTitle'),
-                replyLabel: t('notifications.actions.questionReply'),
-                sendingLabel: t('planOutput.sending'),
-                doneLabel: t('common.done'),
-                failedLabel: t('inbox.failed'),
-                stateWord: candidate.workStatus.word,
-            },
         });
         return snapshot ? [snapshot] : [];
     });

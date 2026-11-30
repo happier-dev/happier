@@ -15302,9 +15302,22 @@ target. The receiving Home applies that ceiling before direct APNs, hosted relay
 or Expo background-wake delivery. Missing ceilings on retained targets resolve to
 `status_only`. A title-only target receives the permitted Session title and a
 status-only target receives a generic title. Both omit the preview, contextual
-subtitle, and request details. An interruptive APNs alert uses generic text. The new app
+subtitle, and ask. An interruptive APNs alert uses generic text. The new app
 sends the ceiling on registration, so a Home running the older strict wire
 schema refuses that registration and the phone continues with its local activity.
+
+Current Live Activity replacements share the local content projector and the
+compact permission choice projection. Replacement targets stay bound to the
+registered Home and Session. The Expo background-wake fallback verifies the
+active native Session target before it applies a replacement or dismissal.
+App binaries without that native lookup continue to get on-device updates and
+can use direct APNs when enrolled. iOS resolves labels from the widget extension's
+string catalog. The remote writer sends null for unknown attention counts and
+omits the local pending action. A replacement can hide an in-flight sending
+line or the overflow row until the next on-device snapshot. The current Home
+and client still read the older 0.3 content shape with pretranslated labels.
+An older strict Home may reject the new remote shape, leaving on-device updates
+available.
 
 Device-local ready and request preview overrides are separate fields under the
 existing `attentionDeviceOverridesV1.localNotifications` owner. The request

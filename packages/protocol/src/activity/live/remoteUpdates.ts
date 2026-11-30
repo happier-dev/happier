@@ -5,8 +5,12 @@ import { PUSH_NOTIFICATION_BUNDLED_SOUND_FILES } from '../../push/pushNotificati
 import type { AttentionPreviewBehavior } from '../../account/settings/attentionDeliveryPolicy.js';
 import {
   readSessionPresentationStateWorkStatusV1,
+  SESSION_WORK_STATUS_BUCKETS_V1,
+  SESSION_WORK_STATUS_TONES_V1,
   SessionAwarenessPresentationStateV1Schema,
 } from '../../sessions/awareness/presentationV1.js';
+import type { NativePermissionChoicesV1, NativePermissionChoiceAvailabilityV1 } from '../../sessions/permissions/nativeChoicesV1.js';
+import { buildAgentRequestSemanticSummary } from '../agentRequestSummary.js';
 
 export const HAPPIER_FOCUS_LIVE_ACTIVITY_NAME = 'HappierFocusLiveActivity';
 
@@ -20,6 +24,84 @@ export const HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS = {
   inboxLabel: 'Inbox',
   attentionLabel: 'Attention',
 } as const;
+
+export const LIVE_ACTIVITY_ASK_TARGET_PREFIX = 'live-activity-ask:';
+
+export function createLiveActivityAskTarget(sessionTarget: string, requestId: string, choiceId: string | null): string {
+  return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify([sessionTarget, requestId, choiceId]));
+}
+
+const LiveActivityAskSchema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['permission', 'question']),
+  requestId: z.string(),
+  sinceMs: z.nullable(TimestampMsSchema),
+  summary: z.nullable(z.string()),
+  choices: z.readonly(z.array(z.strictObject({
+    id: z.string(),
+    kind: z.enum(['approve', 'deny']),
+    labelKey: z.enum(['liveActivity.allowOnce', 'liveActivity.deny']),
+    primary: z.boolean(),
+    target: z.string(),
+  }))),
+  replyTarget: z.nullable(z.string()),
+}));
+export type LiveActivityAsk = z.infer<typeof LiveActivityAskSchema>;
+
+type LiveActivityPermissionChoice = Readonly<{
+  id: string;
+  decision?: NativePermissionChoicesV1['choices'][number]['decision'];
+  scope?: NativePermissionChoicesV1['choices'][number]['scope'];
+  availability?: NativePermissionChoiceAvailabilityV1;
+}>;
+
+export function selectLiveActivityPermissionChoices<T extends LiveActivityPermissionChoice>(offers: readonly T[]): T[] {
+  return offers.filter(choice => choice.availability?.allowed !== false
+    && (choice.decision === 'denied' || (choice.decision !== 'abort' && choice.scope === 'once')));
+}
+
+/** Compact actions offer only an occurrence grant and a refusal, using the producer's operands. */
+export function projectLiveActivityAsk(input: Readonly<{
+  sessionId: string;
+  serverId?: string | null;
+  kind: LiveActivityAsk['kind'];
+  requestId: string;
+  sinceMs: number | null;
+  summary?: string | null;
+  tool?: Readonly<{ name: string; input: unknown }>;
+  permissionChoices?: readonly LiveActivityPermissionChoice[];
+}>): LiveActivityAsk {
+  const { kind, requestId, sinceMs } = input;
+  const details = input.tool && buildAgentRequestSemanticSummary({
+    kind: kind === 'question' ? 'user_action' : 'permission',
+    toolName: input.tool.name,
+    toolInput: input.tool.input,
+  });
+  const summary = (kind === 'question' ? details?.firstQuestionText
+    : details?.permissionTitle ?? details?.shellCommand ?? details?.filePath) ?? input.summary ?? null;
+  const sessionTarget = createActivityLiveSessionTarget(input.sessionId, input.serverId);
+  const choices: LiveActivityAsk['choices'][number][] = [];
+  let pickedPrimary = false;
+  if (kind === 'permission') {
+    for (const choice of selectLiveActivityPermissionChoices(input.permissionChoices ?? [])) {
+      const deny = choice.decision === 'denied';
+      const primary: boolean = !deny && !pickedPrimary;
+      if (primary) pickedPrimary = true;
+      choices.push({
+        id: choice.id,
+        kind: deny ? 'deny' : 'approve',
+        labelKey: deny ? 'liveActivity.deny' : 'liveActivity.allowOnce',
+        primary,
+        target: createLiveActivityAskTarget(sessionTarget, requestId, choice.id),
+      });
+    }
+    // Transcript choices and raw offers may arrive ordered differently.
+    choices.sort((a, b) => Number(b.kind === 'approve') - Number(a.kind === 'approve'));
+  }
+  return {
+    kind, requestId, sinceMs, summary, choices,
+    replyTarget: kind === 'question' ? createLiveActivityAskTarget(sessionTarget, requestId, null) : null,
+  };
+}
 
 export function createActivityLiveSessionTarget(sessionId: string, serverId?: string | null): string {
   const target = `open-session:${encodeURIComponent(sessionId)}`;
@@ -127,15 +209,24 @@ export const HappierFocusLiveActivityContentStateV1Schema = lazyZodSchema(() => 
     attentionState: HappierFocusLiveActivityAttentionStateSchema,
     defaultTarget: z.string().check(z.trim(), z.minLength(1)),
     sessionTarget: z.string().check(z.trim(), z.minLength(1)),
-    overflowCount: z.number().check(z.int(), z.nonnegative()),
-    totalAttentionCount: z.number().check(z.int(), z.nonnegative()),
+    overflowCount: z.nullable(z.number().check(z.int(), z.nonnegative())),
+    totalAttentionCount: z.nullable(z.number().check(z.int(), z.nonnegative())),
     allowActionButtons: z.boolean(),
-    labels: z.strictObject({
+    work: z.optional(z.strictObject({
+      bucket: z.enum(SESSION_WORK_STATUS_BUCKETS_V1),
+      tone: z.enum(SESSION_WORK_STATUS_TONES_V1),
+    })),
+    turnStartedAtMs: z.optional(z.nullable(TimestampMsSchema)),
+    ask: z.optional(z.nullable(LiveActivityAskSchema)),
+    requiresUnlock: z.optional(z.literal(true)),
+    titleKey: z.optional(z.literal('liveActivity.state')),
+    // Older 0.3 senders supplied pretranslated copy.
+    labels: z.optional(z.strictObject({
       title: z.string(),
       openLabel: z.string(),
       inboxLabel: z.string(),
       attentionLabel: z.string(),
-    }),
+    })),
   }).check(z.superRefine(addPayloadSizeIssue)));
 export type HappierFocusLiveActivityContentStateV1 =
   z.infer<typeof HappierFocusLiveActivityContentStateV1Schema>;
@@ -143,26 +234,31 @@ export type HappierFocusLiveActivityContentStateV1 =
 type LiveActivityDisplay = Pick<HappierFocusLiveActivityContentStateV1,
   'generatedAt' | 'staleAt' | 'sessionId' | 'title' | 'subtitle' | 'previewText' | 'statusText' | 'attentionState'>;
 type LiveActivityContentContext = Pick<HappierFocusLiveActivityContentStateV1,
-  'overflowCount' | 'totalAttentionCount' | 'allowActionButtons' | 'labels'>;
+  'overflowCount' | 'totalAttentionCount' | 'allowActionButtons'>;
 
 /** Assembles the render contract after the caller supplies the display facts it owns. */
 export function projectHappierFocusLiveActivityContent<
-  TDisplay extends LiveActivityDisplay,
+  TDisplay extends LiveActivityDisplay & Partial<Pick<HappierFocusLiveActivityContentStateV1,
+    'work' | 'turnStartedAtMs' | 'ask' | 'titleKey'>>,
   TContext extends Partial<LiveActivityContentContext>,
 >(
   display: TDisplay,
   context: TContext & Readonly<{ serverId?: string | null; openInbox?: boolean }>,
 ) {
   const sessionTarget = createActivityLiveSessionTarget(display.sessionId, context.serverId);
+  const { bucket, tone } = readSessionPresentationStateWorkStatusV1(display.attentionState);
   return fitLiveActivityContent({
     ...display,
+    work: display.work ?? { bucket, tone },
+    turnStartedAtMs: display.turnStartedAtMs ?? null,
+    ask: display.ask ?? null,
+    requiresUnlock: true as const,
     version: 1 as const,
     sessionTarget,
     defaultTarget: context.openInbox ? 'open-inbox' : sessionTarget,
-    overflowCount: context.overflowCount ?? 0,
-    totalAttentionCount: context.totalAttentionCount ?? 1,
+    overflowCount: context.overflowCount ?? null,
+    totalAttentionCount: context.totalAttentionCount ?? null,
     allowActionButtons: context.allowActionButtons ?? false,
-    labels: { ...HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS, ...context.labels },
   }, encodeHappierFocusLiveActivityContent);
 }
 
@@ -245,12 +341,13 @@ export function projectLiveActivityRemoteUpdateForPreview(
     ? 'Working' : HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
   const projected = {
     ...contentState,
-    title: ceiling === 'status_only' ? status : contentState.title,
+    title: ceiling === 'status_only' ? (contentState.labels ? status : '') : contentState.title,
+    ...(ceiling === 'status_only' && !contentState.labels ? { titleKey: 'liveActivity.state' as const } : {}),
     subtitle: null,
     previewText: null,
     statusText: null,
     allowActionButtons: false,
-    labels: HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS,
+    ask: null,
     defaultTarget: 'open-inbox',
     sessionTarget: createActivityLiveSessionTarget(request.activityKey.sessionId, request.activityKey.serverId),
   };

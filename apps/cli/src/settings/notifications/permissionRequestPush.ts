@@ -13,6 +13,7 @@ import {
 import { logger } from '@/ui/logger';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
 
 export type PermissionRequestPushSender = LiveActivityRemoteSenderCandidate & SessionNotificationContextReader & ExpoPushActivityNotificationSender;
 
@@ -33,6 +34,7 @@ export async function sendAgentRequestPushNotificationAsync(params: Readonly<{
   settingsSecretsReadKeys?: ReadonlyArray<Uint8Array | null | undefined>;
   toolInput?: unknown;
   toolDetails?: string | null;
+  liveActivityRequest?: LiveActivityRequestFacts;
   followEvent?: FollowEventV1;
   admittedRulePolicies?: readonly FollowPolicyV1[];
   isCurrent?: () => boolean;
@@ -61,6 +63,7 @@ export async function sendAgentRequestPushNotificationAsync(params: Readonly<{
         toolName: params.toolName,
         toolInput: params.toolInput,
         toolDetails: details,
+        ...(params.liveActivityRequest ? { liveActivityRequest: params.liveActivityRequest } : {}),
       },
     });
     if (result.deliveredChannels > 0) return { status: 'delivered' };

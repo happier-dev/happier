@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 
-import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH, LiveActivityRemoteUpdateRequestV1Schema, projectHappierFocusLiveActivityContent, truncateLiveActivityText } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { HAPPIER_FOCUS_LIVE_ACTIVITY_NAME, HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS, LIVE_ACTIVITY_ALERT_TITLE_MAX_LENGTH, LIVE_ACTIVITY_ALERT_BODY_MAX_LENGTH, LiveActivityRemoteUpdateRequestV1Schema, projectHappierFocusLiveActivityContent, projectLiveActivityAsk, truncateLiveActivityText } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { readSessionPresentationStateWorkStatusV1 } from '@happier-dev/protocol/sessions/awareness/presentationV1';
 import { resolveExpoNotificationSoundName } from '@happier-dev/protocol/push/pushNotificationActions';
 import { resolveAttentionPushSoundId } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicyDecision';
 import type { AttentionDeliveryDecision, HappierFocusLiveActivityAttentionState, HappierFocusLiveActivityContentStateV1, LiveActivityRemoteTransportMode, LiveActivityRemoteUpdateRequestV1 } from '@happier-dev/protocol';
@@ -42,12 +43,10 @@ function resolveAttentionState(event: ActivityNotificationEvent): HappierFocusLi
 
 function resolveTitle(params: Readonly<{
   event: LiveActivityNotificationEvent;
-  notificationTitle: string;
   previewBehavior: AttentionDeliveryDecision['previewBehavior'];
 }>): string {
-  if (params.previewBehavior === 'status_only') return HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
+  if (params.previewBehavior === 'status_only') return '';
   return normalizeText(params.event.sessionTitle)
-    ?? normalizeText(params.notificationTitle)
     ?? HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title;
 }
 
@@ -63,9 +62,7 @@ function resolveSubtitle(params: Readonly<{
   if (event.topic === 'permission_request' || event.topic === 'user_action_request') {
     return normalizeText(event.toolName);
   }
-  if (event.topic === 'connected_service_account_switch') return 'Provider account switched';
-  if (event.topic === 'connected_service_quota_recovered') return 'Provider quota recovered';
-  return 'Provider quota blocked';
+  return null;
 }
 
 function resolveGenericStatusText(event: ActivityNotificationEvent): string {
@@ -129,6 +126,7 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
   serverId: string;
   nowMs: number;
   requestId?: string;
+  settledFinished?: boolean;
 }>): LiveActivityRemoteUpdateRequestV1 | null {
   if (params.decision.delivery === 'suppress') return null;
   const event = params.event;
@@ -150,39 +148,58 @@ export function buildLiveActivityRemoteUpdateRequest(params: Readonly<{
     readyIncludeMessageText: params.decision.previewBehavior === 'include_preview',
     requestIncludeMessageText: params.decision.previewBehavior === 'include_preview',
   });
+  const fullPreview = params.decision.previewBehavior === 'include_preview';
+  const requestEvent = event.topic === 'permission_request' || event.topic === 'user_action_request' ? event : null;
+  const requestFacts = requestEvent?.liveActivityRequest;
+  const cleared = requestFacts?.cleared === true;
+  const ask = requestEvent && !cleared && fullPreview ? projectLiveActivityAsk({
+    sessionId: event.sessionId,
+    serverId,
+    kind: requestEvent.topic === 'permission_request' ? 'permission' : 'question',
+    requestId: requestEvent.requestId,
+    sinceMs: requestFacts?.sinceMs ?? null,
+    tool: { name: requestEvent.toolName, input: requestFacts?.toolInput ?? requestEvent.toolInput },
+    summary: built.toolDetails,
+    permissionChoices: requestFacts?.nativeChoices?.choices,
+  }) : null;
+  const attentionState = cleared ? 'thinking' : resolveAttentionState(event);
+  const { bucket, tone } = readSessionPresentationStateWorkStatusV1(
+    event.topic === 'ready' && params.settledFinished ? 'ready' : attentionState,
+    params.settledFinished,
+  );
   const contentState = projectHappierFocusLiveActivityContent({
     generatedAt: params.nowMs,
     staleAt,
     sessionId: event.sessionId,
     title: resolveTitle({
       event,
-      notificationTitle: built.title,
       previewBehavior: params.decision.previewBehavior,
     }),
-    subtitle: resolveSubtitle({
+    subtitle: cleared ? null : resolveSubtitle({
       event,
       previewBehavior: params.decision.previewBehavior,
     }),
-    previewText: resolvePreviewText({
+    previewText: cleared ? null : resolvePreviewText({
       event,
       notificationBody: built.body,
       toolDetails: built.toolDetails,
       previewBehavior: params.decision.previewBehavior,
     }),
-    statusText: resolveStatusText({
-      event,
-      notificationBody: built.body,
-      previewBehavior: params.decision.previewBehavior,
-    }),
-    attentionState: resolveAttentionState(event),
-  }, { serverId, openInbox: true });
+    statusText: null,
+    ...(params.decision.previewBehavior === 'status_only' ? { titleKey: 'liveActivity.state' as const } : {}),
+    attentionState,
+    work: { bucket, tone },
+    turnStartedAtMs: requestFacts?.turnStartedAtMs ?? null,
+    ask,
+  }, { serverId, allowActionButtons: ask !== null });
   if (!contentState) return null;
 
-  const interruptiveAlert = resolveInterruptiveAlert({
+  const interruptiveAlert = cleared ? undefined : resolveInterruptiveAlert({
     event,
     decision: params.decision,
-    title: contentState.title,
-    body: contentState.statusText ?? contentState.title,
+    title: contentState.title || HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title,
+    body: resolveStatusText({ event, notificationBody: built.body, previewBehavior: params.decision.previewBehavior })
+      ?? HAPPIER_FOCUS_LIVE_ACTIVITY_LABELS.title,
   });
 
   const request = {

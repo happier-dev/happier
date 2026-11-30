@@ -51,6 +51,10 @@ private enum LiveActivityType {
   static let glyph = Font.system(size: 14, weight: .semibold)
 }
 
+private func liveActivityString(_ key: String) -> String {
+  NSLocalizedString(key, tableName: "LiveActivity", comment: "")
+}
+
 // MARK: - Snapshot (decoded JSON; every field optional so an older activity still renders)
 
 struct LiveActivityIdentity: Decodable, Hashable {
@@ -65,7 +69,8 @@ struct LiveActivityWork: Decodable, Hashable {
 
 struct LiveActivityChoice: Decodable, Hashable {
   let id: String
-  let label: String
+  let label: String?
+  let labelKey: String?
   /// The permission-choice owner's primary (Allow once); it gets the one filled button.
   let primary: Bool?
   /// "approve" or "deny" (getSessionPermissionChoiceKind); question answers carry "option".
@@ -73,6 +78,9 @@ struct LiveActivityChoice: Decodable, Hashable {
   /// The interaction target the runtime parses; a choice without one renders no button.
   let target: String?
   let accessibilityLabel: String?
+
+  var displayLabel: String { labelKey.map(liveActivityString) ?? label ?? "" }
+  var displayAccessibilityLabel: String { labelKey.map(liveActivityString) ?? accessibilityLabel ?? displayLabel }
 }
 
 struct LiveActivityAsk: Decodable, Hashable {
@@ -88,20 +96,13 @@ struct LiveActivityPendingAction: Decodable, Hashable {
   let phase: String?
 }
 
-struct LiveActivityLabels: Decodable, Hashable {
-  let replyLabel: String?
-  let sendingLabel: String?
-  let doneLabel: String?
-  let failedLabel: String?
-  let moreNeedYou: String?
-  let staleLabel: String?
-}
-
 struct LiveActivitySnapshot: Decodable, Hashable {
   let title: String?
+  let titleKey: String?
   let subtitle: String?
   let previewText: String?
   let statusText: String?
+  let attentionState: String?
   let staleAt: Double?
   let sessionTarget: String?
   let overflowTarget: String?
@@ -116,7 +117,6 @@ struct LiveActivitySnapshot: Decodable, Hashable {
   let pendingAction: LiveActivityPendingAction?
   /// Every ask action requires an unlocked device (LiveActivitySessionFacts.requiresUnlock).
   let requiresUnlock: Bool?
-  let labels: LiveActivityLabels?
 
   static func decode(_ props: String) -> LiveActivitySnapshot? {
     guard let data = props.data(using: .utf8) else { return nil }
@@ -148,7 +148,7 @@ struct LiveActivityModel {
     self.isStale = isStale
   }
 
-  var title: String { snapshot.title ?? "" }
+  var title: String { snapshot.titleKey == "liveActivity.state" ? liveActivityString(workLabelKey) : snapshot.title ?? "" }
 
   var phase: LiveActivityPhase {
     if snapshot.work?.tone == "danger" { return .failed }
@@ -161,27 +161,41 @@ struct LiveActivityModel {
     }
   }
 
-  var needsYouCount: Int { snapshot.totalAttentionCount ?? 0 }
-  var severalNeedYou: Bool { phase == .needsYou && needsYouCount > 1 }
+  var severalNeedYou: Bool { phase == .needsYou && snapshot.totalAttentionCount.map { $0 > 1 } == true }
   var showsDot: Bool { phase == .needsYou && snapshot.pendingAction?.phase != "done" }
 
   var pendingPhase: String? { snapshot.pendingAction?.phase }
 
   var pendingLabel: String? {
     switch pendingPhase {
-    case "sending": return snapshot.labels?.sendingLabel
-    case "done": return snapshot.labels?.doneLabel
-    case "failed": return snapshot.labels?.failedLabel
+    case "sending": return liveActivityString("liveActivity.sending")
+    case "done": return liveActivityString("liveActivity.done")
+    case "failed": return liveActivityString("liveActivity.failed")
     default: return nil
     }
   }
 
   var stateWord: String {
-    if isStale, let stale = snapshot.labels?.staleLabel { return stale }
+    if isStale { return liveActivityString("liveActivity.stale") }
     if let pending = pendingLabel {
       return pending.trimmingCharacters(in: CharacterSet(charactersIn: "…. "))
     }
-    return snapshot.statusText ?? ""
+    if let statusText = snapshot.statusText { return statusText }
+    return liveActivityString(workLabelKey)
+  }
+
+  private var workLabelKey: String {
+    switch phase {
+    case .needsYou:
+      if snapshot.attentionState == "permission_required" { return "liveActivity.permission" }
+      if snapshot.attentionState == "action_required", snapshot.ask?.kind == "question" { return "liveActivity.question" }
+      return "liveActivity.needsYou"
+    case .working: return "liveActivity.working"
+    case .finished: return "liveActivity.finished"
+    case .idle: return "liveActivity.idle"
+    case .offline: return "liveActivity.offline"
+    case .failed: return "liveActivity.failed"
+    }
   }
 
   var stateColor: Color {
@@ -222,7 +236,7 @@ struct LiveActivityModel {
     }
     switch phase {
     case .needsYou:
-      if compact, severalNeedYou { return .count(needsYouCount) }
+      if compact, severalNeedYou, let count = snapshot.totalAttentionCount { return .count(count) }
       // Once answered, the wait is no longer waiting on the person: it leaves amber.
       let color = pendingPhase == nil ? LiveActivityInk.attention : LiveActivityInk.secondary
       return timer(sinceMs: snapshot.ask?.sinceMs ?? snapshot.turnStartedAtMs, color: color)
@@ -258,7 +272,10 @@ struct LiveActivityModel {
 
   var isQuestion: Bool { snapshot.ask?.kind == "question" }
 
-  var overflowCount: Int { snapshot.overflowCount ?? 0 }
+  var overflowLabel: String? {
+    guard let count = snapshot.overflowCount, count > 0 else { return nil }
+    return String.localizedStringWithFormat(liveActivityString("liveActivity.moreNeedYou"), Int64(count))
+  }
 }
 
 // MARK: - Widget
@@ -574,9 +591,9 @@ struct LiveActivityPermissionRow: View {
           activityName: model.activityName,
           target: choice.target ?? "",
           kind: model.intentKind(for: choice),
-          accessibilityLabel: choice.accessibilityLabel ?? choice.label
+          accessibilityLabel: choice.displayAccessibilityLabel
         ) {
-          LiveActivityButtonLabel(text: choice.label, symbol: primary ? "checkmark" : nil, primary: primary, height: height)
+          LiveActivityButtonLabel(text: choice.displayLabel, symbol: primary ? "checkmark" : nil, primary: primary, height: height)
         }
       }
     }
@@ -590,7 +607,7 @@ struct LiveActivityQuestionRow: View {
 
   private var options: [LiveActivityChoice] {
     let options = model.choices.filter { $0.kind == "option" }
-    guard options.count <= 2, options.allSatisfy({ $0.label.count <= 12 }) else { return [] }
+    guard options.count <= 2, options.allSatisfy({ $0.displayLabel.count <= 12 }) else { return [] }
     return options
   }
 
@@ -601,13 +618,14 @@ struct LiveActivityQuestionRow: View {
           activityName: model.activityName,
           target: option.target ?? "",
           kind: model.intentKind(for: option),
-          accessibilityLabel: option.accessibilityLabel ?? option.label
+          accessibilityLabel: option.displayAccessibilityLabel
         ) {
-          LiveActivityButtonLabel(text: option.label, primary: false, height: height).fixedSize()
+          LiveActivityButtonLabel(text: option.displayLabel, primary: false, height: height).fixedSize()
         }
       }
       Spacer(minLength: 0)
-      if let reply = model.snapshot.ask?.replyTarget, let label = model.snapshot.labels?.replyLabel {
+      if let reply = model.snapshot.ask?.replyTarget {
+        let label = liveActivityString("liveActivity.reply")
         LiveActivityIntentButton(activityName: model.activityName, target: reply, kind: .opensApp, accessibilityLabel: label) {
           LiveActivityButtonLabel(text: label, symbol: "arrowshape.turn.up.left.fill", primary: true, height: height).fixedSize()
         }
@@ -657,7 +675,7 @@ struct LiveActivityOverflowRow: View {
   let model: LiveActivityModel
 
   var body: some View {
-    if model.overflowCount > 0, let label = model.snapshot.labels?.moreNeedYou {
+    if let label = model.overflowLabel {
       let content = HStack(spacing: 8) {
         HStack(spacing: -6) {
           ForEach(Array((model.snapshot.overflowIdentities ?? []).prefix(3).enumerated()), id: \.offset) { _, identity in
@@ -727,7 +745,7 @@ struct LiveActivityExpandedBody: View {
       // Within the 160 pt cap the decision wins; the compact count still says how many wait.
       if !LiveActivityActions.hasContent(model) {
         LiveActivityOverflowRow(model: model)
-          .padding(.top, model.overflowCount > 0 ? 8 : 0)
+          .padding(.top, model.overflowLabel != nil ? 8 : 0)
       }
     }
     .frame(maxWidth: .infinity, alignment: .leading)
@@ -797,7 +815,7 @@ struct LiveActivityBanner: View {
       }
       if !LiveActivityActions.hasContent(model) {
         LiveActivityOverflowRow(model: model)
-          .padding(.top, model.overflowCount > 0 ? 10 : 0)
+          .padding(.top, model.overflowLabel != nil ? 10 : 0)
       }
     }
     .padding(16)

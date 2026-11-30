@@ -1,4 +1,6 @@
-import { createActivityLiveSessionTarget } from '@happier-dev/protocol/activity/live/remoteUpdates';
+import { createActivityLiveSessionTarget, LIVE_ACTIVITY_ASK_TARGET_PREFIX } from '@happier-dev/protocol/activity/live/remoteUpdates';
+
+export { createLiveActivityAskTarget, LIVE_ACTIVITY_ASK_TARGET_PREFIX } from '@happier-dev/protocol/activity/live/remoteUpdates';
 
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 
@@ -8,7 +10,6 @@ export const ACTIVITY_SURFACE_TARGETS = {
 } as const;
 
 const OPEN_SESSION_PREFIX = 'open-session:' as const;
-export const LIVE_ACTIVITY_ASK_TARGET_PREFIX = 'live-activity-ask:' as const;
 
 export type ActivitySurfaceSessionTargetIdentity = Readonly<{
     sessionId: string;
@@ -76,10 +77,6 @@ export function createActivitySurfaceSessionRoute(
     query?: Readonly<Record<string, string>>,
 ): ReturnType<typeof buildScopedSessionRouteHref> {
     return buildScopedSessionRouteHref({ sessionId, serverId, query });
-}
-
-export function createLiveActivityAskTarget(sessionTarget: string, requestId: string, choiceId: string | null): string {
-    return LIVE_ACTIVITY_ASK_TARGET_PREFIX + encodeURIComponent(JSON.stringify([sessionTarget, requestId, choiceId]));
 }
 
 export function parseLiveActivityAskTarget(target: string): (ActivitySurfaceSessionTargetIdentity & {

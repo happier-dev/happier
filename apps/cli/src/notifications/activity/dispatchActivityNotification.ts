@@ -443,8 +443,10 @@ async function dispatchActivityNotification(params: Readonly<{
   }
   const runtime = await readRuntimeCatalog();
   const policy = runtime.settings?.attentionDeliveryPolicyV1 ?? readAccountAttentionDeliveryPolicy(runtime.settings);
+  const clearingLiveActivity = (params.event.topic === 'permission_request' || params.event.topic === 'user_action_request')
+    && params.event.liveActivityRequest?.cleared === true;
   // Plugin-native events use only the host push bridge, including during signing preflight.
-  const channels = params.event.topic === 'plugin_notification'
+  const channels = clearingLiveActivity ? [] : params.event.topic === 'plugin_notification'
     ? runtime.channels.filter(channel => channel.kind === 'expo_push') : runtime.channels;
   let preparationSignal = params.signal;
   const assertCurrent = () => runtime.assertCurrent(preparationSignal);
@@ -453,7 +455,7 @@ async function dispatchActivityNotification(params: Readonly<{
   pruneExpiredDedupeRecords(nowMs);
   const dedupeWindowMs = params.dedupeWindowMs ?? DEFAULT_ACTIVITY_DEDUPE_WINDOW_MS;
   const accountId = params.usageNoticeArtifactStore?.accountId;
-  if (isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
+  if (!clearingLiveActivity && isSuppressedDuplicate({ event: params.event, accountId, nowMs, dedupeWindowMs })) {
     return { attemptedChannels: 0, deliveredChannels: 0 };
   }
   const policyNow = new Date(nowMs);
@@ -582,6 +584,7 @@ async function dispatchActivityNotification(params: Readonly<{
         decision: liveActivityDecision,
         serverId: params.liveActivityRemoteSender.serverId,
         nowMs,
+        settledFinished: params.settledFinished,
       })
     : null;
   if (liveActivityRequest && params.liveActivityRemoteSender) {
@@ -600,6 +603,8 @@ async function dispatchActivityNotification(params: Readonly<{
       logger.debug('[activityNotifications] Failed to dispatch Live Activity remote update', serializeAxiosErrorForLog(error));
     }
   }
+
+  if (clearingLiveActivity) return { attemptedChannels: outcome.attemptedChannels, deliveredChannels: outcome.deliveredChannels };
 
   for (const channel of channels) {
     if (channel.kind !== 'webhook') continue;

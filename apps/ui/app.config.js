@@ -577,6 +577,7 @@ const baseExpoConfig = {
                     },
                 }
             ],
+            "./plugins/withLiveActivityStrings.js",
             "expo-mail-composer",
             "expo-secure-store",
             "expo-web-browser",

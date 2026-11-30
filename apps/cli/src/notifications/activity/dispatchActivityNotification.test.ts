@@ -2325,7 +2325,7 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(request?.contentState?.title).toBe('Private project');
     expect(request?.contentState?.subtitle).toBeNull();
     expect(request?.contentState?.previewText).toBeNull();
-    expect(request?.contentState?.statusText).toBe('Permission required');
+    expect(request?.contentState).toMatchObject({ statusText: null, attentionState: 'permission_required', ask: null });
     expect(request?.event === 'update' ? request.interruptiveAlert?.body : undefined).toBe('Permission required');
     expect(JSON.stringify(request)).not.toContain('Bash');
     expect(JSON.stringify(request)).not.toContain('private-token');
@@ -2351,7 +2351,7 @@ describe('dispatchActivityNotificationAsync', () => {
       },
     });
 
-    const result = await dispatchActivityNotificationAsync({ fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
+    const delivery = { fetchSessionNotificationContext, readAccountSessionDeliveryMutedScopes: async () => [],
       settings,
       webhookNetwork,
       expoPushSender: { sendToAllDevicesAsync },
@@ -2360,14 +2360,18 @@ describe('dispatchActivityNotificationAsync', () => {
         sendLiveActivityRemoteUpdateAsync,
       },
       nowMs: () => Date.parse('2026-05-04T12:00:00.000Z'),
-      event: {
-        topic: 'permission_request',
-        sessionId: 'session-quiet-live',
-        sessionTitle: 'Production fix',
-        requestId: 'permission-1',
-        toolName: 'Bash',
-        toolInput: { command: 'npm test && echo secret-token' },
-      },
+    };
+    const event = {
+      topic: 'permission_request' as const,
+      sessionId: 'session-quiet-live',
+      sessionTitle: 'Production fix',
+      requestId: 'permission-1',
+      toolName: 'Bash',
+      toolInput: { command: 'npm test && echo secret-token' },
+    };
+    const result = await dispatchActivityNotificationAsync({
+      ...delivery,
+      event,
     });
 
     expect(result).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
@@ -2376,6 +2380,19 @@ describe('dispatchActivityNotificationAsync', () => {
     expect(request).not.toHaveProperty('interruptiveAlert');
     expect(request?.contentState?.attentionState).toBe('permission_required');
     expect(request?.contentState?.previewText).toContain('npm test && echo secret-token');
+
+    const turnStartedAtMs = delivery.nowMs() - 500;
+    const cleared = await dispatchActivityNotificationAsync({
+      ...delivery,
+      event: { ...event, liveActivityRequest: { cleared: true, turnStartedAtMs } },
+    });
+    expect(cleared).toEqual({ attemptedChannels: 1, deliveredChannels: 1 });
+    expect(sendToAllDevicesAsync).not.toHaveBeenCalled();
+    expect(sendLiveActivityRemoteUpdateAsync).toHaveBeenCalledTimes(2);
+    expect(sendLiveActivityRemoteUpdateAsync.mock.calls[1]?.[0]).toMatchObject({
+      activityKey: request?.activityKey,
+      contentState: { ask: null, previewText: null, turnStartedAtMs, work: { bucket: 'working', tone: 'neutral' } },
+    });
   });
 
   it('dispatches only to enabled explicit channels', async () => {

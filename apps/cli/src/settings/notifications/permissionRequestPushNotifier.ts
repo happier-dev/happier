@@ -8,9 +8,11 @@ import { setBoundedMap } from '@/utils/collections/lru';
 import { summarizeToolInputForNotification } from '@happier-dev/protocol/activity/agentRequestSummary';
 import { sendAgentRequestPushNotificationAsync, type PermissionRequestPushSender } from './permissionRequestPush';
 import type { FollowEventV1, FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import type { LiveActivityRequestFacts } from '@/notifications/activity/activityNotificationEvent';
 
 type RequestNotificationAdmission = Readonly<{
   turnId?: string;
+  liveActivityRequest?: LiveActivityRequestFacts;
   admittedRulePolicies?: readonly FollowPolicyV1[];
   isCurrent: () => boolean;
   onNotifiedAt?: (notifiedAtMs: number) => void;
@@ -82,11 +84,26 @@ export class PermissionRequestPushNotifier {
     this.entries.clear();
   }
 
-  markCompleted(permissionId: string): void {
+  markCompleted(permissionId: string, readWorkingTurn?: () => number | null): void {
     const existing = this.entries.get(permissionId) ?? null;
     if (!existing) return;
     if (existing.timer) clearTimeout(existing.timer);
     this.entries.delete(permissionId);
+    if (!readWorkingTurn || (existing.state !== 'sent' && existing.state !== 'sending')) return;
+    const turnStartedAtMs = readWorkingTurn();
+    if (turnStartedAtMs === null) return;
+    void sendAgentRequestPushNotificationAsync({
+      pushSender: this.pushSender,
+      sessionId: this.sessionId,
+      sessionTitle: this.readSessionTitle(),
+      requestId: permissionId,
+      toolName: existing.toolName,
+      kind: existing.kind,
+      settings: this.getSettings(),
+      settingsSecretsReadKeys: this.getSettingsSecretsReadKeys(),
+      liveActivityRequest: { cleared: true, turnStartedAtMs },
+      isCurrent: () => readWorkingTurn() === turnStartedAtMs,
+    });
   }
 
   markAlreadyNotified(permissionId: string): void {
@@ -184,6 +201,7 @@ export class PermissionRequestPushNotifier {
       settings,
       settingsSecretsReadKeys: this.getSettingsSecretsReadKeys(),
       toolDetails: entry.toolDetails,
+      liveActivityRequest: admission?.liveActivityRequest,
       followEvent,
       admittedRulePolicies: admission?.admittedRulePolicies,
       isCurrent: admission?.isCurrent,
