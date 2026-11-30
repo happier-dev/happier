@@ -1,6 +1,8 @@
 import type { MachineAdminAccessObservationV1, MachinePreauthorizationIssueV1 } from '@happier-dev/protocol/machines/adminAccessV1';
 import { buildManagedSudoersSteps } from './managedSudoers';
 
+export const PASSWORDLESS_ROOT_SUDO_ARGS = ['-n', '-u', 'root', 'true'] as const;
+
 function consoleRemedy(daemonUsername: string | null): MachinePreauthorizationIssueV1['remedy'] {
     if (!daemonUsername) return undefined;
     try {

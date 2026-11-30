@@ -27,44 +27,51 @@ export async function readNativeTcpListeners(output: NativeOutput, options: Read
     readExecutable?: (pid: number) => Promise<string>;
     assertExecutable?: (path: string) => Promise<unknown>;
     scope?: 'listeners' | 'identity' | 'strict-ssh';
+    identifyAddress?: (hostAddress: string) => boolean;
 }> = {}): Promise<NativeTcpListener[]> {
     const identify = options.scope !== 'listeners';
     const strictIdentity = options.scope === 'strict-ssh';
     const getExecutable = options.readExecutable ?? (pid => readlink(`/proc/${pid}/exe`));
     const verifyExecutable = options.assertExecutable ?? (path => assertProtectedNativeTarget(path, 0, true));
     const socketSsh = nativeSocketSshReader(output, verifyExecutable);
-    const executables = new Map<number, string>();
-    const listeners: NativeTcpListener[] = [];
-    for (const family of [4, 6] as const) {
+    const executables = new Map<number, Promise<string>>();
+    const executableName = (pid: number): Promise<string> => {
+        let pending = executables.get(pid);
+        if (!pending) {
+            pending = (async () => {
+                const executable = await getExecutable(pid);
+                const name = basename(executable.replace(/ \(deleted\)$/, ''));
+                if (name === 'sshd' || pid === 1 && name === 'systemd') await verifyExecutable(executable);
+                return name;
+            })();
+            executables.set(pid, pending);
+        }
+        return pending;
+    };
+    const families = await Promise.all(([4, 6] as const).map(async (family) => {
         const sockets = await output('ss', [`-${family}`, '-H', identify ? '-ltnp' : '-ltn']);
-        for (const line of sockets.split('\n').filter(value => value.trim())) {
+        return Promise.all(sockets.split('\n').filter(value => value.trim()).map(async line => {
             const columns = line.trim().split(/\s+/);
             if (columns[0] !== 'LISTEN' || columns.length < 5) throw new MachineSetupEffectError('required_fact_unavailable');
             const local = columns[3]!;
-            const owners = identify ? [...line.matchAll(/\("[^"]+",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1])) : [];
-            let ssh: boolean | null = owners.length ? false : null;
-            for (const pid of owners) {
+            const address = strictIdentity ? undefined : parseNativeListenerAddress(local, family, true);
+            const owners = identify && (!address || options.identifyAddress?.(address.hostAddress) !== false)
+                ? [...line.matchAll(/\("[^"]+",pid=(\d+),fd=\d+\)/g)].map(match => Number(match[1])) : [];
+            const identities = await Promise.all(owners.map(async pid => {
                 try {
-                    let executable = executables.get(pid);
-                    if (!executable) {
-                        executable = await getExecutable(pid);
-                        const name = basename(executable.replace(/ \(deleted\)$/, ''));
-                        if (name === 'sshd' || pid === 1 && name === 'systemd') await verifyExecutable(executable);
-                        executables.set(pid, executable);
-                    }
-                    const name = basename(executable.replace(/ \(deleted\)$/, ''));
-                    if (name === 'sshd' || pid === 1 && name === 'systemd' && await socketSsh(local)) ssh = true;
+                    const name = await executableName(pid);
+                    return name === 'sshd' || pid === 1 && name === 'systemd' && await socketSsh(local);
                 } catch (error) {
                     if (strictIdentity) throw error;
-                    if (!ssh) ssh = null;
+                    return null;
                 }
-            }
+            }));
+            const ssh = identities.includes(true) ? true : !identities.length || identities.includes(null) ? null : false;
             if (strictIdentity && ssh === null) throw new MachineSetupEffectError('required_fact_unavailable');
-            if (strictIdentity && !ssh) continue;
-            listeners.push({ ...parseNativeListenerAddress(local, family, !strictIdentity), family, ssh });
-        }
-    }
-    return listeners;
+            return strictIdentity && !ssh ? null : { ...(address ?? parseNativeListenerAddress(local, family)), family, ssh };
+        }));
+    }));
+    return families.flat().filter(listener => listener !== null);
 }
 
 /** Resolve PID 1's listeners through their actual socket/service association.

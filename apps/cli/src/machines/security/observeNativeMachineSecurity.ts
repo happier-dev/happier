@@ -88,7 +88,7 @@ export async function observeNativeMachineSecurity(input: Readonly<{
     };
     const [tcp, udp4, udp6, firewallProbe] = await Promise.allSettled([
       readNativeTcpListeners(output, { readExecutable: input.readExecutable, scope: input.privileged ? 'identity' : 'listeners',
-        assertExecutable: input.assertExecutable }),
+        assertExecutable: input.assertExecutable, identifyAddress: hostAddress => !isLoopback(hostAddress) }),
       readUdp(4), readUdp(6), input.privileged ? readFirewall() : undefined,
     ]);
     if (tcp.status === 'rejected') throw tcp.reason;
@@ -114,10 +114,9 @@ export async function observeNativeMachineSecurity(input: Readonly<{
     if (!posture) return { ...base, firewall, ssh: observedUnread('ssh_reachability_unobserved') };
 
     const interfaces = (input.readInterfaces ?? networkInterfaces)();
-    const root: Array<boolean | null> = [];
-    const passwords: Array<boolean | null> = [];
     let unknownScope = remoteTcp.some(listener => listener.ssh === null);
-    const contexts = new Set<string>();
+    type SshContext = Parameters<typeof readNativeEffectiveSshPolicy>[1];
+    const contexts = new Map<string, SshContext>();
     for (const listener of remoteTcp.filter(entry => entry.ssh === true)) {
       const { hostAddress, port, family } = listener;
       const wildcard = hostAddress === '0.0.0.0' || hostAddress === '::';
@@ -137,39 +136,45 @@ export async function observeNativeMachineSecurity(input: Readonly<{
           // does not contact the network and supplies the source-address Match parameter.
           const remote = prefix === '0' ? family === 4 ? '192.0.2.1' : '2001:db8::1' : sourceAddress!;
           const key = JSON.stringify([address, port, remote]);
-          if (contexts.has(key)) continue;
-          contexts.add(key);
-          try {
-            const { options: policy, hasMatch } = await readNativeEffectiveSshPolicy(input.run,
-              { user: 'root', host: remote, address: remote, localAddress: address, localPort: port });
-            const password = allowsSshMethod(policy, 'passwordauthentication', 'password');
-            const interactive = allowsSshMethod(policy, 'kbdinteractiveauthentication', 'keyboard-interactive');
-            const permitRoot = policy.get('permitrootlogin')?.[0];
-            const publicKey = allowsSshMethod(policy, 'pubkeyauthentication', 'publickey');
-            const rootPassword = permitRoot === 'yes' ? password : false;
-            const rootCredential = permitRoot === 'no' ? false
-              : permitRoot === 'yes' && rootPassword === true ? true
-                : ['yes', 'prohibit-password', 'without-password'].includes(permitRoot ?? '') && publicKey === true ? true : null;
-            // Keyboard-interactive can use PAM passwords or another challenge.
-            const passwordAllowed = password === false && interactive !== false ? null : password;
-            // A sampled context can establish an allowed method. With a Match
-            // block its negative result cannot settle a broader listener's policy.
-            passwords.push(hasMatch && passwordAllowed !== true ? null : passwordAllowed);
-            root.push(hasMatch && rootCredential !== true ? null : rootCredential);
-          } catch (error) {
-            if (input.signal?.aborted) throw error;
-            if (error instanceof MachineSetupEffectError && error.reasonCode === 'needs_admin_to_check') {
-              return { ...base, firewall, ssh: adminGap };
-            }
-            root.push(null);
-            passwords.push(null);
-          }
+          contexts.set(key, { user: 'root', host: remote, address: remote, localAddress: address, localPort: port });
         }
       }
     }
     if (!contexts.size && !unknownScope) return { ...base, firewall, ssh: noSshListener };
-    if (unknownScope) { root.push(null); passwords.push(null); }
-    return { ...base, firewall, ssh: { kind: 'observed', rootCredentialAllowed: sshStatus(root), passwordAllowed: sshStatus(passwords) } };
+    const probe = async (context: SshContext) => {
+      try {
+        input.signal?.throwIfAborted();
+        const { options: policy, hasMatch } = await readNativeEffectiveSshPolicy(input.run, context);
+        const password = allowsSshMethod(policy, 'passwordauthentication', 'password');
+        const interactive = allowsSshMethod(policy, 'kbdinteractiveauthentication', 'keyboard-interactive');
+        const permitRoot = policy.get('permitrootlogin')?.[0];
+        const publicKey = allowsSshMethod(policy, 'pubkeyauthentication', 'publickey');
+        const root = permitRoot === 'no' ? false
+          : permitRoot === 'yes' && password === true ? true
+            : ['yes', 'prohibit-password', 'without-password'].includes(permitRoot ?? '') && publicKey === true ? true : null;
+        // A Match sample can establish an allowed method, but cannot prove a
+        // denial across the listener. Keyboard-interactive may use PAM passwords.
+        const passwordAllowed = password === false && interactive !== false ? null : password;
+        return { hasMatch, root: hasMatch && root !== true ? null : root,
+          password: hasMatch && passwordAllowed !== true ? null : passwordAllowed };
+      } catch (error) {
+        if (input.signal?.aborted || error instanceof MachineSetupEffectError && error.reasonCode === 'needs_admin_to_check') throw error;
+        return { hasMatch: null, root: null, password: null };
+      }
+    };
+    const [first, ...remaining] = contexts.values();
+    try {
+      const initial = first ? await probe(first) : null;
+      const policies = initial?.hasMatch === false ? [initial]
+        : [initial, ...await Promise.all(remaining.map(probe))];
+      input.signal?.throwIfAborted();
+      return { ...base, firewall, ssh: { kind: 'observed',
+        rootCredentialAllowed: sshStatus([...policies.map(policy => policy?.root ?? null), ...(unknownScope ? [null] : [])]),
+        passwordAllowed: sshStatus([...policies.map(policy => policy?.password ?? null), ...(unknownScope ? [null] : [])]) } };
+    } catch (error) {
+      if (input.signal?.aborted) throw error;
+      return { ...base, firewall, ssh: adminGap };
+    }
   } catch (error) {
     if (input.signal?.aborted) throw error;
     return observedUnread('ssh_reachability_unobserved');

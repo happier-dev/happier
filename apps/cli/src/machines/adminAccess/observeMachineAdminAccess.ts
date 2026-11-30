@@ -8,6 +8,7 @@ import { readSystemdUnitStatus } from '@happier-dev/cli-common/service/discovery
 import type { MachineAdminAccessObservationV1 } from '@happier-dev/protocol';
 import { readUnifiedProcessCgroupRelativePath } from '@/daemon/platform/linux/readUnifiedProcessCgroupRelativePath';
 import { resolveManagedSudoersPath, recognizeManagedSudoersDropIn } from './managedSudoers';
+import { PASSWORDLESS_ROOT_SUDO_ARGS } from './nativePreauthorization';
 
 export type MachineAdminAccessNativeDependencies = Readonly<{
   platform?: NodeJS.Platform;
@@ -108,7 +109,7 @@ export async function observeMachineAdminAccess(dependencies: MachineAdminAccess
   const readRootSudo = async (): Promise<MachineAdminAccessObservationV1['passwordlessSudoToRoot']> => {
     if (platform !== 'linux') return 'unknown';
     try {
-      await execute('sudo', ['-n', '-u', 'root', 'true']);
+      await execute('sudo', PASSWORDLESS_ROOT_SUDO_ARGS);
       return 'allowed';
     } catch (error) {
       const code = errorCode(error);

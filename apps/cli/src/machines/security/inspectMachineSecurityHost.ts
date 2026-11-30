@@ -1,6 +1,7 @@
 import { runMachineSetupNativeCommand, type MachineSetupNativeCommand, type MachineSetupNativeCommandResult } from '@happier-dev/cli-common/machineSetup';
 import { readlink } from 'node:fs/promises';
-import { readMachineElevationReadiness, type MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
+import { PASSWORDLESS_ROOT_SUDO_ARGS } from '../adminAccess/nativePreauthorization';
+import type { MachineElevationDependencies } from '../adminAccess/runElevatedEffect';
 import { observeNativeMachineSecurity } from './observeNativeMachineSecurity';
 
 export type MachineSecurityNativeSystem = Readonly<{
@@ -22,11 +23,20 @@ export async function inspectMachineSecurityHost(input: Readonly<{
   const platform = native?.platform ?? process.platform;
   const nativeRun = native?.run ?? runMachineSetupNativeCommand;
   const uid = native?.getEffectiveUid ? native.getEffectiveUid() : process.geteuid?.();
-  let readiness: Awaited<ReturnType<typeof readMachineElevationReadiness>> | 'unavailable' = 'unavailable';
+  let readiness: 'authorized' | 'needs_admin' | 'unavailable' = 'unavailable';
   if (platform === 'linux') {
     if (uid === 0) readiness = 'authorized';
     else {
-      try { readiness = await readMachineElevationReadiness(administrator); }
+      try {
+        const policy = await administrator.readPolicy();
+        signal.throwIfAborted();
+        readiness = 'needs_admin';
+        if (policy.mode === 'preauthorized') {
+          const sudo = await nativeRun({ executable: '/usr/bin/sudo', args: PASSWORDLESS_ROOT_SUDO_ARGS, signal });
+          signal.throwIfAborted();
+          if (sudo.code === 0) readiness = 'authorized';
+        }
+      }
       catch (error) { if (signal.aborted) throw error; }
     }
   }
