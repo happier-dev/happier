@@ -98,6 +98,7 @@ function SinceLastLook(
         value={
           formatCount(summary.calls.toString()) ?? summary.calls.toString()
         }
+        // Said once for the facts beside it: both compare only the statements seen both times.
         caption={scope}
       />
       {summary.meanMs !== null ? (
@@ -106,7 +107,6 @@ function SinceLastLook(
           showLabel
           label={translate('plugins.database.insights.meanTime', 'Mean time')}
           value={formatDuration(summary.meanMs) ?? ''}
-          caption={scope}
         />
       ) : null}
       <Metric

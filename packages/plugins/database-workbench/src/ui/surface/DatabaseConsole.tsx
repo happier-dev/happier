@@ -364,7 +364,9 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
           disabled={sql.running}
         />
       </Row>
-      <Stack grow>
+      {/* The answer is what the person came for: it takes two thirds of the pane under the run bar, at rest too, so
+          Run never moves when one arrives (lab dbConsole/run and explain show the statement short and the answer long). */}
+      <Stack grow style={RESULT_PANE_STYLE}>
         {sql.error?.code === 'database_cancelled' ? (
           // Stopping is the person's own choice, not a failure: one quiet line.
           <Text
@@ -390,3 +392,4 @@ export function DatabaseConsole(props: Readonly<{ targetKey: string; scope: Work
 }
 
 const EDITOR_PANE_STYLE = { minHeight: 0 } as const;
+const RESULT_PANE_STYLE = { flexGrow: 2 } as const;
