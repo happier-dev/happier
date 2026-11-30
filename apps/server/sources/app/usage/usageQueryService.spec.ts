@@ -786,6 +786,8 @@ describe('captured usage query projection', () => {
             snapshots: new Map(selected.map(query => [getUsageAnalyticsQueryRequestKey(query), snapshot])) });
         await projectUsageAnalyticsBatch(capture([queries[0]!]), [queries[0]!], true);
         const single = metadataReads;
+        console.info('[usage-metadata-reads]', JSON.stringify({ rows: rows.length, reads: single }));
+        expect(single, 'the batch reads captured metadata once per event before sharing it with readers').toBe(rows.length);
         metadataReads = 0;
         const sharedCapture = capture(queries);
         const batch = await projectUsageAnalyticsBatch(sharedCapture, queries, true);
@@ -937,10 +939,15 @@ describe('captured usage query projection', () => {
             expect(response.results[0]).toMatchObject({ value: { totals: { tokens: { total: windowCount } } } });
             return collectUsageAnalyticsBatchDelivery(projectUsageAnalyticsBatchDelivery(response, input, false));
         };
-        for (const [name, demands] of [['overview', overview], ['costs', costs]] as const) {
+        const fixtures = [
+            ['overview', overview, '185270297bf55889edda5ac6ab151e5ccf84363ed58eddd292f91e21f631a95f'],
+            ['costs', costs, 'cd1badf41f266e8d13f5567acb2d4b7835e45e39928fc3781d8e9ccdfa34c713'],
+        ] as const;
+        for (const [name, demands, expected] of fixtures) {
             const timing = new UsageQueryTiming();
             const response = await run(demands, timing);
             const digest = createHash('sha256').update(JSON.stringify(response)).digest('hex');
+            expect(digest).toBe(expected);
             console.info('[usage-coverage-batch]', JSON.stringify({ name, historyCount, windowCount, digest, ...timing.durations }));
         }
 

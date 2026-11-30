@@ -126,22 +126,26 @@ function normalizeScopedUsageMetadata(value: unknown, admittedEvidence?: ScopedU
     const accountingEvidence = admittedEvidence ?? readScopedUsageAccountingEvidenceWithSubjectReader({ metadata }, readSubject);
     const { accounting, subject: accountingSubject } = accountingEvidence;
     // Team coverage also consumes metadata outside the accounting projection.
-    const internalMetadata = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+    const projectedMetadata: Record<string, unknown> = metadata && typeof metadata === 'object' && !Array.isArray(metadata)
         ? Object.fromEntries(Object.entries(metadata).filter(([key]) => key !== 'usageAccounting' && key !== 'accountingSubject'))
         : {};
-    const projectedMetadata = {
-        ...internalMetadata,
-        ...(accounting ? { usageAccounting: accounting } : {}),
-        ...(accountingSubject ? { accountingSubject } : {}),
-    };
-    return { metadata: Object.keys(projectedMetadata).length > 0 ? projectedMetadata : undefined, accountingEvidence };
+    if (accounting) projectedMetadata.usageAccounting = accounting;
+    if (accountingSubject) projectedMetadata.accountingSubject = accountingSubject;
+    return { metadata: accounting || accountingSubject || Object.keys(projectedMetadata).length > 0
+        ? projectedMetadata : undefined, accountingEvidence };
+}
+
+function normalizeScopedUsageEvidenceRow<Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(
+    row: Row, readSubject: typeof readNativeSubject,
+) {
+    const captured = { ...row };
+    return Object.assign(captured, normalizeScopedUsageMetadata(captured.metadata, captured.accountingEvidence, readSubject));
 }
 
 /** Normalize historical identity and coverage without token or monetary row bodies. */
 export function toScopedUsageEvidenceRow<Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(row: Row):
     Omit<Row, 'metadata' | 'accountingEvidence'> & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'> {
-    const { metadata, accountingEvidence, ...facts } = row;
-    return { ...facts, ...normalizeScopedUsageMetadata(metadata, accountingEvidence) };
+    return normalizeScopedUsageEvidenceRow(row, readNativeSubject);
 }
 
 /** One batch shares admitted native identity while retaining each event's diagnostics and attribution. */
@@ -159,12 +163,8 @@ export function createScopedUsageEvidenceRowNormalizer() {
         return subject;
     };
     return <Row extends Pick<ScopedUsageEvidenceDbRow, 'metadata' | 'accountingEvidence'>>(row: Row):
-        Omit<Row, 'metadata' | 'accountingEvidence'> & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'> => {
-        // Captured metadata can be JSON or historical text. Reuse native subject
-        // admission by value across both shapes and preserve supplied evidence.
-        if (row.accountingEvidence) return toScopedUsageEvidenceRow(row);
-        return { ...row, ...normalizeScopedUsageMetadata(row.metadata, undefined, readSubject) };
-    };
+        Omit<Row, 'metadata' | 'accountingEvidence'> & Pick<ScopedUsageEvidenceRow, 'metadata' | 'accountingEvidence'> =>
+        normalizeScopedUsageEvidenceRow(row, readSubject);
 }
 
 function readCostBreakdown(value: string | null): Record<string, number> | undefined {
