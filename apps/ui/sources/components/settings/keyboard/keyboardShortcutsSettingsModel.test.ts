@@ -30,6 +30,17 @@ const isolatedOverrideSettings = {
 };
 
 describe('keyboardShortcutsSettingsModel', () => {
+    it('warns about Linux workspace and window-manager overrides while keeping destination defaults clear', () => {
+        for (const binding of ['Alt+F6', 'Ctrl+Alt+ArrowLeft', 'Ctrl+F1']) {
+            const model = buildKeyboardShortcutSettingsModel({ settings: { ...baseSettings,
+                keyboardShortcutOverridesV1: { 'settings.open': [{ binding }] } },
+                platform: 'linux', surface: 'web', webHost: 'browser' });
+            expect(model.conflicts.some(conflict => conflict.commandIds.includes('settings.open'))).toBe(true);
+        }
+        const defaults = buildKeyboardShortcutSettingsModel({ settings: baseSettings, platform: 'linux', surface: 'web', webHost: 'browser' });
+        expect(defaults.conflicts.filter(conflict => conflict.commandIds.some(id => id.startsWith('app.destination:')))).toEqual([]);
+    });
+
     it('projects every effective alternative with its source and actual context metadata', () => {
         const model = buildKeyboardShortcutSettingsModel({
             settings: { ...baseSettings, keyboardShortcutOverridesV1: { 'action:review.start': [{ binding: 'Mod+9' }, { binding: 'Alt+9', webHost: 'desktop' }] } },

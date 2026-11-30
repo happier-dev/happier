@@ -117,6 +117,8 @@ export type DocumentTabItem = Readonly<{
     key: string;
     title: string;
     titleSource?: DocumentTabTitleSource;
+    /** The focused host's active-tab close command; inactive tabs never advertise it. */
+    closeShortcutCommandId?: import('@/keyboard/types').KeyboardCommandId;
     subtitle?: string | null;
     isPreview: boolean;
     isPinned: boolean;
@@ -830,6 +832,7 @@ function DocumentDetailsTabRow<T extends DocumentTabItem>(props: DocumentTabRowP
                         props.onClose(tab.key);
                     }}
                     testID={props.closeTestID}
+                    shortcutCommandId={props.active ? tab.closeShortcutCommandId : undefined}
                     accessibilityLabel={`${isUnsaved
                         ? t('detailsSurface.chrome.closeUnsavedTabA11y')
                         : t('session.detailsPanel.closeTabA11y')}: ${tab.title}`}
@@ -1395,6 +1398,7 @@ function DocumentBarTabRow<T extends DocumentTabItem>(props: DocumentTabRowProps
                                 testID={props.closeTestID}
                                 accessibilityLabel={closeLabel}
                                 tooltip={closeLabel}
+                                shortcutCommandId={props.active ? tab.closeShortcutCommandId : undefined}
                                 tooltipPlacement="bottom"
                                 variant="plain"
                                 size={B.trailingSlotPx}

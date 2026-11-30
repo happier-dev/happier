@@ -15,6 +15,11 @@ export const browserShortcutConflicts: readonly Readonly<{
     userAgentPattern?: RegExp;
     excludedUserAgentPattern?: RegExp;
 }>[] = [
+    // GNOME window cycling / legacy workspace switching and KDE numbered desktops.
+    // Advisory only: window-manager bindings are configurable and may intercept the event.
+    ...['Alt+F6', 'Alt+Shift+F6', 'Ctrl+Alt+ArrowLeft', 'Ctrl+Alt+ArrowRight',
+        'Ctrl+Alt+ArrowUp', 'Ctrl+Alt+ArrowDown', 'Ctrl+F1', 'Ctrl+F2', 'Ctrl+F3', 'Ctrl+F4']
+        .map(binding => ({ binding, platforms: ['web'] as const, hostPlatforms: ['linux'] as const, reason: 'browser-reserved' as const })),
     { binding: 'Mod+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+Shift+N', platforms: ['web'], reason: 'browser-reserved' },
     { binding: 'Mod+S', platforms: ['web'], reason: 'browser-reserved' },

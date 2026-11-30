@@ -112,6 +112,7 @@ export function WorkspaceGroupTabs(props: Readonly<{
             const icon = titleSource?.icon ?? 'file';
             const next: WorkspaceDocumentTab = {
                 key: tab.id,
+                closeShortcutCommandId: props.focused ? 'workspace.tab.close' : undefined,
                 title: previous && previous.titleSource === titleSource ? previous.title : titleSource?.getSnapshot() ?? t(href ? 'common.loading' : 'common.unavailable'),
                 titleSource,
                 isPinned: tab.pinned, isPreview: tab.preview, canPin: !tab.pinned,
@@ -123,12 +124,13 @@ export function WorkspaceGroupTabs(props: Readonly<{
                 && previous.isPinned === next.isPinned
                 && previous.isPreview === next.isPreview
                 && previous.canPin === next.canPin
+                && previous.closeShortcutCommandId === next.closeShortcutCommandId
                 && previous.icon === next.icon ? previous : next);
         }
         // Reconcile the lightweight projection so another tab's publication leaves this tab unchanged.
         previousTabs.current = byId;
         return byId;
-    }, [group.tabIds, titleSources, workspace.state.tabs]);
+    }, [props.focused, group.tabIds, titleSources, workspace.state.tabs]);
 
     const stripTabs = React.useMemo(() => group.tabIds.flatMap((id) => tabs.get(id) ?? []), [group.tabIds, tabs]);
     const livePresentations = useDestinationInstanceTabPresentations(titleEntries);

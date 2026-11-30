@@ -235,6 +235,22 @@ function TabPressMenuFixture(
   );
 }
 
+describe('tab command hints', () => {
+  it.each(['strip', 'bar', 'rail'] as const)('shows the owner-assigned close key in %s', async (variant) => {
+    const { KeyboardShortcutLabelsContext, KeyboardShortcutHintsShownContext } = await import('@/keyboard/shortcutLabels');
+    const shown = { subscribe: () => () => {}, getState: () => true };
+    const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={{ 'workspace.tab.close': 'Ctrl+Alt+W' }}><KeyboardShortcutHintsShownContext.Provider value={shown}>
+      <DocumentTabStrip variant={variant} accessibilityLabel="Tabs" onActivate={() => {}} onClose={() => {}} onPin={() => {}} onUnpin={() => {}} renderLeadingIcon={() => null} tabNativeId={key => key} testIds={{ tabClose: () => 'hint-close' }} tabs={[{ key: 'a', title: 'A', isPinned: false, isPreview: false,
+        closeShortcutCommandId: 'workspace.tab.close' }]} activeTabKey="a" />
+    </KeyboardShortcutHintsShownContext.Provider></KeyboardShortcutLabelsContext.Provider>);
+    const { IconButton } = await import('@/components/ui/buttons/IconButton');
+    const close = screen.root.findAllByType(IconButton).find(node => node.props.shortcutCommandId === 'workspace.tab.close');
+    expect(close).toBeDefined();
+    expect(screen.tree.findAllHostsByTestId('hint-close-key-hint').length).toBeGreaterThan(0);
+    await screen.unmount();
+  });
+});
+
 describe('DocumentTabStrip actions', () => {
   it('keeps bar row indexing linear at 39 and 389 tabs and follows reordered keys', async () => {
     const measured: { tabs: number; mountReads: number; activationReads: number }[] = [];

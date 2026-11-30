@@ -3,7 +3,7 @@ title: Keyboard shortcuts
 description: Every rebindable shortcut and Search, with the defaults for web and native.
 ---
 
-Happier has 319 keyboard commands. Every one can be rebound, and the defaults
+Happier has 323 keyboard commands. Every one can be rebound, and the defaults
 differ between the web client and the native apps where the platform already
 claims a key.
 
@@ -178,6 +178,10 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `panes.focus.main` | _Unbound by default_ |
 | `project.script.pick` | _Unbound by default_ |
 | `project.script.runLast` | _Unbound by default_ |
+| `app.destination:sessions` | `Mod+Alt+Shift+1` (web) |
+| `app.destination:inbox` | `Mod+Alt+Shift+2` (web) |
+| `app.destination:machines` | `Mod+Alt+Shift+3` (web) |
+| `app.destination:projects` | `Mod+Alt+Shift+4` (web) |
 | `action:desktop.notch.set` | _Unbound by default_ |
 | `action:ui.voice_global.say.start` | _Unbound by default_ |
 | `action:ui.voice_global.say.stop` | _Unbound by default_ |
@@ -397,10 +401,10 @@ available there. Space selection leaves the workspace tab shortcuts unchanged.
 | `terminal.toggle` | `Ctrl+`` |
 | `terminal.newShell` | `Ctrl+Shift+`` |
 | `terminal.split` | `Mod+\` |
-| `workspace.focusDown` | `Ctrl+Alt+ArrowDown` (desktop) · `Mod+Alt+Shift+J` (browser) · `Mod+Alt+ArrowDown` (everywhere else) |
-| `workspace.focusLeft` | `Ctrl+Alt+ArrowLeft` (desktop) · `Mod+Alt+Shift+H` (browser) · `Mod+Alt+ArrowLeft` (everywhere else) |
-| `workspace.focusRight` | `Ctrl+Alt+ArrowRight` (desktop) · `Mod+Alt+Shift+L` (browser) · `Mod+Alt+ArrowRight` (everywhere else) |
-| `workspace.focusUp` | `Ctrl+Alt+ArrowUp` (desktop) · `Mod+Alt+Shift+K` (browser) · `Mod+Alt+ArrowUp` (everywhere else) |
+| `workspace.focusDown` | `Ctrl+Alt+ArrowDown` (macOS, Windows desktop) · `Mod+Alt+Shift+J` (Linux desktop and native) · `Mod+Alt+Shift+J` (browser) · `Mod+Alt+ArrowDown` (macOS, Windows, iOS, Android everywhere else) |
+| `workspace.focusLeft` | `Ctrl+Alt+ArrowLeft` (macOS, Windows desktop) · `Mod+Alt+Shift+H` (Linux desktop and native) · `Mod+Alt+Shift+H` (browser) · `Mod+Alt+ArrowLeft` (macOS, Windows, iOS, Android everywhere else) |
+| `workspace.focusRight` | `Ctrl+Alt+ArrowRight` (macOS, Windows desktop) · `Mod+Alt+Shift+L` (Linux desktop and native) · `Mod+Alt+Shift+L` (browser) · `Mod+Alt+ArrowRight` (macOS, Windows, iOS, Android everywhere else) |
+| `workspace.focusUp` | `Ctrl+Alt+ArrowUp` (macOS, Windows desktop) · `Mod+Alt+Shift+K` (Linux desktop and native) · `Mod+Alt+Shift+K` (browser) · `Mod+Alt+ArrowUp` (macOS, Windows, iOS, Android everywhere else) |
 | `workspace.restoreMaximize` | `Escape` |
 | `workspace.splitDown` | `Alt+Shift+Backslash` (web) · `Mod+Shift+Backslash` (everywhere else) |
 | `workspace.splitRight` | `Alt+Backslash` (web) · `Mod+Backslash` (everywhere else) |
@@ -450,7 +454,9 @@ relying on you leaving the field first.
 
 In unreleased 0.3 development, each app destination and built-in panel tab can
 be assigned a shortcut in **Settings → Keyboard shortcuts**. New destination
-commands are unbound by default. Unavailable destinations keep their assignment
+commands are unbound by default except Sessions, Inbox, Machines and Projects:
+use Mod+Alt+Shift+1 through 4, respectively, on web and desktop. These differ
+from workspace tab selection (Mod+Alt+digits in a browser). Unavailable destinations keep their assignment
 visible; a binding does not enable a feature or make an unavailable tab open.
 
 Assign **Focus left rail**, **Focus session list**, **Focus right panel tabs**

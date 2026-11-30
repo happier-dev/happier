@@ -46,6 +46,15 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
     })),
     { id: 'project.script.pick', settingsTitleKey: 'settingsKeyboard.runScript', allowInEditable: true, nativeConsumable: true },
     { id: 'project.script.runLast', settingsTitleKey: 'settingsKeyboard.runLastScript', allowInEditable: true, nativeConsumable: true },
+    // These four destinations share the existing catalog/activation path. Shift separates
+    // them from browser workspace tabs (Mod+Alt+digits), without OS workspace arrows.
+    ...([
+        ['sessions', 'tabs.sessions', 1], ['inbox', 'tabs.inbox', 2],
+        ['machines', 'settings.machines', 3], ['projects', 'tabs.projects', 4],
+    ] as const).map(([destination, settingsTitleKey, ordinal]): KeyboardCommand => ({
+        id: `app.destination:${destination}`, settingsTitleKey, available: false,
+        defaultBinding: { binding: `Mod+Alt+Shift+${ordinal}`, platforms: ['web'], nativeConsumable: true },
+    })),
     ...triageKeyboardCommands,
     ...DERIVED_KEYBOARD_COMMAND_METADATA.map((command): KeyboardCommand => ({
         id: command.id, settingsTitleKey: command.titleKey, nativeConsumable: true, allowInEditable: true,
@@ -768,9 +777,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusDown',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusDown',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowDown', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+J', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+Shift+J', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowDown', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowDown', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -778,9 +788,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusLeft',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusLeft',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowLeft', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+H', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+Shift+H', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowLeft', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowLeft', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -788,9 +799,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusRight',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusRight',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowRight', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+L', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+Shift+L', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowRight', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowRight', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -798,9 +810,10 @@ export const defaultKeyboardCommands: readonly KeyboardCommand[] = [
         id: 'workspace.focusUp',
         settingsTitleKey: 'settingsKeyboard.commands.splitCanvasFocusUp',
         defaultBindings: [
-            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['web'], webHost: 'desktop', conflictScope: 'workspace' },
+            { binding: 'Ctrl+Alt+ArrowUp', platforms: ['macos', 'windows'], webHost: 'desktop', blockedSurfaces: ['native'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+Shift+K', platforms: ['linux'], webHost: 'desktop', conflictScope: 'workspace' },
             { binding: 'Mod+Alt+Shift+K', platforms: ['web'], webHost: 'browser', conflictScope: 'workspace' },
-            { binding: 'Mod+Alt+ArrowUp', blockedSurfaces: ['web'], conflictScope: 'workspace' },
+            { binding: 'Mod+Alt+ArrowUp', platforms: ['macos', 'windows', 'ios', 'android'], blockedSurfaces: ['web'], conflictScope: 'workspace' },
         ],
         when: (context) => !context.isEditableTarget,
     },
@@ -1017,7 +1030,7 @@ export function resolveKeyboardCommands(
         const command = getKeyboardCommand(id);
         if (command) commands.set(command.id, command);
     }
-    for (const command of contributions) commands.set(command.id, command);
+    for (const command of contributions) commands.set(command.id, { ...commands.get(command.id), ...command });
     return Array.from(commands.values());
 }
 

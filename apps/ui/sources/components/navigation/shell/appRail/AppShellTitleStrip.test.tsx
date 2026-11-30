@@ -49,6 +49,21 @@ describe('AppShellTitleStrip', () => {
             await act(async () => { screen.findByTestId(id)?.props.onHoverOut?.(); });
         }
     });
+    it('keeps unavailable history buttons disabled and hides their held hints', async () => {
+        const { KeyboardShortcutHintsShownContext } = await import('@/keyboard/shortcutLabels');
+        const source = { subscribe: () => () => {}, getState: () => true };
+        const navigation = { canGoBack: true, canGoForward: false, back: vi.fn(), forward: vi.fn(), openHref: vi.fn() };
+        const labels = { ...buildKeyboardShortcutLabels('windows', 'web', { webHost: 'browser' }), 'workspace.history.forward': undefined };
+        const screen = await renderScreen(<KeyboardShortcutLabelsContext.Provider value={labels}>
+            <KeyboardShortcutHintsShownContext.Provider value={source}>
+                <AppShellTitleStrip columnVisible columnToggleAvailable onToggleColumn={() => {}} navigation={navigation} />
+            </KeyboardShortcutHintsShownContext.Provider>
+        </KeyboardShortcutLabelsContext.Provider>);
+        expect(screen.findByTestId('app-shell-back')?.props.disabled).toBe(false);
+        expect(screen.findByTestId('app-shell-forward')?.props.disabled).toBe(true);
+        expect(screen.tree.findAllHostsByTestId('app-shell-back-key-hint').length).toBeGreaterThan(0);
+        expect(screen.tree.findAllHostsByTestId('app-shell-forward-key-hint')).toHaveLength(0);
+    });
     // The 24 px controls sit 8 px apart: a finger's hit area takes half of that on each side, so Back, Next and
     // the column toggle meet without overlapping.
     it('splits the gap between its controls instead of reaching 10 px into the next one', async () => {

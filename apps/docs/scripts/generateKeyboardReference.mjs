@@ -273,7 +273,9 @@ relying on you leaving the field first.
 
 In unreleased 0.3 development, each app destination and built-in panel tab can
 be assigned a shortcut in **Settings → Keyboard shortcuts**. New destination
-commands are unbound by default. Unavailable destinations keep their assignment
+commands are unbound by default except Sessions, Inbox, Machines and Projects:
+use Mod+Alt+Shift+1 through 4, respectively, on web and desktop. These differ
+from workspace tab selection (Mod+Alt+digits in a browser). Unavailable destinations keep their assignment
 visible; a binding does not enable a feature or make an unavailable tab open.
 
 Assign **Focus left rail**, **Focus session list**, **Focus right panel tabs**
