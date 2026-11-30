@@ -19,6 +19,7 @@ import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { readNewSessionDraftFromRepository } from '@/components/sessions/composer/newSessionDraftRepositoryAdapter';
 import { storage } from '@/sync/domains/state/storage';
+import { t } from '@/text';
 import { publishAppliedActiveServerRuntimeAvailability, publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { resetSessionDraftRepositoryForTests } from '@/sync/ops/sessionDrafts/sessionDraftRepository';
 import { discardSessionDraftPersistenceWrites, prepareSessionDraftPersistenceStorage } from '@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage';
@@ -1355,6 +1356,32 @@ describe('Environment Telemetry capability views', () => {
       await settle();
       expect(screen.findByTestId('project-deployments.telemetry.exceptions.summary')).not.toBeNull();
       expect(screen.findByTestId('project-deployments.telemetry.exceptions.open-triage')).toBeNull();
+    } finally { await screen.unmount(); }
+  });
+
+  it('describes empty LLM costs and usage in terms of the app’s model calls', async () => {
+    const base = capabilityAnswers({ metrics: null, appLlmCost: now - 86_400_000, exceptions: null });
+    const { invoke } = collector(request => {
+      if (request.actionId.endsWith('/capture/costs/read'))
+        return { ok: true, source, since: now - 86_400_000, until: now, items: [],
+          coverage: { lostObservations: 0, reason: null, callCount: 0, tokenCategoryCallCount: 0, reportedCostCallCount: 0 } };
+      if (request.actionId.endsWith('/capture/traces/list'))
+        return { ok: true, source, items: [] };
+      return base(request);
+    });
+    const screen = await renderScreen(panel(invoke, detailWith({ metrics: false, appLlmCost: true, exceptions: false }),
+      { active: true, telemetryApplied: true }));
+    try {
+      await settle();
+      await screen.pressByTestIdAsync('project-deployments.telemetry.tab:llmCalls');
+      await settle();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.costFacts.noMoney')).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.telemetry.llm.daily.empty')).not.toBeNull();
+      const text = screen.getTextContent();
+      expect.soft(text).not.toContain(t('usage.board.page.noCostFactsReason'));
+      expect.soft(text).not.toContain(t('usage.board.page.noUsageReason'));
+      expect.soft(text).toContain(t('usage.board.page.noAppCallCostFactsReason'));
+      expect.soft(text).toContain(t('usage.board.page.noAppCallsReason'));
     } finally { await screen.unmount(); }
   });
 

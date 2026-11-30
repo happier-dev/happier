@@ -245,6 +245,7 @@ describe('one selected money basis across Usage bodies', () => {
     const flow = await renderScreen(<UsageFlowWidget {...base} query={query} slice={slice}
       id="usage_flow" testID="first-flow" />);
     expect(flow.getTextContent()).toContain(t('usage.board.page.noUsageTitle'));
+    expect(flow.getTextContent()).toContain(t('usage.board.page.noUsageReason'));
     expect(flow.getTextContent()).not.toContain(t('usage.board.page.flowEmptyTitle'));
   });
   it('tells a new Account that models appear after recorded usage instead of an empty price sheet (C6)', async () => {

@@ -14180,6 +14180,8 @@ settingsSession: {
             emptyScopedTitle: '此範圍內沒有原生來源',
             emptyScopedReason: '選擇已連線的機器並包含原生用量，即可查看其來源清單。期間和指標不會篩選清單。',
         }, page: {
+            noAppCallsReason: "你的應用程式發出的模型呼叫會顯示在這裡。",
+            noAppCallCostFactsReason: "這段期間，你的應用程式沒有發出費用已知的模型呼叫。",
             purposeDaily: '用量隨時間的變化，按代理劃分。',
             dailyUsage: '每日用量',
             hourlyUsage: '每小時用量',

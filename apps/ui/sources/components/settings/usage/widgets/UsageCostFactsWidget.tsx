@@ -142,7 +142,7 @@ export function UsageCostFactsWidget(props: UsageBodyProps) {
           testID={`${props.testID}.noMoney`}
           replacesContent={false}
           title={t('usage.board.page.noCostFactsTitle')}
-          reason={t('usage.board.page.noCostFactsReason')}
+          reason={t(appCalls ? 'usage.board.page.noAppCallCostFactsReason' : 'usage.board.page.noCostFactsReason')}
         />
         {prices}
       </View>

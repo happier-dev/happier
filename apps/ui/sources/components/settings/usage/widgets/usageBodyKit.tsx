@@ -43,6 +43,7 @@ import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { type UsagePageCostProjection} from '@happier-dev/protocol/usage/usageCostFacts';
 import { type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageAppCallsEnvironmentIds } from '@happier-dev/protocol/usage/usageVocabularyV1';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { formatUsageCalendarPeriod, formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
 import { usageSourceTitle } from '@/sync/domains/usage/usageLabels';
@@ -673,17 +674,20 @@ export function UsageBodyNoUsage(props: Readonly<{
     return <UsageBodyReading testID={`${props.testID}.loading`} waitingOn={{ slice: props.slice, sources: USAGE_ACCOUNTING_SOURCES }} {...(props.readingShape ? { shape: props.readingShape } : {})} />;
   if (!props.slice.accounting)
     return <UsageBodyReadFailed slice={props.slice} sources={USAGE_ACCOUNTING_SOURCES} testID={props.testID} onRetry={props.onRetry} />;
-  return <UsageBodyNoUsageSettled testID={props.testID} />;
+  const reasonKey = readUsageAppCallsEnvironmentIds(props.slice.shownQuery.sources) !== null
+    ? 'usage.board.page.noAppCallsReason'
+    : 'usage.board.page.noUsageReason';
+  return <UsageBodyNoUsageSettled testID={props.testID} reasonKey={reasonKey} />;
 }
 
-function UsageBodyNoUsageSettled(props: Readonly<{ testID: string }>) {
+function UsageBodyNoUsageSettled(props: Readonly<{ testID: string; reasonKey: TranslationKeyNoParams }>) {
   // The page already said "No usage in this period" and its next step: this card only holds its quiet line.
   if (useUsageWidgetPageNothingRecorded()) return <UsageBodyNothingYet testID={props.testID} />;
   return (
     <UsageBodyInsufficient
       testID={`${props.testID}.empty`}
       title={t('usage.board.page.noUsageTitle')}
-      reason={t('usage.board.page.noUsageReason')}
+      reason={t(props.reasonKey)}
     />
   );
 }
