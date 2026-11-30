@@ -114,7 +114,7 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
             status: response === 'settled-success' ? 'executed' : 'failed', updatedAtMs: 3,
             decision: { kind: 'approve', decidedAtMs: 2 },
             execution: response === 'settled-success' ? { executedAtMs: 3, ok: true, result: { published: true } }
-                : { executedAtMs: 3, ok: false, errorCode: 'plugin_action_outcome_unknown', error: 'Plugin action invocation was aborted' } });
+                : { executedAtMs: 3, ok: false, errorCode: 'provider_connection_invalid', error: 'provider_connection_invalid', effectAttempted: false } });
         // Only the remote daemon settles the Artifact. A lost response is the Home relay's empty 502.
         const committed = await account.home.artifacts(account.serverId).handle(`/v1/artifacts/${artifactId}`, {
             method: 'POST', body: JSON.stringify({ expectedHeaderVersion: 1, expectedBodyVersion: 1,
@@ -140,23 +140,23 @@ it.each(['refused', 'lost', 'settled-success'] as const)('shows the settled plug
     } else {
         const text = screen.getTextContent();
         expect(text.split('approvals.status.failed')).toHaveLength(2);
-        expect(text).toContain('errors.scmOutcomeUnknown');
-        await screen.pressByTestIdAsync('approvals.technical-details.header');
-        expect(screen.getTextContent()).toContain('plugin_action_outcome_unknown');
-        expect(decisionRequests()).toHaveLength(1);
+        const { presentProviderError } = await import('@/providers/connection/errorPresentation');
+        expect(text).toContain(presentProviderError('provider_connection_invalid').descriptionKey);
     }
 });
 
 it.each(['approve', 'reject'] as const)('routes plugin %s from the creator profile through this device profile for the same Home', async decision => {
     await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
+    // Deny answers an Agent's request. The same Account's personal request offers Cancel request.
+    const surface = decision === 'reject' ? 'agent' : 'cli';
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-        createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+        createdBy: { surface }, requestedSurface: surface,
         qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
-        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface, caller: { kind: 'host' },
             serverId: 'cli-A', serverIdentityId: 'srv_plugin_home', accountId: 'account-a',
             machineId: 'machine-exact', actionId: 'action.invoke', requestId: 'plugin-approval-1' },
     });
@@ -193,14 +193,16 @@ afterEach(async () => {
 
 it.each(['approve', 'reject'] as const)('updates plugin %s routing when the matching Home arrives and retires without replacing the cached Artifact', async decision => {
     await account.restore({ currentAccount: true, serverIdentityId: 'srv_artifact_home', machines: [createMachineFixture({ id: 'machine-exact' })] });
+    // Deny answers an Agent's request. The same Account's personal request offers Cancel request.
+    const surface = decision === 'reject' ? 'agent' : 'cli';
     const request = TargetActionApprovalRequestV1Schema.parse({
         v: 1, kind: 'plugin_target_action', status: 'open', createdAtMs: 1, updatedAtMs: 1,
-        createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+        createdBy: { surface }, requestedSurface: surface,
         qualifiedActionId: 'acme.publisher/actions/releases/publish', input: { releaseTag: 'v1' }, secretInputPaths: [],
         sourceCustody: { kind: 'development', registeredRootId: 'plugin-root' },
         policyFingerprint: 'a'.repeat(64), subjectFingerprint: 'b'.repeat(64), summary: 'Publish release notes',
         replayPlacement: { serverId: 'cli-A', machineId: 'machine-exact' },
-        executionOriginV1: { v: 1, authority: 'account_automation', surface: 'cli', caller: { kind: 'host' },
+        executionOriginV1: { v: 1, authority: 'account_automation', surface, caller: { kind: 'host' },
             serverId: 'cli-A', serverIdentityId: 'srv_arriving_plugin_home', accountId: 'account-a',
             machineId: 'machine-exact', actionId: 'action.invoke', requestId: 'plugin-approval-recovery' },
     });

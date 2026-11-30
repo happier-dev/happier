@@ -2193,6 +2193,9 @@ describe('ApprovalDetailScreen', () => {
     const artifact = await createDaemonRoutedApprovalArtifact('session.stop');
     const request = ApprovalRequestV2Schema.parse(JSON.parse(artifact.body));
     currentArtifact = artifact;
+    const executing = ApprovalRequestV2Schema.parse({ ...request, status: 'executing', updatedAtMs: 2,
+      ...approvedFixtureLifecycle(artifact.body, 2) });
+    remoteArtifact = { ...artifact, header: buildApprovalRequestArtifactHeaderV1(executing), body: JSON.stringify(executing) };
     daemonReply = { ok: false, errorCode: 'approval_execution_outcome_unknown', error: 'approval_execution_outcome_unknown' };
     const { ApprovalDetailScreen } = await import('./ApprovalDetailScreen');
     const { Modal } = await import('@/modal');
@@ -2216,7 +2219,9 @@ describe('ApprovalDetailScreen', () => {
       if (status === 'executed') {
         await vi.waitFor(() => expect(approvalStatus(screen)).toBe('approvals.status.executed'));
         expect(Modal.alert).not.toHaveBeenCalled();
-      } else expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe('errors.scmOutcomeUnknown');
+      } else {
+        expect(vi.mocked(Modal.alert).mock.calls[0]?.[1]).toBe('toolView.pending.unknownDescription');
+      }
     } finally { await screen.unmount(); }
   });
 
