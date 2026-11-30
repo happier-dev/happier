@@ -549,7 +549,10 @@ struct WidgetFormLine: View {
     case let .seal(seal) where !seal.tally.isEmpty:
       HStack(spacing: 6) {
         ActivityTallyView(seal: seal, palette: model.palette)
-        if let words = seal.words { Text(words).font(ActivityType.stateLine).foregroundStyle(model.palette.secondary) }
+        // Under an ask the whisper already says the findings; the tally alone carries the weight here.
+        if let words = seal.words, model.whisper(session) == nil {
+          Text(words).font(ActivityType.stateLine).foregroundStyle(model.palette.secondary)
+        }
       }
     case let .queue(queue) where !queue.tail.isEmpty: ActivityQueueTail(queue: queue, palette: model.palette)
     case let .orbit(orbit): ActivityBranchView(orbit: orbit, palette: model.palette)
