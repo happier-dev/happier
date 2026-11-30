@@ -167,6 +167,6 @@ export function useInboxArtifactItems(): InboxArtifactItems {
 /** Passive activity surfaces consume the published rows without extending the inventory read. */
 export function usePublishedInboxAccountNotices() {
     const scope = useOptionalInboxArtifactSource()?.scope;
-    const notices = React.useContext(ItemsContext)?.openAccountNotices;
+    const notices = React.useContext(ItemsContext)?.accountNotices;
     return React.useMemo(() => scope && notices ? { scope, notices } : null, [scope, notices]);
 }

@@ -83,6 +83,25 @@ describe('buildLiveActivitySnapshots', () => {
         }
     });
 
+    it.each(['reported', 'settled'] as const)('retains a %s Review as finished', result => {
+        const scope = { serverId: 'home', accountId: 'viewer' };
+        const artifact = createAccountNoticeArtifactFixture({ ownerAccountId: scope.accountId, header: {
+            type: 'decision', resolved: true,
+            source: { kind: 'plugin', pluginId: REVIEW_TRIAGE_SOURCE_V1.pluginId, itemId: 'review-a' },
+            noticeActivity: { kind: 'review', result, verdictOwed: false, findingsBySeverity: { medium: 4 } },
+        } });
+        const entry = readInboxArtifactEntry(artifact);
+        if (!entry?.notice) throw new Error('Expected a readable Review notice');
+        const item = buildAccountNoticeActivityItem(entry.notice, scope, 1_000)!;
+        expect(item.workStatus.bucket).toBe('finished');
+        const policy = resolveActivitySurfacePolicy({ activityLiveActivitiesEnabled: true, activitySurfacePrivacyMode: 'status_only' });
+        const [snapshot] = buildLiveActivitySnapshots({ sessions: [], includeItems: true, nowMs: 1_000,
+            policy: { ...policy, liveActivities: { ...policy.liveActivities, enabled: true, strategy: 'dynamic_primary' } },
+            overview: buildActivityOverviewFromCandidates([], [item]),
+        });
+        expect(snapshot?.item?.review).toEqual({ verdictOwed: false, findingsBySeverity: { medium: 4 }, result });
+    });
+
     it('offers a Session picker mark only when the Session identity is exposed', () => {
         const scope = { serverId: 'home', accountId: 'viewer' };
         const policy = resolveActivitySurfacePolicy({});

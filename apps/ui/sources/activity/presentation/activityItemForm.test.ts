@@ -72,6 +72,14 @@ describe('resolveActivityItemForm', () => {
     ).toBeNull();
   });
 
+  it('keeps the tally on a reported Review and only stamps an explicitly settled verdict', () => {
+    const review = { verdictOwed: false, result: 'reported', findingsBySeverity: { medium: 4 } } as const;
+    const base = { glyph: 'review', workStatus: { bucket: 'finished', tone: 'neutral' }, review } as const;
+    expect(resolveActivityItemForm(base)).toMatchObject({ owed: false, stamped: false, findings: 4 });
+    expect(resolveActivityItemForm({ ...base, review: { ...review, result: 'settled' } }))
+      .toMatchObject({ owed: false, stamped: true, findings: 4 });
+  });
+
   it('counts a Triage queue as a floor when its window is partial, and claims no number without one', () => {
     expect(
       resolveActivityItemForm({

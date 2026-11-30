@@ -18,35 +18,39 @@ export function buildAccountNoticeActivityItem(
     const source = header.source;
     // Review's publication has the same Triage notice identity as other Triage items.
     if (source.kind !== 'plugin' || source.pluginId !== REVIEW_TRIAGE_SOURCE_V1.pluginId) return null;
+    const activity = header.noticeActivity;
+    const review = activity?.kind === 'review' ? {
+        verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
+        ...(activity.result && { result: activity.result }),
+    } : header.reviewAttention ? { verdictOwed: header.reviewAttention.requestedVerdict } : undefined;
+    const hasReviewResult = review?.result !== undefined;
 
     const focus = { kind: 'notice', id: artifact.id, serverId: scope.serverId } as const;
     const pageRoute = resolveInboxItemPageRoute(focus, { notice: header });
     const row = projectAccountNoticeInboxItemV1({ artifactId: artifact.id, serverId: scope.serverId,
         createdAt: artifact.createdAt, header, pageRoute, nowMs });
-    if (!row) return null;
+    if (!row && !(header.status === 'open' && header.resolved && hasReviewResult)) return null;
 
-    const needsYou = row.view === 'needs_you' && (row.type === 'decision' || header.reviewAttention?.requestedVerdict === true);
+    const needsYou = row?.view === 'needs_you' && (row.type === 'decision' || review?.verdictOwed === true);
     const attentionState = needsYou ? 'action_required' : 'ready';
     const sourceKey = JSON.stringify(['account_notice', source.pluginId, source.itemId]);
-    const activity = header.noticeActivity;
-    const review = activity?.kind === 'review' ? {
-        verdictOwed: activity.verdictOwed, findingsBySeverity: activity.findingsBySeverity, blockingCount: activity.blockingCount,
-    } : header.reviewAttention ? { verdictOwed: header.reviewAttention.requestedVerdict } : undefined;
     const { kind: _kind, ...triage } = activity?.kind === 'triage' ? activity : { kind: undefined };
     return {
-        // A requested Review verdict is a Review; every other Triage notice is a Triage entry.
+        // Review and Triage share notice custody and keep their own presentation.
         kind: 'item', glyph: review ? 'review' : 'triage', scope, subject: { kind: 'account_notice', artifactId: artifact.id, pluginId: source.pluginId, itemId: source.itemId },
         ...(review && { review }), ...(activity?.kind === 'triage' && { triage }),
         sourceKey, occurrenceKey: artifact.id, activityInstanceKey: activityItemInstanceKey(scope, sourceKey),
         meaningfulActivityAt: artifact.updatedAt, active: true, hasAttention: needsYou,
-        sinceMs: row.createdAt,
+        sinceMs: artifact.createdAt,
         attentionState, priority: readSessionAwarenessPresentationRankV1(attentionState),
-        workStatus: { state: row.type, bucket: needsYou ? 'needs_you' : 'idle', tone: needsYou ? 'attention' : 'neutral',
-            glyph: needsYou ? 'attention' : 'waiting',
-            word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision') : t('inbox.updates'),
+        workStatus: { state: header.type, bucket: needsYou ? 'needs_you' : hasReviewResult ? 'finished' : 'idle',
+            tone: needsYou ? 'attention' : 'neutral',
+            glyph: needsYou ? 'attention' : hasReviewResult ? 'check' : 'waiting',
+            word: needsYou ? t('reviewWalkthrough.collection.needsYourDecision')
+                : hasReviewResult ? t('workStatus.buckets.finished') : t('inbox.updates'),
             attentionType: needsYou ? 'decision' : 'update' },
-        title: row.title,
+        title: header.title,
         subtitle: header.reviewAttention?.requestedVerdict ? t('reviewWalkthrough.detail.requestedFromYou') : null,
-        openTarget: row.focus, openRoute: row.pageRoute, template: needsYou ? 'needs_you' : 'status',
+        openTarget: focus, openRoute: pageRoute, template: needsYou ? 'needs_you' : 'status',
     };
 }

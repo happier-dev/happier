@@ -379,9 +379,12 @@ notification source, wire epoch or mixed-development adapter is introduced.
 Plugin-authored `account_notice.v1` content can carry optional Activity facts on
 its existing recipient-private header and body. Stored notice readers accept
 older content without these facts. Review counts and verdict state come from
-the Review read owner. Triage source labels come from the admitted configured
-source. These facts use the existing Account Artifact encryption and recipient
-checks. Earlier strict review read and plugin contribution readers need matching
+the Review read owner. A notice can carry the optional Review result
+`reported` or `settled`. When a retained Review notice resolves, Activity can
+show that result while the Inbox retires the notice. Triage source labels come
+from the admitted configured source. These facts use the existing Account
+Artifact encryption and recipient checks. Earlier strict review read and
+plugin contribution readers need matching
 development producers and manifests. Existing notices require no migration.
 
 ## File preview source absence (unreleased 0.3)

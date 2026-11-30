@@ -259,6 +259,7 @@ export type LocalActivityItemForm = Readonly<{
     findingsBySeverity?: Readonly<Partial<Record<ReviewFindingSeverity, number>>>;
     blockingCount?: number;
     verdictOwed: boolean;
+    result?: 'reported' | 'settled';
   }>;
   triage?: Readonly<{
     outstanding?: number;

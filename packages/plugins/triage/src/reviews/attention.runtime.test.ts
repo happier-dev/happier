@@ -85,7 +85,7 @@ describe('Review attention invalidation', () => {
       expect(calls).toEqual(['list', 'review.get:review-a', 'review.get:review-a', 'review.get:review-a']);
       expect(notices).toHaveLength(4);
       expect(notices[3]).toMatchObject({ itemId: notices[0]?.itemId, page: notices[0]?.page,
-        type: 'decision', resolved: true });
+        type: 'decision', resolved: true, noticeActivity: { verdictOwed: false, result: 'settled' } });
       expect(notices[3]).not.toHaveProperty('reviewAttention');
       await listeners.get('@happier/automation/event-sources-invalidated')?.({ payload: { reason: 'reconnect' } });
       await vi.advanceTimersByTimeAsync(0);

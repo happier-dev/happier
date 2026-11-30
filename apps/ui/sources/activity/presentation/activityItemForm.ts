@@ -136,7 +136,7 @@ function resolveSeal(
   return {
     kind: 'seal',
     owed,
-    stamped: !owed && phase === 'finished',
+    stamped: !owed && input.review?.result === 'settled',
     findings,
     blocking,
     words,

@@ -298,6 +298,7 @@ struct ActivityReviewFacts: Decodable, Hashable {
   let findingsBySeverity: [String: Int]?
   let blockingCount: Int?
   let verdictOwed: Bool?
+  let result: String?
 }
 
 /// The Triage queue (`item.triage`): the viewer's open assigned tasks, read through the Triage owner's window.
@@ -397,7 +398,7 @@ struct ActivitySeal: Hashable {
     let blocking = facts?.blockingCount ?? ((severities["critical"] ?? 0) + (severities["error"] ?? 0))
     let findings = severities.values.reduce(0, +)
     owed = facts?.verdictOwed ?? (phase == .needsYou)
-    stamped = !owed && phase == .finished
+    stamped = !owed && facts?.result == "settled"
     self.findings = max(findings, blocking)
     self.blocking = blocking
     let notes = severities["warning"] ?? 0

@@ -37,12 +37,15 @@ function header(reviewId: string, headers: ReviewHeaders) {
     if (value === undefined) throw new Error('Review title unavailable');
     return value;
 }
-function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'counts'>, headers: ReviewHeaders): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
+function attention(facts: Facts, review: Pick<Review, 'subjectKind' | 'state' | 'counts'>, headers: ReviewHeaders): Extract<TriageReadAttentionResultV1, { kind: 'page' }>['items'][number] {
     const { title, requestedBy } = header(facts.reviewId, headers);
     const notice = { localRef: reviewTriageLocalRefV1(facts.reviewId), reason: facts.reason, type: 'decision' as const,
         title, resolved: !facts.needsYou };
     const { findingsBySeverity, blockingCount } = review.counts;
+    const result = facts.canSubmitVerdict && !facts.requestedVerdict ? 'settled'
+        : review.state === 'completed' || review.state === 'partial' ? 'reported' : undefined;
     const noticeActivity = { kind: 'review' as const, verdictOwed: facts.requestedVerdict,
+        ...(result !== undefined && { result }),
         ...(findingsBySeverity !== undefined && { findingsBySeverity }),
         ...(blockingCount !== undefined && { blockingCount }),
     };

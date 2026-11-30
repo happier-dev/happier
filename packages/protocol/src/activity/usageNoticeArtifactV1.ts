@@ -103,6 +103,7 @@ export const AccountNoticeActivityV1ProtocolSchema = lazyDefinition(() => {
   return defineProtocolUnion([
     defineProtocolObject({ kind: defineProtocolLiteral('review'),
       verdictOwed: defineProtocolUnion([defineProtocolLiteral(true), defineProtocolLiteral(false)]),
+      result: defineProtocolUnion([defineProtocolLiteral('reported'), defineProtocolLiteral('settled')]).optional(),
       findingsBySeverity: ReviewFindingSeverityCountsProtocolSchema.optional(), blockingCount: count,
     }, { policy: 'closed' }),
     defineProtocolObject({ kind: defineProtocolLiteral('triage'), sourceLabel: title,
