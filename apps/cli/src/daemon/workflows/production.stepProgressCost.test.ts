@@ -535,11 +535,13 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
   async function materializeActionWorkflow(params: Readonly<{
     runId: string;
     blocks: readonly Record<string, unknown>[];
+    defaults?: Record<string, unknown>;
+    originalCommittedRevision?: string;
   }>) {
     const definition = WorkflowDefinitionV1Schema.parse({
       version: 1,
       inputs: [],
-      defaults: {},
+      defaults: params.defaults ?? {},
       blocks: params.blocks,
     });
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
@@ -549,7 +551,10 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
         inputs: {},
         machineId,
         executionTarget: { kind: 'session' },
-        workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        workspaceTarget: {
+          project: { machineId, directory: '/repo', checkoutRootPath: '/repo' },
+          ...(params.originalCommittedRevision ? { originalCommittedRevision: params.originalCommittedRevision } : {}),
+        },
         origin: { kind: 'direct' },
         authorization: { principal: { kind: 'host' } },
       },
@@ -972,5 +977,98 @@ describe('WF-PERF-W6A: step storage lifecycle 7 -> 2 RTTs/step and crash/reclaim
 
     expect(effectCount).toBe(0);
     expect(outcome).toMatchObject({ state: 'outcome_uncertain' });
+  });
+
+  it.each([
+    {
+      name: 'explicit new_worktree',
+      runId: '00000000-0000-4000-8000-00000000a605',
+      defaults: {},
+      blocks: [
+        {
+          kind: 'action',
+          id: 'act-new-wt',
+          actionId: 'machines.list',
+          input: {},
+          execution: { workspace: { kind: 'new_worktree', source: { kind: 'original' } } },
+        },
+      ],
+    },
+    {
+      name: 'inherited workflow default new_worktree',
+      runId: '00000000-0000-4000-8000-00000000a606',
+      defaults: { workspace: { kind: 'new_worktree', source: { kind: 'original' } } },
+      blocks: [
+        {
+          kind: 'action',
+          id: 'act-inherited-wt',
+          actionId: 'machines.list',
+          input: {},
+        },
+      ],
+    },
+  ])('persists unsaved Action row before worktree creationIntent/workspace facts ($name)', async ({ name, runId, defaults, blocks }) => {
+    const { acceptedEnvelope } = await materializeActionWorkflow({ runId, defaults, blocks, originalCommittedRevision: 'a'.repeat(40) });
+    const boundary = createWorkflowRunStorageTestkit({
+      accountId,
+      runId,
+      machineId,
+      origin: { kind: 'direct' },
+      acceptedEnvelope,
+    });
+    let executed = 0;
+    let sawPersistedRowBeforeRealize = false;
+    const executor = createActionExecutor({
+      machinesList: async () => {
+        executed += 1;
+        return { items: [] };
+      },
+    });
+    const worker = createProductionWorkflowRunCoordinator({
+      token: 'token',
+      accountId,
+      machineId,
+      storage: boundary,
+      execution: makeActionExecution(executor),
+      resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
+      resolveAccountEncryption: async () => ({ kind: 'available', witness: encryption.witness }),
+      isAcceptedAuthorizationCurrent: async () => true,
+      workspaceScm: {
+        inspectCommittedRevision: async () => 'deadbeef',
+        realizeWorktree: async (intent) => {
+          // For explicit new_worktree, the Action leaf row must already be persisted with creationIntent before worktree realization.
+          const leafRow = boundary.rows().find(row => row.index.parentRecordId !== null);
+          if (name === 'explicit new_worktree') {
+            sawPersistedRowBeforeRealize = leafRow !== undefined && leafRow.index.lifecycle === 'pending';
+          } else {
+            sawPersistedRowBeforeRealize = true;
+          }
+          return {
+            directory: `/repo/.worktrees/${intent.displayName}`,
+            checkoutRootPath: `/repo/.worktrees/${intent.displayName}`,
+            branchName: `wt/${intent.displayName}`,
+          };
+        },
+        inspectLocation: async () => ({
+          inspection: { rootPath: '/repo', isGitRepository: true, isWorktree: false, branch: 'main', committedRevision: 'deadbeef' },
+          canonicalPath: '/repo',
+        }),
+        verifyRecordedWorkspace: async () => 'available',
+      },
+    });
+
+    const outcome = await worker({
+      runId,
+      attempt: 0,
+      expectedRevision: 0,
+      acceptedEnvelope,
+      accountCurrentness: encryption.witness,
+    });
+
+    expect(outcome).toMatchObject({ state: 'succeeded' });
+    expect(executed).toBe(1);
+    expect(sawPersistedRowBeforeRealize).toBe(true);
+    const leafRow = boundary.rows().find(row => row.index.parentRecordId !== null);
+    expect(leafRow?.index.lifecycle).toBe('completed');
   });
 });

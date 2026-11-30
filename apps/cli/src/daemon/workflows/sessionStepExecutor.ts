@@ -1,4 +1,4 @@
-import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { StoredCredentials } from '@/persistence';
 import { logger } from '@/ui/logger';
 import { readRequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
@@ -237,6 +237,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           modelId: launchConfiguration.model.value } }) : undefined;
     const selection: Omit<WorkflowStepExecutionSelection, 'conversation' | 'workspace'> = launch ? {
       agentTarget: launch.agentTarget,
+      ...(launch.projectContext ? { projectContext: launch.projectContext } : {}),
       ...(launch.modelSelection ?? configuredModelSelection
         ? { modelSelection: launch.modelSelection ?? configuredModelSelection } : {}),
       ...(launch.profileId ? { profileId: launch.profileId } : {}),
@@ -376,7 +377,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       : null;
     if (!resolvedAgent) throw new WorkflowSessionCompositionError('target_unavailable', 'target_unavailable',
       undefined, undefined, undefined,
-      projectActionFailureCauseV1({ name: 'Error', code: 'agent_contribution_unavailable' }, 'session.agent_target'));
+      readActionFailureCauseV1({ phase: 'session.agent_target', errorClass: 'Error', errorCode: 'agent_contribution_unavailable', httpStatus: null }));
     if (retainedStartupOperation) {
       if (!deps.sessionStartup) throw new WorkflowSessionCompositionError('workflow_session_startup_observation_unavailable');
       const created = await deps.sessionStartup({ creationKey, retainedOperation: retainedStartupOperation,
@@ -597,6 +598,7 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
           key in SessionSpawnNewInputV2BaseSchema.shape && value !== undefined
           && (value !== null || key === 'approvalProfileId'))),
         ...launch,
+        ...(selection.projectContext ? { projectContext: selection.projectContext } : {}),
         executionTarget: { serverId: deps.serverId, machineId: deps.machineId },
         directory: { kind: 'path', path: workspace.directory }, creationKey, agentTarget: selection.agentTarget,
         ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
@@ -1365,17 +1367,32 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
           const credentials = deps.credentials;
           if (!credentials) throw workflowConversationUnavailable('account_scope_unavailable');
           params.signal?.throwIfAborted();
+          const requestedSessionId = prepared.inputPath === 'origin_session'
+            ? params.originSessionId
+            : params.conversationBinding?.kind === 'existing_session'
+              ? params.conversationBinding.sessionId
+              : params.execution.conversation?.kind === 'existing_session'
+                ? params.execution.conversation.sessionId
+                : prepared.existing.sessionId;
+          const requestedMachineId = prepared.inputPath === 'origin_session'
+            ? deps.machineId
+            : params.conversationBinding?.kind === 'existing_session'
+              ? params.conversationBinding.machineId
+              : params.execution.conversation?.kind === 'existing_session'
+                ? (params.execution.conversation.machineId ?? params.workspace.machineId)
+                : params.workspace.machineId;
+          if (!requestedSessionId) throw workflowConversationUnavailable('origin_session_missing');
           let refusal: WorkflowConversationUnavailableDetailsV1 | undefined;
           const authorized = consumeVerifiedWorkflowSessionAuthorization(prepared.existing, {
             credentials,
-            sessionId: prepared.existing.sessionId,
-            machineId: prepared.existing.machineId,
+            sessionId: requestedSessionId,
+            machineId: requestedMachineId,
           }) ?? await resolveWorkflowAuthorizedSession({ credentials,
-            sessionId: prepared.existing.sessionId, machineId: prepared.existing.machineId,
+            sessionId: requestedSessionId, machineId: requestedMachineId,
             onUnavailable: (details) => { refusal = details; },
             ...(params.signal ? { signal: params.signal } : {}) });
           if (!authorized) throw refusal ? new WorkflowSessionCompositionError(refusal.code, refusal.code, refusal)
-            : workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [prepared.existing.sessionId] });
+            : workflowConversationUnavailable('session_unavailable', { kind: 'session', ids: [requestedSessionId] });
           // A live origin receives context through its existing host input queue.
           // It needs neither native resume support nor another launch/configuration request.
           if (prepared.inputPath === 'origin_session' && authorized.target.rawSession.active === true) {

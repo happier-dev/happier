@@ -41,6 +41,7 @@ import type { AutomationRunCause } from '@happier-dev/protocol/automations/run-c
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { RequesterWorkAttributionV1Schema, type RequesterWorkAttributionV1 } from '../lifecycle/requesterWorkAttribution';
 import type { WorkflowAcceptedOriginV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
+import type { WorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows/workflowTriggerEventReferenceV1';
 
 import {
   evaluateWorkflowCondition,
@@ -309,6 +310,7 @@ export type WorkflowWorkspaceResolver = (params: Readonly<{
   conversationWorkspace?: WorkflowConversationWorkspace;
   projectWorkspace?: WorkflowWorkspaceSource;
   publishProjectWorkspaceWithAdmission?: true;
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
 }>) => Promise<WorkflowWorkspaceResolutionV1 & { publishWithAdmission?: true }>;
 
 export type WorkflowActionExecutor = Readonly<{
@@ -772,14 +774,14 @@ function persistedFailure(record: WorkflowCoordinatorInvocation, automationCause
       return new WorkflowLeafFailure(recoverable ? 'interrupted' : 'outcome_uncertain', code);
     }
     case 'failed':
-      if (code === 'invalid_reference_scope' || code === 'missing_reference') {
-        return new WorkflowLeafFailure('failed', code);
       // Before-Action checks settle one admitted observation. Ordinary Workflows
       // retain the failed invocation for a person's explicit recovery instead.
       if (automationCause?.kind === 'trigger' && automationCause.triggerKind === 'action'
         && automationCause.evidence.phase === 'before') {
         return new WorkflowLeafFailure('failed', code, true);
       }
+      if (code === 'invalid_reference_scope' || code === 'missing_reference') {
+        return new WorkflowLeafFailure('failed', code);
       }
       if (record.execution?.kind === 'action' && record.execution.actionId === REVIEW_SETTLE_ROUND_ACTION_ID_V1) {
         // The Review round is settled. A parent waiting on the child needs its terminal refusal.
@@ -1871,14 +1873,12 @@ async function resolveLeafWorkspace(
 ): Promise<{ workspace: WorkflowWorkspaceDescriptorV1; publishWithAdmission?: true }> {
   const frozen = context.materializedLeaves.find((candidate) => candidate.sourceKey === context.sourceKey && candidate.blockId === leaf.id);
   if (!frozen) throw new WorkflowLeafFailure('interrupted', 'target_unavailable');
-  if (ensurePersisted && frozen.authoredWorkspace.kind === 'worktree') {
-    row = await ensurePersisted();
-  }
   const selected = { ...leaf, execution: { ...leaf.execution, workspace: frozen.authoredWorkspace } };
   const resolution = await context.deps.resolveWorkspace({ runId: context.runId, definition: context.definition,
     step: selected, invocation: row, scope,
     producerBinding: createWorkflowProducerBinding({ runId: context.runId, store: context.deps.store, frame }),
     ...(publishProjectWorkspaceWithAdmission ? { publishProjectWorkspaceWithAdmission } : {}),
+    ...(ensurePersisted ? { ensurePersisted } : {}),
     defaultWorkspaceOwner: await context.deps.store.readByLogicalInvocation(context.rootOwnerKey),
     ...(context.projectWorkspace ? { projectWorkspace: context.projectWorkspace } : {}) });
   if (!resolution.ok && ensurePersisted) row = await ensurePersisted();

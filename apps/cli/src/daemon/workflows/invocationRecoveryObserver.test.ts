@@ -673,9 +673,9 @@ describe('exact Workflow recovery observation', () => {
           data: { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 },
         };
       }
-      if (path === `/v2/sessions/${sessionId}`) {
+      if (path === `/v2/sessions/${sessionId}` || path === '/v2/sessions/c333333333333333333333333') {
         sessionReadsByToken.push(token);
-        if (revoked || token !== accountACredentials.token) {
+        if (path !== `/v2/sessions/${sessionId}` || revoked || token !== accountACredentials.token) {
           return { status: 404, data: { error: 'Session not found' } };
         }
         return {
@@ -763,7 +763,18 @@ describe('exact Workflow recovery observation', () => {
       workspace: { machineId, directory, checkoutRootPath: directory },
     })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
 
-    // 3. Revocation at the next natural boundary (next step prepare) fails closed immediately.
+    // 3. Mismatched requested sessionId at materialize must NOT reuse carried authorization from a different session.
+    const preparedForMismatch = await ownerA.prepare(originRequest);
+    await expect(ownerA.materialize(preparedForMismatch, {
+      ...originRequest,
+      originSessionId: 'c333333333333333333333333',
+      input: { text: 'Mismatched requested session', references: [], attachments: [], values: [] },
+      beforeInputAdmission: async () => {},
+      onInputAccepted: async () => { throw new Error('Materialization must not accept input'); },
+      workspace: { machineId, directory, checkoutRootPath: directory },
+    })).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
+
+    // 4. Revocation at the next natural boundary (next step prepare) fails closed immediately.
     revoked = true;
     await expect(ownerA.prepare({
       ...originRequest,

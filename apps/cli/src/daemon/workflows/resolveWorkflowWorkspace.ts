@@ -10,6 +10,7 @@ import type {
 } from '@happier-dev/protocol/workflows';
 import type { WorkflowAcceptedSnapshotV1, WorkflowDefinitionV1, WorkflowProgressEnvelopeV1, WorkflowStep, WorkflowWorkspaceProgressV1 } from '@happier-dev/protocol';
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
+import { MANAGED_POWER_REQUIRED } from '@happier-dev/protocol/machines/managed/managedRefusalCodeV1';
 import { workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { matchesAcceptedManagedWorkspaceRef } from '@/workspaces/acceptedManagedWorkspace';
 import { resolveSessionTargetWorkspace } from '@/daemon/sessions/sessionTargetWorkspaces';
@@ -221,7 +222,7 @@ export async function selectManagedWorkflowWorkspaceSource(input: Readonly<{
     if (error instanceof Error && 'code' in error) {
       switch (error.code) {
         case 'workspace_target_unavailable':
-        case 'managed_power_required':
+        case MANAGED_POWER_REQUIRED:
         case 'admission_unavailable':
         case 'managed_target_access_unavailable':
           return null;
@@ -504,6 +505,7 @@ type CoordinatorWorkspaceResolveInput = Readonly<{
   useConversationWorkspace?: boolean;
   projectWorkspace?: WorkflowWorkspaceSource;
   publishProjectWorkspaceWithAdmission?: true;
+  ensurePersisted?: () => Promise<WorkflowCoordinatorInvocation>;
 }>;
 
 async function statDirFingerprint(source: WorkspaceSource, path: string): Promise<string | null> {
@@ -631,13 +633,15 @@ export function createCoordinatorWorkspaceResolver(input: Readonly<{
     };
     const persistWorkspaceProgress = async (owner: WorkflowCoordinatorInvocation,
       progress: WorkflowWorkspaceProgressV1, selectedProject: boolean) => {
+      const persistedOwner = owner === params.invocation && params.ensurePersisted
+        ? await params.ensurePersisted() : owner;
       if (!selectedProject) {
-        await input.store.commitFact({ key: owner.key, lifecycle: owner.lifecycle, workspace: progress });
+        await input.store.commitFact({ key: persistedOwner.key, lifecycle: persistedOwner.lifecycle, workspace: progress });
         return;
       }
-      const current = await input.store.read(owner.key);
+      const current = await input.store.read(persistedOwner.key);
       if (current?.container?.kind !== 'body') throw new Error('workflow_frame_container_missing');
-      await input.store.commitFact({ key: owner.key, lifecycle: current.lifecycle,
+      await input.store.commitFact({ key: persistedOwner.key, lifecycle: current.lifecycle,
         container: { ...current.container,
           frameProjectWorkspace: { ...current.container.frameProjectWorkspace, ...progress } } });
     };
