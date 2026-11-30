@@ -49,6 +49,7 @@ import type {
   PluginSystemToolContributionV1,
   ScmHostingProviderContribution,
   PluginConnectedAccountDescriptorContributionV2,
+  PluginSourceKindV1,
   PluginSourceSpecV1,
   PluginContributionIdentityV1,
   ProviderContributionV1,
@@ -87,7 +88,7 @@ import type { PluginContributionIntrospectionCandidate } from '@/plugins/project
 
 export type ResolvedContributionProvenance = 'first_party' | 'external';
 
-export type ResolvedContributionSourceKind = 'bundled' | 'path' | 'archive' | 'marketplace' | 'package';
+export type ResolvedContributionSourceKind = PluginSourceKindV1;
 
 export type ResolvedContributionSource = Readonly<{
     kind: ResolvedContributionSourceKind;
