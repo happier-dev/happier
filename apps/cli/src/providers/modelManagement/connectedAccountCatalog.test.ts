@@ -62,6 +62,7 @@ it('resolves matching catalog families in one wave and keeps the valid sibling o
     await reading;
   }
   expect((await reading).map(source => source.family.purpose)).toEqual(['b-available']);
+  expect(targetReads).toBe(2);
 });
 
 it('replaces static membership with one exact current account observation across route applications', async () => {

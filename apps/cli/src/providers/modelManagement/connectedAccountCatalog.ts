@@ -80,7 +80,7 @@ export async function readConnectedAccountCatalogSources(input: Readonly<{
   const resolved = await Promise.allSettled(candidates.map(async ({ provider, family, endpoints, requestAuthUses }) => {
     const selection = await input.resolveSelection({ purpose: { consumer: provider.identity, purpose: family.purpose },
       target: input.target, serviceRefs: [family.service], signal }).catch(preserveConnectedAccountSourceHealthFailure);
-    if (!selection || signal.aborted || !await selection.isCurrent(signal)) return null;
+    if (!selection || signal.aborted) return null;
     const profile = selection.resolved.observation?.profiles.find(profile =>
       profile.ref.accountId === selection.resolved.account.accountId);
     return { selection, provider, family, endpoints, requestAuthUses,
