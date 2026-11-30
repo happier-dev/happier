@@ -128,6 +128,7 @@ export type { AgentExternalSessionsHydrateCandidatesRequest } from '../../extern
 export type { AgentExternalSessionsHydrateCandidatesResult } from '../../externalSessions.js';
 export {
     compareExternalSessionActivityPositions,
+    createExternalSessionCandidateArrayByteCounter,
     ExternalSessionActivityPageBudgetError,
     pageExternalSessionCandidatesByActivity,
     parseExternalSessionActivityPosition,

@@ -217,6 +217,7 @@ function toOrderedRolloutCandidateEntries(
 async function collectRolloutFiles(params: Readonly<{
   rootDir: string;
   maxDepth: number;
+  statConcurrency: number;
   archived: boolean;
   filenameIncludes?: string;
 }> & CodexExternalSessionInvocationBounds): Promise<RolloutFileEntry[]> {
@@ -238,26 +239,36 @@ async function collectRolloutFiles(params: Readonly<{
     }
     throwIfCodexExternalSessionInvocationStopped(params);
     const rolloutNames = selectCodexRolloutDirectoryFiles(entries);
+    const pendingFiles: string[] = [];
+    const readPendingFiles = async () => {
+      const files = await mapCodexExternalSessionWorkWithConcurrency(pendingFiles.splice(0), params.statConcurrency, async filePath => {
+        try {
+          const metadata = await stat(filePath);
+          return { filePath, mtimeMs: metadata.mtimeMs, archived: params.archived };
+        } catch {
+          // Ignore unreadable rollout files; discovery should be best-effort.
+          return null;
+        }
+      }, params);
+      for (const file of files) {
+        if (file) out.push(file);
+      }
+    };
     for (const entry of entries) {
       throwIfCodexExternalSessionInvocationStopped(params);
       if (entry.isSymbolicLink()) continue;
       const name = typeof entry.name === 'string' ? entry.name : String(entry.name);
       const full = join(dir, name);
       if (entry.isDirectory()) {
+        if (pendingFiles.length > 0) await readPendingFiles();
         await walk(full, depth + 1);
         continue;
       }
       if (!rolloutNames.has(name)) continue;
       if (filenameIncludes && !name.toLowerCase().includes(filenameIncludes)) continue;
-      try {
-        const s = await stat(full);
-        throwIfCodexExternalSessionInvocationStopped(params);
-        out.push({ filePath: full, mtimeMs: s.mtimeMs, archived: params.archived });
-      } catch {
-        throwIfCodexExternalSessionInvocationStopped(params);
-        // Ignore unreadable rollout files; discovery should be best-effort.
-      }
+      pendingFiles.push(full);
     }
+    if (pendingFiles.length > 0) await readPendingFiles();
   }
 
   await walk(params.rootDir, 0);
@@ -360,6 +371,7 @@ export async function collectCodexRolloutCandidateEntries(params: Readonly<{
   });
   throwIfCodexExternalSessionInvocationStopped(params);
   const grouped: GroupedRolloutCandidates = new Map();
+  const statConcurrency = resolveCodexRolloutSearchBuildConcurrency(params.env);
 
   for (const homeEntry of entries) {
     throwIfCodexExternalSessionInvocationStopped(params);
@@ -367,6 +379,7 @@ export async function collectCodexRolloutCandidateEntries(params: Readonly<{
       ...(await collectRolloutFiles({
         rootDir: join(homeEntry.codexHome, 'sessions'),
         maxDepth: 10,
+        statConcurrency,
         archived: false,
         filenameIncludes: params.filenameIncludes,
         signal: params.signal,
@@ -377,6 +390,7 @@ export async function collectCodexRolloutCandidateEntries(params: Readonly<{
       ...(await collectRolloutFiles({
         rootDir: join(homeEntry.codexHome, 'archived_sessions'),
         maxDepth: 10,
+        statConcurrency,
         archived: true,
         filenameIncludes: params.filenameIncludes,
         signal: params.signal,

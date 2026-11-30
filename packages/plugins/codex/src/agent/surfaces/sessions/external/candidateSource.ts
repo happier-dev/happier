@@ -756,7 +756,7 @@ async function listRolloutCandidatesByActivity(params: Readonly<{
   updatedAfterMs?: number;
   includeTitles?: boolean;
   readCandidateIndexState?: AgentExternalSessionCandidateIndexLookup;
-  resultBudget?: Readonly<{ fits(page: CodexCandidateListPage): boolean }>;
+  resultBudget?: CodexCandidateResultBudget;
 }> & CodexExternalSessionInvocationBounds): Promise<Readonly<{
   candidates: CodexExternalSessionCandidate[];
   nextCursor: string | null;
@@ -788,13 +788,11 @@ async function listRolloutCandidatesByActivity(params: Readonly<{
     limit: params.limit,
     ...(params.signal ? { signal: params.signal } : {}),
     ...(resultBudget ? {
-      fits: (candidates: readonly CodexExternalSessionCandidate[]) => {
-        const last = candidates.at(-1);
-        return resultBudget.fits({
-          candidates: [...candidates],
-          nextCursor: last ? encodeCodexExternalSessionCandidateCursor(last) : null,
-        });
-      },
+      fitsAppend: (candidates: readonly CodexExternalSessionCandidate[], proposed: CodexExternalSessionCandidate) => resultBudget.fitsAppend(
+        candidates,
+        proposed,
+        encodeCodexExternalSessionCandidateCursor(proposed),
+      ),
     } : {}),
     readRows: async (rows) => {
       const withHeads = params.includeTitles === false
@@ -1063,6 +1061,11 @@ function selectBoundedCodexMergedCandidatePage(params: Readonly<{
   });
 }
 
+type CodexCandidateResultBudget = Readonly<{
+  fits(page: CodexCandidateListPage): boolean;
+  fitsAppend(candidates: readonly CodexExternalSessionCandidate[], proposed: CodexExternalSessionCandidate, nextCursor: string): boolean;
+}>;
+
 type CodexCandidateListPage = Readonly<{
   candidates: CodexExternalSessionCandidate[];
   nextCursor: string | null;
@@ -1082,7 +1085,7 @@ export async function listCodexSessionCandidates(input: Readonly<{
   searchTarget?: 'metadata' | 'content';
   scanDeadlineAtMs?: number;
   ripgrep?: AgentExternalSessionsInvocation['ripgrep'];
-  resultBudget?: Readonly<{ fits(page: CodexCandidateListPage): boolean }>;
+  resultBudget?: CodexCandidateResultBudget;
   /** Include internal threads (approval reviewers, spawned sub-agents). Absent: top-level sessions only. */
   includeThreads?: boolean;
   updatedAfterMs?: number;

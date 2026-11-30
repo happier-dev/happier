@@ -9,6 +9,8 @@ const fsProbe = vi.hoisted(() => ({
   openCalls: 0,
   readCalls: 0,
   statCalls: 0,
+  statsInFlight: 0,
+  peakStatsInFlight: 0,
   abortAtReadCall: null as number | null,
   abortAtStatCall: null as number | null,
   abortController: null as AbortController | null,
@@ -58,7 +60,14 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       if (fsProbe.statCalls === fsProbe.advanceDeadlineAtStatCall) {
         fsProbe.advanceDeadline?.();
       }
-      return await actual.stat(...args);
+      if (!String(args[0]).endsWith('.jsonl') || fsProbe.openCalls !== 0) return actual.stat(...args);
+      fsProbe.statsInFlight += 1;
+      fsProbe.peakStatsInFlight = Math.max(fsProbe.peakStatsInFlight, fsProbe.statsInFlight);
+      try {
+        return await actual.stat(...args);
+      } finally {
+        fsProbe.statsInFlight -= 1;
+      }
     },
   };
 });
@@ -69,6 +78,7 @@ import {
   listCodexExternalSessionCandidatesViaExistingAppServerClient,
   listCodexSessionCandidates,
 } from './candidateSource.js';
+import { collectCodexRolloutCandidateEntries } from '../../../rollout/discovery/candidates.js';
 import type { CodexAppServerClient } from '../../../runtime/appServer/client.js';
 
 function sessionMetaLine(
@@ -101,6 +111,7 @@ afterEach(() => {
   fsProbe.openCalls = 0;
   fsProbe.readCalls = 0;
   fsProbe.statCalls = 0;
+  fsProbe.peakStatsInFlight = 0;
   fsProbe.abortAtReadCall = null;
   fsProbe.abortAtStatCall = null;
   fsProbe.abortController = null;
@@ -334,6 +345,12 @@ describe('Codex rollout candidate paging bounds', () => {
         limit: 64,
         searchMode: 'fast',
       } as const;
+      const inventory = await collectCodexRolloutCandidateEntries({
+        ...request, env: { ...request.env, HAPPIER_CODEX_EXTERNAL_SESSIONS_SEARCH_BUILD_CONCURRENCY: '3' },
+      });
+      expect(inventory.map((entry) => entry.remoteSessionId)).toEqual(newestByActivity);
+      expect(fsProbe.peakStatsInFlight).toBe(3);
+
       const firstPage = await listCodexSessionCandidates(request);
 
       // Browse orders by last activity, and that fact is the rollout mtime: one
@@ -357,6 +374,33 @@ describe('Codex rollout candidate paging bounds', () => {
         cursor = next.nextCursor;
       }
       expect(drained.map((candidate) => candidate.remoteSessionId)).toEqual(newestByActivity);
+
+      const contribution = createCodexExternalSessionsContribution({ env: request.env });
+      const stringify = JSON.stringify;
+      let encodedCandidates = 0;
+      const spy = vi.spyOn(JSON, 'stringify').mockImplementation((...args: Parameters<typeof JSON.stringify>) => {
+        const value: unknown = args[0];
+        if (value !== null && typeof value === 'object') {
+          const envelope: unknown = Reflect.get(value, 'value');
+          if (envelope !== null && typeof envelope === 'object') {
+            const candidates: unknown = Reflect.get(envelope, 'candidates');
+            if (Array.isArray(candidates)) encodedCandidates += candidates.length;
+          }
+          if (typeof Reflect.get(value, 'remoteSessionId') === 'string') encodedCandidates += 1;
+        }
+        return stringify(...args);
+      });
+      try {
+        const result = await contribution.listCandidates({
+          ...invocation(), source: request.source, maxItems: request.limit,
+        });
+        expect(result.ok && result.value.candidates.map(candidate => candidate.remoteSessionId))
+          .toEqual(newestByActivity.slice(0, request.limit));
+        expect(encodedCandidates).toBeGreaterThanOrEqual(request.limit);
+        expect(encodedCandidates).toBeLessThanOrEqual(4 * request.limit);
+      } finally {
+        spy.mockRestore();
+      }
     } finally {
       await rm(root, { recursive: true, force: true });
     }

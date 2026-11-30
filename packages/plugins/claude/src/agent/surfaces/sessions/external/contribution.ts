@@ -16,6 +16,7 @@ import type {
 } from '@happier-dev/plugin-sdk/sessions/external';
 import {
     createAgentExternalSessionsProducerOverflowFailure,
+    createExternalSessionCandidateArrayByteCounter,
     getAgentExternalSessionsInvocationFailure as invocationFailure,
 } from '@happier-dev/plugin-sdk/sessions/external';
 
@@ -558,6 +559,9 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                 reader = await import('./candidates.js');
                 const beforeRead = invocationFailure(request);
                 if (beforeRead) return beforeRead;
+                const countCandidateBytes = createExternalSessionCandidateArrayByteCounter(
+                    (candidate: import('./candidates.js').ClaudeExternalSessionCandidate) => serializedByteLength(mapCandidate(candidate)),
+                );
                 const listed = await reader.listClaudeExternalSessionCandidates({
                     source: validation.value.legacySource,
                     env,
@@ -586,15 +590,16 @@ export function createClaudeExternalSessionsContribution(params: Readonly<{
                         }
                         : {}),
                     resultBudget: {
-                        fits(candidates, nextCursor, searchIncomplete) {
-                            return serializedByteLength(ok({
-                                candidates: candidates.map(mapCandidate),
+                        fits(candidates, nextCursor, searchIncomplete, proposedCandidate) {
+                            const envelopeBytes = serializedByteLength(ok({
+                                candidates: [],
                                 nextCursor,
                                 ...(searchIncomplete !== undefined ? { searchIncomplete } : {}),
                                 // The complete envelope is one byte larger
                                 // than partial, so either real page fits.
                                 ...(request.searchTarget === 'content' ? { contentCoverage: 'complete' } : {}),
-                            })) <= request.maxSerializedBytes;
+                            }));
+                            return envelopeBytes + countCandidateBytes(candidates, proposedCandidate) <= request.maxSerializedBytes;
                         },
                     },
                 });

@@ -523,8 +523,8 @@ describe('Claude external-session candidate listing', () => {
             searchTerm: 'budgeted-row',
             searchMode: 'fast',
             resultBudget: {
-                fits(candidates) {
-                    return candidates.every((candidate) => candidate.title === undefined);
+                fits(candidates, _nextCursor, _searchIncomplete, proposedCandidate) {
+                    return proposedCandidate?.title === undefined && candidates.every(candidate => candidate.title === undefined);
                 },
             },
         });

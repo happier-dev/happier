@@ -236,6 +236,36 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
             ? await readdir(projectPath, { withFileTypes: true }).catch(() => null)
             : await opendir(projectPath).catch(() => null);
         if (!directory) continue;
+        // An activity page already needs the entire project's metadata before
+        // sorting. Bound each wave to the default libuv filesystem pool width.
+        const recentInspections: (() => Promise<void>)[] = [];
+        const flushRecentInspections = async () => {
+            await Promise.all(recentInspections.splice(0).map(inspect => inspect()));
+        };
+        const inspectEntry = (remoteSessionId: string) => inspectClaudeFilePath({
+            projectsRoot: authorizedProjectsRoot.projectsRoot,
+            filePath: join(projectPath, `${remoteSessionId}.jsonl`),
+            ...(params.signal ? { signal: params.signal } : {}),
+        });
+        const recordEntry = (file: ClaudeAuthorizedFile, remoteSessionId: string, traversalKey: string, offset: number) => {
+            const updatedAtMs = Math.trunc(file.stats.mtimeMs);
+            const scanPosition = {
+                projectId,
+                sessionEntryOffset: offset,
+                ...(params.order === 'recent' ? { recent: { updatedAtMs, remoteSessionId } } : {}),
+            };
+            entries.push({
+                remoteSessionId,
+                projectId,
+                filePath: file.filePath,
+                updatedAtMs,
+                sizeBytes: file.stats.size,
+                traversalKey,
+                scanPosition,
+                sourceGeneration: projectSourceGeneration,
+            });
+            nextScanPoint = { scanPosition, sourceGeneration: projectSourceGeneration };
+        };
         let sessionEntryOffset = 0;
         for await (const entry of directory) {
             sessionEntryOffset += 1;
@@ -265,38 +295,28 @@ export async function pageClaudeJsonlSessionFiles(params: Readonly<{
                 hasMore = true;
                 break;
             }
-            const file = await inspectClaudeFilePath({
-                projectsRoot: authorizedProjectsRoot.projectsRoot,
-                filePath: join(projectPath, `${remoteSessionId}.jsonl`),
-                ...(params.signal ? { signal: params.signal } : {}),
-            });
+            if (params.order === 'recent') {
+                const offset = sessionEntryOffset;
+                // Start reads only when joining the whole wave, including on abort.
+                recentInspections.push(async () => {
+                    const file = await inspectEntry(remoteSessionId);
+                    if ('code' in file) return;
+                    if (params.updatedAfterMs !== undefined && file.stats.mtimeMs < params.updatedAfterMs) return;
+                    recordEntry(file, remoteSessionId, traversalKey, offset);
+                });
+                if (recentInspections.length === 4) await flushRecentInspections();
+                continue;
+            }
+            const file = await inspectEntry(remoteSessionId);
             if ('code' in file) continue;
             if (params.updatedAfterMs !== undefined && file.stats.mtimeMs < params.updatedAfterMs) continue;
-            const updatedAtMs = Math.trunc(file.stats.mtimeMs);
-            if (params.order !== 'recent' && entries.length >= limit) {
+            if (entries.length >= limit) {
                 hasMore = true;
                 break;
             }
-            const scanPosition = {
-                projectId,
-                sessionEntryOffset,
-                ...(params.order === 'recent' ? { recent: { updatedAtMs, remoteSessionId } } : {}),
-            };
-            entries.push({
-                remoteSessionId,
-                projectId,
-                filePath: file.filePath,
-                updatedAtMs,
-                sizeBytes: file.stats.size,
-                traversalKey,
-                scanPosition,
-                sourceGeneration: projectSourceGeneration,
-            });
-            nextScanPoint = {
-                scanPosition,
-                sourceGeneration: projectSourceGeneration,
-            };
+            recordEntry(file, remoteSessionId, traversalKey, sessionEntryOffset);
         }
+        if (recentInspections.length > 0) await flushRecentInspections();
         if (hasMore) break;
     }
 

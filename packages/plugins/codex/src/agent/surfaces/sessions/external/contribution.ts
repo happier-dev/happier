@@ -13,7 +13,10 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { discoverAgentAccountingJsonlSource } from '@happier-dev/plugin-sdk/sessions/file-stores';
 import { canonicalizePath } from '@happier-dev/plugin-sdk/fs';
-import { getAgentExternalSessionsInvocationFailure } from '@happier-dev/plugin-sdk/sessions/external';
+import {
+  createExternalSessionCandidateArrayByteCounter,
+  getAgentExternalSessionsInvocationFailure,
+} from '@happier-dev/plugin-sdk/sessions/external';
 import { CODEX_NATIVE_ACCOUNTING_SOURCE, readCodexNativeAccounting } from '../../../usage/nativeAccounting.js';
 import { hydrateCodexCandidateMetadata } from './candidateMetadata.js';
 import { readCodexSessionMetaFromRollout } from '../../../rollout/discovery/indexData.js';
@@ -482,6 +485,10 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
           });
           return bounded(page, request.maxSerializedBytes, 'external_sessions_result_byte_budget');
         }
+        const countCandidateBytes = createExternalSessionCandidateArrayByteCounter(
+          (candidate: Parameters<typeof projectCodexExternalSessionCandidateToAgent>[0]) =>
+            serializedByteLength(projectCodexExternalSessionCandidateToAgent(candidate)),
+        );
         const listed = await listCodexSessionCandidates({
           logger: request.logger,
           source: validation.value.codexSource,
@@ -501,6 +508,11 @@ export function createCodexExternalSessionsContribution(params: Readonly<{
           scanDeadlineAtMs: request.scanDeadlineAtMs,
           exec: request.exec,
           resultBudget: {
+            fitsAppend(candidates, proposed, nextCursor) {
+              if (request.maxSerializedBytes === undefined) return true;
+              const envelopeBytes = serializedByteLength(ok({ candidates: [], nextCursor }));
+              return envelopeBytes + countCandidateBytes(candidates, proposed) <= request.maxSerializedBytes;
+            },
             fits(page) {
               return fitsResult(ok({
                 candidates: page.candidates.map(projectCodexExternalSessionCandidateToAgent),

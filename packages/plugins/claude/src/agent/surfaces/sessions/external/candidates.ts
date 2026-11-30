@@ -94,6 +94,7 @@ export type ClaudeCandidateResultBudget = Readonly<{
     candidates: readonly ClaudeExternalSessionCandidate[],
     nextCursor: string | null,
     searchIncomplete: boolean | undefined,
+    proposedCandidate?: ClaudeExternalSessionCandidate,
   ): boolean;
 }>;
 
@@ -361,9 +362,10 @@ async function buildCandidateForSelectedRow(
   if (
     params.resultBudget &&
     !params.resultBudget.fits(
-      [...params.page, identifierOnly],
+      params.page,
       params.nextCursor,
       params.searchIncomplete,
+      identifierOnly,
     )
   ) {
     return { candidate: identifierOnly, fits: false };
@@ -380,9 +382,10 @@ async function buildCandidateForSelectedRow(
   if (
     !params.resultBudget ||
     params.resultBudget.fits(
-      [...params.page, enriched],
+      params.page,
       params.nextCursor,
       params.searchIncomplete,
+      enriched,
     )
   ) {
     return { candidate: enriched, fits: true };
@@ -894,14 +897,16 @@ export async function listClaudeExternalSessionCandidates(
         const { title: _title, ...withoutTitle } = withSnippet;
         return (
           params.resultBudget!.fits(
-            [...page, withSnippet],
+            page,
             cursorAfter,
             searchIncomplete,
+            withSnippet,
           ) ||
           params.resultBudget!.fits(
-            [...page, withoutTitle],
+            page,
             cursorAfter,
             searchIncomplete,
+            withoutTitle,
           )
         );
       };
@@ -969,24 +974,24 @@ export async function listClaudeExternalSessionCandidates(
         };
       }
     } else {
-      const withTitle = [...page, candidate];
       if (
         !params.resultBudget ||
         params.resultBudget.fits(
-          withTitle,
+          page,
           cursorAfter,
           searchIncomplete,
+          candidate,
         )
       ) {
         page.push(candidate);
       } else {
         const { title: _discardedTitle, ...candidateWithoutTitle } = candidate;
-        const withoutTitle = [...page, candidateWithoutTitle];
         if (
           params.resultBudget.fits(
-            withoutTitle,
+            page,
             cursorAfter,
             searchIncomplete,
+            candidateWithoutTitle,
           )
         ) {
           page.push(candidateWithoutTitle);

@@ -40,6 +40,32 @@ export class ExternalSessionActivityPageBudgetError extends Error {
 }
 
 /**
+ * UTF-8 bytes inside a candidate array (including separators, excluding brackets).
+ * Create one counter per invocation; each page must grow by appending accepted rows.
+ */
+export function createExternalSessionCandidateArrayByteCounter<TCandidate>(
+    measureCandidate: (candidate: TCandidate) => number,
+): (candidates: readonly TCandidate[], proposedCandidate?: TCandidate) => number {
+    let measuredPage: readonly TCandidate[] | undefined;
+    let measuredCount = 0;
+    let candidateBytes = 0;
+    return (candidates, proposedCandidate) => {
+        if (measuredPage !== candidates) {
+            measuredPage = candidates;
+            measuredCount = 0;
+            candidateBytes = 0;
+        }
+        while (measuredCount < candidates.length) {
+            candidateBytes += measureCandidate(candidates[measuredCount]!);
+            measuredCount += 1;
+        }
+        const proposedBytes = proposedCandidate === undefined ? 0 : measureCandidate(proposedCandidate);
+        const itemCount = measuredCount + (proposedCandidate === undefined ? 0 : 1);
+        return candidateBytes + proposedBytes + Math.max(0, itemCount - 1);
+    };
+}
+
+/**
  * One Browse page in activity order from a source's cheap per-row facts.
  *
  * The caller lists every row's activity position (one stat pass, or the
@@ -67,6 +93,8 @@ export async function pageExternalSessionCandidatesByActivity<
      * measure its real cursor rather than a worst case.
      */
     fits?(candidates: readonly TCandidate[], next: ExternalSessionActivityPosition | null): boolean;
+    /** Checks a proposed row against the existing append-only page. Takes precedence over fits. */
+    fitsAppend?(candidates: readonly TCandidate[], proposed: TCandidate, next: ExternalSessionActivityPosition | null): boolean;
     signal?: AbortSignal;
 }>): Promise<Readonly<{
     candidates: TCandidate[];
@@ -105,7 +133,10 @@ export async function pageExternalSessionCandidatesByActivity<
                 const nextIfLast = consumed + 1 < sorted.length
                     ? Object.freeze({ updatedAtMs: rowEntry.updatedAtMs, remoteSessionId: rowEntry.remoteSessionId })
                     : null;
-                if (params.fits && !params.fits([...candidates, row], nextIfLast)) {
+                const fits = params.fitsAppend
+                    ? params.fitsAppend(candidates, row, nextIfLast)
+                    : params.fits?.([...candidates, row], nextIfLast);
+                if (fits === false) {
                     if (candidates.length === 0) {
                         throw new ExternalSessionActivityPageBudgetError(
                             'External-session candidate result byte budget cannot fit one candidate.',
