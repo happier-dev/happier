@@ -1,24 +1,17 @@
 import { execFile, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { appendFile, mkdir, open, readFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, open, readFile, rm, writeFile } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { WORKSPACE_BUNDLE_LOCK_BUSY_ERROR_CODE, withWorkspaceBundleLock } from '../../../../packages/cli-common/workspaceBundleLock.mjs';
+import { BOARD_PATH, postBoardEntry, readBoardGreenPointer } from '../../../../scripts/board/postBoardEntry.mjs';
 import { readJsonIfExists, writeJsonAtomic } from '../utils/fs/json.mjs';
 
-/**
- * The QA green pointer (owner 2026-11-18, "QA train approved"): the newest commit whose QA reload
- * proved valid end to end on the green checker bed. Its revision tree was prepared on the execution
- * hosts (the build), its server and daemon loaded from that tree (Protocol included), and one fake
- * Agent started (`--verify` on a QA bed, whose Claude is the fake Claude). Plain QA reloads select it
- * instead of HEAD (prepareSourceRuntimeReload), so committed code that does not load never reaches an
- * acceptance Stack. The rolling HEAD job kicks it after a green runtime verdict; one check runs at a time and
- * always takes the newest HEAD, so commits that land during a check coalesce into the next one.
- * The base trees a check prepares are the shared per-revision bases acceptance reloads adopt.
- */
+// The QA train consumes one revision pointer. Systemic owns cut proof on Board B.
 const self = fileURLToPath(import.meta.url);
-const REVISION = /^[0-9a-f]{40,64}$/;
+const REVISION = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 /** The bed the green check reloads; `stack qa-bed create` makes it once (fake Claude, own database). */
 export const DEFAULT_QA_GREEN_STACK = 'agent-qa-p03-qa-green-bed';
 
@@ -110,10 +103,77 @@ export async function checkRevisionOnBed({ repoDir, stackName, revision, env = p
   return verdict ?? { status: 'UNAVAILABLE', code: `verify_no_verdict_exit_${code}` };
 }
 
-/** The single rolling owner: checks the newest HEAD until it has been checked, then exits. */
-export async function runQaGreenRolling({ repoDir, env = process.env, stackName = env.HAPPIER_STACK_QA_GREEN_STACK || DEFAULT_QA_GREEN_STACK,
-  signal, check = revision => checkRevisionOnBed({ repoDir, stackName, revision, env, signal }), log = message => console.error(message) }) {
+async function resolveCutCommit(repoDir, ref) {
+  const revision = await git(repoDir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).catch(error => {
+    if (error.code === 1) return '';
+    throw error;
+  });
+  return REVISION.test(revision) && revision.startsWith(ref) ? revision : null;
+}
+
+async function reportCutFailure({ repoDir, stateDir, board, revision, phase, ruling, log }) {
+  const incumbent = await readQaGreen({ stateDir });
+  const at = new Date().toISOString();
+  const checked = await readJsonIfExists(join(stateDir, 'checked.json')).catch(() => null);
+  if (checked?.revision === revision && checked.phase === phase && checked.ruling === ruling) return 1;
+  await appendFile(join(stateDir, 'checks.log'), `${at} NOT_READY rev=${revision} phase=${phase}\n`);
+  log(`[qa-green] ${revision} ${phase}; green stays ${incumbent?.revision ?? 'unset'}`);
+  if (!board) return 1;
+  const scratch = await mkdtemp(join(stateDir, 'report-'));
+  try {
+    const entry = join(scratch, 'entry.md');
+    await writeFile(entry, `### ${at.slice(0, 16).replace('T', ' ')} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH — URGENT — QA cut ${revision} ${phase}\n\n`
+      + 'affects: qa-green\n\n' + (ruling ? `Systemic ruling: ${ruling}\n\n` : '')
+      + `Green pointer retained at ${incumbent?.revision ?? 'unset'}.\n`);
+    await postBoardEntry(board, entry, { repo: repoDir });
+    await writeJsonAtomic(join(stateDir, 'checked.json'), { revision, status: 'NOT_READY', phase, ruling, at });
+  } finally {
+    await rm(scratch, { recursive: true, force: true });
+  }
+  return 1;
+}
+
+async function reconcileBoardCut({ repoDir, stateDir, log }) {
+  const head = await git(repoDir, ['rev-parse', 'HEAD']);
+  const board = join(repoDir, BOARD_PATH);
+  const content = await readFile(board, 'utf8').catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  const ruling = content === null ? null : readBoardGreenPointer(content);
+  const fail = (revision, phase) => reportCutFailure({
+    repoDir, stateDir, board: ruling ? board : null, revision, phase, ruling: ruling?.subject, log,
+  });
+  if (content === null) return fail(head, 'board_unavailable');
+  if (!ruling) return fail(head, 'missing_systemic_ruling');
+  const revision = await resolveCutCommit(repoDir, ruling.revision);
+  if (!revision) return fail(ruling.revision, 'unresolved_cut_revision');
+  if (!await isAncestor(repoDir, revision, head)) return fail(revision, 'cut_not_on_head');
+
+  const green = await readQaGreen({ stateDir });
+  if (green?.revision === revision && green.proof) return 0;
+  if (green && !await isAncestor(repoDir, green.revision, revision)) return fail(revision, 'cut_would_rewind_green');
+  const checkedAt = new Date().toISOString();
+  await appendFile(join(stateDir, 'checks.log'), `${checkedAt} READY rev=${revision} phase=systemic_ruling\n`);
+  await writeJsonAtomic(join(stateDir, 'checked.json'), { revision, status: 'READY', at: checkedAt });
+  await writeJsonAtomic(join(stateDir, 'green.json'), { revision, checkedAt, proof: ruling.subject });
+  log(`[qa-green] green ${revision} from Systemic's Board ruling`);
+  return 0;
+}
+
+export async function runQaGreenRolling({ repoDir, env = process.env, log = message => console.error(message) }) {
   const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+  await mkdir(stateDir, { recursive: true });
+  // A ruling posted during a check queues behind it and reads the Board again.
+  return await withWorkspaceBundleLock(() => reconcileBoardCut({ repoDir, stateDir, log }), {
+    lockPath: join(stateDir, 'check.lock'),
+  });
+}
+
+/** An explicit diagnostic bed with its own state. */
+async function runLegacyQaGreenBed({ repoDir, env = process.env, stackName = env.HAPPIER_STACK_QA_GREEN_STACK || DEFAULT_QA_GREEN_STACK,
+  signal, check = revision => checkRevisionOnBed({ repoDir, stackName, revision, env, signal }), log = message => console.error(message) }) {
+  const stateDir = join(await resolveQaGreenStateDir({ repoDir, env }), 'legacy-bed');
   const { readRollingRuntimeEntryVerdict } = await import('../../../../scripts/workspaces/commitPackageTypecheck.mjs');
   const ready = async revision => {
     const verdict = readRollingRuntimeEntryVerdict({ repo: repoDir, env });
@@ -137,7 +197,7 @@ export async function runQaGreenRolling({ repoDir, env = process.env, stackName 
   }
 }
 
-/** Commit paths call this through the rolling HEAD job's kick; it never waits. */
+/** The rolling HEAD and Board writers schedule the same reconciler. */
 export async function kickQaGreenCheck({ repoDir, env = process.env }) {
   const stateDir = await resolveQaGreenStateDir({ repoDir, env });
   await mkdir(stateDir, { recursive: true });
@@ -145,8 +205,10 @@ export async function kickQaGreenCheck({ repoDir, env = process.env }) {
   try {
     const childEnv = { ...env };
     for (const name of ['GIT_INDEX_FILE', 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR']) delete childEnv[name];
-    spawn(process.execPath, [self, '--rolling', resolve(repoDir)], { cwd: repoDir, env: childEnv, detached: true,
-      stdio: ['ignore', descriptor.fd, descriptor.fd] }).unref();
+    const child = spawn(process.execPath, [self, '--rolling', resolve(repoDir)], { cwd: repoDir, env: childEnv, detached: true,
+      stdio: ['ignore', descriptor.fd, descriptor.fd] });
+    await once(child, 'spawn');
+    child.unref();
   } finally { await descriptor.close(); }
   return `QA green check kicked; verdicts in ${join(stateDir, 'checks.log')}`;
 }
@@ -155,15 +217,16 @@ if (process.argv[1] === self) {
   const [command, repoArg] = process.argv.slice(2);
   const repoDir = resolve(repoArg ?? process.cwd());
   try {
-    if (command === '--rolling') {
+    if (command === '--rolling') process.exitCode = await runQaGreenRolling({ repoDir });
+    else if (command === '--legacy-bed') {
       // Stopping the checker (TERM/INT) cancels its check: the reload stops, nothing is proven, the lock is released.
       const cancellation = new AbortController();
       for (const name of ['SIGTERM', 'SIGINT']) process.once(name, () => cancellation.abort());
-      process.exitCode = await runQaGreenRolling({ repoDir, signal: cancellation.signal });
+      process.exitCode = await runLegacyQaGreenBed({ repoDir, signal: cancellation.signal });
     }
     else if (command === '--kick') console.log(await kickQaGreenCheck({ repoDir }));
     else if (command === '--show') console.log(JSON.stringify(await readQaGreen({ stateDir: await resolveQaGreenStateDir({ repoDir }) })));
-    else { console.error('usage: qa_green.mjs --show | --kick | --rolling [repoDir]'); process.exitCode = 2; }
+    else { console.error('usage: qa_green.mjs --show | --kick | --rolling | --legacy-bed [repoDir]'); process.exitCode = 2; }
   } catch (error) {
     console.error(`[qa-green] ${error?.message ?? error}`);
     process.exitCode = 2;

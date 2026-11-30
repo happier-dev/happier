@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process';
 import { watch } from 'node:fs';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { hostname } from 'node:os';
+import { hostname, tmpdir } from 'node:os';
 import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -30,6 +30,47 @@ export function parseBoardHeading(heading) {
   if (!match) return undefined;
   const [, sender, to, kind, subject] = match;
   return { sender: sender.trim(), to, entries: addresseeEntries(to), kind, subject };
+}
+
+export function readBoardEntries(content) {
+  const posts = [];
+  let entry, fence, comment = false;
+  for (const line of content.split(/\r?\n/u)) {
+    if (fence) {
+      const close = /^ {0,3}(`{3,}|~{3,})[ \t]*$/u.exec(line)?.[1];
+      if (close?.[0] === fence[0] && close.length >= fence.length) fence = null;
+      continue;
+    }
+    if (comment || line.includes('<!--')) {
+      for (const marker of line.matchAll(/<!--|-->/gu)) comment = marker[0] === '<!--';
+      continue;
+    }
+    fence = /^ {0,3}(`{3,}|~{3,})/u.exec(line)?.[1];
+    if (fence) continue;
+    if (line.startsWith('### ')) {
+      const parsed = parseBoardHeading(line);
+      entry = parsed ? { heading: line, ...parsed, body: [] } : undefined;
+      if (entry) posts.push(entry);
+    } else entry?.body.push(line);
+  }
+  return posts;
+}
+
+export function readBoardHeadings(content) {
+  return readBoardEntries(content).map(({ body, ...heading }) => heading);
+}
+
+/** The owning lane marks a full cut explicitly. Board prose is advisory. */
+export function readBoardGreenPointer(content) {
+  for (const { sender, kind, body, subject } of readBoardEntries(content)) {
+    if (sender !== 'Systemic' || kind !== 'RULING') continue;
+    const revisions = body.flatMap(line => {
+      const revision = /^green-pointer: ([0-9a-f]{40})$/u.exec(line)?.[1];
+      return revision ? [revision] : [];
+    });
+    if (revisions.length === 1) return { revision: revisions[0], subject };
+  }
+  return null;
 }
 
 /** Comma-separated addressees, keeping parenthesized lists whole. Each entry designates its
@@ -157,9 +198,7 @@ async function inspectNames(board, exactNames) {
   const claims = [];
   for (const file of [board, ARCHIVED_BOARD_PATH]) {
     // Newest first on each board; the board posted to precedes the archive.
-    for (const heading of (await read(file)).match(/^### [^\r\n]*/gm) ?? []) {
-      const parsed = parseBoardHeading(heading);
-      if (!parsed) continue;
+    for (const parsed of readBoardHeadings(await read(file))) {
       known.add(nameKey(parsed.sender));
       suggestions.add(parsed.sender);
       if (parsed.kind === 'CLAIM') claims.push(parsed.sender);
@@ -199,16 +238,15 @@ function validateEntry(entry) {
  * Returns the entry to publish. */
 async function screenEntry(board, entry) {
   let text = entry.toString('utf8');
-  const headings = (text.match(/^### [^\r\n]*/gm) ?? []).map((heading) => [heading, parseBoardHeading(heading)]);
+  const headings = readBoardHeadings(text);
   let names;
   try {
-    names = await inspectNames(board, new Set(headings.flatMap(([, parsed]) => parsed?.entries.map((item) => item.raw) ?? [])));
+    names = await inspectNames(board, new Set(headings.flatMap(parsed => parsed.entries.map(item => item.raw))));
   } catch (error) {
     console.error(`Warning: could not inspect lane names and reports (${error.code ?? error.name}); name and ended-lane checks skipped.`);
   }
-  for (const [heading, parsed] of headings) {
-    if (!parsed) continue;
-    const { sender, kind, subject } = parsed;
+  for (const parsed of headings) {
+    const { heading, sender, kind, subject } = parsed;
     let { entries } = parsed;
     if (names) {
       const endedEntries = entries.filter((item) => names.ended.has(item.raw));
@@ -381,7 +419,7 @@ function routeCommitReport(entry, repo) {
 }
 
 /** Post raw entry bytes; optional rotation archives older posts under the same lock. */
-export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot } = {}) {
+export async function postBoardEntry(board, entryFile, { rotateBefore, repo = repoRoot, env = process.env } = {}) {
   refuseArchivedBoard(board);
   const original = await fs.readFile(entryFile);
   validateEntry(original);
@@ -446,6 +484,23 @@ export async function postBoardEntry(board, entryFile, { rotateBefore, repo = re
     await replaceBoard(boardPath, current, candidate, archivedBytes, mode, minimumBytes);
   } finally {
     await release();
+  }
+
+  const proof = boardPath === path.resolve(repo, BOARD_PATH) && readBoardGreenPointer(entry.toString('utf8'));
+  if (proof) {
+    try {
+      const { kickQaGreenCheck } = await import('../../apps/stack/scripts/stack/qa_green.mjs');
+      await kickQaGreenCheck({ repoDir: repo, env });
+    } catch (error) {
+      console.error(`Board entry published, but the QA green check could not be kicked: ${error.message}`);
+      const scratch = await fs.mkdtemp(path.join(tmpdir(), 'qa-cut-wake-'));
+      try {
+        const failure = path.join(scratch, 'entry.md');
+        const at = new Date().toISOString().slice(0, 16).replace('T', ' ');
+        await fs.writeFile(failure, `### ${at} UTC — P03-COMMIT-CHECKS → Systemic, P03 ORCH — URGENT — QA cut ${proof.revision} qa_cut_wake_failed\n\naffects: qa-green\n\nThe Board ruling was published but pointer reconciliation could not start.\n`);
+        await postBoardEntry(boardPath, failure, { repo, env });
+      } finally { await fs.rm(scratch, { recursive: true, force: true }); }
+    }
   }
 }
 

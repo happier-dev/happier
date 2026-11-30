@@ -5,7 +5,8 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { createTempFixture } from '../testkit/core/temp_fixture.mjs';
-import { checkRevisionOnBed, readQaGreen, resolveQaGreenStateDir, runQaGreenPass } from './qa_green.mjs';
+import { checkRevisionOnBed, readQaGreen, resolveQaGreenStateDir, runQaGreenPass, runQaGreenRolling } from './qa_green.mjs';
+import { BOARD_PATH, postBoardEntry } from '../../../../scripts/board/postBoardEntry.mjs';
 import { selectReloadSourceRevision } from '../runtime/launch/prepareSourceRuntimeReload.mjs';
 
 async function gitRepo(t) {
@@ -164,4 +165,170 @@ test('a checker bed that was never seeded is unavailable, not a NOT_READY verdic
   assert.deepEqual(await checkRevisionOnBed({ repoDir, stackName: 'bed', revision, env: { ...process.env, HAPPIER_STACK_STORAGE_DIR: storage } }),
     { status: 'UNAVAILABLE', code: 'checker_bed_not_seeded' });
   assert.equal(await readFile(marker, 'utf8').catch(() => null), null);
+});
+
+async function cutBoard(t) {
+  const { repoDir, commit } = await gitRepo(t);
+  const incumbent = await commit('incumbent cut');
+  const cut = await commit('candidate cut');
+  const head = await commit('later head');
+  const board = join(repoDir, BOARD_PATH);
+  const env = { ...process.env, HAPPIER_STACK_STORAGE_DIR: join(repoDir, '..', 'stacks') };
+  const stateDir = await resolveQaGreenStateDir({ repoDir, env });
+  await mkdir(join(board, '..'), { recursive: true });
+  await writeFile(board, '# Board B\n');
+  const seedIncumbent = async () => {
+    await mkdir(stateDir, { recursive: true });
+    await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision: incumbent }));
+  };
+  const post = async (sender, kind, subject, body = '', postingEnv = env) => {
+    const entry = join(repoDir, '..', 'entry.md');
+    await writeFile(entry, '### 2026-11-30 08:42 UTC — ' + sender + ' → ALL leads — ' + kind + ' — ' + subject
+      + '\n\naffects: nl3, cut 65\n' + body + '\n');
+    await postBoardEntry(board, entry, { repo: repoDir, env: postingEnv });
+  };
+  return { repoDir, env, board, incumbent, cut, head, stateDir, seedIncumbent, post };
+}
+
+async function waitForGreen(stateDir, revision) {
+  // The canonical Board writer hands the check to a detached command.
+  for (let attempt = 0; attempt < 100; attempt += 1) {
+    if ((await readQaGreen({ stateDir }))?.revision === revision) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.equal((await readQaGreen({ stateDir }))?.revision, revision);
+}
+
+test('no Systemic proof fails closed for both empty and incumbent pointer state and logs without posting on Board B', async t => {
+  const { repoDir, env, board, incumbent, cut, head, stateDir, seedIncumbent } = await cutBoard(t);
+  const proof = 'Cut 65 `' + cut.slice(0, 11) + '` PROVEN on nl3';
+  await writeFile(board, '# Board B\n'
+    + '### 2026-11-30 08:42 UTC — Other lane → ALL leads — RULING — ' + proof + '\ngreen-pointer: ' + cut + '\n'
+    + '### 2026-11-30 08:41 UTC — Systemic → Other lane — ASK — ' + proof + '\ngreen-pointer: ' + cut + '\n'
+    + '### 2026-11-30 08:40 UTC — Systemic → ALL leads — RULING — Cut 65 `' + cut.slice(0, 11) + '` PROVEN pending\n');
+  const run = () => runQaGreenRolling({ repoDir, env });
+  const original = await readFile(board, 'utf8');
+
+  assert.equal(await run(), 1);
+  assert.equal(await readQaGreen({ stateDir }), null);
+  await seedIncumbent();
+  assert.equal(await run(), 1);
+  assert.equal((await readQaGreen({ stateDir })).revision, incumbent);
+  assert.equal(await readFile(board, 'utf8'), original);
+  assert.match(await readFile(join(stateDir, 'checks.log'), 'utf8'), new RegExp(head + '.*missing_systemic_ruling'));
+});
+
+test('the canonical Board writer wakes the owner for the exact Systemic-proven cut behind HEAD', async t => {
+  const { repoDir, env, cut, board, stateDir, post, seedIncumbent } = await cutBoard(t);
+  await seedIncumbent();
+  await post('Systemic', 'RULING', 'Cut 65 `' + cut.slice(0, 11)
+    + '` PROVEN on nl3 (Usage reload 266: builder, daemon activated, Muse connected-service turn passed); nl1 still needs its own proof',
+  'green-pointer: ' + cut);
+  await waitForGreen(stateDir, cut);
+  const checks = join(stateDir, 'checks.log');
+  const first = await readFile(checks, 'utf8');
+  assert.match(first, new RegExp('READY rev=' + cut));
+  assert.equal(await runQaGreenRolling({ repoDir, env }), 0);
+  assert.equal(await readFile(checks, 'utf8'), first);
+  assert.match(await readFile(board, 'utf8'), /Systemic → ALL leads — RULING — Cut 65/);
+});
+
+test('a daemon-only Systemic ruling cannot prove a fresh cut or republish an already proven cut', async t => {
+  const { repoDir, env, board, incumbent, cut, stateDir, seedIncumbent } = await cutBoard(t);
+  const ref = cut.slice(0, 11);
+  const daemonOnly = '### 2026-11-30 09:05 UTC — Systemic → ALL leads — RULING — Cut 65 `' + ref
+    + '` PROVEN for nl1 daemons (RU2 #171); stacks serving their server on nl1 still need COMPETITOR\'s proof\n';
+  const builder = '### 2026-11-30 08:42 UTC — Systemic → ALL leads — RULING — Cut 65 `' + ref
+    + '` PROVEN on nl3 (Usage reload 266: builder, daemon activated, Muse connected-service turn passed); nl1 still needs its own proof\n'
+    + 'green-pointer: ' + cut + '\n';
+  const run = () => runQaGreenRolling({ repoDir, env });
+  await seedIncumbent();
+  await writeFile(board, daemonOnly);
+  assert.equal(await run(), 1);
+  assert.equal((await readQaGreen({ stateDir })).revision, incumbent);
+
+  await writeFile(board, builder);
+  assert.equal(await run(), 0);
+  const pointer = await readFile(join(stateDir, 'green.json'), 'utf8');
+  const checks = join(stateDir, 'checks.log');
+  const published = await readFile(checks, 'utf8');
+  assert.equal((await readQaGreen({ stateDir })).revision, cut);
+
+  await writeFile(board, daemonOnly + builder);
+  assert.equal(await run(), 0);
+  assert.equal(await readFile(join(stateDir, 'green.json'), 'utf8'), pointer);
+  assert.equal(await readFile(checks, 'utf8'), published);
+  assert.equal(await readFile(board, 'utf8'), daemonOnly + builder);
+});
+
+test('prose, fenced examples, HTML comments and ambiguous markers cannot prove a new cut', async t => {
+  const { repoDir, env, board, incumbent, cut, head, stateDir, seedIncumbent } = await cutBoard(t);
+  await seedIncumbent();
+  const subject = 'Cut 65 `' + cut.slice(0, 11) + '` PROVEN on nl3';
+  const ruling = '### 2026-11-30 08:42 UTC — Systemic → ALL leads — RULING — ' + subject + '\n';
+  await writeFile(board, '# Board B\n'
+    + '```markdown\n' + ruling + 'green-pointer: ' + cut + '\n```\n'
+    + '<!--\n' + ruling + 'green-pointer: ' + cut + '\n-->\n'
+    + ruling
+    + '```\ngreen-pointer: ' + cut + '\n```\n'
+    + '<!--\ngreen-pointer: ' + cut + '\n-->\n'
+    + 'green-pointer: ' + head.slice(0, 11) + '\n'
+    + 'green-pointer: ' + cut + ' extra prose\n'
+    + '### 2026-11-30 08:41 UTC — Systemic → ALL leads — RULING — Ambiguous\n'
+    + 'green-pointer: ' + cut + '\ngreen-pointer: ' + head + '\n');
+  assert.equal(await runQaGreenRolling({ repoDir, env }), 1);
+  assert.equal((await readQaGreen({ stateDir })).revision, incumbent);
+  assert.doesNotMatch(await readFile(board, 'utf8'), /missing_systemic_ruling/);
+  assert.match(await readFile(join(stateDir, 'checks.log'), 'utf8'), /missing_systemic_ruling/);
+});
+
+test('the Board writer records a failed green pointer wake through its own publication path', async t => {
+  const { board, cut, env, repoDir, post } = await cutBoard(t);
+  const inaccessibleStorage = join(repoDir, '..', 'unusable-stacks');
+  await writeFile(inaccessibleStorage, 'not a directory');
+  await post('Systemic', 'RULING', 'Cut 65 PROVEN', 'green-pointer: ' + cut,
+    { ...env, HAPPIER_STACK_STORAGE_DIR: inaccessibleStorage });
+  const boardText = await readFile(board, 'utf8');
+  assert.equal(boardText.match(/qa_cut_wake_failed/g)?.length, 1);
+  assert.match(boardText, new RegExp(cut + ' qa_cut_wake_failed'));
+});
+
+test('a seeded legacy bed that prints READY cannot supply shared cut proof', async t => {
+  const { repoDir, env, head, stateDir } = await cutBoard(t);
+  const compilerState = join(repoDir, '..', 'typecheck');
+  env.HAPPIER_COMMIT_TYPECHECK_DIR = compilerState;
+  env.HAPPIER_STACK_QA_GREEN_STACK = 'bed';
+  await mkdir(compilerState);
+  await writeFile(join(compilerState, 'rolling-runtime-entry-loads.json'), JSON.stringify({ revision: head, status: 'GREEN' }));
+  const bed = join(env.HAPPIER_STACK_STORAGE_DIR, 'bed');
+  await mkdir(join(bed, 'qa-bed'), { recursive: true });
+  await writeFile(join(bed, 'env'), '');
+  await writeFile(join(bed, 'qa-bed', 'seed.json'), '{}');
+  const marker = join(repoDir, '..', 'legacy-ran');
+  const scripts = join(repoDir, 'apps/stack/scripts');
+  await mkdir(scripts, { recursive: true });
+  await writeFile(join(scripts, 'repo_local.mjs'),
+    `(await import('node:fs')).writeFileSync(${JSON.stringify(marker)}, '1'); console.log('{"status":"READY"}');`);
+
+  assert.equal(await runQaGreenRolling({ repoDir, env }), 1);
+  assert.equal(await readQaGreen({ stateDir }), null);
+  await assert.rejects(readFile(marker), { code: 'ENOENT' });
+});
+
+test('invalid or backwards Systemic rulings keep the same pointer and report their phase', async t => {
+  const { repoDir, env, board, incumbent, cut, stateDir } = await cutBoard(t);
+  await mkdir(stateDir, { recursive: true });
+  await writeFile(join(stateDir, 'green.json'), JSON.stringify({ revision: cut }));
+  const ruling = ref => '# Board B\n### 2026-11-30 08:42 UTC — Systemic → ALL leads — RULING — Cut 64c PROVEN\n'
+    + 'green-pointer: ' + ref + '\n';
+
+  await writeFile(board, ruling('f'.repeat(40)));
+  assert.equal(await runQaGreenRolling({ repoDir, env }), 1);
+  assert.match(await readFile(board, 'utf8'), /unresolved_cut_revision/);
+  assert.equal((await readQaGreen({ stateDir })).revision, cut);
+
+  await writeFile(board, ruling(incumbent));
+  assert.equal(await runQaGreenRolling({ repoDir, env }), 1);
+  assert.match(await readFile(board, 'utf8'), /cut_would_rewind_green/);
+  assert.equal((await readQaGreen({ stateDir })).revision, cut);
 });

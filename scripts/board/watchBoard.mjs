@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import { watch } from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
-import { defaultBoard, parseBoardHeading } from './postBoardEntry.mjs';
+import { defaultBoard, readBoardHeadings } from './postBoardEntry.mjs';
 
 const usage = 'Usage: node scripts/board/watchBoard.mjs [--board <path> (default: the canonical BOARD.md; the archived handoff board only when named)] --name <caller> [--name <watched-lane>] [--self-name <sender-alias>] --seen <caller.jsonl> --heartbeat-ms <ms> [--reports <directory-or-*.md>] [--wake-regex <regex>] [--wake-on-backlog] [--affects <host|resource> ...]';
 
@@ -103,11 +103,7 @@ async function main() {
     for (const board of boards) {
       if (!initial && !changed.has(board)) continue;
       const content = await read(board);
-      const headings = content.match(/^### [^\r\n]*/gm) ?? [];
-      for (const heading of headings) {
-        const parsed = parseBoardHeading(heading);
-        if (!parsed) continue;
-        const { sender, entries, kind } = parsed;
+      for (const { heading, sender, entries, kind } of readBoardHeadings(content)) {
         // Exact names only: a post that merely mentions a lane never reaches it.
         const addressed = (entry) => entry !== undefined && [...entry.names].some((name) => names.has(name));
         const broadcast = entries.some((entry) => entry.raw.toLowerCase() === 'all leads') && ['URGENT', 'RULING', 'HOLD'].includes(kind);

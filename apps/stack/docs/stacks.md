@@ -231,20 +231,20 @@ start's own readiness budget (`HAPPIER_STACK_STACK_BACKGROUND_READY_TIMEOUT_MS`,
 sends its first API request, reports NOT_READY at that check (`render` reports
 `status: "timed_out"`).
 
-**Green pointer.** A plain QA reload (no `--rev`, no overlay) selects the green
-commit: the newest commit whose own reload, on the green checker bed
-`agent-qa-p03-qa-green-bed` (fake Claude, own database), prepared its revision,
-loaded its server and daemon, and started an Agent (`--restart --verify
---no-ui --rev=<sha>`). Every commit's rolling HEAD kick starts the check; one
-runs at a time and always takes the newest HEAD. Verdicts are appended to
-`<repository dev stack>/qa-green/checks.log`; the pointer is `green.json` there
-(`node apps/stack/scripts/stack/qa_green.mjs --show`). It never moves backwards.
-Without a green commit, selection is unchanged. `--rev=HEAD` takes HEAD. During
-the canary only Stacks with `HAPPIER_STACK_QA_TRAIN=1` select it. Stopping the
-checker (TERM or INT on its PID) stops its bed reload, records the check as
-UNAVAILABLE (it proved nothing, so the next kick checks HEAD again) and releases
-`check.lock`. A checker bed that `stack qa-bed create` has not finished seeding
-(no `qa-bed/seed.json`) is UNAVAILABLE too.
+**Green pointer.** Systemic records full cut proof in a Board B RULING. The post
+contains one exact `green-pointer: <full 40-character SHA>` line outside Markdown
+fences. Scoped rulings omit the marker. The Board writer and the rolling HEAD
+job kick one publisher, which checks that the commit is on current HEAD's
+history and advances `<repository dev stack>/qa-green/green.json` without rewinding.
+Use `node apps/stack/scripts/stack/qa_green.mjs --show` to read it. Missing proof
+or an unavailable Board retains the incumbent and logs the check locally. Invalid
+marked commits and failed wakes reach Board B through its existing writer.
+
+Plain reloads without an explicit revision or overlay select the pointer on QA
+train stacks (`HAPPIER_STACK_QA_TRAIN=1`), subject to Systemic's per-host clearance.
+Keep the train scoped to cleared stacks. An explicit `--rev=HEAD` still selects
+HEAD. The old fake-Claude bed is an explicit diagnostic (`qa_green.mjs
+--legacy-bed`) whose state is under `qa-green/legacy-bed`.
 
 A committed-revision reload selects dependencies from the revision it builds.
 Revision trees reuse a matching published installation or prepare a frozen
