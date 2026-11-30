@@ -457,6 +457,25 @@ describe('createVoiceSessionLifecycleController', () => {
         } finally { await fixture.dispose(); }
     });
 
+    it('publishes one local transition and ignores an identical provider selection', async () => {
+        const { createVoiceSessionLifecycleController } = await import('./voiceSessionLifecycleController');
+        const adapter = createAdapter({ id: 'local', engineKind: 'local', snapshot: {
+            adapterId: 'local', sessionId: null, status: 'disconnected', mode: 'idle', canStop: false,
+        } });
+        const controller = createVoiceSessionLifecycleController({ getRegistry: () => ({
+            get: () => adapter.controller, list: () => [adapter.controller],
+        }) });
+        controller.setConfiguredProviderId('local');
+        const listener = vi.fn();
+        const unsubscribe = controller.subscribe(listener);
+        try {
+            adapter.setSnapshot({ adapterId: 'local', sessionId: 'session-1', status: 'connected', mode: 'listening', canStop: true });
+            controller.setConfiguredProviderId('local');
+            expect(controller.getSnapshot()).toMatchObject({ status: 'connected' });
+            expect(listener).toHaveBeenCalledTimes(1);
+        } finally { unsubscribe(); await controller.dispose(); }
+    });
+
     it('fails closed through the captured realtime adapter when active output restoration is unsupported', async () => {
         setPlatformOs('web');
         const { createXaiVoiceRuntimeEnvironment, XaiVoiceWebSocket } = await import('@/dev/testkit/harness/xaiVoiceRuntime');
@@ -2206,7 +2225,7 @@ describe('createVoiceSessionLifecycleController', () => {
                     registerVoiceAdapters([]);
                     // Observe the native owner's bounded terminal retirement
                     // while its OS Start reply remains pending.
-                    await waitForTestEvent(controller.subscribe, () => {
+                    await vi.waitFor(() => {
                         const dictation = voiceCaptureAdmissionController.acquire('dictation');
                         if (dictation.status === 'acquired') dictation.lease.release();
                         expect(dictation.status).toBe('acquired');
@@ -2355,12 +2374,12 @@ describe('createVoiceSessionLifecycleController', () => {
 
             const stopResult = retired.stop.mock.results.at(-1);
             if (stopResult?.type !== 'return') throw new Error('Retired adapter stop did not return its completion');
-            let retiredStopSettled = false;
-            const stopSettled = stopResult.value.then(() => { retiredStopSettled = true; });
-            const retiredPublication = waitForTestEvent(controller.subscribe, () => retiredStopSettled, Boolean);
+            const stopSettled = stopResult.value;
+            // Join the lifecycle operation itself, including its coalesced Stop cleanup.
+            const retiring = controller.stop(sessionId);
             releaseRetiredStop.resolve();
             await stopSettled;
-            await retiredPublication;
+            await retiring;
             await waitForTestEvent(controller.subscribe, controller.getSnapshot, snapshot => snapshot.status === 'disconnected' && !snapshot.canStop);
             const admission = captureAdmission.acquire('dictation');
             expect(admission).toMatchObject({ status: 'acquired' });

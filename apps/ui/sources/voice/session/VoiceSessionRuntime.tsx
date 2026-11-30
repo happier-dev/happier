@@ -72,6 +72,9 @@ import { readSessionExplicitStopV1FromMetadata } from '@happier-dev/protocol/ses
 
 const voiceProviderRegistry = createDefaultVoiceProviderRegistry();
 
+const VOICE_PROFILE_KEYS = ['connectedServicesV2', 'connectedServiceCredentialRevisionsV1', 'connectedAccountsV4', 'connectedAccountGroupsV4'] as const;
+const localDeviceLabel = resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS });
+
 export function VoiceSessionRuntime(): React.ReactElement | null {
   const currentUiContext = useCurrentUiContextVoiceToolPort();
   useForegroundVoiceTextTurnQaBridge();
@@ -84,7 +87,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     connectedServiceCredentialRevisionsV1: profile.connectedServiceCredentialRevisionsV1,
     connectedAccountsV4: profile.connectedAccountsV4,
     connectedAccountGroupsV4: profile.connectedAccountGroupsV4,
-  }));
+  }), VOICE_PROFILE_KEYS);
   const executionMachineId = useVoiceExecutionMachineId();
   const accountScope = useActiveServerAccountScope();
   const settingsScope = useAccountSettingsScope();
@@ -110,10 +113,11 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
     'session',
   );
   const selectedProviderEntry = providerId ? voiceProviderRegistry.get(providerId) : null;
-  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: listVoiceCredentialSavedSecretReferences({
+  const savedSecretRefs = React.useMemo(() => listVoiceCredentialSavedSecretReferences({
     entries: selectedProviderEntry ? [selectedProviderEntry] : [],
     settings: { voiceSettingsV1: canonicalVoiceSettings, secrets: [] }, connectedPurposes, machineId: executionMachineId,
-  }) });
+  }), [selectedProviderEntry, canonicalVoiceSettings, connectedPurposes, executionMachineId]);
+  const savedSecretReferences = useSavedSecretReferenceResolver({ refs: savedSecretRefs });
   const credentialSlotId = selectedProviderEntry?.kind === 'voice.conversation-provider.v1'
     ? selectedProviderEntry.declaration?.credentials?.slot.id ?? null
     : null;
@@ -301,7 +305,7 @@ export function VoiceSessionRuntime(): React.ReactElement | null {
         conversationScope: exactHome ? readVoiceConversationScopeMetadata(session ? readSessionOwnerMetadataView(session) : null) : null,
       } : null);
       const note = continuation.update({ snapshot, binding, deviceId: snapshot.canStop && exactHome ? getDeviceAnalyticsId() : null,
-        deviceDisplayName: resolveLocalDeviceLabel({ deviceName: Constants.deviceName, platform: Platform.OS }),
+        deviceDisplayName: localDeviceLabel,
         sessionSeq: exactHome && typeof session?.seq === 'number' ? session.seq : null });
       if (note) {
         // Read before this device's own note lands: the conversation was last voiced elsewhere.

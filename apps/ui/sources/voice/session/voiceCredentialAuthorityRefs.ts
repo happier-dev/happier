@@ -5,6 +5,9 @@ import { areAccountSettingsJsonValuesEqual } from '@happier-dev/protocol/account
 
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
 
+const storedCredentialBindingSchema = createStoredReadSchema(VoiceCredentialBindingV1Schema);
+const storedProviderEnvelopeSchema = createStoredReadSchema(VoiceProviderSettingsEnvelopeV1Schema);
+
 export type VoiceCredentialRuntimeAuthoritySnapshot = Readonly<{
   accountScopeAuthority: string;
   agentConnectedServiceBindingAuthority: string;
@@ -99,7 +102,7 @@ export function readVoiceCredentialAuthorityRefs(
   let credentialBinding: VoiceCredentialBindingV1 | null = null;
   if (credentialSlotId !== null && Array.isArray(voice.credentialBindings)) {
     for (const candidate of voice.credentialBindings) {
-      const parsed = createStoredReadSchema(VoiceCredentialBindingV1Schema).safeParse(candidate);
+      const parsed = storedCredentialBindingSchema.safeParse(candidate);
       if (!parsed.success || parsed.data.contribution.pluginId !== contribution.pluginId
         || parsed.data.contribution.localId !== contribution.localId
         || parsed.data.credentialSlotId !== credentialSlotId) continue;
@@ -112,7 +115,7 @@ export function readVoiceCredentialAuthorityRefs(
   const rawProviderEnvelope = providers && typeof providers === 'object' && !Array.isArray(providers)
     ? (providers as Readonly<Record<string, unknown>>)[qualifiedProviderId]
     : undefined;
-  const providerEnvelope = createStoredReadSchema(VoiceProviderSettingsEnvelopeV1Schema).safeParse(rawProviderEnvelope);
+  const providerEnvelope = storedProviderEnvelopeSchema.safeParse(rawProviderEnvelope);
 
   return {
     credentialBinding,

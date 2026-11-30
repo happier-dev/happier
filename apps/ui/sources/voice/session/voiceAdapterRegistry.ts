@@ -21,14 +21,17 @@ type Registry = Readonly<{
 }>;
 
 let controllers: VoiceAdapterController[] = [];
+let controllersById = new Map<string, VoiceAdapterController>();
+let cachedControllersList: ReadonlyArray<VoiceAdapterController> = Object.freeze([]);
 const registryListeners = new Set<() => void>();
 const providerRegistry = createDefaultVoiceProviderRegistry();
 
 subscribeExternalVoiceProviderRegistrations(() => {
+  rebuildControllers();
   for (const listener of registryListeners) listener();
 });
 
-function listControllers(): VoiceAdapterController[] {
+function rebuildControllers(): void {
   const byId = new Map<string, VoiceAdapterController>();
   for (const controller of controllers) byId.set(controller.id, controller);
   for (const registration of listExternalVoiceProviderRegistrations()) {
@@ -36,7 +39,8 @@ function listControllers(): VoiceAdapterController[] {
       byId.set(registration.providerId, registration.adapter);
     }
   }
-  return [...byId.values()];
+  controllersById = byId;
+  cachedControllersList = Object.freeze([...byId.values()]);
 }
 
 export function registerVoiceAdapters(next: ReadonlyArray<VoiceAdapterController>): void {
@@ -47,22 +51,26 @@ export function registerVoiceAdapters(next: ReadonlyArray<VoiceAdapterController
     seen.add(id);
     return [{ ...controller, id }];
   });
+  rebuildControllers();
   for (const listener of registryListeners) listener();
 }
 
+const REGISTRY: Registry = Object.freeze({
+  get: (id: VoiceAdapterId) => {
+    const normalizedId = normalizeNonEmptyString(id);
+    return normalizedId === null ? null : controllersById.get(normalizedId) ?? null;
+  },
+  list: () => cachedControllersList,
+  subscribe: (listener: () => void) => {
+    registryListeners.add(listener);
+    return () => { registryListeners.delete(listener); };
+  },
+});
+
+rebuildControllers();
+
 export function getVoiceAdapterRegistry(): Registry {
-  return {
-    get: (id) => {
-      const normalizedId = normalizeNonEmptyString(id);
-      if (normalizedId === null) return null;
-      return listControllers().find((c) => c.id === normalizedId) ?? null;
-    },
-    list: () => listControllers(),
-    subscribe: (listener) => {
-      registryListeners.add(listener);
-      return () => registryListeners.delete(listener);
-    },
-  };
+  return REGISTRY;
 }
 
 /** Sole fail-closed projection for adapter-owned surface semantics. */
@@ -177,4 +185,5 @@ export async function performVoiceAdapterRuntimeAction(
 
 export function resetVoiceAdapterRegistryForTests(): void {
   controllers = [];
+  rebuildControllers();
 }

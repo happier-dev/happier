@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import * as storedReads from '@happier-dev/protocol/json/storedReadSchema';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
@@ -24,6 +25,16 @@ describe('readVoiceCredentialAuthorityRefs', () => {
     schemaVersion: 2,
     config: { voice: 'marin' },
   } as const;
+
+  it('constructs no stored-read schemas per read while preserving selected values', () => {
+    const schemas = vi.spyOn(storedReads, 'createStoredReadSchema');
+    try {
+      const refs = readVoiceCredentialAuthorityRefs({ credentialBindings: [selectedBinding],
+        providers: { [selectedProviderId]: providerEnvelope } }, selectedProviderId, 'api_key');
+      expect(refs).toEqual({ credentialBinding: selectedBinding, providerEnvelope });
+      expect(schemas).toHaveBeenCalledTimes(0);
+    } finally { schemas.mockRestore(); }
+  });
 
   it('projects retired stored fields without changing selected credential authority', () => {
     const refs = readVoiceCredentialAuthorityRefs({ credentialBindings: [{ ...selectedBinding, retired: true,

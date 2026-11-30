@@ -953,6 +953,40 @@ describe('VoiceSessionRuntime', () => {
     }
   });
 
+  it('releases the host demand subscription after permanent activation', async () => {
+    const demand = await import('./voiceProviderRuntimeDemand');
+    const subscribe = demand.subscribeVoiceProviderSettingsRuntimeDemand;
+    let active = 0;
+    const subscription = vi.spyOn(demand, 'subscribeVoiceProviderSettingsRuntimeDemand').mockImplementation(listener => {
+      active++;
+      const unsubscribe = subscribe(listener);
+      return () => { active--; unsubscribe(); };
+    });
+    try {
+      await prepareGeneratedVoiceRuntime({ coldShell: true });
+      // The test's RuntimeDemandCommitBoundary remains mounted; the host retires its own observer.
+      expect(active).toBe(1);
+    } finally { subscription.mockRestore(); }
+  });
+
+  it('does not wake the Voice profile selector for unrelated storage updates', async () => {
+    await prepareGeneratedVoiceRuntime();
+    const { storage } = await import('@/sync/domains/state/storage');
+    const current = storage.getState().profile;
+    let reads = 0;
+    const descriptor = Object.getOwnPropertyDescriptor(current, 'connectedServicesV2');
+    const value = current.connectedServicesV2;
+    Object.defineProperty(current, 'connectedServicesV2', { configurable: true, enumerable: true,
+      get() { reads++; return value; } });
+    try {
+      await act(async () => { storage.setState({ sessionMessages: { ...storage.getState().sessionMessages } }); });
+      expect(reads).toBe(0);
+    } finally {
+      if (descriptor) Object.defineProperty(current, 'connectedServicesV2', descriptor);
+      else Reflect.deleteProperty(current, 'connectedServicesV2');
+    }
+  });
+
   it.each(['live', 'ended'] as const)('keeps direct-session pending requests reachable through the %s glance without a hidden binding', async (phase) => {
     const mounted = await mountGeneratedLocalRuntime('local_conversation');
     const { storage } = await import('@/sync/domains/state/storage');

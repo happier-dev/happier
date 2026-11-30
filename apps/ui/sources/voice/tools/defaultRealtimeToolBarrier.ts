@@ -76,6 +76,7 @@ function parseHandlerResult(serialized: string): unknown {
 
 export function createRealtimeToolBarrierForVoiceHandlers(deps: VoiceHandlerBarrierDeps) {
   return createRealtimeToolBarrier({
+    readRedactionContext: deps.readRedactionPrefs,
     validateCall: (call) => {
       const rejected = { status: 'rejected' as const, code: 'invalid_tool_call' };
       if (deps.exposure === 'current_ui_only') {

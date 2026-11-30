@@ -207,7 +207,7 @@ const SNAPSHOT_FIELDS = {
 } satisfies Record<keyof VoiceSessionSnapshot, true>;
 const SNAPSHOT_KEYS = Object.keys(SNAPSHOT_FIELDS) as Array<keyof VoiceSessionSnapshot>;
 
-function isVoiceSessionSnapshotEqual(a: VoiceSessionSnapshot, b: VoiceSessionSnapshot): boolean {
+export function isVoiceSessionSnapshotEqual(a: VoiceSessionSnapshot, b: VoiceSessionSnapshot): boolean {
   return SNAPSHOT_KEYS.every((key) => a[key] === b[key]);
 }
 
@@ -263,7 +263,8 @@ export const useVoiceSessionStore = create<VoiceSessionState>((set) => ({
   ...DEFAULT_SNAPSHOT,
   setSnapshot: (snapshot) =>
     set((state) => {
-      const nextSnapshot = normalizeVoiceSessionSnapshot(snapshot);
+      // All writers normalize once before admission to this publication store.
+      const nextSnapshot = snapshot;
       if (isVoiceSessionSnapshotEqual(state, nextSnapshot)) {
         return state;
       }

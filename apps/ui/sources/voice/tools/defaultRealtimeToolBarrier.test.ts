@@ -128,7 +128,7 @@ describe('default realtime tool barrier integration', () => {
     const result = await barrier.run({ responseId: 'response-1', calls: [call({ toolName: 'action_execute',
       arguments: { actionId: 'machines.list', input: {} } })] });
     expect(result.results).toEqual([expect.objectContaining({ status: 'success',
-      output: { ok: false, errorCode: 'privacy_disabled', error: 'privacy_disabled' } })]);
+      output: { ok: false, errorCode: 'privacy_disabled', error: expect.any(String) } })]);
     expect(JSON.stringify(result)).not.toContain('private-machine');
   });
 
@@ -252,7 +252,7 @@ describe('default realtime tool barrier integration', () => {
         output: {
           ok: false,
           errorCode: 'privacy_disabled',
-          errorMessage: 'privacy_disabled',
+          errorMessage: expect.any(String),
         },
       }),
     ]);

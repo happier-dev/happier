@@ -16,6 +16,42 @@ function call(callId: string, order: number, toolName = 'listMachines') {
 }
 
 describe('realtime tool barrier', () => {
+  it('projects a fresh read once when the privacy context is unchanged', async () => {
+    const redactResult = vi.fn((value: unknown) => value);
+    const summarizeResult = vi.fn(() => 'safe summary');
+    const barrier = createRealtimeToolBarrier({ executeCall: async () => ({ ok: true }),
+      redactResult, summarizeResult, readRedactionContext: () => 'same',
+      submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      expect(await barrier.run({ responseId: 'response-1', calls: [call('once', 0)] }))
+        .toMatchObject({ status: 'submitted', results: [{ status: 'success', output: { ok: true } }] });
+      expect(redactResult).toHaveBeenCalledTimes(1);
+      expect(summarizeResult).toHaveBeenCalledTimes(1);
+    } finally { barrier.dispose(); }
+  });
+  it('reprojects fresh results after privacy changes and reused effects even with the same context', async () => {
+    let context = 'initial';
+    const redactResult = vi.fn((value: unknown) => value);
+    const barrier = createRealtimeToolBarrier({ classifyCall: () => 'mutation',
+      executeCall: async () => ({ ok: true }), readRedactionContext: () => context,
+      redactResult, submitResults: async () => {}, continueResponse: async () => {} });
+    try {
+      await barrier.run({ responseId: 'response-1', calls: [call('effect', 0)] });
+      expect(redactResult).toHaveBeenCalledTimes(1);
+      await barrier.run({ responseId: 'response-1', calls: [call('effect', 0)] });
+      expect(redactResult).toHaveBeenCalledTimes(2);
+    } finally { barrier.dispose(); }
+    const delayed = createRealtimeToolBarrier({ executeCall: async input => ({ ok: true, id: input.callId }),
+      readRedactionContext: () => context, redactResult: value => {
+        if (context === 'initial') queueMicrotask(() => { context = 'changed'; });
+        return { value, context };
+      }, submitResults: async (_id, results) => {
+        expect(JSON.stringify(results)).toContain('changed');
+      }, continueResponse: async () => {} });
+    try { await delayed.run({ responseId: 'response-1', calls: [call('fresh', 0)] }); }
+    finally { delayed.dispose(); }
+  });
+
   it('retains the canonical decoder refusal without a custom validator or an effect', async () => {
     const executeCall = vi.fn(async () => ({ ok: true }));
     const barrier = createRealtimeToolBarrier({ executeCall, redactResult: value => value,

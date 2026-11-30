@@ -17,6 +17,7 @@ const restoreActionLoader = await installRealActionExecutorModuleLoader();
 afterAll(() => restoreActionLoader());
 const { voiceAgentSessions } = await import('@/voice/agent/voiceAgentSessions');
 const { runVoiceAgentTurnWithTools } = await import('./runVoiceAgentTurnWithTools');
+import * as voiceHandlers from '@/voice/tools/handlers';
 type Reply = { assistantText: string; actions: VoiceAssistantAction[] };
 let replies: Reply[];
 let turnIndex = 0;
@@ -66,6 +67,17 @@ describe('runVoiceAgentTurnWithTools interruptible tool loop', () => {
   afterEach(async () => {
     try { await activation?.dispose(); }
     finally { activation = undefined; await home?.dispose(); home = undefined; }
+  });
+
+  it('allocates no tool handlers for a conversational turn', async () => {
+    replies = [{ assistantText: 'Hello.', actions: [] }];
+    const handlers = vi.spyOn(voiceHandlers, 'createVoiceToolHandlers');
+    try {
+      const result = await runVoiceAgentTurnWithTools({ sessionId: VOICE_AGENT_GLOBAL_SESSION_ID,
+        userText: 'hello', durableLocalId: 'no-tools', voiceAgentSessions });
+      expect(result.assistantTurns).toEqual(['Hello.']);
+      expect(handlers).toHaveBeenCalledTimes(0);
+    } finally { handlers.mockRestore(); }
   });
 
   it('continues valid tool work beyond both retired round ceilings and publishes only the terminal answer', async () => {

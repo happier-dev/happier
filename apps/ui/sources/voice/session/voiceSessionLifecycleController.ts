@@ -4,7 +4,7 @@ import type { VoiceConversationSelection } from '@/voice/binding/voiceConversati
 import { resolveVoiceBindingBySessionId } from '@/voice/binding/resolveVoiceBindingBySessionId';
 import { storage } from '@/sync/domains/state/storage';
 import { captureVoiceAttemptRecoveryTarget } from './voiceAttemptRecoveryTarget';
-import { canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, type VoiceSessionEndReason } from './voiceSessionStore';
+import { isVoiceSessionSnapshotEqual, canDismissVoiceSessionFailedAttempt, getVoiceSessionSnapshot, recordVoiceSessionEndReason, type VoiceSessionEndReason } from './voiceSessionStore';
 import type { VoiceAdapterController, VoiceAdapterId, VoiceSessionSnapshot } from './types';
 import type { VoiceHeldInput } from '@/voice/runtime/controller/VoiceConversationController';
 import type { Message } from '@happier-dev/session-core/messages';
@@ -946,8 +946,12 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
                 });
             }
         }
-        reconcileWaitingCue();
-        emitChange();
+        if (isVoiceSessionSnapshotEqual(previousSnapshot, publishedSnapshot)) {
+            publishedSnapshot = previousSnapshot;
+        } else {
+            reconcileWaitingCue();
+            emitChange();
+        }
         reconcilePendingSwitch();
         return publishedSnapshot;
     };
@@ -1456,13 +1460,11 @@ export function createVoiceSessionLifecycleController(deps?: Readonly<{
             adapter.sendContextUpdate({ sessionId, update });
         },
         setConfiguredProviderId: (providerId) => {
-            if (disposed) return;
-            if (providerId !== configuredProviderId) {
-                cancelPendingStart();
-                retirementFailure = null;
-                suppressedTerminalFailureAdapterId = null;
-                recoveryBinding = null;
-            }
+            if (disposed || providerId === configuredProviderId) return;
+            cancelPendingStart();
+            retirementFailure = null;
+            suppressedTerminalFailureAdapterId = null;
+            recoveryBinding = null;
             configuredProviderId = providerId;
             publishSnapshot();
         },

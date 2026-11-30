@@ -42,6 +42,8 @@ export type RealtimeToolBarrierResult = Readonly<{
 type RetainedToolResult = Readonly<{
   result: VoiceRealtimeToolResultV1;
   redactedFailure?: unknown;
+  redactionContext?: unknown;
+  fresh?: boolean;
 }>;
 
 type RetainedBarrierResult = Readonly<{
@@ -57,6 +59,8 @@ type RealtimeToolBarrierDeps = Readonly<{
   validateCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolValidation;
   classifyCall?: (call: VoiceRealtimeToolCallV1) => RealtimeToolEffectClass;
   executeCall: (call: VoiceRealtimeToolCallV1, signal: AbortSignal, turnOrigin: SpokenActionTurnOrigin) => Promise<unknown>;
+  /** Immutable privacy preferences, compared by value; absent readers retain conservative re-redaction. */
+  readRedactionContext?: () => unknown;
   redactResult: (value: unknown, call: VoiceRealtimeToolCallV1) => unknown;
   summarizeResult?: (redactedValue: unknown, call: VoiceRealtimeToolCallV1) => string | null;
   submitResults: (
@@ -107,6 +111,8 @@ function projectResultToCall(
   retained: RetainedToolResult,
   call: VoiceRealtimeToolCallV1,
 ): RetainedToolResult {
+  if (retained.result.responseId === call.responseId && retained.result.callId === call.callId
+    && retained.result.toolName === call.toolName && retained.result.order === call.order) return retained;
   return { ...retained, result: VoiceRealtimeToolResultV1Schema.parse({
     ...retained.result,
     responseId: call.responseId,
@@ -158,6 +164,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
   const activeResponses = new Set<ResponseRecord>();
   const effectOutcomes = new Map<string, EffectOutcomeRecord>();
   let disposed = false;
+  const readRedactionContext = () => deps.readRedactionContext
+    ? JSON.stringify(deps.readRedactionContext()) : undefined;
 
   const redactFailure = (
     call: VoiceRealtimeToolCallV1,
@@ -165,13 +173,14 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     value: unknown,
   ): RetainedToolResult => {
     try {
+      const redactionContext = readRedactionContext();
       const projected = deps.redactResult(value, call);
       const failure = projected !== null && typeof projected === 'object' && !Array.isArray(projected)
         ? projected : null;
       const projectedErrorCode = failure === null ? undefined : Reflect.get(failure, 'errorCode');
       const errorDetails = failure === null ? undefined : Reflect.get(failure, 'details');
       const summary = deps.summarizeResult?.(projected, call);
-      return { redactedFailure: projected, result: VoiceRealtimeToolResultV1Schema.parse({
+      return { redactionContext, fresh: true, redactedFailure: projected, result: VoiceRealtimeToolResultV1Schema.parse({
         v: 1, responseId: call.responseId, callId: call.callId, toolName: call.toolName,
         order: call.order, status, errorCode: projectedErrorCode,
         ...(errorDetails === undefined ? {} : { errorDetails }),
@@ -183,9 +192,10 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
   };
 
   const projectSuccess = (call: VoiceRealtimeToolCallV1, value: unknown): RetainedToolResult => {
+    const redactionContext = readRedactionContext();
     const output = deps.redactResult(value, call);
     const summary = deps.summarizeResult?.(output, call);
-    return { result: VoiceRealtimeToolResultV1Schema.parse({ v: 1, responseId: call.responseId, callId: call.callId,
+    return { redactionContext, fresh: true, result: VoiceRealtimeToolResultV1Schema.parse({ v: 1, responseId: call.responseId, callId: call.callId,
       toolName: call.toolName, order: call.order, status: 'success', output, ...(summary ? { summary } : {}),
     }) };
   };
@@ -195,6 +205,8 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
     calls: readonly VoiceRealtimeToolCallV1[],
   ): readonly RetainedToolResult[] => Object.freeze(results.map((retained, index) => {
     const call = calls[index]!;
+    if (deps.readRedactionContext && retained.fresh
+      && retained.redactionContext === readRedactionContext()) return retained;
     const result = retained.result;
     if (result.status !== 'success') {
       return redactFailure(call, result.status, retained.redactedFailure ?? {
@@ -290,7 +302,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
             return terminalResult(call, 'error', 'tool_call_identity_conflict');
           }
           effectOutcome = existingOutcome;
-          execution = effectOutcome.promise;
+          execution = effectOutcome.promise.then(result => ({ ...result, fresh: false }));
         } else {
           const initialExecution = executeAndRedact();
           const record: EffectOutcomeRecord = {
@@ -316,7 +328,7 @@ export function createRealtimeToolBarrier(deps: RealtimeToolBarrierDeps) {
         return projectResultToCall(result, call);
       } catch (error) {
         if (effectOutcome?.result) {
-          return projectResultToCall(effectOutcome.result, call);
+          return projectResultToCall({ ...effectOutcome.result, fresh: false }, call);
         }
         throw error;
       }

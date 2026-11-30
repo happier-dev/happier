@@ -177,7 +177,10 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
   const binding = resolveVoiceBindingBySessionId({ sessionId: params.sessionId });
   const serverId = params.currentToolSessionAddress?.serverId
     ?? binding?.conversationSessionAddress.serverId;
-  const tools = createVoiceToolHandlers({
+  const currentExecutionTarget = binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
+    controlSessionId: binding.controlSessionId, serverId }) : null;
+  let tools: ReturnType<typeof createVoiceToolHandlers> | undefined;
+  const getTools = () => tools ??= createVoiceToolHandlers({
     ...(params.voiceAgentSessions.readVoiceAgentHandle ? {
       readVoiceAgentHandle: () => params.voiceAgentSessions.readVoiceAgentHandle?.(params.sessionId),
     } : {}),
@@ -189,8 +192,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       currentServerId: params.currentToolSessionAddress?.serverId ?? null,
     }),
     currentServerId: serverId,
-    currentExecutionTarget: binding ? readAdmittedVoiceSessionExecutionTarget({ adapterId: binding.adapterId,
-      controlSessionId: binding.controlSessionId, serverId }) : null,
+    currentExecutionTarget,
     resolveSessionId: async (explicitSessionId) =>
       await resolveToolSessionId({
         explicitSessionId,
@@ -266,7 +268,7 @@ export async function runVoiceAgentTurnWithTools(params: Readonly<{
       const toolName = typeof action?.t === 'string' ? action.t.trim() : '';
       if (!toolName) continue;
 
-      const handler = (tools as Record<string, VoiceToolHandler>)[toolName];
+      const handler = (getTools() as Record<string, VoiceToolHandler>)[toolName];
       if (typeof handler !== 'function') {
         results.push({
           t: toolName,
