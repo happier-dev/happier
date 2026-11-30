@@ -1487,6 +1487,7 @@ export function createConnectedAccountPurposeBindingOwner(
     recordCredentialUse = input.recordOperationCredentialUse ?? (input.exactPurposeBindingSubjectId
       ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId)?.recordOperationCredentialUse
       : undefined),
+    admittedSelection?: NonNullable<Awaited<ReturnType<typeof readAuthorizedResolved>>>,
   ): Promise<PluginConnectedAccountMaterialization> => {
     if (input.serviceRefs.some(service => contributionKey(service) === contributionKey(HOST_CONNECTED_ACCOUNT_SERVICE_REF_V1))) {
       const basis = input.exactPurposeBindingSubjectId ? purposeBindingsBySubjectId.get(input.exactPurposeBindingSubjectId)?.hostMcpRequestAuth : null;
@@ -1528,11 +1529,22 @@ export function createConnectedAccountPurposeBindingOwner(
         || readPurposeTeamResourceSelection(durable, input.purpose) !== null;
     };
     // Retained admissions consume the published binding while only mutations queue.
-    const before = await observeMaterializationPhase('materialization_binding_before', async () => ({
-      explicit: input.nativeService ? await hasExplicitSelection() : false,
-      resolved: await readAuthorizedResolved({ ...authorizationInput,
-        ...(!input.credentialRevisionBasis ? { useAdmittedExactAccount: true as const } : {}) }),
-    }));
+    const before = await observeMaterializationPhase('materialization_binding_before', async () => {
+      if (admittedSelection) {
+        input.signal.throwIfAborted();
+        // The inventory is admitted for this acquisition. Still refuse an exact lease that retired while reading it.
+        const active = readSessionPurposeBinding(authorizationInput);
+        if (active.binding?.target !== admittedSelection.target || active.directMaterialOrigin !== admittedSelection.directMaterialOrigin) {
+          throw resourceNotSelected(input.purpose);
+        }
+        return { explicit: false, resolved: admittedSelection };
+      }
+      return {
+        explicit: input.nativeService ? await hasExplicitSelection() : false,
+        resolved: await readAuthorizedResolved({ ...authorizationInput,
+          ...(!input.credentialRevisionBasis ? { useAdmittedExactAccount: true as const } : {}) }),
+      };
+    });
     const resolved = before.resolved;
     if (!resolved) {
       if (before.explicit || !input.nativeService || !dependencies.materializeNative) throw resourceNotSelected(input.purpose);
@@ -1699,11 +1711,11 @@ export function createConnectedAccountPurposeBindingOwner(
     });
   };
 
-  const resolveCurrentRequestAuthBinding = async (input: Readonly<{
+  const readCurrentRequestAuthBinding = async (input: Readonly<{
     subjectId: string;
     binding: QualifiedConnectedAccountPurposeBindingV1;
     signal: AbortSignal;
-  }>): Promise<ConnectedAccountRequestAuthResolvedBinding | null> => {
+  }>) => {
     const subjectId = input.subjectId.trim();
     if (!subjectId) return null;
     const binding = QualifiedConnectedAccountPurposeBindingV1Schema.parse(
@@ -1757,7 +1769,7 @@ export function createConnectedAccountPurposeBindingOwner(
     ) {
       return null;
     }
-    return Object.freeze({
+    const resolved: ConnectedAccountRequestAuthResolvedBinding = Object.freeze({
       account: Object.freeze({
         service: Object.freeze({ ...after.current.resolved.account.service }),
         accountId: after.current.resolved.account.accountId,
@@ -1765,7 +1777,11 @@ export function createConnectedAccountPurposeBindingOwner(
       credentialRevision: revision.data,
       ...(after.group ? { group: after.group } : {}),
     });
+    return { resolved, selection: after.current };
   };
+
+  const resolveCurrentRequestAuthBinding: ConnectedAccountPurposeBindingOwner['resolveCurrentRequestAuthBinding'] =
+    async (input) => (await readCurrentRequestAuthBinding(input))?.resolved ?? null;
 
   const materializeRequestAuthBearer = async (input: Readonly<{
     subjectId: string;
@@ -1802,17 +1818,17 @@ export function createConnectedAccountPurposeBindingOwner(
     ) {
       throw bindingOutOfScope();
     }
-    const currentBefore = await resolveCurrentRequestAuthBinding({
+    const before = await readCurrentRequestAuthBinding({
       subjectId,
       binding,
       signal: input.signal,
     });
     if (
-      !currentBefore
-      || !sameQualifiedConnectedAccountRef(currentBefore.account, input.resolved.account)
-      || currentBefore.credentialRevision !== expectedCredentialRevision
-      || currentBefore.group?.groupId !== input.resolved.group?.groupId
-      || currentBefore.group?.generation !== input.resolved.group?.generation
+      !before
+      || !sameQualifiedConnectedAccountRef(before.resolved.account, input.resolved.account)
+      || before.resolved.credentialRevision !== expectedCredentialRevision
+      || before.resolved.group?.groupId !== input.resolved.group?.groupId
+      || before.resolved.group?.generation !== input.resolved.group?.generation
     ) {
       throw bindingOutOfScope();
     }
@@ -1833,7 +1849,7 @@ export function createConnectedAccountPurposeBindingOwner(
       }),
       request: input.materialization,
       signal: input.signal,
-    }, use => { credentialUse = use; });
+    }, use => { credentialUse = use; }, before.selection);
     if (materializedCredentialRevision !== expectedCredentialRevision) {
       throw bindingOutOfScope();
     }

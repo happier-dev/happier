@@ -12,7 +12,8 @@ import { PluginConnectedAccountAuthenticationV2Schema, QualifiedConnectedAccount
 import { createPurposeTargetResolver } from '@happier-dev/cli-common/connectedAccounts';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '../accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
 
-import { ConnectedAccountRequestAuthError } from '../requestAuth/ConnectedAccountRequestAuthService';
+import { ConnectedAccountRequestAuthError, createConnectedAccountRequestAuthService } from '../requestAuth/ConnectedAccountRequestAuthService';
+import { createDaemonQualifiedRequestAuthCallbacks } from '../requestAuth/createDaemonQualifiedRequestAuthCallbacks';
 import {
   composeConnectedAccountSessionPurposeBindingSnapshot,
   createConnectedAccountPurposeBindingOwner,
@@ -1161,6 +1162,66 @@ describe('ConnectedAccountPurposeBindingOwner', () => {
       }),
     }));
     lease.dispose();
+  });
+
+  it.each([
+    { kind: 'account', coldInventoryReads: 6, coldGroupReads: 0, coldRevisionReads: 3, warmGroupReads: 0 },
+    { kind: 'group', coldInventoryReads: 8, coldGroupReads: 8, coldRevisionReads: 4, warmGroupReads: 2 },
+  ] as const)('reuses the cold materialization inventory for a $kind request', async ({
+    kind, coldInventoryReads, coldGroupReads, coldRevisionReads, warmGroupReads,
+  }) => {
+    const account = { service, accountId: 'selected' };
+    const groupRef = { service, groupId: 'pool' };
+    const group: QualifiedConnectedAccountGroupV4 = {
+      v: 1, ref: groupRef, incarnation: 'pool-row', displayName: 'Pool',
+      activeConnectedAccountId: account.accountId, generation: 1, runtimeStateRevision: 0,
+      policy: DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2, state: {}, createdAt: 1, updatedAt: 1,
+      members: [{ v: 1, connectedAccountId: account.accountId, priority: 1, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }],
+    };
+    let revision = 'csr_0123456789ABCDEFGHJKMNPQRS';
+    const listAccounts = vi.fn(async () => accountProfiles([account.accountId]));
+    const readGroup = vi.fn(async () => group);
+    const readCredentialRevision = vi.fn(async () => revision);
+    const { owner } = createOwner({
+      resolveTarget: createPurposeTargetResolver({ available: true,
+        resolveService: async () => ({ service, authentication: testAuthentication }), listAccounts, readGroup }),
+      resolveCredentialRevision: readCredentialRevision,
+      materializeAccount: async ({ credentialRevisionBasis }) => {
+        credentialRevisionBasis?.captureCredentialRevision(revision);
+        return { kind: 'httpHeaders', headers: { authorization: `Bearer fixture-${revision}` } };
+      },
+    });
+    const binding = { purpose, target: kind === 'account' ? { kind, account } : { kind, ...groupRef } };
+    const lease = owner.activatePurposeBindings({
+      subject: { kind: 'operation', operationId: 'request-auth-cost', consumer: purpose.consumer, isCurrent: () => true },
+      purposes: [purpose], bindings: [binding],
+    });
+    try {
+      const materialization = { kind: 'httpHeaders' as const, origin: 'https://api.example.test', headerNames: ['authorization'] };
+      const subject = scopeConnectedAccountPurposeBindingLease({
+        lease, subjectId: lease.subjectId, uses: [{ purpose, materialization }], registerRedaction: () => undefined,
+      });
+      const requestAuth = createConnectedAccountRequestAuthService({
+        ...createDaemonQualifiedRequestAuthCallbacks({}),
+        refreshAfterAuthFailure: async () => ({ status: 'current_unchanged' }),
+        reportQuotaFailure: async () => ({ status: 'current_unchanged' }),
+      });
+      const lookup = () => requestAuth.lookupRequestAuth({ subject, purpose });
+      await expect(lookup()).resolves.toMatchObject({ credentialContext: { account, credentialRevision: revision } });
+      expect([listAccounts.mock.calls.length, readGroup.mock.calls.length, readCredentialRevision.mock.calls.length])
+        .toEqual([coldInventoryReads, coldGroupReads, coldRevisionReads]);
+      listAccounts.mockClear();
+      readGroup.mockClear();
+      readCredentialRevision.mockClear();
+      await expect(lookup()).resolves.toMatchObject({ credentialContext: { account, credentialRevision: revision } });
+      expect([listAccounts.mock.calls.length, readGroup.mock.calls.length, readCredentialRevision.mock.calls.length])
+        .toEqual([2, warmGroupReads, 1]);
+      revision = 'csr_1123456789ABCDEFGHJKMNPQRS';
+      await expect(lookup()).resolves.toMatchObject({ headers: { authorization: `Bearer fixture-${revision}` },
+        credentialContext: { account, credentialRevision: revision } });
+    } finally {
+      lease.dispose();
+    }
   });
 
   it.each(['current', 'revision_changed', 'invalid_headers'] as const)('records request-auth use only after final admission and header validation: %s', async outcome => {
