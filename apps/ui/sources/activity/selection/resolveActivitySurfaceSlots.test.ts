@@ -53,17 +53,21 @@ describe('resolveActivitySurfaceSlots', () => {
         expect(slots.selectedCandidates).toEqual([item]);
         expect(slots.selectedSessions).toEqual([]);
     });
-    it.each(['runtime', 'content', 'stale'] as const)('keeps dwell recency separate from runtime freshness: %s', (recency) => {
-        const now = 1_000_000;
+    const now = 1_000_000;
+    it.each([
+        { evidence: 'recent online transition', activeAt: now, updatedAt: 1, keepsPrevious: true },
+        { evidence: 'recent content', activeAt: 1, updatedAt: now, keepsPrevious: true },
+        { evidence: 'old online transition and old content', activeAt: 1, updatedAt: 1, keepsPrevious: false },
+    ])('keeps dwell recency separate from online presence: $evidence', ({ activeAt, updatedAt, keepsPrevious }) => {
         const previous = createSessionFixture({ id: 'previous-dwell', serverId: 'server-a',
             active: true, activeAt: 1, presence: 'online', thinking: false, thinkingAt: 1,
-            updatedAt: recency === 'content' ? now : 1,
+            updatedAt,
             pendingUserActionRequestCount: 1, agentState: pendingAgentState('user_action') });
         const next = createSessionFixture({ id: 'next-dwell', serverId: 'server-a',
             active: true, presence: 'online', updatedAt: now,
             pendingPermissionRequestCount: 1, agentState: pendingAgentState('permission') });
         sessionRuntimeObservations.observe({ serverId: 'server-a', sessionId: previous.id }, {
-            active: true, thinking: false, activeAt: recency === 'runtime' ? now : 1, presence: 'online',
+            active: true, thinking: false, activeAt, presence: 'online',
         });
         const overview = buildActivityOverviewSnapshot({ sessions: [next, previous], nowMs: now });
         const slots = resolveActivitySurfaceSlots({ overview, nowMs: now,
@@ -73,11 +77,11 @@ describe('resolveActivitySurfaceSlots', () => {
                 liveActivitiesMode: 'attention', liveActivitiesStrategy: 'dynamic_primary',
             })), dwellMs: 90_000, staleAfterMs: 120_000 },
         });
-        const expectedPrimary = recency === 'stale' ? next.id : previous.id;
+        const expectedPrimary = keepsPrevious ? previous.id : next.id;
         expect(slots.selectionReason).toBe('dynamic_primary');
         expect(slots.selectedSessions.map((candidate) => candidate.sessionId)).toEqual([expectedPrimary]);
         expect(slots.primarySession?.sessionId).toBe(expectedPrimary);
-        expect(projectUiSessionAwareness(previous, now).freshness).toBe(recency === 'runtime' ? 'live' : 'stale');
+        expect(projectUiSessionAwareness(previous, now).freshness).toBe('live');
     });
     it('excludes ready unread sessions from focused live-activity selection when includeReady is disabled', () => {
         const overview = buildActivityOverviewSnapshot({

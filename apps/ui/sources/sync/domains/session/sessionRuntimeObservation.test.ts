@@ -119,19 +119,23 @@ describe('Session runtime observations', () => {
         expect(readSessionRuntimeObservation(baseline)).toBe(baseline);
     });
 
-    it('refreshes actual runtime evidence without promoting old content time or reviving a later stop', () => {
+    it('applies observed presence transitions without promoting content time or reviving a later stop', () => {
         const session = { id: 'finished', serverId: 'home', updatedAt: 1,
-            active: true, activeAt: 1, presence: 'online', thinking: false, thinkingAt: 1 };
-        sessionRuntimeObservations.observe({ serverId: 'home', sessionId: session.id }, {
+            active: false, activeAt: 1, presence: 1, thinking: false, thinkingAt: 1 };
+        const address = { serverId: session.serverId, sessionId: session.id };
+        const nowMs = 1_000_000;
+        expect(projectUiSessionRuntimeAwareness({ ...session, nowMs }).freshness).toBe('offline');
+        sessionRuntimeObservations.observe(address, {
             active: true, thinking: false, activeAt: 300_000, presence: 'online',
         });
         expect(readSessionRuntimeObservation(session).updatedAt).toBe(1);
-        expect(projectUiSessionRuntimeAwareness({ ...session, nowMs: 419_999 }).freshness).toBe('live');
-        expect(projectUiSessionRuntimeAwareness({ ...session, nowMs: 420_001 }).freshness).toBe('stale');
-        sessionRuntimeObservations.observe({ serverId: 'home', sessionId: session.id }, {
+        expect(projectUiSessionRuntimeAwareness({ ...session, nowMs }).freshness).toBe('live');
+        sessionRuntimeObservations.observe(address, {
             active: true, thinking: true, activeAt: 310_000, presence: 'online',
         });
         expect(readSessionRuntimeObservation({ ...session, thinkingAt: 320_000 }).thinking).toBe(false);
+        sessionRuntimeObservations.observe(address, { active: false, thinking: false, activeAt: 400_000 });
+        expect(projectUiSessionRuntimeAwareness({ ...session, nowMs }).freshness).toBe('offline');
     });
 
     it('retires its records without clearing a different accumulator lifetime and rejects delayed resurrection', () => {
