@@ -374,6 +374,10 @@ export const ActionSpecSchema = lazyZodSchema(() => z.looseObject({
   approvalResultCustody: z.optional(z.enum(['live_only', 'projected'])),
   /** Successful self-retirement permits only a live, value-free receipt when this Account can no longer settle history. */
   accountAuthorityRetirementStatuses: z.optional(z.readonly(z.array(z.string().check(z.minLength(1))).check(z.minLength(1)))),
+  /** Derives a declared retirement status from an already validated domain result. */
+  projectAccountAuthorityRetirementStatus: z.optional(z.custom<(result: unknown) => string | undefined>(
+    (value) => typeof value === 'function',
+  )),
   /**
    * The input-side sibling of `approvalResultCustody`. Host-private custody rule
    * for secret-bearing input — credentials, verification bearers, reauthentication
@@ -680,6 +684,7 @@ export type ActionSpecWithoutApproval = Readonly<{
   projectObservationOutput?: ParsedActionSpec['projectObservationOutput'];
   approvalResultCustody?: ParsedActionSpec['approvalResultCustody'];
   accountAuthorityRetirementStatuses?: ParsedActionSpec['accountAuthorityRetirementStatuses'];
+  projectAccountAuthorityRetirementStatus?: ParsedActionSpec['projectAccountAuthorityRetirementStatus'];
   approvalInputCustody?: ParsedActionSpec['approvalInputCustody'];
   approvalNarrowing?: ParsedActionSpec['approvalNarrowing'];
   projectSessionConfirmation?: ParsedActionSpec['projectSessionConfirmation'];

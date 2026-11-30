@@ -393,7 +393,7 @@ export function isActionOutcomeUnknownErrorCodeV1(code: unknown): boolean {
     || code === PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE
     || code === 'approval_execution_outcome_unknown'
     || code === RPC_ERROR_CODES.OUTCOME_UNKNOWN
-    || code === 'workflow_outcome_unresolved'
+    || code === 'workflow_outcome_unresolved' || code === 'revoke_outcome_unknown'
     // The Project row transport/receipt owner has already classified settlement.
     || code === 'project_account_row_outcome_unknown' || code === 'project_account_row_acknowledgement_invalid';
 }

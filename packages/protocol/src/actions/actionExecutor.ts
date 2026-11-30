@@ -5,7 +5,7 @@ import { createAutomaticApprovalContinuation, createApprovalAutomaticChecksV1, a
 import { ApprovalRequestDecideInputSchema } from './specs/approvals.js';
 import type { StoredApprovalRequestV2 } from '../approvals/approvalRequestV1.js';
 import { isApprovalRequestExecutionApproved } from '../approvals/approvalAutomaticChecks.js';
-import { isMachineManagedInstallationActionIdV1 } from './specs/machineConnectionActionIdsV1.js';
+import { isMachineManagedInstallationActionIdV1, MACHINE_REMOVE_ACTION_ID_V1 } from './specs/machineConnectionActionIdsV1.js';
 import { deriveActionActorV1 } from './actionRequestAttributionV1.js';
 import { createActionAutomationInvocationV1 } from './executor/actionSettlement.js';
 import { readActionOperandExecutionMachineV1 } from './executor/actionOperandExecutionMachine.js';
@@ -333,7 +333,7 @@ import { executeWidgetInstanceActionV1, admitWidgetGroupConfigurationV1, admitWi
 import { getWidgetSizeFootprintV1, WIDGET_SIZE_ORDER_V1 } from '../widgets/widgetPresentationV1.js';
 import { clientActionUnavailable } from './clientDispatchV1.js';
 import { readWidgetNetworkSafetyV1 } from './executor/widgetNetworkApproval.js';
-import { projectKnownAccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
+import { projectKnownAccountAuthorityRetirementReceipt, type AccountAuthorityRetirementReceipt } from './accountAuthorityRetirement.js';
 import { SessionAuthoringOpenV1Schema } from '../plugins/ui/hostApiRequests.js';
 import { WidgetDefinitionActionIdV1Schema } from '../widgets/definitionActionIdsV1.js';
 import { readWidgetDefinitionActionAccountV1, readWidgetDefinitionActionSessionV1 } from '../widgets/definitionActionsV1.js';
@@ -1825,7 +1825,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     privateSecretContinuation?: PrivateSecretContinuationV1;
     privateActionInputContinuation?: PrivateActionInputContinuationV1;
   }>): Promise<
-    | Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult; delivery?: SessionInputAdmissionResultV1 }>
+    | Readonly<{ ok: true; request: ApprovalRequest; exec: ActionExecuteResult; delivery?: SessionInputAdmissionResultV1;
+        authorityRetirementReceipt?: AccountAuthorityRetirementReceipt }>
     | ActionExecuteFailure
   > {
     if (isHistoricalPublishApprovalRequestV2(args.request)) {
@@ -2660,8 +2661,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         ? projectApprovalExecutionOutcomeUnknownV1({ ok: false, ...failure })
         : { ok: false, ...failure, error: redactBugReportSensitiveText(failure.error) };
     });
+    const executedAtMs = Date.now();
     const { request: nextExecuted, exec: settledExec } = projectSettledApprovalExecution({ request, actionId, exec,
-      dispatchEffectAttempted: effectAttempted, executedAtMs: Date.now() });
+      dispatchEffectAttempted: effectAttempted, executedAtMs });
 
     // The side effect ran after the durable execution claim. If its terminal
     // projection cannot be committed, the Artifact intentionally remains
@@ -2673,10 +2675,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // status-only live receipt when its own authority can no longer write
     // history. The durable execution claim remains non-replayable; unrelated
     // scope loss and ordinary terminal write failures remain outcome-unknown.
-    const retirementReceipt = actionId === null ? null
-      : projectKnownAccountAuthorityRetirementReceipt(getActionSpec(actionId), settledExec);
     const terminalPersistenceFailure = async (failure: ActionExecuteFailure) => {
-      if (retirementReceipt) return { ok: true as const, request: nextExecuted, exec: retirementReceipt };
+      const retirementReceipt = actionId === null ? null
+        : projectKnownAccountAuthorityRetirementReceipt(getActionSpec(actionId), exec);
+      if (retirementReceipt) {
+        const live = projectSettledApprovalExecution({ request, actionId, exec: retirementReceipt,
+          dispatchEffectAttempted: effectAttempted, executedAtMs });
+        return { ok: true as const, ...live, authorityRetirementReceipt: retirementReceipt };
+      }
       // A missing acknowledgement does not prove the terminal write failed.
       // Read the exact receipt once; never replay the effect or infer its
       // outcome from the resource's later state. The private live result stays
@@ -2685,6 +2691,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         artifactId: args.artifactId, serverId: args.artifactServerId, request: nextExecuted,
       });
       if (persisted) return finishExecution(persisted, settledExec);
+      if (actionId === MACHINE_REMOVE_ACTION_ID_V1 && !settledExec.ok && settledExec.errorCode === 'revoke_outcome_unknown') {
+        return settledExec;
+      }
       return executionOutcomeUnknown(failure);
     };
     try {
@@ -8724,6 +8733,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         });
         return executed.ok ? withApprovalResultDeliveryV1(buildApprovalDecisionResult(executed.request, {
           exec: executed.exec, authority: resolveHostStampedAuthority(ctx),
+          authorityRetirementReceipt: executed.authorityRetirementReceipt,
         }), executed.delivery) : executed;
         } catch (error) {
           return await settleApprovalDecisionFailure({ error,

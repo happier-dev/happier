@@ -515,6 +515,8 @@ export type MachineConnectionActionResultById = {
         ok: true;
         machineAlreadyRevoked: boolean;
         providerCleanup: 'complete' | 'not_needed';
+    } | {
+        status: 'revoked' | 'revoked_cleanup_pending';
     };
     readonly "machines.capabilities.install": {
         supported: false;

@@ -3894,9 +3894,12 @@ replacement or undo through its declared Actions. Metadata retains the existing
 versioned client writer, including Windows launch preferences; callers without
 an answering client receive typed `unavailable` / `noClient`, rather than using
 the daemon's metadata lifecycle as a second writer. Revocation uses the shared
-revoke-and-Provider-cleanup owner and reports pending cleanup without disguising
-it as successful completion. Replacement and undo retain the existing Home
-enrollment endpoints and their HTTP refusal results.
+revoke-and-Provider-cleanup owner and reports the Provider cleanup outcome.
+If an acknowledged revocation retires the sign-in that approved it, the live
+Action can return a status-only receipt: `revoked` or `revoked_cleanup_pending`.
+The removed sign-in loses access immediately. A missing revoke acknowledgment
+still returns `revoke_outcome_unknown`. Replacement and undo retain the
+existing Home enrollment endpoints and their HTTP refusal results.
 
 The development “This computer” Add flow uses `machines.add.local.start` on the
 answering desktop App. Its inputs are the focused `serverId` and optional

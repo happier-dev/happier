@@ -50,6 +50,16 @@ export const MachineMetadataUpdateInputSchema = lazyZodSchema(() => z.strictObje
 export const MachineStopDaemonInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
 export const MachineRunsListInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
 export const MachineRemoveInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
+const machineRemovalRetirementStatuses = ['revoked', 'revoked_cleanup_pending'] as const;
+
+function projectMachineRemovalRetirementStatus(result: unknown): typeof machineRemovalRetirementStatuses[number] | undefined {
+  // The shared receipt owner has already validated the exact Action output.
+  if (!result || typeof result !== 'object' || !('ok' in result)) return undefined;
+  if (result.ok === true) return 'revoked';
+  if ('machineRevoked' in result && result.machineRevoked === true
+    && 'providerCleanup' in result && result.providerCleanup === 'pending') return 'revoked_cleanup_pending';
+  return undefined;
+}
 export const MachineCapabilityDetectInputSchema = lazyZodSchema(() => z.strictObject(machineTarget));
 export const MachineCapabilityDetectOutputSchema = lazyZodSchema(() => z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('completed') }),
@@ -98,6 +108,7 @@ export const MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS = {
   'machines.metadata.update': lazyZodSchema(() => z.strictObject({ version: z.number().check(z.int(), z.nonnegative()) })),
   'machines.daemon.stop': lazyZodSchema(() => z.strictObject({ message: z.string() })),
   'machines.remove': lazyZodSchema(() => z.union([
+    z.strictObject({ status: z.enum(machineRemovalRetirementStatuses) }),
     z.strictObject({ ok: z.literal(true), machineAlreadyRevoked: z.boolean(), providerCleanup: z.enum(['complete', 'not_needed']) }),
     z.strictObject({ ok: z.literal(false), status: z.number().check(z.int()), error: z.string(), machineRevoked: z.literal(true), providerCleanup: z.literal('pending'), retryable: z.boolean() }),
     z.strictObject({ ok: z.literal(false), status: z.number().check(z.int()), error: z.string() }),
@@ -324,6 +335,8 @@ function createMachineConnectionActionSpecs() {
     cli: { commands: [{ path: ['machines', 'remove'], visibility: 'canonical' }] },
     toolExposure: { agent: 'discoverable_only', mcp: 'discoverable_only' },
     inputSchema: MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.remove'], outputSchema: MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.remove'],
+    accountAuthorityRetirementStatuses: machineRemovalRetirementStatuses,
+    projectAccountAuthorityRetirementStatus: projectMachineRemovalRetirementStatus,
     invocationServerIdForInput: actionInputServerId(MACHINE_PAGE_ACTION_INPUT_SCHEMAS['machines.remove'], input => input.serverId),
     inputHints: { fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'machineId', title: 'Machine ID', widget: 'text', required: true }] },
   },

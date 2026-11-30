@@ -90,10 +90,10 @@ describe('Remove machine signs out a paired computer', () => {
         expect(await outsiderRevoke.json()).toEqual({ error: 'machine_not_found' });
 
         const beforeRemoval = fixture.requestProxy?.entries().length ?? 0;
-        const revoked = await invoke(retained.homeDir, 'remove', MACHINE_REMOVE_ACTION_ID_V1, { serverId: fixture.serverId, machineId });
-        expect(revoked).toMatchObject({ ok: true, data: { ok: true, machineAlreadyRevoked: false } });
+        const revoked = await invoke(removed.homeDir, 'remove-self', MACHINE_REMOVE_ACTION_ID_V1, { serverId: fixture.serverId, machineId });
         expect(fixture.requestProxy?.entries().slice(beforeRemoval).filter(request => request.method === 'POST'
           && request.path === revokePath)).toMatchObject([{ statusCode: 200 }]);
+        expect(revoked).toMatchObject({ ok: true, data: { status: 'revoked_cleanup_pending' } });
         const daemonLogPath = removed.daemon.state.daemonLogPath;
         if (!daemonLogPath) throw new Error('Removed daemon did not publish its log path');
         await waitForRegexInFile({ path: daemonLogPath, regex: /\[API MACHINE\] Auth failed/,

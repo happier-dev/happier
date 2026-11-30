@@ -41,6 +41,8 @@ import { mapApprovalCreatedBySurface } from './executor/approvalPreparation.js';
 
 import { createActionAutomationHttpPortV1, createActionAutomationPortV1 } from './executor/actionAutomationAdmission.js';
 import { createEmptyActionAutomationPortV1 } from './executor/actionAutomationAdmission.testkit.js';
+import { revokeMachineWithProviderCleanup } from '../machines/account/revokeWithProviderCleanup.js';
+import { DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '../providers/connections/connectionRowsV1.js';
 
 const defaultActionsSettings = ActionsSettingsV1Schema.parse({ v: 1 });
 
@@ -4455,6 +4457,71 @@ describe('createActionExecutor (approvals)', () => {
     expect(storedRequest.status).toBe('executed');
     dateNow.mockRestore();
   });
+
+  it.each(['self', 'self-clean', 'independent', 'lost-acknowledgment'] as const)(
+    'settles Machine revocation through the executing claim (%s)', async scenario => {
+      const actionId = 'machines.remove';
+      const actionArgs = { machineId: 'machine-1' };
+      const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
+        serverId: 'server-1', actionRequestId: 'remove-machine' } as const;
+      const unauthorized = { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' } as const;
+      let stored = ApprovalRequestV2Schema.parse({ ...createApprovalRequest('open', {
+        actionId, actionArgs, createdBy: { surface: 'cli' }, requestedSurface: 'cli',
+      }), approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: buildApprovalExecutionOriginV1({ actionId, input: actionArgs, context, targetSessionId: null }) });
+      let boundSignInRevoked = false;
+      let revokeRequests = 0;
+      const executor = createExecutor({
+        isApprovalExecutionOriginCurrent: async () => !boundSignInRevoked,
+        approvalsGet: async () => {
+          if (boundSignInRevoked) throw createActionExecuteFailureError(unauthorized);
+          return stored;
+        },
+        approvalsUpdate: async ({ request, expectedStatus }) => {
+          if (boundSignInRevoked) return unauthorized;
+          const transition = decideApprovalRequestTransition(stored, request, { expectedStatus });
+          if (!transition.ok) return transition;
+          stored = ApprovalRequestV2Schema.parse(request);
+          return { ok: true };
+        },
+        machinePageAction: async () => revokeMachineWithProviderCleanup(actionArgs.machineId, {
+          revoke: async () => {
+            expect(stored.status).toBe('executing');
+            revokeRequests += 1;
+            boundSignInRevoked = scenario !== 'independent';
+            return scenario === 'lost-acknowledgment'
+              ? { ok: false, status: 503, error: 'revoke_outcome_unknown' } : { ok: true };
+          },
+          readCatalog: async () => {
+            if (boundSignInRevoked && scenario !== 'self-clean') throw new Error('Unauthorized');
+            return { status: 'ready', revision: 'absent', catalog: DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 };
+          },
+          writeCatalog: async () => { throw new Error('Empty catalog needs no cleanup write'); },
+        }),
+      });
+      const decision = { artifactId: 'remove-machine', decision: 'approve' };
+      const result = await executor.execute('approval.request.decide', decision, context);
+      if (scenario === 'lost-acknowledgment') {
+        expect(result).toMatchObject({ ok: false, errorCode: 'revoke_outcome_unknown' });
+      } else if (scenario === 'independent') {
+        expect(result).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true,
+          result: { ok: true, machineAlreadyRevoked: false, providerCleanup: 'not_needed' } } } });
+        expect(stored.status).toBe('executed');
+      } else {
+        const status = scenario === 'self' ? 'revoked_cleanup_pending' : 'revoked';
+        const receipt = { ok: true, result: { status } };
+        expect(result).toEqual(expect.objectContaining({
+          ok: true, result: expect.objectContaining({
+            status: 'executed', liveExecution: receipt, execution: expect.objectContaining(receipt),
+          }),
+        }));
+      }
+      if (boundSignInRevoked) {
+        expect(stored.status).toBe('executing');
+        await expect(executor.execute('approval.request.decide', decision, context)).resolves.toMatchObject({ ok: false });
+      }
+      expect(revokeRequests).toBe(1);
+    });
 
   it.each(['throws', 'refuses'] as const)('preserves a known signed-out outcome when that effect retires its approval Account authority (%s)', async (settlement) => {
     let storedRequest: ApprovalRequest | null = null;

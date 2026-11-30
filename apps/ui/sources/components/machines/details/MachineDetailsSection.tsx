@@ -95,8 +95,12 @@ export const MachineDetailsSection = React.memo(function MachineDetailsSection(p
                 if (!execution.ok && (execution.errorCode === 'cancelled'
                     || isActionApprovalDeclinedErrorCode(execution.errorCode))) return;
                 const result = execution.ok ? MACHINE_PAGE_ACTION_OUTPUT_SCHEMAS['machines.remove'].parse(execution.result) : null;
-                if (!result?.ok) {
-                    if (result && 'machineRevoked' in result && result.machineRevoked) {
+                const removed = result && ('ok' in result ? result.ok : result.status === 'revoked');
+                if (!removed) {
+                    const cleanupPending = result && ('ok' in result
+                        ? 'machineRevoked' in result && result.machineRevoked
+                        : result.status === 'revoked_cleanup_pending');
+                    if (cleanupPending) {
                         setIsProviderCleanupPending(true);
                         await sync.refreshMachines({ serverId: machineServerId, machineId });
                         await Modal.alert(t('common.error'), t('settingsProviders.errors.machineCleanupPendingDescription'));

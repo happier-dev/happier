@@ -3,6 +3,7 @@ import { buildApprovalAutomaticCheckRefusal } from '../../approvals/approvalAuto
 import { ActionIdSchema, type ActionId } from '../actionIds.js';
 import type { ActionExecuteResult, ActionExecutorContext } from './types.js';
 import { getActionSpec } from '../actionSpecs.js';
+import type { AccountAuthorityRetirementReceipt } from '../accountAuthorityRetirement.js';
 import type { ApprovalExecutionOriginV1, ApprovalRequest, ApprovalRequestV2 } from '../../approvals/approvalRequestV1.js';
 import type { ApprovalRequestPublicRead } from '../../approvals/approvalRequestPublicRead.js';
 import type { TargetActionApprovalRequestV1 } from '../../approvals/targetActionApprovalRequestV1.js';
@@ -167,6 +168,7 @@ export function readUnavailableApprovalReplayOrigin(request: ApprovalRequest): A
 export function buildApprovalDecisionResult(request: ApprovalRequest, freshExecution?: Readonly<{
   exec: ActionExecuteResult;
   authority: ActionExecutorContext['authority'];
+  authorityRetirementReceipt?: AccountAuthorityRetirementReceipt;
 }>): ActionExecuteResult {
   const withNotices = (result: ActionExecuteResult) => withActionAutomationNoticesV1(result,
     request.v === 2 ? request.automaticChecks?.notices : undefined);
@@ -174,10 +176,10 @@ export function buildApprovalDecisionResult(request: ApprovalRequest, freshExecu
   // Deferred execution has no original waiter. Its deciding human receives
   // the fresh result once, including when execution ran through daemon replay.
   // Blocking invocations and recorded reads retain their existing custody.
-  const liveResult = freshExecution?.authority === 'present_user'
-    && request.approval?.flow === 'deferred'
-    && currentActionId.success && getActionSpec(currentActionId.data).approvalResultCustody === 'live_only'
-    ? freshExecution.exec : undefined;
+  const liveResult = freshExecution?.authority === 'present_user' && request.approval?.flow === 'deferred'
+    ? freshExecution.authorityRetirementReceipt ?? (currentActionId.success
+      && getActionSpec(currentActionId.data).approvalResultCustody === 'live_only' ? freshExecution.exec : undefined)
+    : undefined;
   // Lost live input is a terminal refusal, not a successful Approve control.
   // Keep ordinary execution receipts and live-only result custody unchanged.
   if (request.v === 2 && request.execution?.effectAttempted === false
