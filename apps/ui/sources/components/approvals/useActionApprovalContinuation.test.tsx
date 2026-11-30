@@ -239,43 +239,41 @@ describe('useActionApprovalContinuation', () => {
         const artifactId = await openRenameApproval(serverId, 'unmounted-approval');
         const request = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
         const { useApprovalDecisionHandler } = await import('@/components/tools/shell/approvals/useApprovalDecisionHandler');
-        const { decodePlainArtifactStoredContent } = await import('@happier-dev/protocol/storage/artifactStoredContent');
         const requester = await renderContinuation(serverId);
         await act(async () => requester.getCurrent().requestApproval(artifactId));
         const decider = await renderHook(() => useApprovalDecisionHandler({ id: artifactId,
             header: buildApprovalRequestArtifactHeaderV1(request) }, request, '', serverId));
-        let releaseApproved!: () => void;
-        const approvedReply = new Promise<void>(resolve => { releaseApproved = resolve; });
-        let approvedWritten = false;
+        let releaseClaim!: () => void;
+        const claimReply = new Promise<void>(resolve => { releaseClaim = resolve; });
+        let claimWritten = false;
         const path = `/v1/artifacts/${artifactId}`;
-        // Home HTTP is the boundary: commit the real CAS, then delay only its acknowledgement.
+        // Home HTTP is the boundary: commit the execution claim, then delay its acknowledgement.
         harness.answer(serverId, `POST ${path}`, { select: async input => {
-            const wire = input && typeof input === 'object' && 'body' in input ? input.body : null;
-            const content = typeof wire === 'string' ? decodePlainArtifactStoredContent(wire) : null;
-            const body = content && typeof content === 'object' && 'body' in content ? content.body : null;
-            const update = ApprovalRequestV2Schema.safeParse(typeof body === 'string' ? JSON.parse(body) : null);
             const pendingResponse = harness.artifacts(serverId).handle(path, { method: 'POST', body: JSON.stringify(input) });
             if (!pendingResponse) throw new Error('Approval Artifact update route unavailable');
             const response = await pendingResponse;
             const responseBody = await response.json();
-            if (update.success && update.data.status === 'approved') {
-                approvedWritten = true;
-                await approvedReply;
+            const retained = harness.artifacts(serverId).readPlainBody(artifactId);
+            const update = ApprovalRequestV2Schema.safeParse(retained ? JSON.parse(retained) : null);
+            if (response.ok && responseBody.success === true && update.success && update.data.status === 'executing') {
+                claimWritten = true;
+                await claimReply;
             }
             return { status: response.status, body: responseBody };
         } });
         let deciding: Promise<boolean> | undefined;
         try {
             act(() => { deciding = decider.getCurrent()('approve'); });
-            await waitForHomeGovernance(() => expect(approvedWritten).toBe(true));
-            expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"approved"');
+            await waitForHomeGovernance(() => expect(claimWritten).toBe(true));
+            expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executing"');
+            expect(harness.requestsFor(TEAM_UPDATE_PATH)).toHaveLength(0);
             await requester.unmount();
             await decider.unmount();
-            releaseApproved();
+            releaseClaim();
             await expect(deciding).resolves.toBe(true);
             expect(harness.artifacts(serverId).readPlainBody(artifactId)).toContain('"status":"executed"');
             expect(harness.requestsFor(TEAM_UPDATE_PATH).map(entry => entry.input)).toContainEqual({ v: 1, teamId: 'team-1', name: 'Renamed' });
-        } finally { releaseApproved(); await deciding; }
+        } finally { releaseClaim(); await deciding; }
     });
 
     it.each(['visibility', 'widget_size'] as const)('keeps the shared Home layout write for %s pending until native review and its layout receipt', async (kind) => {
