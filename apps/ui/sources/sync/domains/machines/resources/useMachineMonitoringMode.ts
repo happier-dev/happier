@@ -5,7 +5,7 @@ import {
 } from '@happier-dev/protocol/machines/resources/machineResourcesPolicyV1';
 
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 
 import type { MachineResourceKey } from './machineRpc';
@@ -27,6 +27,7 @@ export function useMachineMonitoringMode(
 ): MachineMonitoringPolicyV1['mode'] | null {
   const active = useActiveServerSnapshot(!input.serverId);
   const serverId = input.serverId?.trim() || active.serverId;
+  const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
   const metadata: unknown = storage(
     React.useCallback(
       (state: ReturnType<typeof storage.getState>) =>
@@ -34,6 +35,7 @@ export function useMachineMonitoringMode(
           ?.metadata ?? null,
       [serverId, input.machineId],
     ),
+    subscription,
   );
   return React.useMemo(() => readMachineMonitoringMode(metadata), [metadata]);
 }

@@ -8,20 +8,36 @@ import type { MachineReachabilityScope } from '@/sync/domains/machines/reachabil
 export type MachineResourcesPolicyReadOnlyReason = 'offline' | 'unknown' | 'not_custodian' | 'older_happier' | null;
 
 /** Synced metadata is already opened by the Account-mode-aware sync owner. */
-export function readSyncedMachineResourcesPolicy(machine: Machine | null): MachineResourcesPolicyGetResultV1 {
-    if (!machine) return { status: 'unavailable' };
-    if (machine.availability?.kind === 'locked' || (machine.access && machine.access.accessState !== 'ready')) return { status: 'locked' };
-    return readMachineResourcesPolicyV1SnapshotFromMetadata({ metadata: machine.metadata, metadataVersion: machine.metadataVersion, hasContentKey: machine.metadata !== null });
+export function selectMachineResourcesPolicySnapshotInputs(machine: Machine | null) {
+    const locked = machine?.availability?.kind === 'locked' || (machine?.access !== undefined && machine.access.accessState !== 'ready');
+    return [machine?.metadata ?? null, machine?.metadataVersion ?? null, locked] as const;
 }
 
-export function readMachineResourcesPolicyReadOnlyReason(machine: Machine | null, scope: MachineReachabilityScope | null): MachineResourcesPolicyReadOnlyReason {
-    if (!machine) return 'unknown';
-    const presence = resolveMachinePickerPresence(machine, undefined, scope);
-    if (presence.status === 'unknown') return 'unknown';
-    if (presence.status !== 'online') return 'offline';
-    const state: unknown = machine.daemonState;
+export function readMachineResourcesPolicySnapshot(
+    metadata: Machine['metadata'], metadataVersion: Machine['metadataVersion'] | null, locked: boolean,
+): MachineResourcesPolicyGetResultV1 {
+    if (metadataVersion === null) return { status: 'unavailable' };
+    if (locked) return { status: 'locked' };
+    return readMachineResourcesPolicyV1SnapshotFromMetadata({ metadata, metadataVersion, hasContentKey: metadata !== null });
+}
+
+export function readSyncedMachineResourcesPolicy(machine: Machine | null): MachineResourcesPolicyGetResultV1 {
+    return readMachineResourcesPolicySnapshot(...selectMachineResourcesPolicySnapshotInputs(machine));
+}
+
+export function selectMachineResourcesPolicyEditInputs(machine: Machine | null, scope: MachineReachabilityScope | null) {
+    const presence = machine ? resolveMachinePickerPresence(machine, undefined, scope).status : 'unknown';
+    const state: unknown = machine?.daemonState;
     const resources = typeof state === 'object' && state !== null && 'resources' in state ? state.resources : null;
+    return [presence, resources, canManageMachine(machine)] as const;
+}
+
+export function readMachineResourcesPolicyReadOnlyReason(
+    ...[presence, resources, canManage]: ReturnType<typeof selectMachineResourcesPolicyEditInputs>
+): MachineResourcesPolicyReadOnlyReason {
+    if (presence === 'unknown') return 'unknown';
+    if (presence !== 'online') return 'offline';
     if (!MachinePublishedResourceSummaryV1Schema.safeParse(resources).success) return 'older_happier';
-    if (!canManageMachine(machine)) return 'not_custodian';
+    if (!canManage) return 'not_custodian';
     return null;
 }

@@ -1,5 +1,6 @@
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveExactServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachines';
+import type { StorageSubscriptionScope } from '@/sync/domains/state/storageSubscriptions';
 import type { Machine } from '@/sync/domains/state/storageTypes';
 
 type ServerScopedMachineState = Readonly<{
@@ -8,6 +9,12 @@ type ServerScopedMachineState = Readonly<{
     machineRecordsByServerId?: Readonly<Record<string, Readonly<Record<string, Machine | undefined>> | undefined>>;
     machineListStatusByServerId?: Readonly<Record<string, 'idle' | 'loading' | 'signedOut' | 'error' | undefined>>;
 }>;
+
+/** Subscribe to the exact active rows and the scoped inventory inputs used by the resolver. */
+export function serverScopedMachineSubscription(machineIds: readonly string[]): StorageSubscriptionScope {
+    return { machines: machineIds.map(id => id.trim()), machineListByServerId: true,
+        machineRecordsByServerId: true, machineListStatusByServerId: true };
+}
 
 export function resolveServerScopedMachine(
     state: ServerScopedMachineState,

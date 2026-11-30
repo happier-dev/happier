@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useOptionalPluginUiScrollActivityTracker } from '@happier-dev/plugin-ui/advanced';
 import { useMeasuredNearViewport } from '@/components/widgets/nearViewport';
 import { useShallow } from 'zustand/react/shallow';
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storageStore';
 import { useMachineDaemonReadIdentities } from '../useMachineDaemonReadTarget';
 import { machineResourceStore } from './machineResourceStore';
@@ -89,7 +89,8 @@ function PresentedMachineResourceLiveDemand(props: MachineResourceLiveDemandProp
 
 /** Which of these machines have monitoring Off. Selects metadata by reference; parses only when one changes. */
 function useMachinesMonitoringOff(machineKeys: readonly MachineResourceKey[]): readonly boolean[] {
+    const subscription = serverScopedMachineSubscription(machineKeys.map(key => key.machineId));
     const metadata = storage(useShallow((state: ReturnType<typeof storage.getState>) =>
-        machineKeys.map(key => resolveServerScopedMachine(state, key.serverId, key.machineId)?.metadata ?? null)));
+        machineKeys.map(key => resolveServerScopedMachine(state, key.serverId, key.machineId)?.metadata ?? null)), subscription);
     return React.useMemo(() => metadata.map(entry => readMachineMonitoringMode(entry) === 'off'), [metadata]);
 }

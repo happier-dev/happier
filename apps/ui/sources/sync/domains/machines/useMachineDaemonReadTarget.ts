@@ -1,6 +1,6 @@
 import * as React from 'react';
 
-import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachine, serverScopedMachineSubscription } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { useServerCredentialAccountScopeStates, type ServerCredentialAccountScopeBinding, type ServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
@@ -47,7 +47,7 @@ export function useMachineDaemonRevisionObserver(
             report(next);
         };
         publish();
-        return storage.subscribe(publish, { machines: [machineId], machineListByServerId: true, machineRecordsByServerId: true });
+        return storage.subscribe(publish, serverScopedMachineSubscription([machineId]));
     }, [expectedAccountId, machineId, report, serverId]);
 }
 
@@ -103,7 +103,8 @@ export function useMachineDaemonReadTarget(input: MachineDaemonReadTargetInput):
     const selectVersion = React.useCallback((state: Parameters<typeof resolveServerScopedMachine>[0]) => input.observeDaemonStateVersion === false
         ? undefined : resolveServerScopedMachine(state, serverId, input.machineId)?.daemonStateVersion,
     [input.machineId, input.observeDaemonStateVersion, serverId]);
-    const reportedVersion = storage(selectVersion);
+    const subscription = React.useMemo(() => serverScopedMachineSubscription([input.machineId]), [input.machineId]);
+    const reportedVersion = storage(selectVersion, input.observeDaemonStateVersion === false ? undefined : subscription);
     const online = input.online !== false && input.online !== null && presence.reachability === 'reachable';
     const enabled = identity.enabled && online;
     return { key, enabled, offline: presence.reachability === 'unreachable', accountBinding: binding, accountMatches: identity.accountMatches,
