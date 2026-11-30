@@ -937,13 +937,16 @@ export async function readConversationBindingsBatchForInvocation(
   const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
   assertNotAborted(context.signal);
   const uniqueIds = [...new Set(raw.bindingIds)];
-  const rows = await Promise.all(uniqueIds.map((bindingId) => collection.get(bindingId, { signal: context.signal })));
+  const { rows } = await collection.query({
+    index: CHANNEL_STATE_INDEX_ID.byKind,
+    prefixes: uniqueIds.map(bindingId => [CHANNEL_STATE_RECORD_KIND.binding, bindingId]),
+    order: 'asc',
+    limit: uniqueIds.length,
+  }, { signal: context.signal });
   assertNotAborted(context.signal);
-  const bindings: Record<string, ConversationBindingReadResultV1> = {};
-  for (let index = 0; index < uniqueIds.length; index += 1) {
-    const bindingId = uniqueIds[index]!;
-    bindings[bindingId] = projectRetainedBindingReadRow(bindingId, rows[index] ?? null);
-  }
+  const rowsById = new Map(rows.map(row => [row.rowId, row]));
+  const bindings = Object.fromEntries(uniqueIds.map(bindingId =>
+    [bindingId, projectRetainedBindingReadRow(bindingId, rowsById.get(bindingId) ?? null)]));
   return { kind: 'ready', bindings };
 }
 

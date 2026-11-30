@@ -164,6 +164,24 @@ function ChannelsColumn(props: Readonly<{
     ...group.rows.map((row): ChannelsColumnEntry => ({ kind: 'row', row })),
   ]), [visibleGroups]);
   const hasBots = connections.some((connection) => connection.deletionState === 'none');
+  const renderItem = React.useCallback((entry: ChannelsColumnEntry) => entry.kind === 'row' ? (
+    <ChannelsColumnRow
+      row={entry.row}
+      selected={entry.row.binding.bindingId === selectedBindingId}
+      onOpen={navigation.openConversation}
+    />
+  ) : (
+    <NavigationList.Group
+      first={entry.first}
+      title={groupTitle(entry.group, providerName, t)}
+      {...(entry.group.providerPluginId === undefined ? {} : {
+        mark: <BrandMark pluginId={entry.group.providerPluginId} size="small" externallyLabelled />,
+      })}
+      {...(entry.group.botAttention === undefined ? {} : {
+        status: { kind: 'attention' as const, label: entry.group.botAttention.label },
+      })}
+    />
+  ), [navigation.openConversation, providerName, selectedBindingId, t]);
 
   return (
     <MountedConversationSessionsProvider>
@@ -193,24 +211,7 @@ function ChannelsColumn(props: Readonly<{
       }}
       items={entries}
       keyForItem={columnEntryKey}
-      renderItem={(entry) => entry.kind === 'row' ? (
-        <ChannelsColumnRow
-          row={entry.row}
-          selected={entry.row.binding.bindingId === selectedBindingId}
-          onOpen={navigation.openConversation}
-        />
-      ) : (
-        <NavigationList.Group
-          first={entry.first}
-          title={groupTitle(entry.group, providerName, t)}
-          {...(entry.group.providerPluginId === undefined ? {} : {
-            mark: <BrandMark pluginId={entry.group.providerPluginId} size="small" externallyLabelled />,
-          })}
-          {...(entry.group.botAttention === undefined ? {} : {
-            status: { kind: 'attention' as const, label: entry.group.botAttention.label },
-          })}
-        />
-      )}
+      renderItem={renderItem}
       empty={<>
       {props.snapshot.state === 'loading' ? (
         <LoadingState testID="channels-column-loading" title={t('plugins.channels.page.loadingTitle', 'Loading conversations')} rows={3} />

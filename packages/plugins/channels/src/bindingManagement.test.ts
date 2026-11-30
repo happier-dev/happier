@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 
 import * as management from './management.js';
+import type { PluginCollectionQuery } from '@happier-dev/plugin-sdk/collections';
 import { withChannelStateSessionIdentity } from './collectionMigrations.js';
 import { createPluginTestkit } from '@happier-dev/plugin-sdk/testing';
 import { ConversationBindingUpdateInputV1Schema } from '@happier-dev/channels-protocol/v1';
@@ -18,13 +19,7 @@ type StateValue = Readonly<Record<string, JsonValue>>
   & Readonly<{ id: string; payload?: Readonly<Record<string, JsonValue>> }>;
 type StateRow = Readonly<{ rowId: string; revision: number; value: StateValue }>;
 /** Mirrors the canonical Collection query request the host actually passes. */
-type StateQueryInput = Readonly<{
-  index: string;
-  prefix?: readonly (string | number | boolean | null)[];
-  order: 'asc' | 'desc';
-  cursor?: string;
-  limit?: number;
-}>;
+type StateQueryInput = PluginCollectionQuery;
 type StateMutation =
   | Readonly<{ kind: 'assert'; rowId: string; expectedRevision: number }>
   | Readonly<{ kind: 'put'; value: StateValue; expectedRevision: number | 'absent' }>;
@@ -598,6 +593,29 @@ describe('Channels target-persisting binding management', () => {
     await expect(management.readConversationBindingForInvocation({ bindingId: current.rowId }, context(collection, vi.fn())))
       .rejects.toMatchObject({ code: 'channels_binding_target_unavailable', retryable: false });
     expect(collection.batches).toEqual([]);
+  });
+
+  it('reads the requested retained bindings and reports missing IDs in one collection query', async () => {
+    const current = bindingRow(sessionTarget);
+    const unrelated = connectionRow();
+    const collection = createCollection([current, unrelated]);
+    const invocation = context(collection, vi.fn());
+    const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: CHANNELS_PLUGIN, services: invocation.services });
+    try {
+      await expect(kit.invokeAction('binding/batch-read-v1', {
+        bindingIds: [current.rowId, 'binding-missing', current.rowId],
+      }, { surface: 'ui' })).resolves.toEqual({
+        kind: 'ready',
+        bindings: {
+          [current.rowId]: { kind: 'ready', revision: current.revision, binding: expect.objectContaining({ id: current.rowId }) },
+          'binding-missing': { kind: 'notFound' },
+        },
+      });
+      expect(collection.gets).toHaveLength(0);
+      expect(collection.queries).toHaveLength(1);
+    } finally {
+      await kit.dispose();
+    }
   });
 
   it('keeps an unknown target typed unavailable through the batched binding read Action', async () => {
