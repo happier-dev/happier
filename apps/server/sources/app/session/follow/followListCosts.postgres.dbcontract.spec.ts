@@ -222,7 +222,7 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Follow list dem
         })], continuation: expect.any(String) } });
         expect(await listAccountSessionFollows(input)).toMatchObject({ ok: true, value: { follows: [] } });
         await db.sessionGrant.createMany({ data: ([f.selected, f.destinationSessionId].map(sessionId => ({ sessionId,
-            createdByAccountId: f.accountId, accountId: viewer.id, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' })) });
+            createdByAccountId: f.accountId, accountId: viewer.id, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' as const })) });
         await db.sessionFollowEdge.create({ data: { sourceKey: sourceKeyForSessionFollowSourceV1(f.runSource),
             sourceExecutionRunSessionId: f.selected, sourceExecutionRunId: f.runSource.runId,
             destinationSessionId: f.destinationSessionId, policyJson: '{"preset":"important"}' } });

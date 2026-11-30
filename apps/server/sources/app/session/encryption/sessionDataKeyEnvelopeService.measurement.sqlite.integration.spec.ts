@@ -113,7 +113,7 @@ describe("Session data-key envelope full-page PATCH measurement (SQLite)", () =>
                 createdByAccountId: owner.id,
                 accountId: recipient.id,
                 accessLevel: "view",
-            }))).map(data => ({ ...data, principalKind: 'account' })),
+            }))).map(data => ({ ...data, principalKind: 'account' as const })),
         });
 
         const entries = recipients.map(recipient => ({

@@ -131,7 +131,7 @@ describe("Membership history envelope 10k measurement (SQLite)", () => {
             teamId: team.id,
             accessLevel: "view",
             effectiveAt: new Date(0),
-        }))).map(data => ({ ...data, principalKind: 'team' })) });
+        }))).map(data => ({ ...data, principalKind: 'team' as const })) });
         const dataKey = new Uint8Array(32).fill(73);
         const managerEnvelope = sealEncryptedDataKeyEnvelopeV1({
             dataKey,

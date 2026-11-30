@@ -147,7 +147,7 @@ describe("markSessionProjectionRecipientsChanged publication privacy (SQLite int
                 const lead = destinations[0];
                 await db.sessionGrant.createMany({ data: ([source, ...destinations].flatMap(session => accounts.slice(1).map(account => ({
                     sessionId: session.id, createdByAccountId: owner.id, accountId: account.id, accessLevel: "view",
-                })))).map(data => ({ ...data, principalKind: 'account' })) });
+                })))).map(data => ({ ...data, principalKind: 'account' as const })) });
                 await db.sessionFollowEdge.create({ data: { sourceSessionId: source.id, destinationSessionId: lead.id,
                     sourceKey: sourceKeyForSessionFollowSourceV1({ kind: 'session', sessionId: source.id }),
                     policyJson: JSON.stringify({ preset: 'important' }),

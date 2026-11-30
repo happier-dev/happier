@@ -80,7 +80,6 @@ export function registerSessionArchiveRoutes(app: Fastify) {
                 where: { id: sessionId },
                 select: withSessionContentSelect({
                     id: true,
-                    accountId: true,
                     runtimeMachineTarget: true,
                     ...SESSION_TRANSCRIPT_PUBLICATION_SELECT,
                     pendingCount: true,

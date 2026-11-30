@@ -233,7 +233,7 @@ describe("canonical transcript sequence writer on SQLite", () => {
                 } },
             } as const;
         };
-        const batch = (claim: typeof firstClaim, items: readonly { localId: string }[]) => execute({
+        const batch = (claim: typeof firstClaim, items: readonly ({ localId: string } & Record<string, unknown>)[]) => execute({
             v: 1, kind: "batch", claim, expectedRevision: 0, items,
             batchId: makeExternalSessionHistoricalImportBatchIdV1(items.map(item => item.localId)),
         });
@@ -426,6 +426,23 @@ describe("canonical transcript sequence writer on SQLite", () => {
         });
         await db.sessionMessage.update({ where: { sessionId_localId: { sessionId: session.id, localId: input.localId } }, data: { authorAccountId: owner.id } });
         expect(await createSessionMessage(input)).toEqual({ ok: false, error: "local-id-conflict" });
+    });
+
+    it("retains committed recipient access when a duplicate message backfills its role", async () => {
+        const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), encryptionMode: "plain",
+            metadata: STORED_SHARED_METADATA, metadataLayoutVersion: 1,
+            ownerMetadata: STORED_PLAIN_OWNER_METADATA_ENVELOPE,
+        } });
+        const localId = randomUUID();
+        const content = { t: "plain" as const, v: { role: "agent", content: { type: "text", text: "observed" } } };
+        await db.sessionMessage.create({ data: { sessionId: session.id, seq: 1, localId, content, messageRole: null } });
+        const result = await createSessionMessage({ inputAdmission: "transcriptOnly", actorUserId: owner.id,
+            sessionId: session.id, localId, content, messageRole: "agent" });
+        expect(result).toMatchObject({ ok: true, didWrite: false, didUpdate: true, deliveryAccess: expect.any(Map) });
+        if (!result.ok || !result.didUpdate) throw new Error("Expected role backfill");
+        expect(result.deliveryAccess.get(owner.id)).toMatchObject({ id: session.id, accountId: owner.id, metadataLayoutVersion: 1 });
     });
 
     it("carries the committed row revision in the durable message-update change hint", async () => {

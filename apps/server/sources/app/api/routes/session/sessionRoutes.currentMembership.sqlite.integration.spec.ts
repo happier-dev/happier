@@ -538,7 +538,7 @@ describe("sessionRoutes current shared-participant reads (integration)", () => {
                 }
             });
         } finally {
-            await db.sessionGrant.delete({ where: { principalKind: 'team', sessionId_teamId: { sessionId: grant.sessionId, teamId: grant.teamId } } });
+            await db.sessionGrant.delete({ where: { id: grant.id } });
             await db.teamMembership.delete({ where: { id: membership.id } });
             await db.team.delete({ where: { id: team.id } });
         }

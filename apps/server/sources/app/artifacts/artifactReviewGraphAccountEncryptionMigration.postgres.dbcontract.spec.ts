@@ -8,6 +8,7 @@ import { inTx } from '@/storage/inTx';
 import { createReviewCommentOperations } from '@/app/reviews/comments/operations';
 import { createSqlReviewCommentStore } from '@/app/reviews/comments/store';
 import { resolveReviewAccessInTx } from '@/app/reviews/reviewAccess';
+import { migrateReviewCommentAccountEncryptionInTx } from '@/app/reviews/comments/accountEncryptionMigration';
 import { createReviewCommentAccountEncryptionMigrationPersistenceInTx } from '@/app/reviews/comments/accountEncryptionMigrationPersistence';
 import { readArtifactAccountEncryptionMigrationRowsInTx, migrateArtifactAccountEncryptionInTx } from './artifactWriteService';
 import { executeReviewCommentTransportV1 } from '@happier-dev/protocol/reviews/comments/transport';
@@ -146,18 +147,17 @@ it('keeps attached content out of Account conversion and commits the complete re
     expect(graph.comments).toMatchObject([{ stored: { structural: { id: attached.comment.id } }, events: [{ event: { commentId: attached.comment.id } }] }]);
     expect(graph.verdicts).toMatchObject([{ accountId: recipientId, content: { t: 'plain' } }]);
     const bound = graph.comments[0]!;
-    await expect(persistence.rewriteCommentSensitiveEnvelope({
-        accountId: ownerId, commentId: bound.stored.structural.id,
-        expectedServerRevision: bound.stored.structural.serverRevision,
-        expectedBodyVersion: bound.stored.structural.bodyVersion,
-        expectedSensitiveSource: { v: 1, layout: 'canonical_v1', envelope: bound.stored.sensitiveEnvelope },
-        targetSensitiveEnvelope: bound.stored.sensitiveEnvelope,
-    })).rejects.toThrow('review_comment_migration_inventory_mismatch');
-    const boundEvent = bound.events[0]!;
-    await expect(persistence.rewriteEventSensitiveEnvelope({
-        accountId: ownerId, commentId: bound.stored.structural.id, eventId: boundEvent.event.eventId,
-        expectedSensitiveEnvelope: boundEvent.sensitiveEnvelope,
-        targetSensitiveEnvelope: boundEvent.sensitiveEnvelope,
+    await expect(migrateReviewCommentAccountEncryptionInTx({
+        accountId: ownerId, targetMode: 'plain', persistence,
+        directive: { action: 'migrate', items: [{
+            commentId: bound.stored.structural.id,
+            expectedServerRevision: bound.stored.structural.serverRevision,
+            expectedBodyVersion: bound.stored.structural.bodyVersion,
+            expectedSensitiveSource: { v: 1, layout: 'canonical_v1', envelope: bound.stored.sensitiveEnvelope },
+            targetSensitiveEnvelope: bound.stored.sensitiveEnvelope,
+            events: bound.events.map(item => ({ eventId: item.event.eventId,
+                expectedSensitiveEnvelope: item.sensitiveEnvelope, targetSensitiveEnvelope: item.sensitiveEnvelope })),
+        }] },
     })).rejects.toThrow('review_comment_migration_inventory_mismatch');
     await db.reviewCommentPublicationCorrelation.createMany({ data: [null, privateComment.comment.id, attached.comment.id]
         .map(commentId => ({ publicationCorrelationId: randomUUID(), accountId: recipientId, commentId,

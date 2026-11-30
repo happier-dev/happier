@@ -246,7 +246,7 @@ export async function verifySparseSessionListing(provider: "sqlite" | "postgres"
             accessLevel: "view",
             requiredByTeamPolicy: true,
             effectiveAt: new Date(0),
-        }))).map(data => ({ ...data, principalKind: 'team' })) }),
+        }))).map(data => ({ ...data, principalKind: 'team' as const })) }),
         db.sessionTagAssignment.createMany({ data: inBaseFalseAttention.map((session) => ({
             accountId: viewer.id,
             sessionId: session.id,

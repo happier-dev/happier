@@ -340,7 +340,7 @@ describe('exact requester pending activation target (real SQLite)', () => {
             occurrences.push({ delivery, original: { sourceSessionId: source.id, sourceMessage }, event: { kind } });
         }
         occurrences.push({ delivery: 'wake', original: { sourceSessionId: source.id, sourceTurn }, event: { kind: 'finished' } });
-        const originals = [];
+        const originals: { localId: string; delivery: 'wake' | 'next_turn'; finalContent: ReturnType<ReturnType<typeof protectedContent>['finalContent']> }[] = [];
         for (const occurrence of occurrences) {
             const followDeliveryV1 = SessionFollowInputV1Schema.parse({ v: 1, ...occurrence });
             const protectedInput = protectedContent({ followDeliveryV1 });

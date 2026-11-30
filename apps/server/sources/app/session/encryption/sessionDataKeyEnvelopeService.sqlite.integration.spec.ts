@@ -269,7 +269,7 @@ describe("Session data-key envelope collection (SQLite)", () => {
                 } })).toEqual(stored);
 
                 await db.sessionGrant.delete({
-                    where: { principalKind: 'team', sessionId_teamId: { sessionId: session.id, teamId: grant.teamId } },
+                    where: { id: grant.id },
                 });
                 await db.sessionGrant.deleteMany({ where: { principalKind: 'account', sessionId: session.id, accountId: manager.id } });
                 for (const method of ["GET", "PATCH"] as const) {

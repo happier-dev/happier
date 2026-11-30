@@ -354,7 +354,7 @@ export async function insertLayout1SessionRowInTx(
             });
         }
     }
-    const initialLifecycleTriggerIds = new Set(prepared.initialTriggers?.flatMap(admission => admission.triggers
+    const initialLifecycleTriggerIds = new Set<string>(prepared.initialTriggers?.flatMap(admission => admission.triggers
         .flatMap(({ triggerId, trigger }) => trigger.kind === 'sessionLifecycle' ? [triggerId] : [])) ?? []);
     if (prepared.initialTriggers?.length) {
         const featurePolicy = await resolveAutomationRecipeFeaturePolicy({ tx });

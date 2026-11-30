@@ -49,6 +49,8 @@ import { sealSessionStoredContent } from '../../../../../../cli/src/session/tran
 import { buildSessionSpawnNewArgs, materializeSessionCreationActionInput } from '../../../../../../../packages/protocol/src/actions/executor/sessionSpawn';
 import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { SESSION_CREATION_AUTHORIZATION_HEADER_V1 } from '@happier-dev/protocol/auth/accountApiTokens';
+import { DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
 import { DeploymentPrepareInputV1Schema, buildDeploymentPreparationBriefV1, deriveDeploymentPrepareSessionSpawnInputV1 } from '@happier-dev/protocol/deployments/deploymentPreparationV1';
 import { deriveDeploymentPrepareSessionCreationIdentityV1, buildSessionActionChildCreationProofPayloadV1,
     type SessionActionChildCreationProofV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
@@ -605,13 +607,15 @@ describe('signed Account Discussion HTTP admission', () => {
             const machineAdmission = { machineId: f.machine.id, installationId: f.machine.installationId!, actorAccountId: f.account.id,
                 custodianAccountId: f.machine.accountId, role: 'manage' as const, encryptionMode: encrypted ? 'e2ee' as const : 'plain' as const };
             const method = `${f.machine.id}:${RPC_METHODS.SESSION_SPAWN_NEW}`;
+            const reviewedChild = { actionId: 'session.spawn_new' as const, role: DEPLOYMENT_PREPARE_SESSION_CHILD_ROLE_V1,
+                inputDigest: computeActionInputApprovalDigestV1('session.spawn_new', spawn) };
             const makeProof = (requestBody: Readonly<Record<string, unknown>>, params: SessionActionChildCreationProofV1['sourceExecution']['params'] = encrypted ? undefined : spawn,
                 admission = machineAdmission, requestId = identity.requestId, originalActionEnvelope = envelope): SessionActionChildCreationProofV1 => {
                 const sourceExecution = { method, requestId, ...(params === undefined ? {} : { params }), originalActionEnvelope,
-                    externalActionExecution: { v: 1 as const, authorization, effectActionId: 'session.spawn_new',
+                    externalActionExecution: { v: 1 as const, authorization, effectActionId: 'session.spawn_new', reviewedChild,
                         target: authorization.binding.target, installationId: f.machine.installationId!,
                         machineSignature: signExternalActionMachineRpcRequestV1({ authorizationToken: authorization.token,
-                            effectActionId: 'session.spawn_new', target: authorization.binding.target,
+                            effectActionId: 'session.spawn_new', target: authorization.binding.target, reviewedChild,
                             installationId: f.machine.installationId!, method, requestId, ...(params === undefined ? {} : { params }),
                             privateKey: f.keyPair.secretKey }) } };
                 return { v: 1, machineAdmission: admission, sourceExecution, proof: signMachineInstallationProof({
@@ -627,6 +631,11 @@ describe('signed Account Discussion HTTP admission', () => {
             const foreignOrigin = !workflow ? { ...body, ...(host ? { originKind: 'session' } : {}), originSessionId: 'cmvforeignparent' }
                 : { ...body, originRunId: randomUUID() };
             const secondChild = { ...body, tag: randomUUID() };
+            const { executionTarget: _omittedExecutionTarget, ...spawnWithoutExecutionTarget } = spawn;
+            if (!encrypted) {
+                const omittedTarget = await send({ ...body, creationAuthorizationProof: makeProof(body, spawnWithoutExecutionTarget) });
+                expect(omittedTarget.statusCode, omittedTarget.body).toBe(401);
+            }
             const forged = makeProof(body);
             forged.proof = signMachineInstallationProof({ privateKey: tweetnacl.sign.keyPair().secretKey,
                 payload: buildSessionActionChildCreationProofPayloadV1({ machineAdmission, sourceExecution: forged.sourceExecution, body }) });

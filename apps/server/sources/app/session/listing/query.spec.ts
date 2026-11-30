@@ -50,13 +50,13 @@ describe("createFilteredSessionListWhere", () => {
                 audiences: { include: [], exclude: [] },
                 tagIds: { include: ["tag"], exclude: ["hidden"] },
             },
-            accessWhere: { OR: [{ accountId: "viewer" }, { teamGrants: { some: { teamId: "team" } } }] },
+            accessWhere: { OR: [{ accountId: "viewer" }, { grants: { some: { principalKind: "team", teamId: "team" } } }] },
             scopeWhere: { responsibleAccountId: "viewer" },
             audienceWhere: {},
             attentionWhere,
         })).toEqual({
             AND: [
-                { OR: [{ accountId: "viewer" }, { teamGrants: { some: { teamId: "team" } } }] },
+                { OR: [{ accountId: "viewer" }, { grants: { some: { principalKind: "team", teamId: "team" } } }] },
                 { archivedAt: null },
                 { responsibleAccountId: "viewer" },
                 { sessionTagAssignments: { some: { accountId: "viewer", tagId: { in: ["tag"] } } } },

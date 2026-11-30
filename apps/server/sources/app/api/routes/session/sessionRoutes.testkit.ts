@@ -501,10 +501,10 @@ export function configureMaterializedRunnerCurrentnessFixture(
  */
 export function createSessionAccessProjectionRelations(): Pick<
     SessionAccessProjectionRow,
-    "account" | "grants" | "teamCredentialBindings"
+    "account" | "grants"
 > {
     // Owner-Account currentness is read from the same fresh row as access (readmission).
-    return { account: { ...TEST_E2EE_ACCOUNT_CURRENTNESS_ROW }, grants: [],   teamCredentialBindings: [] };
+    return { account: { ...TEST_E2EE_ACCOUNT_CURRENTNESS_ROW }, grants: [] };
 }
 
 /**

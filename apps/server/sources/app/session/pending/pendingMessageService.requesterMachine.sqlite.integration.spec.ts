@@ -90,7 +90,7 @@ describe('requester Session input through the custodian Machine socket', () => {
         ['completed', 'emptyReply', false, 'turn-1', 'original', true],
         ['completed', 'emptyReply', true, 'turn-1', 'original', false],
         ['completed', 'emptyReply', undefined, 'turn-1', 'original', false],
-    ] as const)('checks exact guarded recovery in Pending admission (%s %s %s %s %s %s %s)', async (status, kind, toolsRan, latestTurnId, originalLocalId, accepted, runtimeActivityState = 'idle') => {
+    ] as const)('checks exact guarded recovery in Pending admission (%s %s %s %s %s %s %s)', async (status, kind, toolsRan, latestTurnId, originalLocalId, accepted, runtimeActivityState: 'idle' | 'active' = 'idle') => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(),
             metadata: encodePlainMachineStoredContent({}), dataEncryptionKey: decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER),

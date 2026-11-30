@@ -1148,10 +1148,10 @@ describe("Session listing predicate composition (SQLite)", () => {
         const effectiveAt = new Date("2026-09-01T12:00:00.000Z");
         await db.sessionGrant.createMany({ data: (sessionIds
             .filter((_, index) => index % 2 === 0)
-            .map((sessionId) => ({ sessionId, teamId: team.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'team' })) });
+            .map((sessionId) => ({ sessionId, teamId: team.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'team' as const })) });
         await db.sessionGrant.createMany({ data: (sessionIds
             .filter((_, index) => index % 2 === 1)
-            .map((sessionId) => ({ sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'group' })) });
+            .map((sessionId) => ({ sessionId, teamGroupId: group.id, accessLevel: "view", effectiveAt }))).map(data => ({ ...data, principalKind: 'group' as const })) });
 
         const measurePage = async (limit: number) => {
             const counts = new Map<string, number>();

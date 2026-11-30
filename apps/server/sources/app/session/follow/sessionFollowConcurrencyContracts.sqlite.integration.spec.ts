@@ -250,7 +250,7 @@ describe('Session Follow Blueprint B & R3-5 concurrency contracts (SQLite)', () 
                 destinationSessionId: destination.id,
                 authentication,
                 delivery: {
-                    v: 1,
+                    v: 1, delivery: 'wake',
                     original: { source: { kind: 'workflow_run', runId }, revision: 1 },
                     event: { kind: 'needs_you', type: 'approval' },
                 },

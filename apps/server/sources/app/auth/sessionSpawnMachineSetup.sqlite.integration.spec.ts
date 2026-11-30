@@ -37,7 +37,7 @@ import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredCo
 import { admitWorkflowRun } from '@/app/workflows/workflowRunService';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
 import { fetchAutomationAccountCurrentnessWitnessTx } from '@/app/automations/automationAccountCurrentness';
-import { removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
+import { readActiveMachineAdmissionInTx, removeMachineAccessGrantInTx } from '@/app/machines/machineAccess';
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 
 describe('spawn-reviewed Machine software setup HTTP authority', () => {
@@ -107,7 +107,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             // The native issuer admits role/input; HTTP verifies its signed proof.
             for (const tamperedChild of [{ ...reviewedChild, role: 'unreviewed' }, { ...reviewedChild,
                 inputDigest: computeActionInputApprovalDigestV1(reviewedChild.actionId, { ...install, agentId: 'claude' }) }]) {
-                expect(await verifyExternalActionDomainExecutionRequest({ ...request, reviewedChild: tamperedChild,
+                expect(await verifyExternalActionDomainExecutionRequest({ ...request, body: undefined, reviewedChild: tamperedChild,
                     authorizationToken: root.token, effectActionId: reviewedChild.actionId,
                     encodedTarget: encodeExternalActionResolvedTargetV1(root.binding.target), machineSignature: signature })).toBeNull();
             }
@@ -252,10 +252,12 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                 const principal = await verifyCurrentExternalActionPrincipal(authorization.binding);
                 if (!principal) throw new Error('Expected signed Account requester');
                 let capturedAuthorization: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
+                let admittedMachine: Parameters<ReturnType<typeof createExternalActionDaemonDispatcher>>[0]['admittedMachine'];
                 let admittedDaemonReachable = false;
                 const dispatch = createExternalActionDaemonDispatcher({ io: new Server(), forwardRpc: async request => {
                     if (!request.callParams || typeof request.callParams !== 'object') throw new Error('Expected daemon request');
                     capturedAuthorization = ExternalActionExecutionAuthorizationV1Schema.parse(Reflect.get(request.callParams, 'executionAuthorization'));
+                    admittedMachine = request.machineAdmission;
                     expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
                         machineId: f.machine.id, principal: { kind: 'account', accountId: f.account.id } }))).toMatchObject({ kind: 'removed' });
                     const target = { id: 'admitted-daemon', data: { clientType: 'machine-scoped', userId: custodian.id,
@@ -279,13 +281,13 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                 await dispatch({ actionId: 'session.spawn_new', principal, envelope });
                 expect(capturedAuthorization?.binding.admittedMachineRole).toBe('manage');
                 expect(admittedDaemonReachable).toBe(true);
-                if (!capturedAuthorization) throw new Error('Expected outgoing signed root');
-                expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization,
+                if (!capturedAuthorization || !admittedMachine) throw new Error('Expected outgoing signed root and Machine admission');
+                expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization, admittedMachine,
                     envelope: { ...envelope, input: { ...envelope.input, directory: { kind: 'path', path: '/tampered' } } } }))
                     .toMatchObject({ kind: 'placement_error', code: 'credential_scope_denied' });
                 // The admitted root delivers only to its own Machine: redirecting it to another target is refused.
                 const elsewhere = { kind: 'machine' as const, machineId: randomUUID() };
-                expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization,
+                expect(await dispatch({ actionId: 'session.spawn_new', principal, executionAuthorization: capturedAuthorization, admittedMachine,
                     envelope: { ...envelope, target: elsewhere, input: { ...envelope.input,
                         executionTarget: { serverId: homeId, machineId: elsewhere.machineId } } } }))
                     .toMatchObject({ kind: 'placement_error' });
@@ -464,6 +466,8 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             expect((await claimAutomationRun({ accountId: f.account.id, machineId: f.machine.id,
                 leaseDurationMs: 30_000, scope: 'workflow', claimRequest: { machineInstallationId: f.machine.installationId!,
                     nonce: randomUUID(), expiresAt: new Date(Date.now() + 30_000) } })).run?.id).toBe(runId);
+            const admittedMachine = await inTx(tx => readActiveMachineAdmissionInTx(tx, { actorAccountId: f.account.id, machineId: f.machine.id }));
+            if (!admittedMachine) throw new Error('Expected admitted Workflow Machine');
             if (sharedCustodian) expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id,
                 machineId: f.machine.id, principal: { kind: 'account', accountId: f.account.id } }))).toMatchObject({ kind: 'removed' });
             const requestId = `${runId}/${randomUUID()}/0`;
@@ -551,7 +555,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
                 expect(await forwardRpcCall({ ...request, io })).toMatchObject({ ok: true });
                 return { ok: false, error: 'Boundary observation complete' };
             } });
-            await dispatch({ actionId, principal, envelope, executionAuthorization: leaf, workflowAdmission });
+            await dispatch({ actionId, principal, envelope, executionAuthorization: leaf, admittedMachine, workflowAdmission });
             expect(guardedTarget).toBe(true);
             await db.automationRun.update({ where: { id: runId }, data: { state: 'cancelled' } });
             const completed = await f.app.inject({ method: 'POST', url: path,
@@ -588,7 +592,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             });
             const path = '/v1/machines/managed/controller/context';
             const input = { homeId, managedId: row.id, sessionId: session.id, expectedIntentRevision: 0, controller };
-            const context = (body: unknown = input) => f.app.inject({ method: 'POST', url: path, payload: body,
+            const context = (body: typeof input = input) => f.app.inject({ method: 'POST', url: path, payload: body,
                 headers: { [EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]: authorization.token,
                     [EXTERNAL_ACTION_EFFECT_ACTION_HEADER]: 'session.spawn_new',
                     [EXTERNAL_ACTION_RESOLVED_TARGET_HEADER]: encodeExternalActionResolvedTargetV1(authorization.binding.target),
@@ -604,7 +608,7 @@ describe('spawn-reviewed Machine software setup HTTP authority', () => {
             expect(response.statusCode, response.body).toBe(200);
             expect(authorization.binding.requestId).not.toBe(row.admittedActionRequestId);
             expect(response.json()).toMatchObject({ requestId: row.admittedActionRequestId, machine: { id: row.id } });
-            const expectRefused = async (body: unknown = input) => {
+            const expectRefused = async (body: typeof input = input) => {
                 const response = await context(body);
                 expect(response.statusCode, response.body).toBe(401);
                 expect(response.json()).toMatchObject({ error: 'invalid_token', authorizationRefusal: 'managed_bound_session_setup' });

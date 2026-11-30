@@ -184,9 +184,9 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('S
         const ids = Array.from({ length: 1100 }, () => randomUUID());
         await db.session.createMany({ data: ids.map(id => ({ id, accountId: owner!.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain' })) });
         await db.sessionGrant.createMany({ data: (ids.map(sessionId => ({ sessionId, createdByAccountId: owner!.id,
-            accountId: direct!.id, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' })) });
-        await db.sessionGrant.createMany({ data: (ids.map(sessionId => ({ sessionId, teamId: team.id, accessLevel: 'view', effectiveAt }))).map(data => ({ ...data, principalKind: 'team' })) });
-        await db.sessionGrant.createMany({ data: (ids.map(sessionId => ({ sessionId, teamGroupId: group.id, accessLevel: 'view', effectiveAt }))).map(data => ({ ...data, principalKind: 'group' })) });
+            accountId: direct!.id, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' as const })) });
+        await db.sessionGrant.createMany({ data: (ids.map(sessionId => ({ sessionId, teamId: team.id, accessLevel: 'view', effectiveAt }))).map(data => ({ ...data, principalKind: 'team' as const })) });
+        await db.sessionGrant.createMany({ data: (ids.map(sessionId => ({ sessionId, teamGroupId: group.id, accessLevel: 'view', effectiveAt }))).map(data => ({ ...data, principalKind: 'group' as const })) });
         membershipResults.length = 0;
         await inReadSnapshot(tx => resolveCurrentSessionRecipientAccountIdsBySessionInTx(tx, { sessionIds: [ids[0]!] }));
         const singleMembershipRows = membershipResults.reduce((sum, result) => sum + result.rows, 0);

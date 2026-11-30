@@ -2,7 +2,6 @@ import { decodeStoredSessionMessages } from "@/storage/sessionMessageContent";
 import type { SessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication';
 import type { Prisma } from "@prisma/client";
 import type { FastifyRequest } from "fastify";
-import { z } from "zod/mini";
 import { catchupFollowupFetchesCounter } from "@/app/monitoring/metrics/index";
 import { EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_PAGE_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_REFERENCED_USER_ROWS_V1, EXTERNAL_SHAREABLE_TRANSCRIPT_MAX_SNAPSHOT_TURNS_V1, ExternalShareableTranscriptSnapshotV1Schema } from '@happier-dev/protocol/sessions/messages/sessionExternalShareableTranscriptV1';
 import { projectSessionMessageAccountActors } from "@/app/session/messages/projectSessionMessageAccountActors";
@@ -16,7 +15,7 @@ import { resolveSessionAccessForOperation, type SessionAccessOperationDecision }
 import { captureReadSnapshot } from '@/storage/captureReadSnapshot';
 import type { Tx } from '@/storage/inTx';
 import { PRESENT_USER_REQUIRED_ERROR } from "@/app/api/utils/apiTokenRouteAdmission";
-import { SessionTranscriptMessagePageResponseSchema, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from './sessionMessagePageProjection';
+import { type SessionMessagePageResponse, type SessionListPreviewQuery, isAdmittedSessionListPreviewRequest, readExternalShareableSequence, projectExternalShareableReferencedUserRow, resolveRequestedMessageRoles, buildRequestedMessageRoleWhere, SESSION_MESSAGE_PAGE_ROW_SELECT, findAvailableSessionToolOutputs, projectSessionMessagePage, SESSION_MESSAGE_PAGE_DEFAULT_LIMIT } from './sessionMessagePageProjection';
 import { decodeSessionMessageToolOutput } from '@/storage/sessionMessageToolOutput';
 import { readSessionMessagePageActivity } from './readSessionMessagePageActivity';
 /** Paginated projections share admission and row projection with first-page batches. */
@@ -30,16 +29,7 @@ export async function readSessionMessagePage(input: Readonly<{
     | { initialSnapshot: Readonly<{ tx: Tx; decision: SessionAccessOperationDecision;
         publication: Awaited<ReturnType<typeof loadSessionTranscriptPublication>> }>;
         query?: never; previewRequest?: never }
-)): Promise<{
-    status: 200;
-    body: z.input<typeof SessionTranscriptMessagePageResponseSchema>;
-} | {
-    status: 400 | 403 | 404 | 503;
-    body: {
-        error: string;
-        code?: string;
-    };
-}> {
+)): Promise<SessionMessagePageResponse> {
     const { userId, sessionId, authentication, initialSnapshot } = input;
     const query: SessionListPreviewQuery | undefined = initialSnapshot ? { scope: 'main' } : input.query;
     const previewRequest = input.previewRequest ?? {};

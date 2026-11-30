@@ -1338,6 +1338,8 @@ describe("Session access grant service (SQLite integration)", () => {
             select: { effectiveAt: true },
         });
 
+        if (grant.effectiveAt === null) throw new Error("Expected a Team grant membership horizon");
+        if (grant.effectiveAt === null) throw new Error("Expected a Team grant membership horizon");
         // `from_membership` with a cutoff exactly equal to the grant must fail closed.
         await db.teamMembership.updateMany({
             where: { teamId: fixture.team.id, accountId: fixture.collaborator.id },

@@ -99,10 +99,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('F
                 await client.team.create({ data: { id: teamId, name: teamId,
                     authenticationPolicy: { v: 1, mode: 'restricted', accepted: [{ kind: 'home_method', methodId: 'key_challenge' }] } } });
                 await client.teamMembership.create({ data: { teamId, accountId, role: 'member', sessionAccessStartsAt: null } });
-                await client.sessionGrant.createMany({ data: (sourceIds.map(sessionId => ({ sessionId, teamId, effectiveAt: new Date(1) }))).map(data => ({ ...data, principalKind: 'team' })) });
+                await client.sessionGrant.createMany({ data: (sourceIds.map(sessionId => ({ sessionId, teamId, effectiveAt: new Date(1) }))).map(data => ({ ...data, principalKind: 'team' as const })) });
                 // Direct read remains an independent admitted arm even without Team evidence.
                 await client.sessionGrant.createMany({ data: (sourceIds.map(sessionId => ({ sessionId,
-                    createdByAccountId: sourceAccountId, accountId: accountId, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' })) });
+                    createdByAccountId: sourceAccountId, accountId: accountId, accessLevel: 'view' }))).map(data => ({ ...data, principalKind: 'account' as const })) });
             }
             await client.accessKey.create({ data: { accountId, machineId, sessionId: destinationSessionId, data: MACHINE_PLAIN_DATA_KEY_MARKER } });
             await client.session.update({ where: { id: destinationSessionId }, data: { runtimeMachineTarget: {

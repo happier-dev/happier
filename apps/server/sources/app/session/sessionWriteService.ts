@@ -1987,6 +1987,8 @@ async function createSessionMessageAttempt(
                         attentionImpact,
                         message: toSessionMessageWriteRow(updated),
                         recipientCursors,
+                        deliveryAccess: await readSessionDeliveryAccessInTx(tx, { sessionId,
+                            recipientAccountIds: recipientCursors.map(cursor => cursor.accountId), known: access.deliveryAccess }),
                     });
                 }, { isolationLevel: "ReadCommitted" });
             } catch (error) {
@@ -5141,10 +5143,10 @@ export async function updateAdmittedSessionMetadataEnvelopeTuple(
                 // with the strongest intent before the shared CAS body. Ordinary
                 // metadata retains its prepared content-audience discovery.
                 prepare: consent
-                    ? async () => tx => acquireSessionAccessTransitionCursorLocksInTx(tx, [params.sessionId], [],
+                    ? async () => async tx => { await acquireSessionAccessTransitionCursorLocksInTx(tx, [params.sessionId], [],
                         { ...sessionAccessGrantMutationCursorLockOptions({ actorAccountId: params.actorUserId, sessionId: params.sessionId,
                             subjects: [{ kind: "team", teamId: consent.teamId }],
-                        }), includeLifecyclePublications: true })
+                        }), includeLifecyclePublications: true }); }
                     : () => prepareSessionAccountCursorLocks([params.sessionId], [params.actorUserId],
                         { includeLifecyclePublications: params.mode === 'owner_team_credential_binding' }),
             });

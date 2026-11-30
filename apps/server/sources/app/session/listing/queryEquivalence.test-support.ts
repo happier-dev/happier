@@ -80,7 +80,7 @@ export async function verifySessionQueryEquivalence(): Promise<void> {
             active: index % 5 === 0, pendingPermissionRequestCount: index % 7 === 0 ? 1 : 0,
         })) });
         await db.sessionGrant.createMany({ data: (ids.flatMap((sessionId, index) => index % 3 !== 0 && index % 5 !== 4
-            ? [{ sessionId, createdByAccountId: other.id, accountId: viewer.id, accessLevel: 'edit' }] : [])).map(data => ({ ...data, principalKind: 'account' })) });
+            ? [{ sessionId, createdByAccountId: other.id, accountId: viewer.id, accessLevel: 'edit' }] : [])).map(data => ({ ...data, principalKind: 'account' as const })) });
         await db.accountSessionFollow.createMany({ data: ids.flatMap((sessionId, index) => index % 4 === 1
             ? [{ sessionId, accountId: viewer.id, following: true, hasPersistentFollow: true }] : []) });
         await db.sessionPin.createMany({ data: ids.flatMap((sessionId, index) => index % 4 === 2

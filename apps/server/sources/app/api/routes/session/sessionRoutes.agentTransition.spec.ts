@@ -38,8 +38,8 @@ async function fixture(layout: 0 | 1 = 0, active = false, env: NodeJS.ProcessEnv
         metadataLayoutVersion: layout, ownerMetadata: layout === 0 ? null : JSON.stringify(OWNER_METADATA),
         metadataVersion: 4, agentState: "{}", agentStateVersion: 2,
     } });
-    await db.sessionShare.create({ data: {
-        sessionId: session.id, sharedByUserId: owner.id, sharedWithUserId: viewer.id,
+    await db.sessionGrant.create({ data: {
+        principalKind: "account", sessionId: session.id, createdByAccountId: owner.id, accountId: viewer.id,
         accessLevel: "edit", canApprovePermissions: false,
     } });
     const currentView = layout === 0 ? {

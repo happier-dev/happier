@@ -116,8 +116,10 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
     const dataEncryptionKey = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ dataKey: tweetnacl.randomBytes(32),
         recipientPublicKey: owner.contentPublicKey!, randomBytes: tweetnacl.randomBytes }));
     const pendingBlobId = crypto.randomUUID();
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
+    let started!: () => void;
+    let release!: () => void;
+    const startedPromise = new Promise<void>(resolve => { started = resolve; });
+    const releasePromise = new Promise<void>(resolve => { release = resolve; });
     const objects = new Set<string>();
     const writes: string[] = [];
     const deletes: string[] = [];
@@ -134,8 +136,8 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
             objects.add(url.pathname);
             writes.push(url.pathname);
             if (url.pathname.includes(pendingBlobId)) {
-                started.resolve();
-                await release.promise;
+                started();
+                await releasePromise;
             }
             response.setHeader('ETag', '"test-etag"').end();
         } else if (request.method === 'DELETE') {
@@ -168,11 +170,11 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
             const pending = makeCreate(pendingBlobId);
             const losing = upload(pending);
             try {
-                await Promise.race([started.promise, losing.then(result => { throw new Error(`Upload stopped before S3 PUT: ${result.body}`); })]);
+                await Promise.race([startedPromise, losing.then(result => { throw new Error(`Upload stopped before S3 PUT: ${result.body}`); })]);
                 const winner = makeCreate();
                 const accepted = await upload(winner);
                 expect(accepted.statusCode, accepted.body).toBe(200);
-                release.resolve();
+                release();
                 const refused = await losing;
                 expect(refused.statusCode, refused.body).toBe(413);
                 expect(refused.json()).toEqual({ error: 'quota_exceeded', budget: 'account', limitBytes: 9, usedBytes: 18 });
@@ -203,7 +205,7 @@ it('skips private IO for a full Artifact budget and removes the candidate that l
                 expect([...objects]).toEqual([writes[1]]);
                 expect(await db.uploadedFile.count({ where: { accountId: owner.id } })).toBe(0);
             } finally {
-                release.resolve();
+                release();
                 await losing;
             }
         });

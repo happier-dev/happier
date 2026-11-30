@@ -39,7 +39,7 @@ export async function verifySessionSpaceMembershipListing() {
         })) });
         await db.sessionGrant.createMany({ data: (ids.filter((_, index) => index !== 5 && index !== 7).map(sessionId => ({
             sessionId, teamId: team.id, effectiveAt: new Date(1), accessLevel: 'view',
-        }))).map(data => ({ ...data, principalKind: 'team' })) });
+        }))).map(data => ({ ...data, principalKind: 'team' as const })) });
         await db.sessionTagAssignment.createMany({ data: [
             ...ids.map(sessionId => ({ accountId: viewer.id, sessionId, tagId: ordinaryTag.id })),
             ...ids.filter((_, index) => index !== 0 && index !== 3 && index !== 6).map(sessionId => ({

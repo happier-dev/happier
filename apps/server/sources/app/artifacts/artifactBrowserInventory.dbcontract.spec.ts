@@ -71,7 +71,7 @@ describe.skipIf(provider !== 'postgres' && provider !== 'mysql')(`browser Artifa
                 kinds: ['approval_request.v1', 'target_action_approval.v1', 'account_notice.v1'], approvalStates: ['open'] });
             expect(new Set(selected.map(row => row.id))).toEqual(new Set(created.slice(1)));
             expect(observed.rows.flatMap(row => row.ids)).toHaveLength(3);
-            expect(selected.every(row => row.body === undefined)).toBe(true);
+            expect(selected.every(row => !('body' in row))).toBe(true);
             const related = observePrismaReads(tx, ['artifact']);
             const receipts = await listArtifactHeadersForCallerInTx(related.tx, { actorAccountId: owner.id, cursor: null, limit: 500,
                 kinds: ['approval_request.v1', 'target_action_approval.v1'],

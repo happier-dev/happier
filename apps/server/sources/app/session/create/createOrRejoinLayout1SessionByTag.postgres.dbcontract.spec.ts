@@ -177,7 +177,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, "postgres") !== "postgres")("t
                 { ...template, filter, events: ["sessionArchived"] },
                 { ...template, filter, events: ["userActionRequired"] },
                 { ...template, filter, events: ["parentTurnCompleted"] }];
-            const ids = [];
+            const ids: string[] = [];
             for (const trigger of triggers) {
                 const definition = initialTrigger(machine.id);
                 const triggerId = definition.triggers[0]!.triggerId;

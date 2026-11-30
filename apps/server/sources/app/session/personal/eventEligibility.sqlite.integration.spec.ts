@@ -65,7 +65,7 @@ describe("personal event recipients", () => {
                     publication: mutation.effects.accountCursors.get(reader.id),
                     event: projectReleasedDirectShareEvent({ recipientAccountId: reader.id, effects: mutation.effects,
                         directShare: mutation.directShare, directShareRemoved: false }),
-                    createdBy: null,
+                    sharedByUser: null,
                 });
                 throw new Error("rollback-personal-event");
             })).rejects.toThrow("rollback-personal-event");

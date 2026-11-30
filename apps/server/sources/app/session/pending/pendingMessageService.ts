@@ -2540,6 +2540,7 @@ export async function settlePendingInputAdmission(params: Readonly<{
         | Readonly<{
             kind: "reject";
             code: SessionInputAdmissionRejectionCodeV1;
+            runtimeIssueV1?: SessionRuntimeIssueV1;
             validation?: SessionInputSettlementValidationV1;
           }>;
 }>): Promise<SettlePendingInputAdmissionResult> {

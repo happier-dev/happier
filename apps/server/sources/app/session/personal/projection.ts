@@ -118,10 +118,15 @@ type SelectedSessionPersonalProjectionRow = Prisma.SessionGetPayload<{ select: R
 type SelectedSessionPersonalAttentionProjectionRow = Prisma.SessionGetPayload<{
     select: ReturnType<typeof createSessionPersonalAttentionProjectionSelect>;
 }>;
-export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, "responsibleAccountId">
-    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, "responsibleAccountId">>;
-export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, "responsibleAccountId">
-    & Partial<Pick<SelectedSessionPersonalProjectionRow, "responsibleAccountId">>;
+// Legacy list projections omit activation columns; the activation mapper already
+// treats their absence as no retained activation, just as responsibility is optional.
+type OptionalPersonalProjectionField = "responsibleAccountId"
+    | Extract<keyof SelectedSessionPersonalProjectionRow, `pendingActivation${string}`>;
+
+export type SessionPersonalAttentionProjectionRow = Omit<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>
+    & Partial<Pick<SelectedSessionPersonalAttentionProjectionRow, OptionalPersonalProjectionField>>;
+export type SessionPersonalProjectionRow = Omit<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>
+    & Partial<Pick<SelectedSessionPersonalProjectionRow, OptionalPersonalProjectionField>>;
 
 /** Exact current failed turns only, shared by row, badge and coordinator batches. */
 export async function loadSessionLatestFailureSequencesInTx(

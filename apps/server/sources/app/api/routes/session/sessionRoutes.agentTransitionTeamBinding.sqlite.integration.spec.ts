@@ -265,7 +265,7 @@ describe("Agent transition cutover — Team binding (SQLite)", () => {
             intents: [{ ...current.binding, slot: sourceSlot, resourceId: source.id, expectedResourceRevision: source.revision }], authentication: PRESENT_USER_AUTHENTICATION,
         }))).resolves.toEqual({ ok: true });
         const preview = () => inTx(tx => listSessionTeamCredentialBindingConsequencesInTx(tx, {
-            sessionId: current.session.id, teamIds: [current.binding.teamId],
+            sessionId: current.session.id, teamIds: [current.binding.teamId], actorAccountId: current.member.id,
         }));
         await expect(preview()).resolves.toMatchObject([{ resourceId: source.id }]);
 
