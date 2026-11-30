@@ -173,7 +173,7 @@ export function summarizeWorkflowTriggerInputsV1(row: Readonly<{
 }>): Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> {
     const summary: Pick<WorkflowTriggerSummaryV1, 'triggers' | 'nextRunAt'> = { triggers: [], nextRunAt: null };
     for (const trigger of row.triggers) {
-      const historyIdentity = { automationId: row.id, triggerId: trigger.id, enabled: row.enabled && trigger.enabled,
+      const historyIdentity = { automationId: row.id, triggerId: AutomationTriggerIdSchema.parse(trigger.id), enabled: row.enabled && trigger.enabled,
         ...(row.setUpBy === undefined ? {} : { setUpBy: row.setUpBy }) };
       switch (trigger.kind) {
         case 'action': {
