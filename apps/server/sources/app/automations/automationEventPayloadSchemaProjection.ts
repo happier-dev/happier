@@ -3,7 +3,7 @@ import type { AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventD
 import { readAutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 
 import { db } from '@/storage/db';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
 import { currentPluginDeclarationKeyV1, resolveCurrentPluginDeclarationsTx } from '@/app/plugins/availability/currentDeclaration';
 
@@ -21,7 +21,7 @@ export type AutomationEventPayloadSchemaSource = Readonly<{
 /** Saved and intended sources share the current materialization and Event declaration owner. */
 export async function loadAutomationEventPayloadSchemas(sources: readonly AutomationEventPayloadSchemaSource[]): Promise<ReadonlyMap<string, PluginJsonSchemaV2>> {
     if (sources.length === 0) return new Map();
-    return inTx(async tx => {
+    return inReadSnapshot(async tx => {
         const materializations = (await Promise.all(portableQueryChunks({ values: sources, bindingsPerValue: 5 }).map(chunk =>
             tx.pluginMachineMaterialization.findMany({
                 where: { OR: chunk.map(source => ({ accountId: source.accountId, pluginId: source.pluginId,

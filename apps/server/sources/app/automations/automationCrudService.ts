@@ -14,7 +14,7 @@ import { markSharedWorkflowTriggerSummaryChangedInTx, publishAutomationMutationI
 import type { Prisma } from "@prisma/client";
 
 import { publishQueuedAutomationRuleMachineWakesInTx } from '@/app/workflows/workflowRunMachineRouting';
-import { afterTx, inTx, type Tx } from "@/storage/inTx";
+import { afterTx, inReadSnapshot, inTx, type Tx } from "@/storage/inTx";
 import type { DeletedManagedWebhookConsumer } from "@/app/plugins/webhooks/removeUnusedManagedRepositoryWebhook";
 import { db } from "@/storage/db";
 import { getDbProviderFromEnv, isPrismaErrorCode } from "@/storage/prisma";
@@ -4898,7 +4898,7 @@ export async function getAutomation(params: {
     automationId: string;
 
 }): Promise<AutomationListItem | null> {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         return await loadAutomationTx(tx, params);
     }, { transactionClass: "automation-definition-get" });
 }

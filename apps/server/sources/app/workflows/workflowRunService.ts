@@ -1174,7 +1174,7 @@ export async function resolveAssignedWorkflowRunOriginSession(input: Readonly<{
 
 /** Control observes only the Run token and, when requested, the original root. */
 export async function getWorkflowRunControl(params: Readonly<{ accountId: string; runId: string; projection: 'control' | 'revision' }>) {
-    return inTx(async tx => {
+    return inReadSnapshot(async tx => {
         const { run: parent, keyCensus: census } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId, requireAcceptedSnapshot: true }, { state: true, revision: true }));
         const run = { state: parent.state, revision: parent.revision };
@@ -1182,7 +1182,7 @@ export async function getWorkflowRunControl(params: Readonly<{ accountId: string
         const root = await tx.workflowRunInvocation.findFirst({ where: { runId: params.runId,
             parentRecordId: null, sequence: 0n, memberOrdinal: 0n, attempt: 0n }, select: invocationSelect });
         return { run, rootProgress: projectWorkflowInvocationProgress(root, census) };
-    }, { isolationLevel: 'ReadCommitted', transactionClass: 'workflow-get-run-control' });
+    }, { transactionClass: 'workflow-get-run-control' });
 }
 
 const preExecutionFailureSelect = {
@@ -1950,14 +1950,14 @@ export async function summarizeWorkflowRuns(params: SummaryReadParams | Workflow
         || !Number.isSafeInteger(params.pageByteLimit) || params.pageByteLimit <= 0
         || new Set(params.sourceArtifactIds).size !== params.sourceArtifactIds.length) throw new WorkflowRunServiceError("invalid_input");
     if (params.sourceArtifactIds.length === 0) return { summaries: [], remainingSourceArtifactIds: [] };
-    const rows = await inTx(async (tx) => {
+    const rows = await inReadSnapshot(async (tx) => {
         // The SQL adapter consumes the canonical source visibility decision;
         // it does not load content or issue per-card queries.
         const visibility = await workflowSummaryVisibilityInTx(tx, params.accountId, params.sourceArtifactIds);
         return await querySourceSummaryRowsInTx(tx, {
             accountId: params.accountId, sourceArtifactIds: params.sourceArtifactIds, recent: params.recent, visibility,
         });
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-summarize-runs" });
+    }, { transactionClass: "workflow-summarize-runs" });
     const summarize = buildSourceSummarizer(rows, params.recent);
     return workflowSummaryPage({ ids: params.sourceArtifactIds, pageByteLimit: params.pageByteLimit,
         summarize, page: (summaries, remainingSourceArtifactIds) => ({ summaries, remainingSourceArtifactIds }),
@@ -2554,7 +2554,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
     const afterSequence = decoded?.status === "ok" ? readKeysetCursorTextV1(decoded.parts[0]) : null;
     const afterId = decoded?.status === "ok" ? readKeysetCursorIdV1(decoded.parts[1]) : null;
     if (params.cursor && (!afterSequence || !afterId || !/^(0|[1-9][0-9]*)$/.test(afterSequence) || BigInt(afterSequence) > MAX_DATABASE_BIGINT)) throw new WorkflowRunServiceError("invalid_input");
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId }, { revision: true, ...preExecutionFailureSelect }));
         if (params.progressEnvelopes || exactSelection) refuseExactPreExecutionFailure(run, keyCensus, params.accountId);
@@ -2750,7 +2750,7 @@ export async function listWorkflowRunInvocations(params: PageOptions & Readonly<
             pageAfterSequence = last.sequence;
             pageAfterId = last.id;
         }
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-list-run-invocations" });
+    }, { transactionClass: "workflow-list-run-invocations" });
 }
 
 /** One greatest-attempt query shared by current detail and exact member lists. */
@@ -2790,7 +2790,7 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
     if (params.memberOrdinal < 0n || params.memberOrdinal > MAX_DATABASE_BIGINT) {
         throw new WorkflowRunServiceError("invalid_input");
     }
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const { run, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: params.accountId, runId: params.runId }, { revision: true }));
         const mode = keyCensus.encryptionMode;
@@ -2812,7 +2812,7 @@ export async function getCurrentWorkflowRunInvocation(params: Readonly<{
             },
         });
         return { invocation: { index: projectInvocation(row), contentEnvelope: row.contentEnvelope }, parentRevision: run.revision, keyCensus };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-get-current-run-invocation" });
+    }, { transactionClass: "workflow-get-current-run-invocation" });
 }
 
 /** The parent predicate shared by allocation and the final input-admission fact. */
@@ -3628,7 +3628,7 @@ const workflowRunWaitSelect = {
 } satisfies Prisma.AutomationRunSelect;
 
 async function readWorkflowRunWaitObservation(accountId: string, runId: string) {
-    return await inTx(async (tx) => {
+    return await inReadSnapshot(async (tx) => {
         const { run: row, keyCensus } = await withWorkflowRunAccess(() => readWorkflowRunWithKeyProjectionInTx(tx,
             { actorAccountId: accountId, runId }, workflowRunWaitSelect));
         const resultEnvelope = decodeStoredText(row.resultEnvelope, row.resultEnvelopeBytes);
@@ -3642,7 +3642,7 @@ async function readWorkflowRunWaitObservation(accountId: string, runId: string) 
         }
         const run = await projectRunInTx(tx, row as WorkflowRunProjectionRow, accountId);
         return { run, resultEnvelope, attention: run.attentionRequired, keyCensus };
-    }, { isolationLevel: "ReadCommitted", transactionClass: "workflow-read-run-wait-observation" });
+    }, { transactionClass: "workflow-read-run-wait-observation" });
 }
 
 export async function waitWorkflowRun(params: Readonly<{

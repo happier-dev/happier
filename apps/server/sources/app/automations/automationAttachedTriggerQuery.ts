@@ -7,7 +7,7 @@ import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '@happier-dev/protocol/a
 import { summarizeWorkflowTriggerInputsV1, type WorkflowAttachedTriggerPageV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { parseWorkflowDefinitionRefV1 } from '@happier-dev/protocol/workflows/workflowDefinitionRefV1';
 import { ACCOUNT_DISPLAY_PROFILE_SELECT, resolveAccountDisplayLabelV1 } from '@/app/account/profile/accountDisplayProfile';
-import { inTx } from '@/storage/inTx';
+import { inReadSnapshot } from '@/storage/inTx';
 import { getDbProviderFromEnv, prismaRuntime } from '@/storage/prisma';
 import type { Prisma } from '@prisma/client';
 import { resolveDbSqlDialect } from '@/config/databaseProvider';
@@ -47,7 +47,7 @@ export async function listAutomationAttachedTriggers(params: AutomationAttachedT
         ? new Map([params.subject, ...(params.contextSubjects ?? [])].map(subject => [automationSubjectKeyV1(subject), subject]))
         : new Map<string, AutomationSubjectV1>();
     const limit = Math.min(Math.max(Math.floor(params.limit ?? AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS), 1), AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS);
-    const { page, actorReferences } = await inTx(async tx => {
+    const { page, actorReferences } = await inReadSnapshot(async tx => {
         // First stage is structural identity only. No body or audience census is loaded.
         // The aggregate necessarily visits matching references, never unrelated definitions.
         const lifetimeSessionId = 'subject' in params && params.subject.kind === 'session'

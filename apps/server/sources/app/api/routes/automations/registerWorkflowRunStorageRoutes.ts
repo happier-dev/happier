@@ -47,7 +47,7 @@ import {
     recordWorkflowRequesterCustodyUnavailable,
 } from "@/app/workflows/workflowRunService";
 import { WorkflowStoredContentError } from "@/app/workflows/runs/storedContent";
-import { inTx } from "@/storage/inTx";
+import { inReadSnapshot, inTx } from "@/storage/inTx";
 import { getActivePrismaRuntime } from "@/storage/prisma";
 import { log } from "@/utils/logging/log";
 import { readWorkflowRunRecipientCensusInTx, commitWorkflowRunRecipientKeyEnvelopesInTx, WorkflowRunAccessError } from "@/app/workflows/workflowRunAccess";
@@ -192,7 +192,7 @@ export function registerWorkflowRunStorageRoutes(
             // Carry only server-verified credential facts; the strict body cannot supply Team authority.
             const authentication = request.authAuthority ? readTeamOperationAuthenticationFromRequest(request) : undefined;
             switch (body.operation) {
-                case "run-key.census": return await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication }), { transactionClass: "workflow-run-key-census" });
+                case "run-key.census": return await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, { ...body, actorAccountId: request.userId, authentication }), { transactionClass: "workflow-run-key-census" });
                 case "run-key.commit": return await inTx(tx => commitWorkflowRunRecipientKeyEnvelopesInTx(tx, { ...body, actorAccountId: request.userId }), { transactionClass: "workflow-run-key-commit" });
                 case "admit": return await admitWorkflowRun({ accountId: request.userId, runId: body.runId, origin: body.origin, machineId: body.machineId, ...(body.managedCreation ? { managedCreation: body.managedCreation } : {}), sourceArtifactId: body.sourceArtifactId, visibleTeamId: body.visibleTeamId, authentication, recipientKeyEnvelopes: body.recipientKeyEnvelopes, accountCurrentness: body.accountCurrentness, acceptedEnvelope: body.acceptedEnvelope, ...(body.displayEnvelope ? { displayEnvelope: body.displayEnvelope } : {}), ...(body.discussionRoundPattern ? { discussionRoundPattern: body.discussionRoundPattern } : {}), ...(body.resultDelivery ? { resultDelivery: body.resultDelivery } : {}), ...(body.discussionTargetSessionIds ? { discussionTargetSessionIds: body.discussionTargetSessionIds } : {}), ...(body.origin.discussion ? { discussionAuthentication: readSessionAccessAuthenticationFromRequest(request) } : {}) });
                 case "initialize": return await initializeWorkflowRunExecution({ accountId: request.userId, runId: body.runId, machineId: body.publisherMachineId, parentAttempt: body.parentAttempt, expectedRevision: body.expectedRevision, accountCurrentness: body.accountCurrentness, checkpointEnvelope: body.checkpointEnvelope, rootInvocation: body.rootInvocation, ...(body.rootLifecycle ? { rootLifecycle: body.rootLifecycle } : {}) });
@@ -204,7 +204,7 @@ export function registerWorkflowRunStorageRoutes(
                         if (!(error instanceof WorkflowRunServiceError) || error.code !== "run_not_found" || !body.prepareAdmission) throw error;
                         // The same census owner authorizes the source and Team audience.
                         // Admission still validates currentness and recipient bindings.
-                        const keyCensus = await inTx(tx => readWorkflowRunRecipientCensusInTx(tx, {
+                        const keyCensus = await inReadSnapshot(tx => readWorkflowRunRecipientCensusInTx(tx, {
                             ...body.prepareAdmission, runId: body.runId, actorAccountId: request.userId, authentication,
                         }), { transactionClass: "workflow-run-key-census" });
                         return { run: null, keyCensus };
