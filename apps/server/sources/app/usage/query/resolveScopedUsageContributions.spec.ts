@@ -537,7 +537,24 @@ describe("resolveScopedUsageContributions", () => {
         const context = prepareScopedUsageReplayContext(rows, range);
         expect([...context.selectedEventIds]).toEqual(['selected-snapshot', 'selected-delta', 'selected-latest']);
         const selected = rows.filter(event => context.selectedEventIds.has(event.id));
-        expect(resolveScopedUsageContributions(selected, range, context)).toEqual(expected);
+        let rankReads = 0;
+        const ranks = new Proxy(context.ranks, {
+            get(target, key) {
+                if (key === 'get') return (id: string) => {
+                    rankReads++;
+                    return target.get(id);
+                };
+                if (key === Symbol.iterator) return function* () {
+                    for (const entry of target) {
+                        rankReads++;
+                        yield entry;
+                    }
+                };
+                return Reflect.get(target, key, target);
+            },
+        });
+        expect(resolveScopedUsageContributions(selected, range, { ...context, ranks })).toEqual(expected);
+        expect(rankReads, 'folds read one rank per hydrated body').toBe(selected.length);
     });
 
     it("does not reset an inference counter when an intervening context snapshot carries no billed usage", () => {

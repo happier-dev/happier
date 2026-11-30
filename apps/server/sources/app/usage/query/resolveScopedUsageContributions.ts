@@ -170,14 +170,20 @@ export function orderRuntimeObservations<Row extends ScopedUsageReplayOrderRow>(
     return ordered;
 }
 
+function rankRuntimeObservations(rows: readonly ScopedUsageReplayOrderRow[]): Map<string, number> {
+    const ranks = new Map<string, number>();
+    const ordered = orderRuntimeObservations(rows);
+    for (let index = 0; index < ordered.length; index++) ranks.set(ordered[index]!.id, index);
+    return ranks;
+}
+
 /** Admission and chronological ranks depend on the captured historical scope. */
 export function prepareScopedUsageReplayBasis(rows: readonly (ScopedUsageEvidenceRow | ScopedUsageReplayFact)[]) {
-    const eligible = rows;
-    return {
-        eligible,
-        subjects: new Map(eligible.map(row => [row.id, 'subjectKey' in row ? row.subjectKey : usageAccountingSubjectKey(row)])),
-        ranks: new Map(orderRuntimeObservations(eligible).map((row, index) => [row.id, index])),
-    };
+    const subjects = new Map<string, string>();
+    for (const row of rows) {
+        subjects.set(row.id, 'subjectKey' in row ? row.subjectKey : usageAccountingSubjectKey(row));
+    }
+    return { eligible: rows, subjects, ranks: rankRuntimeObservations(rows) };
 }
 
 export function selectScopedUsageReplayContext(basis: ReturnType<typeof prepareScopedUsageReplayBasis>,
@@ -228,7 +234,7 @@ export function resolveReleasedUsageContributions(legacy: readonly ScopedUsageEv
     for (const row of legacy) cutoff = Math.max(cutoff, row.observedAt.getTime());
     const subjects = new Map<string, ScopedUsageEventRow[]>();
     const prefix = linkedModern.filter(row => row.observedAt.getTime() <= cutoff);
-    const modernRanks = new Map(orderRuntimeObservations(prefix).map((row, index) => [row.id, index]));
+    const modernRanks = rankRuntimeObservations(prefix);
     for (const row of prefix) {
         const key = usageAccountingSubjectKey(row);
         const group = subjects.get(key) ?? [];
@@ -260,19 +266,25 @@ export function* resolveScopedUsageContributionsSteps(
 ): Generator<void, ResolvedScopedUsageContributions, void> {
     // DB rows arrive projected; in-memory callers share the same boundary once.
     rows = rows.map((row) => row.accountingEvidence ? row : { ...row, accountingEvidence: readScopedUsageAccountingEvidence(row) });
-    const rowsById = replayContext ? new Map(rows.map(row => [row.id, row])) : undefined;
-    const eligibleRows = replayContext
-        ? [...replayContext.selectedEventIds].flatMap(id => {
-            const row = rowsById!.get(id);
-            return row ? [row] : [];
-        })
-        : rows;
-    // Reorder only the existing slots of one witnessed runtime at an equal
-    // source instant. Pairwise same-runtime/else-created comparisons can cycle
-    // across mixed streams; these fixed ranks govern reconciliation and output.
-    // Monetary reconciliation adds derived contribution ranks; keep that state local to this projection.
-    const ranks = replayContext ? new Map(replayContext.ranks)
-        : new Map(orderRuntimeObservations(eligibleRows).map((row, index) => [row.id, index]));
+    let eligibleRows = rows;
+    let ranks: Map<string, number>;
+    if (replayContext) {
+        const rowsById = new Map<string, ScopedUsageEventRow>();
+        for (const row of rows) rowsById.set(row.id, row);
+        const hydrated: ScopedUsageEventRow[] = [];
+        ranks = new Map();
+        // Omitted bodies may affect equal-instant order. Read the admitted
+        // global ranks, then keep derived contribution ranks local to the fold.
+        for (const id of replayContext.selectedEventIds) {
+            const row = rowsById.get(id);
+            if (!row) continue;
+            hydrated.push(row);
+            ranks.set(id, replayContext.ranks.get(id)!);
+        }
+        eligibleRows = hydrated;
+    } else {
+        ranks = rankRuntimeObservations(rows);
+    }
     const compareRows = (left: ScopedUsageEventRow, right: ScopedUsageEventRow): number =>
         ranks.get(left.id)! - ranks.get(right.id)! || left.id.localeCompare(right.id);
     const groups = new Map<string, ScopedUsageEventRow[]>();
