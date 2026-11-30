@@ -35,7 +35,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCredentialsScopeKey';
 import { domainHealthObserver, environmentCollectionHealthObserver, environmentHealthObserver } from './observeEnvironmentHealth';
 import { projectDeploymentReceiptHistoryPageV1, projectDeploymentReceiptUrlFactsV1, projectDeploymentReceiptSourceFactsV1,
-    deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
+    deploymentDataTargetOperands, readDeploymentDatabaseRuntimeNameV1, selectDeploymentRuntimeTargetLinkV1, selectDeploymentSingleDataMachineV1, isDeploymentDatabaseMoveCandidateV1 } from '@happier-dev/deployments';
 import { DEPLOYMENT_DATA_SIZE_ACTION_ID_V1, DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_RECEIPT_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { readDeploymentDomainServingUrlV1, selectPublicTelemetryCollectorDomainV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
 import { isOwnServerPreviewTargetV1, isReadyDeploymentPreviewDomainV1 } from '@happier-dev/protocol/deployments/deploymentPreviewProvenanceV1';
@@ -712,6 +712,11 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                 if (opened.ok) group.items.push({ domain, content: opened.content });
                 else { group.complete = false; coverage = 'partial'; }
             }
+            const databaseMoveChecks: Array<{
+                itemIndex: number;
+                content: Parameters<typeof isDeploymentDatabaseMoveCandidateV1>[0];
+                runtimeTargetLink: Parameters<typeof isDeploymentDatabaseMoveCandidateV1>[1];
+            }> = [];
             for (const [index, environment] of page.items.entries()) {
                 const read = contents[index];
                 if (!read || read.status !== 'fulfilled') { coverage = 'partial'; continue; }
@@ -773,12 +778,24 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                         }
                     }
                 }
+                let databaseMoveCandidate: boolean | undefined;
+                if (opened.ok && includeDatabaseMoveCandidates) {
+                    if (managedDataTargetLink !== undefined) databaseMoveCandidate = true;
+                    else if (selectDeploymentSingleDataMachineV1(runtimeTargetLink) !== null
+                        && opened.content.definition.kind === 'stored'
+                        && opened.content.template?.data?.length === 1
+                        && opened.content.template.data[0]?.engine === 'postgres') {
+                        databaseMoveCandidate = false;
+                        databaseMoveChecks.push({ itemIndex: items.length, content: opened.content, runtimeTargetLink });
+                    } else {
+                        databaseMoveCandidate = false;
+                    }
+                }
                 items.push({ environment, title: label.title, projectSourceName,
                     ...(opened.ok ? { backupConfigured: opened.content.backup !== undefined
                         && !('notNeeded' in opened.content.backup),
                         ...(includeDatabaseMoveCandidates
-                            ? { databaseMoveCandidate: managedDataTargetLink !== undefined
-                                || await isDeploymentDatabaseMoveCandidateV1(opened.content, runtimeTargetLink),
+                            ? { databaseMoveCandidate: databaseMoveCandidate ?? false,
                                 ...(managedDataTargetLink ? { managedDataTargetLink } : {}) } : {}),
                         previewTemplateConfigured: opened.content.previewTemplate !== undefined,
                         ...(opened.content.template ? { catalogTemplate: { sourceId: opened.content.template.templateRef.sourceId,
@@ -788,6 +805,14 @@ export function createDeploymentReadTransport(lifetime: ServerAccountScopeLifeti
                     ...(liveAddress === undefined ? {} : { liveAddress }),
                     ...(page.runtimeTargetLinks === undefined ? {} : { runtimeTargetLink }),
                     currentDeployment });
+            }
+            if (databaseMoveChecks.length > 0) {
+                const candidates = await Promise.all(databaseMoveChecks.map(check =>
+                    isDeploymentDatabaseMoveCandidateV1(check.content, check.runtimeTargetLink)));
+                for (let index = 0; index < databaseMoveChecks.length; index += 1) {
+                    const check = databaseMoveChecks[index]!;
+                    items[check.itemIndex] = { ...items[check.itemIndex]!, databaseMoveCandidate: candidates[index]! };
+                }
             }
             return { ok: true, value: { items, nextCursor: page.nextCursor,
                 ...(page.totalCount === undefined ? {} : { totalCount: page.totalCount }),

@@ -56,7 +56,8 @@ export type OwnServerDeploymentReview = Readonly<{
 export type OwnServerDeploymentMemberRequest = Readonly<{
     request: OwnServerDeploymentRequest;
     /** This receiver's opened inputs; never transported to another Machine. */
-    admitted?: Readonly<{ environment: DeploymentEnvironmentDetailV1; receipt: OwnServerDeploymentReceipt }>;
+    admitted?: Readonly<{ environment: DeploymentEnvironmentDetailV1; receipt: OwnServerDeploymentReceipt;
+        servingReceipt?: OwnServerDeploymentReceipt | null }>;
     machineId: string;
     installationId: string;
     phase: 'activate' | 'restore' | 'observe' | 'cleanup';

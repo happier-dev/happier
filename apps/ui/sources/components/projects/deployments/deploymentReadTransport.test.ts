@@ -1539,4 +1539,84 @@ describe('deployment scoped read transport', () => {
             expect(readBatchCalls).toEqual([['private-first', 'private-second']]);
         } finally { captureSpy.mockRestore(); }
     });
+
+    it('pre-filters database move candidates synchronously and evaluates actual candidates in parallel', async () => {
+        const serverId = await homes.addHome({ name: 'Parallel move candidates', serverUrl: 'https://parallel-move.test',
+            accountId: 'account-owner', accountEncryptionMode: 'plain' });
+        const scope = { serverId, accountId: 'account-owner' };
+        const lifetime: ServerAccountScopeLifetime = { scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const postgresCompose = 'services:\n  db:\n    image: postgres:17\n';
+        const makeStoredPostgres = (id: string) => {
+            const detail = createDeploymentEnvironmentDetailV1({
+                environment: createDeploymentEnvironmentHeaderV1({ id, serverId, contentArtifactId: `artifact-${id}`, runtimeTargetLinkId: `link-${id}` }),
+                targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: `link-${id}`, environmentId: id, targetKind: 'ownServer' }) }],
+            });
+            detail.content.definition = { kind: 'stored', document: postgresCompose, contentRevision: 1,
+                composeDigest: `sha256:${createHash('sha256').update(postgresCompose).digest('hex')}`, services: ['db'], profiles: [] };
+            detail.content.template = {
+                templateRef: { sourceId: 'apps', itemId: 'postgresql', version: '17', ref: { kind: 'content', digest: `sha256:${'b'.repeat(64)}` } },
+                services: ['db'],
+                definition: { kind: 'stored', contentRevision: 1, composeDigest: `sha256:${'b'.repeat(64)}` },
+                data: [{ engine: 'postgres', service: 'db', logicalBackup: { adapter: 'postgres-v1', database: 'app' } }],
+            };
+            return detail;
+        };
+        const candidateA = makeStoredPostgres('env-move-a');
+        const candidateB = makeStoredPostgres('env-move-b');
+        const nonCandidate = createDeploymentEnvironmentDetailV1({
+            environment: createDeploymentEnvironmentHeaderV1({ id: 'env-repo', serverId, contentArtifactId: 'artifact-env-repo', runtimeTargetLinkId: 'link-env-repo' }),
+            targetLinks: [{ targetLink: createDeploymentTargetLinkHeaderV1({ id: 'link-env-repo', environmentId: 'env-repo', targetKind: 'ownServer' }) }],
+        });
+        const actionAccountContext = await import('@/sync/ops/actions/actionAccountContext');
+        const writer = await actionAccountContext.captureLazyActionAccountContext(serverId);
+        try {
+            for (const entry of [nonCandidate, candidateA, candidateB]) {
+                await writer.createArtifactDocument({
+                    artifactId: entry.environment.contentArtifactId,
+                    header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: entry.content.name },
+                    body: JSON.stringify(entry.content),
+                });
+            }
+        } finally { writer.dispose(); }
+        homes.answer(serverId, '/v1/deployments/environments', { body: {
+            ok: true,
+            items: [nonCandidate.environment, candidateA.environment, candidateB.environment],
+            runtimeTargetLinks: [nonCandidate, candidateA, candidateB].map(entry => entry.targetLinks[0]!.targetLink),
+            nextCursor: null,
+        } });
+        const firstGate = createDeferred<Record<string, unknown>>();
+        let started = 0;
+        let activeCalls = 0;
+        let maxConcurrent = 0;
+        const originalParse = storedAppInput.parseDeploymentComposeSourceV1;
+        const parseSpy = vi.spyOn(storedAppInput, 'parseDeploymentComposeSourceV1').mockImplementation(async document => {
+            started += 1;
+            activeCalls += 1;
+            maxConcurrent = Math.max(maxConcurrent, activeCalls);
+            try {
+                if (started === 1) return await firstGate.promise;
+                return await originalParse(document);
+            } finally {
+                activeCalls -= 1;
+            }
+        });
+        try {
+            const pending = createDeploymentReadTransport(lifetime).listEnvironments(
+                scope, { includeDatabaseMoveCandidates: true }, { signal: new AbortController().signal },
+            );
+            await vi.waitFor(() => expect(started).toBeGreaterThanOrEqual(1), { timeout: 5_000 });
+            await Promise.resolve();
+            const startedWhileFirstHeld = started;
+            firstGate.resolve(await originalParse(postgresCompose));
+            const result = await pending;
+            expect(result).toMatchObject({ ok: true, value: { items: [
+                { environment: nonCandidate.environment, databaseMoveCandidate: false },
+                { environment: candidateA.environment, databaseMoveCandidate: true },
+                { environment: candidateB.environment, databaseMoveCandidate: true },
+            ] } });
+            expect(parseSpy).toHaveBeenCalledTimes(2);
+            expect(startedWhileFirstHeld).toBe(2);
+            expect(maxConcurrent).toBe(2);
+        } finally { parseSpy.mockRestore(); }
+    });
 });

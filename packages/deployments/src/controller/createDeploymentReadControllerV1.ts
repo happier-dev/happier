@@ -1,6 +1,6 @@
 import type { DeploymentCollectionQueryV1 } from './deploymentReadControllerTypes.js';
 import { withActionFailureDiagnostic } from '@happier-dev/protocol/actions/executor/actionFailureDiagnostic';
-import { DeploymentEnvironmentDetailV1Schema, DeploymentEnvironmentCollectionV1Schema, DeploymentReceiptPresentationV1Schema, DeploymentReceiptHistoryV1Schema, type DeploymentEnvironmentHeaderV1, type DeploymentEnvironmentDetailV1, type DeploymentEnvironmentCollectionV1, type DeploymentReceiptDetailV1, type DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentHeaderV1, DeploymentEnvironmentDetailV1, DeploymentEnvironmentCollectionV1, DeploymentReceiptDetailV1, DeploymentReceiptHistoryV1, DeploymentReceiptPresentationV1 } from '@happier-dev/deployments/contracts/v1';
 import { createDeploymentProjectionV1 } from '../projection/deploymentStore.js';
 import { deriveDeploymentMemberVersionsV1 } from '../projection/deploymentStepProjection.js';
 import { selectDeploymentRuntimeTargetLinkV1 } from '../projection/deploymentSelectors.js';
@@ -507,7 +507,8 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                                 ...(cursor === undefined ? {} : { cursor }) }, { signal });
                         },
                         admit(value) {
-                            const page = DeploymentEnvironmentCollectionV1Schema.parse(value);
+                            // Typed host transport owns wire and opened Artifact admission.
+                            const page = value as DeploymentEnvironmentCollectionV1;
                             if (!page.items.every(row => environmentMatches(row.environment))) throw new Error('Foreign Environment');
                             if ((filters.previewRepositoryId !== undefined || filters.previewRepository !== undefined)
                                 && !page.items.every(({ environment }) => environment.purpose === 'preview'
@@ -526,7 +527,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 key: environmentKey(environmentId), kind: 'environment', environmentId,
                 read: signal => transport.readEnvironment(scope, environmentId, { signal }),
                 admit(value) {
-                    const detail = DeploymentEnvironmentDetailV1Schema.parse(value);
+                    const detail = value as DeploymentEnvironmentDetailV1;
                     if (!environmentMatches(detail.environment) || detail.environment.id !== environmentId
                         || !detail.targetLinks.every(link => link.targetLink.environmentId === environmentId)) throw new Error('Foreign Environment');
                     const aggregate = detail.healthAggregate;
@@ -558,7 +559,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 read: signal => transport.listHistory(scope, environmentId,
                     { ...filters, ...(cursor === undefined ? {} : { cursor }) }, { signal }),
                 admit(value) {
-                    const page = DeploymentReceiptHistoryV1Schema.parse(value);
+                    const page = value as DeploymentReceiptHistoryV1;
                     if (!page.items.every(row => row.environmentId === environmentId)) throw new Error('Foreign receipt');
                     return page;
                 },
@@ -569,7 +570,7 @@ export function createDeploymentReadControllerV1({ scope: suppliedScope, transpo
                 key: JSON.stringify(['receipt', environmentId, deploymentId]), kind: 'receipt', environmentId, deploymentId,
                 read: signal => transport.readReceipt(scope, environmentId, deploymentId, { signal }),
                 admit(value) {
-                    const detail = DeploymentReceiptPresentationV1Schema.parse(value);
+                    const detail = value as DeploymentReceiptPresentationV1;
                     if (detail.deployment.environmentId !== environmentId || detail.deployment.id !== deploymentId) throw new Error('Foreign receipt');
                     return detail;
                 },

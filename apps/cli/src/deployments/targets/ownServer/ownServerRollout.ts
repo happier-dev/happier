@@ -88,6 +88,19 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         if (written.ok) await read();
         return written;
     };
+    const localAdmitted = (target: DeploymentTargetLinkHeaderV1['members'][number]) => target.machineId === host.machineId
+        ? { admitted: { environment: initial.environment, receipt,
+            ...(admitted.selected !== undefined ? { servingReceipt: admitted.selected } : {}) } } : {};
+    const dispatchObserveBatch = async (targets: readonly DeploymentTargetLinkHeaderV1['members'][number][], selectedDeploymentId: string) => {
+        initial.signal.throwIfAborted();
+        if (!targets.length) return [];
+        const results = await Promise.all(targets.map(target => host.dispatchMember!({
+            request, machineId: target.machineId, installationId: target.installationId, phase: 'observe', selectedDeploymentId,
+            ...localAdmitted(target),
+        })));
+        await read();
+        return results;
+    };
     const dispatch = async (target: DeploymentTargetLinkHeaderV1['members'][number], phase: 'activate' | 'restore' | 'observe' | 'cleanup', selectedDeploymentId: string) => {
         initial.signal.throwIfAborted();
         const before = member(target.machineId);
@@ -109,7 +122,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
         if (expectation && approval) await expectation(approval.runtimeProjections?.find(projection =>
             projection.machineId === target.machineId && projection.installationId === target.installationId)?.services ?? approval.services);
         const dispatched = await host.dispatchMember!({ request, machineId: target.machineId,
-            installationId: target.installationId, phase, selectedDeploymentId });
+            installationId: target.installationId, phase, selectedDeploymentId, ...localAdmitted(target) });
         await expectation?.([]);
         await read();
         if (!current()) return dispatched;
@@ -263,9 +276,12 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 }
             }
             if (joinOnly) {
-                for (const target of admitted.link.members.filter(member => member.state !== 'joining')) {
-                    const observed = await dispatch(target, 'observe', admitted.selected.deployment.id);
-                    if (!current()) return finishChild(observed);
+                const observedBatch = await dispatchObserveBatch(
+                    admitted.link.members.filter(member => member.state !== 'joining'),
+                    admitted.selected.deployment.id,
+                );
+                if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
+                for (const observed of observedBatch) {
                     if (!observed.ok) return await write(observed.errorCode === 'outcome_unknown' ? 'outcome_unknown' : 'failed',
                         { ...receipt.content, failure: projectFailure('restore', observed.errorCode, observed) });
                 }
@@ -289,13 +305,15 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
                 ownServer: { ...receipt.content.ownServer!, imageArchives: admitted.selected.content.ownServer?.imageArchives } });
         }
         // Observe can stage and write a signed member proof to this same receipt.
-        if (admitted.selected) for (const target of admitted.link.members) {
-            const observed = await dispatch(target, 'observe', admitted.selected.deployment.id);
-            if (!current()) return finishChild(observed);
-            if (!observed.ok && observed.errorCode === 'outcome_unknown') return await write('outcome_unknown',
-                { ...receipt.content, failure: projectFailure('restore', observed.errorCode, observed) });
-            if (!observed.ok && observed.errorCode === 'rollback_image_unavailable' && receipt.content.onFailure === 'rollbackAll') {
-                return rejectBeforeEffects('rollback_image_unavailable');
+        if (admitted.selected) {
+            const observedBatch = await dispatchObserveBatch(admitted.link.members, admitted.selected.deployment.id);
+            if (!current()) return finishChild(observedBatch.find(item => !item.ok && item.errorCode === 'outcome_unknown') ?? observedBatch[0]!);
+            for (const observed of observedBatch) {
+                if (!observed.ok && observed.errorCode === 'outcome_unknown') return await write('outcome_unknown',
+                    { ...receipt.content, failure: projectFailure('restore', observed.errorCode, observed) });
+                if (!observed.ok && observed.errorCode === 'rollback_image_unavailable' && receipt.content.onFailure === 'rollbackAll') {
+                    return rejectBeforeEffects('rollback_image_unavailable');
+                }
             }
         }
         // These actions activate the recorded images, with any required

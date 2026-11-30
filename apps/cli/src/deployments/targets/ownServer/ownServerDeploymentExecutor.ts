@@ -206,7 +206,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
 
     async function read(request: OwnServerDeploymentRequest, phase: OwnServerDeploymentMemberRequest['phase'] = 'activate',
         admitted?: Partial<Readonly<{ environment: DeploymentEnvironmentDetailV1 | Promise<DeploymentEnvironmentDetailV1>;
-            receipt: OwnServerDeploymentReceipt }>>) {
+            receipt: OwnServerDeploymentReceipt; servingReceipt: OwnServerDeploymentReceipt | null }>>) {
         request.context.signal?.throwIfAborted();
         host.signal?.throwIfAborted();
         const [environment, receipt] = await Promise.all([
@@ -223,8 +223,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             || receipt.content.machines[0] !== host.machineId || receipt.content.buildMachineId !== host.machineId)) refuse('unsupported');
         if (request.context.operationAcceptance?.operationId !== receipt.deployment.actionOperationId) refuse('operation_unavailable');
         const servingReceipt = phase === 'activate' && snapshot.link.activeDeploymentId
-            ? await host.readReceipt({ environmentId: request.input.environmentId,
-                deploymentId: snapshot.link.activeDeploymentId, context: request.context }) : null;
+            ? admitted?.servingReceipt !== undefined ? admitted.servingReceipt
+                : await host.readReceipt({ environmentId: request.input.environmentId,
+                    deploymentId: snapshot.link.activeDeploymentId, context: request.context }) : null;
         const retainedSourceIntent = selectOwnServerRetainedServingSource({ actionId: request.actionId,
             environmentId: request.input.environmentId, link: snapshot.link, sourceIntent: receipt.content.sourceIntent, servingReceipt });
         if (phase === 'activate' && request.actionId !== 'deployments.rollback' && !retainedSourceIntent
@@ -1032,26 +1033,35 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
     }
     async function stageMember(request: OwnServerDeploymentRequest, row: DeploymentMachineResultV1,
         output?: StageOutput, failureFact?: NonNullable<OwnServerDeploymentReceipt['content']['failure']>,
-        commitSubject?: string, referenceAddresses?: NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses']): Promise<OwnServerDeploymentResult> {
+        commitSubject?: string, referenceAddresses?: NonNullable<OwnServerDeploymentReceipt['content']['ownServer']>['referenceAddresses'],
+        heldReceipt?: OwnServerDeploymentReceipt): Promise<OwnServerDeploymentResult> {
         // Settlement does not launch another effect. The original signed
         // parent CAS still owns admission after finite caller cancellation.
-        const receipt = await host.readReceipt({ environmentId: request.input.environmentId,
-            deploymentId: request.receipt.deploymentId, context: request.context });
-        if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
-        const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
-        const content = { ...captured, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
-            ...(referenceAddresses?.length && captured.ownServer ? { ownServer: { ...captured.ownServer,
-                referenceAddresses: [...(captured.ownServer.referenceAddresses ?? []), ...referenceAddresses]
-                    .filter((value, index, all) => all.findIndex(other => isDeepStrictEqual(other, value)) === index) } } : {}),
-            ...(commitSubject === undefined ? {} : { commitSubject }),
-            machineResults: captured.machineResults.some(value => value.machineId === host.machineId)
-                ? captured.machineResults.map(value => value.machineId === host.machineId ? row : value) : [...captured.machineResults, row] };
-        if (isDeepStrictEqual(receipt.content, content)) return {
-            ok: true, environmentId: receipt.deployment.environmentId, revision: request.receipt.revision,
-            deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
-        return host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
-            receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running', context: request.context,
-            content });
+        let currentReceipt = heldReceipt;
+        let maxAttempts = Math.max(4, (heldReceipt?.content.machines.length ?? 0) + 3);
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+            const receipt = currentReceipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
+                deploymentId: request.receipt.deploymentId, context: request.context });
+            currentReceipt = undefined;
+            maxAttempts = Math.max(4, receipt.content.machines.length + 3);
+            if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
+            const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
+            const content = { ...captured, ...(failureFact && !captured.failure ? { failure: failureFact } : {}),
+                ...(referenceAddresses?.length && captured.ownServer ? { ownServer: { ...captured.ownServer,
+                    referenceAddresses: [...(captured.ownServer.referenceAddresses ?? []), ...referenceAddresses]
+                        .filter((value, index, all) => all.findIndex(other => isDeepStrictEqual(other, value)) === index) } } : {}),
+                ...(commitSubject === undefined ? {} : { commitSubject }),
+                machineResults: captured.machineResults.some(value => value.machineId === host.machineId)
+                    ? captured.machineResults.map(value => value.machineId === host.machineId ? row : value) : [...captured.machineResults, row] };
+            if (isDeepStrictEqual(receipt.content, content)) return {
+                ok: true, environmentId: receipt.deployment.environmentId, revision: request.receipt.revision,
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
+            const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+                receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state: 'running', context: request.context,
+                content });
+            if (written.ok || written.errorCode !== 'deployment_conflict' || attempt + 1 >= maxAttempts) return written;
+        }
+        return failure('deployment_conflict');
     }
     async function executeMember(input: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult> {
         const { request } = input;
@@ -1063,10 +1073,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 receipt = await publishOwnServerDeploymentReceiptContentForHost(receipt, content, request.context, host.writeTransition);
             };
             let phaseWrites = Promise.resolve();
-            const publishStageProvenance: NonNullable<Parameters<typeof openOwnServerDeploymentStageLog>[0]['onProvenance']> = async provenance => {
-                await phaseWrites;
-                await publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance }));
+            const enqueueWrite = (task: () => Promise<void>) => {
+                const next = phaseWrites.catch(() => {}).then(task);
+                phaseWrites = next;
+                return next;
             };
+            const publishStageProvenance: NonNullable<Parameters<typeof openOwnServerDeploymentStageLog>[0]['onProvenance']> = provenance =>
+                enqueueWrite(() => publishContent(captureOwnServerDeploymentStageLog(receipt.content, { provenance })));
             if (input.machineId !== host.machineId || !snapshot.link.members.some(member => member.machineId === host.machineId
                 && member.installationId === input.installationId)) refuse('target_mismatch');
             if (receipt.deployment.state !== 'running') return failure('outcome_unknown');
@@ -1082,13 +1095,13 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             if (input.phase === 'cleanup') {
                 if (input.selectedDeploymentId !== receipt.deployment.id || snapshot.link.activeDeploymentId
                     || receipt.content.onFailure !== 'rollbackAll' || !previous || previous.activation === 'outcome_unknown') refuse('target_mismatch');
-                if (previous.steps.some(step => step.id === OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID && step.state === 'succeeded')) return stageMember(request, previous);
+                if (previous.steps.some(step => step.id === OWN_SERVER_CANDIDATE_CLEANUP_STEP_ID && step.state === 'succeeded')) return stageMember(request, previous, undefined, undefined, undefined, undefined, receipt);
                 // Runtime source custody is published before entering native effects.
                 // A preparation refusal before that publication created no candidate.
                 if (!receipt.content.ownServer?.sources?.some(source => source.role === 'runtime'
                     && source.machineId === host.machineId && source.installationId === input.installationId
                     && source.deploymentId === receipt.deployment.id && !source.restorationForDeploymentId)) {
-                    return stageMember(request, recordOwnServerCandidateCleanup(previous, 'succeeded'));
+                    return stageMember(request, recordOwnServerCandidateCleanup(previous, 'succeeded'), undefined, undefined, undefined, undefined, receipt);
                 }
                 const runtime = await host.runtime.acquire({ ...request, materialization: { kind: 'deployment', deploymentId: receipt.deployment.id } }, { ...snapshot,
                     readReferenceEnvironment: host.readEnvironment, readPreviewDomain: host.readPreviewDomain,
@@ -1132,7 +1145,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                             kind: request.actionId, signal: snapshot.signal }, signal: snapshot.signal, stageOutput });
                         if (removed.state !== 'stopped') refuse('native_service_control_unconfirmed');
                     }
-                    return stageMember(request, recordOwnServerCandidateCleanup({ ...previous, currentDeploymentId: undefined, health: 'unknown' }, 'succeeded'));
+                    return stageMember(request, recordOwnServerCandidateCleanup({ ...previous, currentDeploymentId: undefined, health: 'unknown' }, 'succeeded'), undefined, undefined, undefined, undefined, receipt);
                 } catch (error) {
                     return projectOwnServerCandidateCleanupFailure(failure(failureCode(error, snapshot.signal.aborted), error),
                         message => stageOutput?.appendRedacted('stderr', Buffer.from(`${message}\n`)));
@@ -1174,8 +1187,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
             let retainedProject: NativeComposeEnvironmentProject | undefined;
             let incumbent: NativeComposeActivatedProject | undefined;
             let incumbentStopped = previous?.incumbentStopped;
-            const onIncumbentServicesChanged = async (services: readonly string[]) => {
-                await phaseWrites;
+            const onIncumbentServicesChanged = (services: readonly string[]) => enqueueWrite(async () => {
                 incumbentStopped = services.length > 0;
                 const current = receipt.content.machineResults.find(result => result.machineId === host.machineId);
                 const observed: DeploymentMachineResultV1 = { machineId: host.machineId, installationId: input.installationId,
@@ -1184,10 +1196,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 await publishContent({ ...receipt.content, machineResults: current
                     ? receipt.content.machineResults.map(result => result.machineId === host.machineId ? observed : result)
                     : [...receipt.content.machineResults, observed] });
+            });
+            const stage = async (row: DeploymentMachineResultV1, failureFact?: NonNullable<OwnServerDeploymentReceipt['content']['failure']>) => {
+                let phaseWritesClean = true;
+                for (;;) {
+                    const pending = phaseWrites;
+                    await pending.catch(() => { phaseWritesClean = false; });
+                    if (phaseWrites === pending) break;
+                }
+                return stageMember(request, row, prepared.stageOutput, failureFact, readDeploymentSourceCommitSubjectForHost(prepared.source),
+                    prepared.referenceAddresses, phaseWritesClean ? receipt : undefined);
             };
-            const stage = (row: DeploymentMachineResultV1, failureFact?: NonNullable<OwnServerDeploymentReceipt['content']['failure']>) =>
-                stageMember(request, row, prepared.stageOutput, failureFact, readDeploymentSourceCommitSubjectForHost(prepared.source),
-                    prepared.referenceAddresses);
             const row = (health: DeploymentMachineResultV1['health']): DeploymentMachineResultV1 => {
                 const result: DeploymentMachineResultV1 = {
                 ...previous, machineId: host.machineId, installationId: input.installationId, steps: previous?.steps ?? [],
@@ -1270,6 +1289,7 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                     if (!host.readBuildHistory) refuse('deployment_executor_unavailable');
                     for await (const value of host.readBuildHistory({ environmentId: receipt.deployment.environmentId,
                         targetLinkId: snapshot.link.id, environment: snapshot.environment, context: request.context,
+                        settledBatchSize: 4,
                         skip: header => header.id === receipt.deployment.id,
                         ...(servingBoundsHistory ? { stopBefore: header => header.id === snapshot.link.activeDeploymentId } : {}) })) {
                         if (value.deployment.id === receipt.deployment.id) continue;

@@ -1594,4 +1594,36 @@ describe('deployment demand read controller', () => {
             controller.retire();
         } finally { vi.useRealTimers(); }
     });
+
+    it('trusts typed transport admission without re-running Zod schema parse while still rejecting foreign records', async () => {
+        const contracts = await import('@happier-dev/deployments/contracts/v1');
+        const { environment, receipt, receiptDetail, transport } = networkBoundary();
+        const spies = [
+            vi.spyOn(contracts.DeploymentEnvironmentCollectionV1Schema, 'parse'),
+            vi.spyOn(contracts.DeploymentEnvironmentDetailV1Schema, 'parse'),
+            vi.spyOn(contracts.DeploymentReceiptHistoryV1Schema, 'parse'),
+            vi.spyOn(contracts.DeploymentReceiptPresentationV1Schema, 'parse'),
+        ];
+        try {
+            const controller = createDeploymentReadControllerV1({ scope, transport });
+            const collection = controller.acquireCollection({}, active);
+            const detail = controller.acquireEnvironment(environment.id, active);
+            const history = controller.acquireHistory(environment.id, {}, active);
+            const receiptLease = controller.acquireReceipt(environment.id, receipt.id, active);
+            try {
+                await Promise.all([collection.refresh(), detail.refresh(), history.refresh(), receiptLease.refresh()]);
+                expect(collection.getSnapshot().status).toBe('ready');
+                expect(detail.getSnapshot().status).toBe('ready');
+                expect(history.getSnapshot().status).toBe('ready');
+                expect(receiptLease.getSnapshot().status).toBe('ready');
+                expect(spies.map(spy => spy.mock.calls.length)).toEqual([0, 0, 0, 0]);
+                transport.readReceipt.mockResolvedValueOnce({ ok: true, value: { ...receiptDetail, deployment: { ...receipt, id: 'foreign-receipt' } } });
+                await receiptLease.refresh();
+                expect(receiptLease.getSnapshot()).toMatchObject({ status: 'unavailable', value: null, failure: { code: 'invalid_response' } });
+            } finally {
+                collection.release(); detail.release(); history.release(); receiptLease.release();
+                controller.retire();
+            }
+        } finally { for (const spy of spies) spy.mockRestore(); }
+    });
 });

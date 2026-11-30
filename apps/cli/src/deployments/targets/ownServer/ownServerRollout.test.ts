@@ -1285,3 +1285,133 @@ it.each(['offline', 'unknown', 'staleSettlement', 'revokedSettlement', 'missingB
         if (noticeBoundary) expect(noticeBoundary.writes()).toBe(writesBeforeReplay);
     }
 });
+
+it('parallelizes fleet observe dispatches into one wave and passes admitted inputs to local members', async () => {
+    const members = [
+        { machineId: 'machine-a', installationId: 'installation-a', state: 'active' as const },
+        { machineId: 'machine-b', installationId: 'installation-b', state: 'active' as const },
+        { machineId: 'machine-c', installationId: 'installation-c', state: 'active' as const },
+    ];
+    const environment = createDeploymentEnvironmentDetailV1();
+    const link = {
+        ...environment.targetLinks[0]!.targetLink,
+        revision: 3, activeDeploymentId: 'uniform-v1',
+        machines: members.map(m => m.machineId), members,
+    };
+    environment.targetLinks = [{ targetLink: link }];
+    const receipt = createDeploymentReceiptDetailV1();
+    const images = [{ service: 'app', platform: 'linux/amd64', registryReference: 'registry.test/app:v2', configDigest: `sha256:${'2'.repeat(64)}`, manifestDigest: `sha256:${'3'.repeat(64)}` }];
+    const servingImages = [{ service: 'app', platform: 'linux/amd64', registryReference: 'registry.test/app:v1', configDigest: `sha256:${'1'.repeat(64)}`, manifestDigest: `sha256:${'4'.repeat(64)}` }];
+    const approvedInputBasis = OwnServerDeploymentInputBasisV1Schema.parse({
+        v: 1, environmentId: environment.environment.id, environmentRevision: environment.environment.revision,
+        targetLinkId: link.id, targetLinkRevision: link.revision, sourceIntent: receipt.content.sourceIntent,
+        manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project',
+        toolVersion: '2.40.1', services: ['app'], profiles: [], bindings: [], images,
+        ownServer: { rollout: 'recreate', autoRestorePreviousRelease: true },
+        members: members.map(({ machineId, installationId }) => ({ machineId, installationId })),
+        runtimeProjections: members.map(({ machineId, installationId }) => ({
+            machineId, installationId, platform: 'linux/amd64', services: ['app'], profiles: [],
+            manifestFingerprint: 'manifest', configInputDigests: [], physicalProjectName: 'project', toolVersion: '2.40.1',
+        })),
+    });
+    const serving = createDeploymentReceiptDetailV1();
+    serving.deployment = createDeploymentReceiptHeaderV1({ ...serving.deployment, id: 'uniform-v1', targetLinkId: link.id, state: 'succeeded' });
+    serving.content = {
+        ...serving.content, machines: link.machines, buildMachineId: 'machine-a',
+        images: servingImages,
+        machineResults: members.map(({ machineId, installationId }) => ({
+            machineId, installationId, steps: [], activation: 'succeeded' as const, health: 'healthy' as const, currentDeploymentId: 'uniform-v1',
+        })),
+        ownServer: { approvedInputBasis: { ...approvedInputBasis, images: servingImages } },
+    };
+    receipt.deployment = createDeploymentReceiptHeaderV1({
+        ...receipt.deployment, id: 'candidate-v2', targetLinkId: link.id, state: 'queued',
+        predecessorDeploymentId: 'uniform-v1',
+        acceptedExecution: { v: 1, controller: { machineId: 'machine-a', installationId: 'installation-a' },
+            builder: { machineId: 'machine-a', installationId: 'installation-a' } },
+    });
+    receipt.content = {
+        ...receipt.content, machines: link.machines, buildMachineId: 'machine-a', onFailure: 'rollbackAll',
+        images,
+        machineResults: members.map(({ machineId, installationId }) => ({
+            machineId, installationId, steps: [], activation: 'pending' as const, health: 'unknown' as const, currentDeploymentId: 'uniform-v1',
+        })),
+        ownServer: {
+            approvedInputBasis,
+            buildSecretRevisions: [],
+            imageArchives: images.map(image => ({
+                image,
+                holder: { serverId: 'home', machineId: 'machine-a', installationId: 'installation-a', rootPath: '/owned/archives', path: '/owned/archives/app.tar' },
+                sizeBytes: 1, sha256: 'a'.repeat(64),
+            })),
+        },
+    };
+    let readMemberVersionsCalls = 0;
+    let readReceiptDuringObserve = 0;
+    let observePhaseActive = false;
+    const observeStarted: string[] = [];
+    let releaseFirstObserve!: () => void;
+    const firstObserveGate = new Promise<void>(resolve => { releaseFirstObserve = resolve; });
+    const admittedOnLocal: unknown[] = [];
+    const admittedOnRemote: unknown[] = [];
+    const host: OwnServerDeploymentTargetHostInput = {
+        credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32) } },
+        serverId: 'home', serverHttpBaseUrl: 'https://rollout-parallel.test', machineId: 'machine-a',
+        async readEnvironment() { return structuredClone(environment); },
+        async readReceipt({ deploymentId }) {
+            if (observePhaseActive && deploymentId === receipt.deployment.id) readReceiptDuringObserve += 1;
+            return structuredClone(deploymentId === 'uniform-v1' ? serving : receipt);
+        },
+        async readMemberVersions() {
+            readMemberVersionsCalls += 1;
+            return receipt.content.machineResults;
+        },
+        async writeTransition(input) {
+            receipt.deployment = { ...receipt.deployment, state: input.state, revision: receipt.deployment.revision + 1 };
+            receipt.content = DeploymentOwnServerContentV1Schema.parse(structuredClone(input.content));
+            return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state };
+        },
+        async dispatchMember(input) {
+            if (input.machineId === 'machine-a') admittedOnLocal.push(input.admitted);
+            else admittedOnRemote.push(input.admitted);
+            if (input.phase === 'observe') {
+                observePhaseActive = true;
+                observeStarted.push(input.machineId);
+                if (input.machineId === 'machine-a') await firstObserveGate;
+                return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                    deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
+            }
+            observePhaseActive = false;
+            receipt.deployment.revision += 1;
+            receipt.content.machineResults = receipt.content.machineResults.map(row => row.machineId === input.machineId
+                ? { ...row, actionOperationId: receipt.deployment.actionOperationId, activation: 'succeeded' as const, health: 'healthy' as const, currentDeploymentId: receipt.deployment.id } : row);
+            return { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+                deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'running' };
+        },
+        runtime: { async acquire() { throw new Error('runtime unused in rollout test'); } },
+    };
+    const request: OwnServerDeploymentRequest = {
+        actionId: 'deployments.deploy',
+        input: { serverId: 'home', environmentId: environment.environment.id, expectedRevision: environment.environment.revision,
+            targetLinkId: link.id, expectedTargetLinkRevision: link.revision, requestKey: 'parallel-observe',
+            contentArtifactId: receipt.deployment.contentArtifactId, contentHeaderVersion: 1, contentBodyVersion: 1 },
+        receipt: { ok: true, environmentId: environment.environment.id, revision: environment.environment.revision,
+            deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state: 'queued' },
+        context: { operationAcceptance: { operationId: receipt.deployment.actionOperationId, accept() {} } },
+    };
+    const running = executeOwnServerRollout(host, request, {
+        environment, link, receipt, servingReceipt: serving, retainedSourceIntent: null, signal: new AbortController().signal,
+    });
+    await vi.waitFor(() => expect(observeStarted.length).toBeGreaterThanOrEqual(1));
+    await Promise.resolve();
+    const observedWhileFirstHeld = [...observeStarted];
+    releaseFirstObserve();
+    const outcome = await running;
+    expect(outcome).toMatchObject({ ok: true, state: 'succeeded' });
+    expect(readMemberVersionsCalls).toBe(1);
+    expect(observedWhileFirstHeld).toEqual(['machine-a', 'machine-b', 'machine-c']);
+    expect(readReceiptDuringObserve).toBe(1);
+    expect(admittedOnLocal.every(value => value !== undefined)).toBe(true);
+    expect(admittedOnRemote.every(value => value === undefined)).toBe(true);
+});

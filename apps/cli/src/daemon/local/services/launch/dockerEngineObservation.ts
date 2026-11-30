@@ -385,10 +385,26 @@ function createEngine(retired: () => void) {
                         connectingSource === registration ? connecting : undefined]);
                     if (streamSource === registration) {
                         // A shared stream still borrows its source capture's launch
-                        // and environment. Stop it before releasing that capture,
-                        // then let a surviving registration supply the same owner.
-                        down();
-                        await Promise.all([closing, reconciling]);
+                        // and environment. Hand over to a surviving registration before
+                        // releasing that capture without blanking surviving services to null.
+                        connection?.abort();
+                        connection = undefined;
+                        const previous = stream;
+                        const previousSource = streamSource;
+                        stream = undefined;
+                        if (previous) {
+                            closing = closing.then(async () => {
+                                await previous.dispose();
+                                if (streamSource === previousSource) streamSource = undefined;
+                            });
+                            void closing.catch(() => {});
+                        }
+                        try {
+                            await Promise.all([closing, reconciling]);
+                        } catch (error) {
+                            down();
+                            throw error;
+                        }
                         if (registrations.size) {
                             await connect();
                             await reconciling;
