@@ -262,6 +262,22 @@ it.each(['runner_http_fresh_terminal_inventory_refresh', 'runner_http_fresh_term
           .toEqual(['/v1/account/encryption/currentness', `/v2/sessions/${sessionId}`]);
         // A dropped reply does not move the viewer's applied cursor.
         await expect(executeExternalSessionTranscriptReadAfterAction(request, { deviceLocalSecretStorage })).resolves.toEqual(response);
+        // An older wake can arrive after the viewer has applied the first ordinary append.
+        await appendFile(nativePath, JSON.stringify({
+          type: 'user', uuid: 'native-user-newer', sessionId: remoteSessionId, timestamp: new Date().toISOString(),
+          parentUuid: 'native-user-new', message: { role: 'user', content: 'another prompt' },
+        }) + '\n');
+        await expect(manager.requestTranscriptRefresh({ sessionId, resource })).resolves.toMatchObject({ requested: true });
+        expect(emitted).toHaveLength(2);
+        const { ExternalSessionTranscriptRefreshReadAfterResponseV1Schema } = await import('@happier-dev/protocol/sessions/external/secureRefreshV1');
+        const { result } = ExternalSessionTranscriptRefreshReadAfterResponseV1Schema.parse(response);
+        expect(result.outcome).toBe('advanced');
+        if (result.outcome !== 'advanced') throw new Error('First append did not advance');
+        const staleRequest = { v: 1, binding: emitted[1]!.binding, cursor: result.nextCursor };
+        expect(staleRequest.binding).toEqual(request.binding);
+        await expect(executeExternalSessionTranscriptReadAfterAction(staleRequest, { deviceLocalSecretStorage })).resolves.toEqual({
+          v: 1, binding: staleRequest.binding, result: { outcome: 'source_replaced' },
+        });
         return;
       }
       const events: HostExternalTranscriptFollowEvent[] = [];

@@ -7101,10 +7101,11 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
     });
 
     it.each([
-        { scenario: 'same-link rotation', relinked: false, superseded: false },
-        { scenario: 'replacement link', relinked: true, superseded: false },
-        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true },
-    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded }) => {
+        { scenario: 'same-link rotation', relinked: false, superseded: false, staleWake: false },
+        { scenario: 'replacement link', relinked: true, superseded: false, staleWake: false },
+        { scenario: 'same-link rotation with superseded hydration', relinked: false, superseded: true, staleWake: false },
+        { scenario: 'ordinary appends with a stale cursor wake', relinked: false, superseded: true, staleWake: true },
+    ])('fences a replaced source until hydration admits the new source for $scenario', async ({ scenario, relinked, superseded, staleWake }) => {
         const sessionId = `direct_session_refresh_replaced_source_${scenario.replaceAll(' ', '_')}`;
         storage.getState().applySessions([{
             ...createExternalSession(sessionId),
@@ -7123,27 +7124,37 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
                 },
             };
         }
+        const firstItem = {
+            id: 'direct-msg-old',
+            createdAtMs: 1,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text: 'accepted old source' } },
+        };
+        const appendItem = {
+            id: 'direct-msg-appended',
+            createdAtMs: 2,
+            raw: { role: 'user' as const, content: { type: 'text' as const, text: 'first ordinary append' } },
+        };
+        const initialCursor = 'happier_external_cursor_v1:Y3Vyc29yLTE';
+        const appendedCursor = 'happier_external_cursor_v1:Y3Vyc29yLTI';
+        const recoveredCursor = 'happier_external_cursor_v1:Y3Vyc29yLTM';
+        const successorCursor = 'happier_external_cursor_v1:Y3Vyc29yLTQ';
         machineExternalSessionTranscriptPageMock
             .mockResolvedValueOnce({
                 ok: true,
-                items: [{
-                    id: 'direct-msg-old',
-                    createdAtMs: 1,
-                    raw: { role: 'user', content: { type: 'text', text: 'accepted old source' } },
-                }],
+                items: [firstItem],
                 nextCursor: 'older-cursor-old',
-                tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTE',
+                tailCursor: initialCursor,
                 hasMore: false,
             })
             .mockResolvedValueOnce({
                 ok: true,
-                items: [{
+                items: staleWake ? [firstItem, appendItem] : [{
                     id: 'direct-msg-new',
                     createdAtMs: 2,
                     raw: { role: 'user', content: { type: 'text', text: 'accepted replacement source' } },
                 }],
                 nextCursor: 'older-cursor-new',
-                tailCursor: 'happier_external_cursor_v1:Y3Vyc29yLTM',
+                tailCursor: staleWake ? appendedCursor : recoveredCursor,
                 hasMore: false,
             });
         machineExternalSessionTranscriptReadAfterMock.mockResolvedValueOnce({
@@ -7156,10 +7167,20 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             nextCursor: 'old-tail-cursor-2',
             truncated: false,
         });
-        const invalidation = createTranscriptInvalidation(
-            sessionId,
-            'happier_external_cursor_v1:Y3Vyc29yLTE',
-        );
+        const invalidation = createTranscriptInvalidation(sessionId, initialCursor);
+        if (staleWake) {
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: invalidation.binding,
+                result: {
+                    outcome: 'advanced',
+                    items: [appendItem],
+                    nextCursor: appendedCursor,
+                    hasMore: false,
+                    boundary: '2:direct-msg-appended',
+                },
+            });
+        }
         machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
             v: 1,
             binding: invalidation.binding,
@@ -7181,12 +7202,23 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
 
         // Hydration wakes the existing messages owner when the admitted source changes.
         await sync.refreshSessionMessages(sessionId);
+        if (staleWake) {
+            await (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation);
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(appendedCursor);
+            // The queued wake still carries the initial cursor's commitment. The
+            // daemon replies source_replaced to this binding/cursor mismatch.
+        }
         const sourceReplacement = (sync as any).handleExternalSessionTranscriptEphemeralUpdate(invalidation);
         await vi.waitFor(() => {
             expect(requestMock).toHaveBeenCalledTimes(1);
         });
 
-        expect((sync as any).getExternalSessionTailCursor(sessionId)).toBeNull();
+        if (staleWake) {
+            expect(machineExternalSessionTranscriptRefreshReadAfterMock).toHaveBeenLastCalledWith(
+                { v: 1, binding: invalidation.binding, cursor: appendedCursor }, expect.anything(),
+            );
+        }
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBeNull();
         await (sync as any).fetchMessages(sessionId);
         expect(machineExternalSessionTranscriptReadAfterMock).not.toHaveBeenCalled();
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toEqual({
@@ -7233,16 +7265,42 @@ describe('sync.fetchMessages server-scoped known-session checks', () => {
             machineId: 'machine-1',
             remoteSessionId: replacementRemoteSessionId,
         }), expect.anything());
+        if (staleWake) {
+            expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(appendedCursor);
+            const successorWake = {
+                ...invalidation,
+                binding: {
+                    ...invalidation.binding,
+                    cursorIdentity: `external_session_cursor_binding_v1:${'b'.repeat(64)}`,
+                },
+            };
+            machineExternalSessionTranscriptRefreshReadAfterMock.mockResolvedValueOnce({
+                v: 1,
+                binding: successorWake.binding,
+                result: {
+                    outcome: 'advanced',
+                    items: [{
+                        id: 'direct-msg-successor',
+                        createdAtMs: 3,
+                        raw: { role: 'user', content: { type: 'text', text: 'next ordinary append' } },
+                    }],
+                    nextCursor: successorCursor,
+                    hasMore: false,
+                    boundary: '3:direct-msg-successor',
+                },
+            });
+            await (sync as any).handleExternalSessionTranscriptEphemeralUpdate(successorWake);
+        }
         const sessionMessages = storage.getState().sessionMessages[sessionId];
         const orderedTexts = (sessionMessages?.messageIdsOldestFirst ?? [])
             .map((id) => sessionMessages?.messagesById[id])
             .filter((message): message is NonNullable<typeof message> => Boolean(message))
             .filter((message) => message.kind === 'user-text')
             .map((message) => message.text);
-        expect(orderedTexts).toEqual(['accepted replacement source']);
-        expect((sync as any).getExternalSessionTailCursor(sessionId)).toBe(
-            'happier_external_cursor_v1:Y3Vyc29yLTM',
-        );
+        expect(orderedTexts).toEqual(staleWake
+            ? ['accepted old source', 'first ordinary append', 'next ordinary append']
+            : ['accepted replacement source']);
+        expect(sync.getAcceptedExternalSessionTailCursor(sessionId)).toBe(staleWake ? successorCursor : recoveredCursor);
         expect(storage.getState().getSessionTranscriptLoadIssue(sessionId)).toBeNull();
     });
 
