@@ -609,12 +609,16 @@ describe('Projects → All deployments', () => {
 
   it('says a row’s status in one short line on a phone, leaving its Machine to the Environment', async () => {
     const { storage } = await import('@/sync/domains/state/storage');
-    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { createMachineFixture, createMachineMetadataFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
     const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/deployment-protocol/testing/v1');
     // The active Home's Machine inventory, as discovery publishes it.
-    storage.getState().applyMachines([createMachineFixture({ id: 'machine-a', installationId: 'installation-a' })], true);
+    storage.getState().applyMachines([createMachineFixture({
+      id: 'machine-a', installationId: 'installation-a', metadata: createMachineMetadataFixture({ displayName: 'Studio' }),
+    })], true);
     const failed = {
-      environment: createDeploymentEnvironmentHeaderV1({ id: 'env-failed', projectSourceId: 'source-shop', controllerMachineId: 'machine-a' }),
+      environment: createDeploymentEnvironmentHeaderV1({ id: 'env-failed', projectSourceId: 'source-shop' }),
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'env-failed' }),
       title: 'Staging', projectSourceName: 'storefront',
       currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-failed', environmentId: 'env-failed', state: 'failed' }),
     };
@@ -625,6 +629,7 @@ describe('Projects → All deployments', () => {
     // Wide rows say the status and the Machine in their own columns.
     expect(wideScreen.findByTestId('all-deployments.row.env-failed:column:state')).not.toBeNull();
     expect(wideScreen.findByTestId('all-deployments.row.env-failed:column:runsOn')).not.toBeNull();
+    expect(wideText).toContain('Studio');
     wide.controller.retire();
     standardCleanup();
 
