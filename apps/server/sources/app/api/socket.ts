@@ -23,7 +23,7 @@ import { verifyCurrentMaterializedRunnerPrincipal } from "@/app/ephemeralRunner/
 import { narrowCredentialAuthority } from "@/app/auth/effectiveCredentialAuthority";
 import { admitApiTokenSessionOperation, isRestrictedAuthTokenKind } from "@/app/api/utils/apiTokenRouteAdmission";
 import { isApiTokenRequestOriginAllowed } from "./utils/isApiTokenRequestOriginAllowed";
-import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { readHomeConfigEnv, readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import {
     recordSocketAuthHandshake,
     recordSocketAuthHandshakeStageDuration,
@@ -600,7 +600,7 @@ export function startSocket(app: Fastify): () => Promise<void> {
             socket.data.signInPolicyGeneration = readSignInPolicyGeneration();
             const eligibility = await enforceLoginEligibility({
                 accountId: verified.userId,
-                readEnv: () => readHomeConfigEnv(),
+                readEnv: readHomeLoginEligibilityEnv,
                 verifiedCredential: verified,
             });
             if (!eligibility.ok) {

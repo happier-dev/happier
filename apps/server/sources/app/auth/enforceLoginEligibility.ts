@@ -71,8 +71,8 @@ export function invalidateLoginEligibilityPositiveCache(): void {
 export async function enforceLoginEligibility(params: {
     accountId: string;
     /**
-     * Reads the sign-in policy env: the Home overlay of the request (`readRequestHomeEnv`) or socket
-     * (`readHomeConfigEnv`), because the policy keys are live Home settings. Called only when the
+     * Reads the live sign-in policy from the request or standalone Home eligibility overlay.
+     * Called only when the
      * positive cache misses, so a hot result costs no Home read; a Home change applies at the next miss.
      */
     readEnv: () => Promise<NodeJS.ProcessEnv>;

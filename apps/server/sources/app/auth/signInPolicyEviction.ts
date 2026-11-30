@@ -1,6 +1,6 @@
 import { dropLoginEligibilityPositiveCacheEntry, enforceLoginEligibility, invalidateLoginEligibilityPositiveCache } from "@/app/auth/enforceLoginEligibility";
 import { advanceSignInPolicyGeneration, readSignInPolicyGeneration } from "@/app/auth/signInPolicyGeneration";
-import { readHomeConfigEnv } from "@/app/home/settings/homeSettings";
+import { readHomeLoginEligibilityEnv } from "@/app/home/settings/homeSettings";
 import { warn } from "@/utils/logging/log";
 
 type LiveSocket = Readonly<{ data: unknown; disconnect(close?: boolean): unknown }>;
@@ -36,7 +36,7 @@ async function disconnectSignInIneligibleSockets(sockets: Iterable<LiveSocket>):
         byAccount.set(accountId, [...(byAccount.get(accountId) ?? []), socket]);
     }
     for (const [accountId, accountSockets] of byAccount) {
-        const eligibility = await enforceLoginEligibility({ accountId, readEnv: () => readHomeConfigEnv() });
+        const eligibility = await enforceLoginEligibility({ accountId, readEnv: readHomeLoginEligibilityEnv });
         if (eligibility.ok) continue;
         if (eligibility.statusCode === 503) {
             warn({ module: "auth-sign-in-policy", event: "socket_eligibility_unavailable", accountId },

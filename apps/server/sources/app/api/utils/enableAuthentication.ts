@@ -24,7 +24,7 @@ import {
 } from "./apiTokenRouteAdmission";
 import { readBearerCredential, verifyRequestPrincipal, type RequestPrincipalVerification } from "./verifyRequestPrincipal";
 import { isApiTokenRequestOriginAllowed } from "./isApiTokenRequestOriginAllowed";
-import { readRequestHomeEnv } from "@/app/home/settings/requestHomeEnv";
+import { readRequestHomeEnv, readRequestHomeLoginEligibilityEnv } from "@/app/home/settings/requestHomeEnv";
 import { PresentUserRequiredResponseSchema } from "./requirePresentUser";
 import { enableExternalActionHttpBody } from "./externalActionHttpBody";
 import {
@@ -125,7 +125,7 @@ export function enableAuthentication(app: Fastify) {
         const verification = await verifyRequestPrincipal({
             authorizationHeader: request.headers.authorization,
             allowLegacyHomeToken: request.routeOptions.config.allowAccountDirectoryToken !== true,
-            readEnv: () => readRequestHomeEnv(request),
+            readEnv: () => readRequestHomeLoginEligibilityEnv(request),
         });
         // Routes that authenticate in preHandler reuse the canonical verification;
         // only browser-origin admission runs before the body becomes available.
@@ -165,7 +165,7 @@ export function enableAuthentication(app: Fastify) {
             const requesterVerification = authHeader !== undefined
                 ? earlyRequestPrincipals.get(request) ?? await verifyRequestPrincipal({ authorizationHeader: authHeader,
                     allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
-                    readEnv: () => readRequestHomeEnv(request) }) : null;
+                    readEnv: () => readRequestHomeLoginEligibilityEnv(request) }) : null;
             // A rejected execution carrier does not invalidate a verified
             // Account bearer. Clients retire Account credentials only on 401.
             let authorizationRefusal: ExternalActionAuthorizationRefusalPhase | undefined;
@@ -334,7 +334,7 @@ export function enableAuthentication(app: Fastify) {
         const verification = earlyRequestPrincipals.get(request) ?? await timeWebLatencyPhase('auth.verify_principal', () => verifyRequestPrincipal({
             authorizationHeader: authHeader,
             allowLegacyHomeToken: request.routeOptions?.config?.allowAccountDirectoryToken !== true,
-            readEnv: () => readRequestHomeEnv(request),
+            readEnv: () => readRequestHomeLoginEligibilityEnv(request),
         }));
         if (
             verification.status === "absent"

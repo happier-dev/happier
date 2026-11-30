@@ -9,6 +9,7 @@ import { db, withSqliteReadSnapshot } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { encryptString } from '@/modules/encrypt';
 import { setHomeSettings } from '@/app/home/settings/homeSettings';
+import { readRequestHomeEnv } from '@/app/home/settings/requestHomeEnv';
 import { logger } from '@/utils/logging/log';
 
 import { registerAutomationEventRoutes } from '../routes/automations/registerAutomationEventRoutes';
@@ -28,6 +29,9 @@ describe('authenticated request Account currentness', () => {
         });
         registerAutomationEventRoutes(app);
         app.get('/private', { preHandler: app.authenticate }, async () => ({ ok: true }));
+        app.get('/mail-config', { preHandler: app.authenticate }, async request => ({
+            configured: (await readRequestHomeEnv(request)).HAPPIER_AUTH_EMAIL_SMTP_PASSWORD === 'fixture-home-password',
+        }));
         await app.ready();
     });
 
@@ -60,6 +64,17 @@ describe('authenticated request Account currentness', () => {
             const response = await app.inject({ method: 'GET', url: '/private' });
             expect(response.statusCode).toBe(401);
             expect(response.json()).toEqual({ error: 'Missing authorization header' });
+            expect(opens).not.toHaveBeenCalled();
+            const { token } = await credential();
+            const headers = { authorization: `Bearer ${token}` };
+            const mail = await app.inject({ method: 'GET', url: '/mail-config', headers });
+            expect(mail.statusCode).toBe(200);
+            expect(mail.json()).toEqual({ configured: true });
+            expect(opens).toHaveBeenCalledTimes(1);
+            opens.mockClear();
+            const cold = await credential();
+            const eligible = await app.inject({ method: 'GET', url: '/private', headers: { authorization: `Bearer ${cold.token}` } });
+            expect(eligible.statusCode).toBe(200);
             expect(opens).not.toHaveBeenCalled();
         } finally {
             opens.mockRestore();

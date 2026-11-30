@@ -24,7 +24,7 @@ import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from "@/app/
 import { getDbProviderFromEnv } from "@/storage/prisma";
 import { resolveDbSqlDialect } from "@/config/databaseProvider";
 
-import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings } from "./homeConfigOverlay";
+import { buildHomeConfigEnv, composeHomeConfigEnv, projectHomeSettings, type HomeConfigEnvOrigin } from "./homeConfigOverlay";
 import { readHomeDeploymentEnv, readStartupHomeEnv, type StoredHomeSettings } from "./startupHomeEnv";
 import { refreshAuthDiagnosticsLogsFlag } from "./authDiagnosticsFlag";
 
@@ -139,7 +139,10 @@ export function buildHomeConfigEnvFromRecord(
     for (const [key, secret] of Object.entries(openHomeSettingSecrets(record, liveSecretKeys(record, registry)))) {
         if (typeof secret === "string") opened[key] = secret;
     }
-    const origin = { base, settingsValues: record.values, policyValues, openedSecrets: opened };
+    return composeLiveHomeConfigEnv({ base, settingsValues: record.values, policyValues, openedSecrets: opened }, registry);
+}
+
+function composeLiveHomeConfigEnv(origin: HomeConfigEnvOrigin, registry: ServerConfigRegistry): ServerConfigEnv {
     // Even an empty Home resolves to a distinct snapshot: downstream Home readers must not
     // mistake process.env for an unresolved source and read the same rows again mid-request.
     const overlay = composeHomeConfigEnv(origin, { registry, snapshot: true });
@@ -188,6 +191,19 @@ async function readHomeConfigSnapshotInTx(tx: Tx, base: ServerConfigEnv): Promis
     }
     const [record, policyValues] = await Promise.all([readHomeSettingsInTx(tx), readHomeAuthenticationPolicyValues(tx)]);
     return { base, record, policyValues };
+}
+
+/** Eligibility consumes live policy and settings, plus deployment and startup provider configuration. */
+export function buildHomeLoginEligibilityEnv(snapshot: HomeConfigSnapshot, signInPolicyGeneration: number): ServerConfigEnv {
+    return tagEnvSignInPolicyGeneration(composeLiveHomeConfigEnv({
+        base: snapshot.base, settingsValues: snapshot.record.values, policyValues: snapshot.policyValues, openedSecrets: {},
+    }, SERVER_CONFIG_REGISTRY), signInPolicyGeneration);
+}
+
+/** Read current eligibility configuration without opening live Home delivery secrets. */
+export async function readHomeLoginEligibilityEnv(): Promise<ServerConfigEnv> {
+    const signInPolicyGeneration = readSignInPolicyGeneration();
+    return buildHomeLoginEligibilityEnv(await readHomeConfigSnapshot(), signInPolicyGeneration);
 }
 
 /**

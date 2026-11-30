@@ -1,7 +1,7 @@
 import { readServerConfig, type ServerConfigEnv, type ServerConfigReadValue } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import type { ServerConfigEntry } from '@happier-dev/protocol/serverConfig/serverConfigEntry';
 
-import { buildHomeConfigEnvFromRecord, isHomeSettingSecretUnreadable, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
+import { buildHomeConfigEnvFromRecord, buildHomeLoginEligibilityEnv, isHomeSettingSecretUnreadable, readHomeConfigSnapshot, type HomeConfigSnapshot } from "./homeSettings";
 import { readHomeConfigFlag, composeHomeConfigEnv, readHomeConfigEnvOrigin } from './homeConfigOverlay';
 import { readSignInPolicyGeneration, tagEnvSignInPolicyGeneration } from '@/app/auth/signInPolicyGeneration';
 
@@ -60,6 +60,12 @@ export function readHomeConfigSnapshotFlag<E extends ServerConfigEntry & { type:
     const values = Object.prototype.hasOwnProperty.call(snapshot.policyValues, entry.key)
         ? snapshot.policyValues : snapshot.record.values;
     return readHomeConfigFlag(snapshot.base, { [entry.key]: values[entry.key] }, entry);
+}
+
+/** Eligibility and any later full configuration reader share the same captured rows. */
+export async function readRequestHomeLoginEligibilityEnv(request: object): Promise<ServerConfigEnv> {
+    const capture = captureRequestHomeConfig(request);
+    return capture.overlay ?? buildHomeLoginEligibilityEnv(await capture.snapshot, capture.signInPolicyGeneration);
 }
 
 export function readRequestHomeEnv(
