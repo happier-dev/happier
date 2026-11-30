@@ -177,9 +177,9 @@ This avoids the common problem where marking the current item unread is instantl
 
 In 0.3 development, Sessions open in workspace tabs and splits. Each visible pane has its own viewing activation.
 
-The read state is still global for the session. If one pane marks a session unread, that pane keeps its own focused unread hold. A different focused pane for the same session can still count as a new read intent and mark the session read.
+Panes on the same signed-in account share that account's read state for the session. If one pane marks a session unread, that pane keeps its own focused unread hold. A different focused pane for the same session can still count as a new read intent and mark the session read.
 
-This matches the product model: panes can have separate focus, but a session has one shared read state.
+Each pane tracks focus independently. Each account tracks its own read position.
 
 ## Closing, reopening, and direct links
 
@@ -199,9 +199,9 @@ Pending queued messages do not by themselves make a session unread. They use the
 
 ## Multi-device and multi-Relay behavior
 
-Read state belongs to the session on the Relay, so it syncs across devices and browser windows for the same account and Relay.
+Your account's read state for a session syncs across its devices and browser windows on the same Relay.
 
-If you mark a session unread on one device, other connected views receive that update. If another active device then opens or views the same session, that device may mark the session read again because read state is session-wide, not per-device.
+If you mark a session unread on one device, other views signed in to your account receive that update. Opening the session on another device can mark it read for your account again. Other accounts keep their own read state.
 
 In multi-Relay setups, read state is scoped to the Relay/account that owns the session. Changing read state on one Relay does not affect an unrelated account on another Relay.
 
