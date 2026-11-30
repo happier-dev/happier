@@ -635,13 +635,14 @@ const baseExpoConfig = {
             [
                 'expo-splash-screen',
                 {
+                    // The Loading mark's Still frame on the theme's canvas: the app's first frame continues it in place.
                     imageWidth: 320,
                     ios: {
                         image: "./public/launch-planet-light.png",
-                        backgroundColor: "#F2F2F7",
+                        backgroundColor: "#F5F5F5",
                         dark: {
                             image: "./public/launch-planet-dark.png",
-                            backgroundColor: "#1C1C1E",
+                            backgroundColor: "#141212",
                         }
                     },
                     android: {
@@ -649,7 +650,7 @@ const baseExpoConfig = {
                         backgroundColor: "#F5F5F5",
                         dark: {
                             image: "./public/launch-planet-dark.png",
-                            backgroundColor: "#1e1e1e",
+                            backgroundColor: "#141212",
                         }
                     }
                 }

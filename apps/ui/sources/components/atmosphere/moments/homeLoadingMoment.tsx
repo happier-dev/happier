@@ -2,22 +2,22 @@ import * as React from 'react';
 import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
 import Animated, { useAnimatedStyle, useSharedValue } from 'react-native-reanimated';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
-import { createLoadingPlanetScene } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene } from '@happier-dev/brand/glyph-scene';
 import { measureInWindow } from '@/components/ui/popover/measure';
 import { GlyphSurface } from '../glyph/GlyphSurface';
 import type { HomePane } from '../homePlanetPlacement';
 import {
-  loadingPlanetLayers,
-  loadingPlanetOrigin,
-  loadingPlanetPhase,
-  type LoadingPlanetPhase,
+  loadingMarkLayers,
+  loadingMarkOrigin,
+  loadingMarkPhase,
+  type LoadingMarkPhase,
   type PlanetMomentOrigin,
   type PlanetMomentTarget,
 } from './planetMomentTimeline';
 import type { GlyphSurfaceReadiness } from '../glyph/glyphSurfaceTypes';
 import { useGlyphClock } from './useMomentClock';
 
-type LoadingPlanetStage = 'grace' | 'waiting' | 'resolving' | 'landed';
+type LoadingMarkStage = 'grace' | 'waiting' | 'resolving' | 'landed';
 
 /** Whether Home's own planet waits under a moment, and how it appears when the moment hands over. */
 export type HomePlanetHold = Readonly<{
@@ -99,13 +99,13 @@ export function useHomeLoadingMoment(
   const home: HomeMomentReport = input.home ??
     reported ?? { waiting: false, target: { kind: 'none' }, drawn: false };
   const [stage, setStage] = React.useState<
-    Readonly<{ stage: LoadingPlanetStage; fast: boolean; still: boolean }>
+    Readonly<{ stage: LoadingMarkStage; fast: boolean; still: boolean }>
   >({ stage: 'grace', fast: false, still: input.reducedMotion });
   const [shown, setShown] = React.useState(false);
   const [instant, setInstant] = React.useState(false);
   const toPlanet = home.target?.kind === 'planet';
   const onStage = React.useCallback(
-    (next: LoadingPlanetStage, fast: boolean, still: boolean) => {
+    (next: LoadingMarkStage, fast: boolean, still: boolean) => {
       setStage((current) =>
         current.stage === next && current.fast === fast && current.still === still
           ? current
@@ -138,7 +138,7 @@ export function useHomeLoadingMoment(
   React.useEffect(() => () => report?.(null), [report]);
 
   const [origin, setOrigin] = React.useState<PlanetMomentOrigin | null>(null);
-  const radius = loadingPlanetOrigin(input.pane).R;
+  const radius = loadingMarkOrigin(input.pane).R;
   const rootRef = input.rootRef;
   const place = React.useCallback(
     (node: unknown) => {
@@ -221,7 +221,7 @@ function HomeLoadingGlyph(props: Readonly<{
   reducedMotion: boolean;
   theme: 'light' | 'dark';
   cover: React.ReactNode;
-  onStage: (stage: LoadingPlanetStage, fast: boolean, still: boolean) => void;
+  onStage: (stage: LoadingMarkStage, fast: boolean, still: boolean) => void;
 }>) {
   const { pane, onStage } = props;
   const { GRACE } = PLANET_MOMENT_TIMINGS.L4;
@@ -229,9 +229,9 @@ function HomeLoadingGlyph(props: Readonly<{
   const target = props.target?.kind === 'planet' ? props.target : null;
   const [backend, setBackend] = React.useState<GlyphSurfaceReadiness | null>(null);
   const still = props.reducedMotion || backend === 'still';
-  const [kind, setKind] = React.useState<LoadingPlanetPhase['kind']>('none');
+  const [kind, setKind] = React.useState<LoadingMarkPhase['kind']>('none');
   const elapsed = React.useRef(0);
-  const phase = React.useRef<LoadingPlanetPhase>({ kind: 'none' });
+  const phase = React.useRef<LoadingMarkPhase>({ kind: 'none' });
   const drawAtRef = React.useRef<((seconds: number) => void) | null>(null);
   const readyAt = React.useRef<number | null>(null);
   if (ready && readyAt.current === null) readyAt.current = elapsed.current;
@@ -242,7 +242,7 @@ function HomeLoadingGlyph(props: Readonly<{
   const planetStyle = useAnimatedStyle(() => ({ opacity: planetOpacity.value }));
   const sample = React.useCallback((seconds: number) => {
     elapsed.current = seconds;
-    const next = loadingPlanetPhase(seconds, readyAt.current, { reducedMotion: still, toPlanet: target !== null });
+    const next = loadingMarkPhase(seconds, readyAt.current, { reducedMotion: still, toPlanet: target !== null });
     const previous = phase.current;
     phase.current = next;
     const previousCover = previous.kind === 'assembly' || previous.kind === 'travel' ? previous.cover : 0;
@@ -270,12 +270,12 @@ function HomeLoadingGlyph(props: Readonly<{
   React.useEffect(() => {
     if (ready && phase.current.kind !== 'landed') onStage('resolving', false, still);
   }, [onStage, ready, still]);
-  const loadingScene = React.useMemo(createLoadingPlanetScene, []);
+  const loadingScene = React.useMemo(createLoadingMarkScene, []);
   const scene = React.useCallback((_seconds: number, readiness?: GlyphSurfaceReadiness) => {
     const visualPhase = readiness === 'still'
-      ? loadingPlanetPhase(GRACE, null, { reducedMotion: true, toPlanet: target !== null })
+      ? loadingMarkPhase(GRACE, null, { reducedMotion: true, toPlanet: target !== null })
       : phase.current;
-    return loadingPlanetLayers(loadingScene, visualPhase, props.origin ?? loadingPlanetOrigin(pane), target);
+    return loadingMarkLayers(loadingScene, visualPhase, props.origin ?? loadingMarkOrigin(pane), target);
   }, [GRACE, loadingScene, pane, props.origin, target]);
   const onFinalPaint = React.useCallback(() => { onStage('landed', false, still); }, [onStage, still]);
   const travel = kind === 'travel' || kind === 'landed';
@@ -299,10 +299,10 @@ function HomeLoadingGlyph(props: Readonly<{
 }
 
 /**
- * The setup surface's mark: the room for the loading planet, sized to it. Outside a Loading host
+ * The setup surface's mark: the room for the Loading mark, sized to it. Outside a Loading host
  * it keeps a fixed room so the copy below it does not move.
  */
-export function LoadingPlanetSlot(props: Readonly<{ fallbackSize: number; style?: StyleProp<ViewStyle>; testID?: string }>) {
+export function LoadingMarkSlot(props: Readonly<{ fallbackSize: number; style?: StyleProp<ViewStyle>; testID?: string }>) {
   const slot = React.useContext(MomentSlotContext);
   const ref = React.useRef<View>(null);
   const size = slot ? Math.round(slot.radius * 2) : props.fallbackSize;

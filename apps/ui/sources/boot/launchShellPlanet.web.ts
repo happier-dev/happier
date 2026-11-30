@@ -1,7 +1,7 @@
 import {
   createGlyphFrameSampler,
-  createLoadingPlanetScene,
-  loadingPlanetSize,
+  createLoadingMarkScene,
+  loadingMarkSize,
 } from '@happier-dev/brand/glyph-scene';
 
 import {
@@ -16,12 +16,12 @@ const cell = [8, 16] as const;
 const family = 'HappierLaunchPlanet';
 
 /**
- * The Loading planet before the app's code has loaded: `public/index.html`'s `#launch-planet` canvas, drawn from the
- * brand's own Loading scene through the glyph raster the still painter uses, in the planet's mono face (`face`, base64:
+ * The Loading mark before the app's code has loaded: `public/index.html`'s `#launch-planet` canvas, drawn from the
+ * brand's own Loading scene through the glyph raster the still painter uses, in the glyph planet's mono face (`face`, base64:
  * the build's subset of it). It draws at the page's clock, seconds since the page started, which is the clock the
- * launch curtain's live planet reads, so the curtain carries this canvas until its live planet draws the same frame.
+ * launch curtain's live mark reads, so the curtain carries this canvas until its live mark draws the same frame.
  *
- * It draws while its canvas is on the page and the curtain is up; when the live planet settles on its Still frame (no
+ * It draws while its canvas is on the page and the curtain is up; when the live mark settles on its Still frame (no
  * GPU) it settles on the scene's first frame and stops. Reduced motion keeps the poster under it and starts nothing.
  * Built before the app's code (`tools/launch/buildLaunchShellPlanet.mjs`), so it imports nothing from the app's runtime.
  */
@@ -47,14 +47,14 @@ export async function startLaunchShellPlanet(face: string): Promise<void> {
     `"${family}"`,
   ).finally(() => document.fonts.delete(typeface));
   const canvases = createGlyphRasterCanvases(document, canvas);
-  const scene = createLoadingPlanetScene();
+  const scene = createLoadingMarkScene();
   const sample = createGlyphFrameSampler();
   const draw = (seconds: number) =>
     rasterGlyphFrame(
       canvases,
       sample(
         {
-          view: { w: loadingPlanetSize, h: loadingPlanetSize },
+          view: { w: loadingMarkSize, h: loadingMarkSize },
           dpr,
           theme,
           layers: scene(seconds),

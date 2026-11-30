@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { glyphFrame, glyphLatticeTile, glyphPlanetDigitFirstTile, glyphRampFirstTile, planetGlyphLayer, travellerGlyphLayer, frontGlyphLayer, markGlyphLayer } from './glyph-scene.mjs';
+import { glyphFrame, markOutlineDepth, glyphLatticeTile, glyphPlanetDigitFirstTile, glyphRampFirstTile, planetGlyphLayer, travellerGlyphLayer, frontGlyphLayer, markGlyphLayer } from './glyph-scene.mjs';
 import { horizonPlanetGeometry, welcomePlanetPose } from './planet-placement.mjs';
 
 const view = { w: 390, h: 844 };
@@ -76,49 +76,75 @@ test('phone lattice dots just outside the limb retain the sparse halo density', 
     assert.ok(haloDots < surfaceDots / 2, `dense surface dots leaked outside the limb: ${haloDots} vs ${surfaceDots}`);
 });
 
-// The Loading planet's own grid, as the launch surface and the poster draw it.
+// The Loading mark's own grid, as the launch surface and the poster draw it.
 const loadingView = (size) => ({ w: size, h: size });
-const loadingDraw = (layers, size, time) => glyphFrame({ view: loadingView(size), dpr: 1, theme: 'light', layers }, { time });
-const isPlanetInk = (tile) => tile >= glyphRampFirstTile && tile < glyphPlanetDigitFirstTile;
+const loadingDraw = (layers, size, time, theme = 'light') => glyphFrame({ view: loadingView(size), dpr: 1, theme, layers }, { time });
+const isRampInk = (tile) => tile >= glyphRampFirstTile && tile < glyphPlanetDigitFirstTile;
 const isGatheringDigit = (tile) => tile >= 10 && tile < 20;
 const spritesOf = (frame, keep) => [...frame.sprites.glyph].flatMap((tile, index) => keep(tile)
-    ? [{ x: frame.sprites.at[index * 2], y: frame.sprites.at[index * 2 + 1], alpha: frame.sprites.rgba[index * 4 + 3] }] : []);
-/** Share of the disc's grid cells (inside 0.9 R) that carry visible planet ink. */
-function discCoverage(frame, disc) {
+    ? [{ x: frame.sprites.at[index * 2], y: frame.sprites.at[index * 2 + 1], tile, alpha: frame.sprites.rgba[index * 4 + 3],
+        rgb: [...frame.sprites.rgba.subarray(index * 4, index * 4 + 3)] }] : []);
+/** How far inside the Loading mark's outline a point is, in radii (negative outside), for a mark of radius `origin.R`. */
+const markDepth = (origin, x, y) => markOutlineDepth((x - origin.cx) / origin.R, (y - origin.cy) / origin.R);
+/** Share of the grid cells well inside the mark that carry visible ramp ink. */
+function markCoverage(frame, origin) {
     const [cw, ch] = frame.grid.cell;
-    const inked = new Set(spritesOf(frame, isPlanetInk).filter(({ alpha }) => alpha > 24)
+    const inked = new Set(spritesOf(frame, isRampInk).filter(({ alpha }) => alpha > 24)
         .map(({ x, y }) => `${Math.floor(x / cw)}:${Math.floor(y / ch)}`));
     let cells = 0, covered = 0;
     for (let j = 0; j < frame.grid.rows; j++) for (let i = 0; i < frame.grid.cols; i++) {
-        const x = (i + 0.5) * cw, y = (j + 0.5) * ch;
-        if (Math.hypot(x - disc.cx, y - disc.cy) > disc.R * 0.9) continue;
+        if (markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch) < 0.12) continue;
         cells++;
         if (inked.has(`${i}:${j}`)) covered++;
     }
     return covered / cells;
 }
 
-test('the Loading planet rests whole: its Still frame fills the disc and holds no loose digits', async () => {
-    const { createLoadingPlanetScene, loadingPlanetSize } = await import('./glyph-scene.mjs');
-    const still = loadingDraw(createLoadingPlanetScene()(0), loadingPlanetSize, 0);
-    assert.ok(discCoverage(still, still.body.disc) > 0.9, `coverage ${discCoverage(still, still.body.disc)}`);
-    assert.equal(spritesOf(still, isGatheringDigit).length, 0);
-    assert.deepEqual(loadingDraw(createLoadingPlanetScene()(0), loadingPlanetSize, 0), still, 'the Still frame has no history');
+test('the Loading mark rests whole: the Happier mark drawn as the glyph planet, with no disc and no loose digits', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, loadingMarkRadius } = await import('./glyph-scene.mjs');
+    const origin = { cx: loadingMarkSize / 2, cy: loadingMarkSize / 2, R: loadingMarkRadius };
+    for (const theme of ['light', 'dark']) {
+        const still = loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0, theme);
+        // The wash follows the mark, not a disc: it covers the cells inside the outline and leaves the smile open.
+        const [cw, ch] = still.grid.cell;
+        let washedOutside = 0, washedInside = 0, inside = 0;
+        for (let j = 0; j < still.body.rows; j++) for (let i = 0; i < still.body.cols; i++) {
+            const depth = markDepth(origin, (i + 0.5) * cw, (j + 0.5) * ch), alpha = still.body.rgba[(j * still.body.cols + i) * 4 + 3];
+            if (depth < -0.2 && alpha > 0) washedOutside++;
+            if (depth > 0.1) { inside++; if (alpha > 0) washedInside++; }
+        }
+        assert.equal(washedOutside, 0, 'no wash outside the mark');
+        assert.equal(washedInside, inside, 'a wash under every cell of the mark');
+        assert.ok(markCoverage(still, origin) > 0.9, `coverage ${markCoverage(still, origin)}`);
+        assert.equal(spritesOf(still, isGatheringDigit).length, 0);
+        const ramp = spritesOf(still, isRampInk);
+        // The smile and the gap between the ears stay open: no body glyph stands well outside the mark.
+        assert.deepEqual(ramp.filter(({ x, y }) => markDepth(origin, x, y) < -0.08), []);
+        // Shaded as the planet: several densities, sunrise on one side and blue on the other.
+        assert.ok(new Set(ramp.map(({ tile }) => tile)).size >= 6, 'the light ramp spans the mark');
+        const warmth = (cells) => cells.reduce((sum, { rgb }) => sum + rgb[0] - rgb[2], 0) / cells.length;
+        const left = ramp.filter(({ x }) => x < origin.cx - origin.R * 0.4), right = ramp.filter(({ x }) => x > origin.cx + origin.R * 0.4);
+        assert.ok(warmth(left) > warmth(right) + 40, `warm ${warmth(left)} → cool ${warmth(right)}`);
+        // The halo follows the mark: lattice dots outside it stay within the halo's reach of its outline (plus a cell).
+        const halo = spritesOf(still, (tile) => tile === glyphLatticeTile).filter(({ x, y }) => markDepth(origin, x, y) < 0);
+        assert.ok(halo.length > 0 && halo.every(({ x, y }) => markDepth(origin, x, y) > -1.05), 'halo dots near the outline');
+    }
+    assert.deepEqual(loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0), loadingDraw(createLoadingMarkScene()(0), loadingMarkSize, 0), 'the Still frame has no history');
 });
 
-test('the Loading planet decodes in once, then stays whole while digits keep gathering into it', async () => {
-    const { createLoadingPlanetScene, loadingPlanetDecodeS } = await import('./glyph-scene.mjs');
+test('the Loading mark decodes in once, then stays whole while digits keep gathering into it', async () => {
+    const { createLoadingMarkScene, loadingMarkDecodeS } = await import('./glyph-scene.mjs');
     const size = 900, origin = { cx: 450, cy: 405, R: 150 };
-    const scene = createLoadingPlanetScene();
+    const scene = createLoadingMarkScene();
     const at = (t) => loadingDraw(scene(t, origin, 1, 0), size, t);
-    const whole = discCoverage(loadingDraw(createLoadingPlanetScene()(0, origin), size, 0), origin);
-    const early = at(loadingPlanetDecodeS * 0.3);
-    assert.ok(discCoverage(early, origin) < whole * 0.5, 'the planet is still decoding behind its front');
+    const whole = markCoverage(loadingDraw(createLoadingMarkScene()(0, origin), size, 0), origin);
+    const early = at(loadingMarkDecodeS * 0.3);
+    assert.ok(markCoverage(early, origin) < whole * 0.5, 'the mark is still decoding behind its front');
     assert.ok(spritesOf(early, (tile) => tile < 10).length > 0, 'the front scrambles digits');
     let near = 0, far = 0;
-    for (let t = loadingPlanetDecodeS; t < 60; t += 0.37) {
+    for (let t = loadingMarkDecodeS; t < 60; t += 0.37) {
         const frame = at(t);
-        assert.ok(discCoverage(frame, origin) >= whole * 0.98, `whole at ${t.toFixed(2)} s`);
+        assert.ok(markCoverage(frame, origin) >= whole * 0.98, `whole at ${t.toFixed(2)} s`);
         const digits = spritesOf(frame, isGatheringDigit);
         if (t > 1.5) assert.ok(digits.length > 0, `digits gathering at ${t.toFixed(2)} s`);
         for (const { x, y } of digits) {
@@ -127,39 +153,58 @@ test('the Loading planet decodes in once, then stays whole while digits keep gat
             if (distance > 1.3) far++;
         }
     }
-    assert.ok(near > 20 && far > 20, `digits travel from outside into the limb (${far} far, ${near} near)`);
+    assert.ok(near > 20 && far > 20, `digits travel from outside into the mark (${far} far, ${near} near)`);
 });
 
-test('the Loading planet breathes visibly within a short load, in step with the brand cycle', async () => {
-    const { createLoadingPlanetScene, loadingPlanetBreathS } = await import('./glyph-scene.mjs');
+test('gathering digits land inside the mark, never in its smile or between its ears', async () => {
+    const { loadingGatheringFlight, loadingGatheringDigits } = await import('./glyph-scene.mjs');
+    const origin = { cx: 160, cy: 160, R: 77 };
+    for (let index = 0; index < loadingGatheringDigits; index++) for (let cycle = 0; cycle < 12; cycle++) {
+        const { into } = loadingGatheringFlight(index, cycle, origin);
+        assert.ok(markDepth(origin, into.x, into.y) > 0, `digit ${index} cycle ${cycle} lands at ${into.x.toFixed(1)}, ${into.y.toFixed(1)}`);
+    }
+});
+
+test('the Loading mark breathes visibly within a short load, in step with the brand cycle', async () => {
+    const { createLoadingMarkScene, loadingMarkBreathS } = await import('./glyph-scene.mjs');
     const { PLANET_BREATH_SECONDS } = await import('./planet.mjs');
-    const scene = createLoadingPlanetScene();
+    const scene = createLoadingMarkScene();
     const radius = (t) => scene(t)[0].geometry.R;
-    // Most loads last two or three seconds: the planet must already have grown noticeably by then.
+    // Most loads last two or three seconds: the mark must already have grown noticeably by then.
     assert.ok(radius(1.2) > radius(0) * 1.025, `grown ${(radius(1.2) / radius(0) - 1) * 100}% at 1.2 s`);
-    assert.ok(radius(loadingPlanetBreathS / 2) > radius(0) * 1.05);
-    assert.ok(Math.abs(radius(loadingPlanetBreathS) - radius(0)) < 1e-9);
-    assert.equal(PLANET_BREATH_SECONDS % loadingPlanetBreathS, 0);
+    assert.ok(radius(loadingMarkBreathS / 2) > radius(0) * 1.05);
+    assert.ok(Math.abs(radius(loadingMarkBreathS) - radius(0)) < 1e-9);
+    assert.equal(PLANET_BREATH_SECONDS % loadingMarkBreathS, 0);
 });
 
-test('the Loading planet\'s body retypes calmly: a few cells at a time, each to a neighbouring density in its own ink', async () => {
-    const { createLoadingPlanetScene, loadingPlanetSize, planetRetypeCycleS } = await import('./glyph-scene.mjs');
-    const scene = createLoadingPlanetScene();
+test('a body without a mark is the disc: `mark: 0` draws the default planet byte for byte', async () => {
+    const { createLoadingMarkScene, loadingMarkSize } = await import('./glyph-scene.mjs');
+    const [layer] = createLoadingMarkScene()(1.3);
+    const disc = { ...layer, mark: undefined };
+    assert.deepEqual(loadingDraw([{ ...layer, mark: 0 }], loadingMarkSize, 1.3), loadingDraw([disc], loadingMarkSize, 1.3));
+    // Halfway, the outline is between the mark and the disc: it fills the smile partly.
+    const half = loadingDraw([{ ...layer, mark: 0.5 }], loadingMarkSize, 1.3);
+    assert.ok(spritesOf(half, isRampInk).length > spritesOf(loadingDraw([layer], loadingMarkSize, 1.3), isRampInk).length);
+});
+
+test('the Loading mark\'s body retypes calmly: a few cells at a time, each to a neighbouring density in its own ink', async () => {
+    const { createLoadingMarkScene, loadingMarkSize, planetRetypeCycleS } = await import('./glyph-scene.mjs');
+    const scene = createLoadingMarkScene();
     assert.equal(scene(3.7)[0].retypeTimeS, 3.7, 'the scene retypes on its own clock');
     // Fixed geometry, so the breath does not change the cells under the comparison.
-    const { geometry } = scene(0)[0];
-    const still = loadingDraw([planetGlyphLayer({ geometry, digits: false })], loadingPlanetSize, 0);
+    const { geometry, mark } = scene(0)[0];
+    const still = loadingDraw([planetGlyphLayer({ geometry, mark, digits: false })], loadingMarkSize, 0);
     const cells = (frame) => {
         const out = new Map();
         for (let n = 0; n < frame.sprites.glyph.length; n++) {
             const tile = frame.sprites.glyph[n];
-            if (!isPlanetInk(tile) || tile >= glyphRampFirstTile + 10) continue;
+            if (!isRampInk(tile) || tile >= glyphRampFirstTile + 10) continue;
             out.set(`${frame.sprites.at[n * 2]}:${frame.sprites.at[n * 2 + 1]}`, { tile, rgba: [...frame.sprites.rgba.subarray(n * 4, n * 4 + 4)] });
         }
         return out;
     };
     const base = cells(still);
-    const retyped = (t) => cells(loadingDraw([planetGlyphLayer({ geometry, digits: false, retypeTimeS: t })], loadingPlanetSize, t));
+    const retyped = (t) => cells(loadingDraw([planetGlyphLayer({ geometry, mark, digits: false, retypeTimeS: t })], loadingMarkSize, t));
     assert.deepEqual(retyped(0), base, 'the Still frame does not retype');
     const loop = planetRetypeCycleS * 2;
     const moved = new Set();
@@ -183,7 +228,7 @@ test('the Loading planet\'s body retypes calmly: a few cells at a time, each to 
         assert.deepEqual(frame, retyped(t + loop), 'the retyping repeats on its loop');
     }
     assert.ok(quiet / samples < 0.2, `the body is alive most of the time (${quiet} of ${samples} samples quiet)`);
-    assert.ok(moved.size >= 12, `many cells take turns (${moved.size})`);
+    assert.ok(moved.size >= 10, `many cells take turns (${moved.size})`);
 });
 
 test('travellers land at the specified endpoint and fronts sample deterministically', () => {

@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { PLANET_MOMENT_TIMINGS } from '@happier-dev/brand/planet';
-import { createLoadingPlanetScene, glyphFrame, loadingPlanetBreathS, loadingPlanetDecodeS, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, loadingMarkBreathS, loadingMarkDecodeS, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import {
-  loadingPlanetLayers,
-  loadingPlanetOrigin,
-  loadingPlanetPhase,
-  type LoadingPlanetPhase,
+  loadingMarkLayers,
+  loadingMarkOrigin,
+  loadingMarkPhase,
+  type LoadingMarkPhase,
 } from './planetMomentTimeline';
 
 const { L4 } = PLANET_MOMENT_TIMINGS;
@@ -19,11 +19,11 @@ function play(
   options: Readonly<{ reducedMotion: boolean; toPlanet: boolean }>,
   until = 6,
 ) {
-  const frames: Array<Readonly<{ t: number; phase: LoadingPlanetPhase }>> = [];
+  const frames: Array<Readonly<{ t: number; phase: LoadingMarkPhase }>> = [];
   for (let n = 0; n * FRAME <= until; n++) {
     const t = n * FRAME;
     const ready = readyAt !== null && t >= readyAt ? readyAt : null;
-    frames.push({ t, phase: loadingPlanetPhase(t, ready, options) });
+    frames.push({ t, phase: loadingMarkPhase(t, ready, options) });
   }
   return frames;
 }
@@ -52,17 +52,17 @@ describe('Loading planet timeline', () => {
         .filter(({ t }) => t < L4.GRACE)
         .every(({ phase }) => phase.kind === 'none'),
     ).toBe(true);
-    const origin = loadingPlanetOrigin(pane);
-    const scene = createLoadingPlanetScene();
-    const layersAt = (t: number) => loadingPlanetLayers(scene, loadingPlanetPhase(t, null, { reducedMotion: false, toPlanet: true }),
+    const origin = loadingMarkOrigin(pane);
+    const scene = createLoadingMarkScene();
+    const layersAt = (t: number) => loadingMarkLayers(scene, loadingMarkPhase(t, null, { reducedMotion: false, toPlanet: true }),
       origin, null);
     const planetAt = (t: number) => layersAt(t).find(layer => layer.kind === 'planet');
     const first = planetAt(L4.GRACE);
-    const peak = planetAt(L4.GRACE + loadingPlanetBreathS / 2);
+    const peak = planetAt(L4.GRACE + loadingMarkBreathS / 2);
     expect(first?.intensity).toBe('full');
     expect(first?.assemble).toBeDefined();
-    expect(layersAt(L4.GRACE + loadingPlanetDecodeS / 2).some(layer => layer.kind === 'front')).toBe(true);
-    expect(planetAt(L4.GRACE + loadingPlanetDecodeS)?.assemble).toBeUndefined();
+    expect(layersAt(L4.GRACE + loadingMarkDecodeS / 2).some(layer => layer.kind === 'front')).toBe(true);
+    expect(planetAt(L4.GRACE + loadingMarkDecodeS)?.assemble).toBeUndefined();
     expect(peak?.geometry.R).toBeGreaterThan(first!.geometry.R * 1.03);
     const waiting = frames.filter(({ t }) => t >= L4.GRACE);
     expect(
@@ -85,20 +85,20 @@ describe('Loading planet timeline', () => {
         .every(({ phase }) => phase.kind === 'landed' || phase.cover === 0),
     ).toBe(true);
     const travel = frames.find(({ phase }) => phase.kind === 'travel')!;
-    expect(travel.t).toBeGreaterThanOrEqual(L4.GRACE + loadingPlanetDecodeS);
-    const scene = createLoadingPlanetScene();
-    const origin = loadingPlanetOrigin(pane);
+    expect(travel.t).toBeGreaterThanOrEqual(L4.GRACE + loadingMarkDecodeS);
+    const scene = createLoadingMarkScene();
+    const origin = loadingMarkOrigin(pane);
     const lastLoading = frames.filter(({ t, phase }) => phase.kind === 'assembly' && t < travel.t).at(-1)!;
     // The last loading frame already draws the whole planet: the same body as that planet fully assembled.
     expect(lastLoading.phase.kind).toBe('assembly');
-    const planetLayer = loadingPlanetLayers(scene, lastLoading.phase, origin, null).find(layer => layer.kind === 'planet')!;
+    const planetLayer = loadingMarkLayers(scene, lastLoading.phase, origin, null).find(layer => layer.kind === 'planet')!;
     const body = (layer: typeof planetLayer) => glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'light',
       layers: [layer] }, { time: lastLoading.t }).body?.rgba;
     expect(body(planetLayer)).toEqual(body({ ...planetLayer, assemble: undefined }));
   });
 
   it.each([false, true])('resolves the visible planet when readiness lands at grace, reducedMotion=%s', (reducedMotion) => {
-    expect(loadingPlanetPhase(L4.GRACE, L4.GRACE, { reducedMotion, toPlanet: true }).kind).toBe('assembly');
+    expect(loadingMarkPhase(L4.GRACE, L4.GRACE, { reducedMotion, toPlanet: true }).kind).toBe('assembly');
   });
 
   it('resolves on ready and hands off to Home exactly at its placement on a critically damped spring', () => {
@@ -128,9 +128,9 @@ describe('Loading planet timeline', () => {
     const geometry = horizonPlanetGeometry(pane);
     const layer = planetGlyphLayer({ geometry, intensity: 'full', digits: false });
     const target = { kind: 'planet', layer, pane } as const;
-    const origin = loadingPlanetOrigin(pane);
-    const scene = createLoadingPlanetScene();
-    const planetFor = (phase: LoadingPlanetPhase) => loadingPlanetLayers(scene, phase, origin, target)
+    const origin = loadingMarkOrigin(pane);
+    const scene = createLoadingMarkScene();
+    const planetFor = (phase: LoadingMarkPhase) => loadingMarkLayers(scene, phase, origin, target)
       .find(result => result.kind === 'planet')!;
     expect(planetFor(landed.phase)).toBe(layer);
     const last = planetFor(travel.at(-1)!.phase);
@@ -138,10 +138,13 @@ describe('Loading planet timeline', () => {
     expect(Math.abs(last.geometry.R - geometry.R)).toBeLessThan(2);
     // The travel departs from the loading planet's last frame, light and breath included.
     const first = planetFor({ ...travel[0]!.phase, k: 0 });
-    const previous = planetFor(loadingPlanetPhase(ready + L4.RESOLVE - 1e-6, ready, { reducedMotion: false, toPlanet: true }));
+    const previous = planetFor(loadingMarkPhase(ready + L4.RESOLVE - 1e-6, ready, { reducedMotion: false, toPlanet: true }));
     for (const key of ['cx', 'cy', 'R', 'glow'] as const) expect(first.geometry[key]).toBeCloseTo(previous.geometry[key]!, 4);
     first.geometry.light!.forEach((value, axis) => expect(value).toBeCloseTo(previous.geometry.light![axis]!, 6));
     expect(first.intensity).toBe('full');
+    // It leaves as the Loading mark's outline and opens into Home's disc as it lands.
+    expect(first.mark).toBe(previous.mark);
+    expect(planetFor({ ...travel[0]!.phase, k: 1 }).mark).toBe(0);
   });
 
   it('ends centred and cross-fades when Home shows no planet', () => {
@@ -154,7 +157,7 @@ describe('Loading planet timeline', () => {
     expect(fading.length).toBeGreaterThan(0);
     expect(
       fading.every(
-        ({ phase }) => phase.kind === 'assembly' && !loadingPlanetLayers(createLoadingPlanetScene(), phase, loadingPlanetOrigin(pane), null)
+        ({ phase }) => phase.kind === 'assembly' && !loadingMarkLayers(createLoadingMarkScene(), phase, loadingMarkOrigin(pane), null)
           .some(layer => layer.kind === 'planet' && layer.assemble),
       ),
     ).toBe(true);

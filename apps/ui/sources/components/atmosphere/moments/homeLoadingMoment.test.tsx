@@ -4,9 +4,9 @@ import { View } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen } from '@/dev/testkit';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
-import { createLoadingPlanetScene, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, glyphFrame, planetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { useHomeLoadingMoment, type HomePlanetHold } from './homeLoadingMoment';
-import { loadingPlanetOrigin, type PlanetMomentTarget } from './planetMomentTimeline';
+import { loadingMarkOrigin, type PlanetMomentTarget } from './planetMomentTimeline';
 
 vi.mock('react-native', async () => {
   const { createReactNativeWebMock } =
@@ -181,7 +181,7 @@ describe('Home loading moment', () => {
     expect(screen.findByTestId('loading-planet.assembly')).not.toBeNull();
     // One whole planet at rest: the Still frame, never a planet caught mid-decode.
     const whole = glyphFrame({ view: { w: pane.width, h: pane.height }, dpr: 1, theme: 'dark',
-      layers: createLoadingPlanetScene()(0, loadingPlanetOrigin(pane)) });
+      layers: createLoadingMarkScene()(0, loadingMarkOrigin(pane)) });
     expect(pixels.body).toEqual(whole.body?.rgba);
     // The reduced-motion resting planet has no changing fact to display while Home connects.
     expect(vi.getTimerCount()).toBe(0);

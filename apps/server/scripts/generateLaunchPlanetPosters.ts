@@ -1,5 +1,5 @@
 import { rename, writeFile } from 'node:fs/promises';
-import { loadingPlanetSize } from '@happier-dev/brand/glyph-scene';
+import { loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
 import { loadSharp } from '@/storage/blob/sharpRuntime';
 
@@ -13,7 +13,7 @@ import { loadSharp } from '@/storage/blob/sharpRuntime';
 const captures = process.argv.slice(2);
 if (captures.length !== 4) throw new Error('Pass the light and dark captures, each over black then over white.');
 const sharp = await loadSharp();
-const side = loadingPlanetSize * 2;
+const side = loadingMarkSize * 2;
 const pixels = async (path: string) => (await sharp(path).resize(side, side, { fit: 'fill' }).removeAlpha().raw()
     .toBuffer({ resolveWithObject: true })).data;
 for (const [index, theme] of (['light', 'dark'] as const).entries()) {

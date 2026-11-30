@@ -1,7 +1,8 @@
 import * as React from 'react';
 import { Image, Platform, View } from 'react-native';
+import * as SplashScreen from 'expo-splash-screen';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import { createLoadingPlanetScene, loadingPlanetSize } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, loadingMarkSize } from '@happier-dev/brand/glyph-scene';
 
 import type { GlyphMotion, GlyphSurfaceProps } from '@/components/atmosphere/glyph/glyphSurfaceTypes';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
@@ -15,9 +16,9 @@ const CURTAIN_Z = 999;
 
 /**
  * A surface that is still loading at launch (boot, Account restore). On web it holds the launch curtain, which draws
- * the Loading planet across every launch state. Phones have no curtain (their boot stays under the Expo splash): Account
- * restore draws the same planet itself, continuing the splash's image in the same rect. Its own words (a credential
- * wait) stay above the planet.
+ * the Loading mark across every launch state. Phones have no curtain: boot and Account restore draw the same mark
+ * themselves, continuing the Expo splash's image in the same rect, and the splash leaves once that first frame is up.
+ * Its own words (a credential wait) stay above the mark.
  */
 export const AppLaunchState = React.memo(function AppLaunchState(
   { testID, children }: React.PropsWithChildren<Readonly<{ testID: string }>>,
@@ -27,23 +28,28 @@ export const AppLaunchState = React.memo(function AppLaunchState(
   return (
     <View testID={testID} style={phone ? styles.phoneState : styles.state} pointerEvents="box-none"
       accessibilityRole="progressbar" accessibilityLabel={t('common.loading')}>
-      {phone ? <View style={styles.planet} pointerEvents="none"><LaunchPlanet /></View> : null}
+      {phone ? <View style={styles.mark} pointerEvents="none"><LaunchMark /></View> : null}
       {children}
     </View>
   );
 });
 
-/** The Loading planet: live (breathing, digits gathering) unless reduced motion keeps its Still frame. */
-function LaunchPlanet() {
+/** The Loading mark: live (breathing, digits gathering) unless reduced motion keeps its Still frame. */
+function LaunchMark() {
   const { theme } = useUnistyles();
   const colourScheme = theme.dark ? 'dark' : 'light';
-  return useReducedMotionPreference() ? <StillPlanet theme={colourScheme} /> : <LivePlanet theme={colourScheme} />;
+  return useReducedMotionPreference() ? <StillMark theme={colourScheme} /> : <LiveMark theme={colourScheme} />;
+}
+
+/** The native splash's poster is this frame: once it is on screen the splash fades and the mark carries on. */
+function releaseNativeSplash() {
+  void SplashScreen.hideAsync().catch(() => {});
 }
 
 /**
- * The launch curtain (web): the Loading planet over the app, from the first React frame until the first destination
- * has drawn. It carries the HTML shell's planet (drawn from the same scene on the same clock) in the same rect, swaps to
- * the live planet once that has painted the same frame, and fades out when nothing holds it. Boot and Account restore
+ * The launch curtain (web): the Loading mark over the app, from the first React frame until the first destination
+ * has drawn. It carries the HTML shell's mark (drawn from the same scene on the same clock) in the same rect, swaps to
+ * the live mark once that has painted the same frame, and fades out when nothing holds it. Boot and Account restore
  * mount it once. Reduced motion keeps the Still frame and loads no renderer.
  */
 export function LaunchCurtain() {
@@ -71,25 +77,26 @@ function CurtainLayer({ leaving }: Readonly<{ leaving: boolean }>) {
   return (
     <View ref={layer} testID="launch-curtain" style={styles.curtain} pointerEvents="none"
       aria-hidden importantForAccessibility="no-hide-descendants" {...{ inert: true }}>
-      <LaunchPlanet />
+      <LaunchMark />
     </View>
   );
 }
 
 /**
- * The Still frame. Web: the HTML shell's planet (`#launch-planet`, its poster until it has drawn and under reduced
+ * The Still frame. Web: the HTML shell's mark (`#launch-planet`, its poster until it has drawn and under reduced
  * motion), carried into the curtain so it fades with it and stays under its words; the poster itself when there is no
- * shell planet. Phones: the Expo splash's image in the same rect.
+ * shell mark. Phones: the Expo splash's image in the same rect, which releases the splash once it has loaded.
  */
-function StillPlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
+function StillMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
   const host = React.useRef<HTMLDivElement>(null);
   React.useLayoutEffect(() => {
-    const shellPlanet = Platform.OS === 'web' ? document.getElementById('launch-planet') : null;
-    if (shellPlanet && host.current) host.current.appendChild(shellPlanet);
+    const shellMark = Platform.OS === 'web' ? document.getElementById('launch-planet') : null;
+    if (shellMark && host.current) host.current.appendChild(shellMark);
   }, []);
   if (Platform.OS !== 'web') {
     const source = theme === 'dark' ? require('../../../../public/launch-planet-dark.png') : require('../../../../public/launch-planet-light.png');
-    return <Image testID="launch-curtain-still" source={source} fadeDuration={0} style={StyleSheet.absoluteFill} accessible={false} />;
+    return <Image testID="launch-curtain-still" source={source} fadeDuration={0} style={StyleSheet.absoluteFill} accessible={false}
+      onLoad={releaseNativeSplash} />;
   }
   return React.createElement('div', { ref: host, className: 'launch-planet-still', 'data-theme': theme, 'data-testid': 'launch-curtain-still' });
 }
@@ -98,8 +105,8 @@ const loadGlyphSurface = () => Platform.OS === 'web'
   ? import('@/components/atmosphere/glyph/GlyphSurface.web')
   : import('@/components/atmosphere/glyph/GlyphSurface');
 
-/** The live Loading planet, on the page's clock (the sequence default) like the HTML shell's, so the swap keeps the frame. */
-function LivePlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
+/** The live Loading mark, on the page's clock (the sequence default) like the HTML shell's, so the swap keeps the frame. */
+function LiveMark({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
   const [surface, setSurface] = React.useState<React.ComponentType<GlyphSurfaceProps> | null>(null);
   const [ready, setReady] = React.useState(false);
   React.useEffect(() => {
@@ -110,20 +117,21 @@ function LivePlanet({ theme }: Readonly<{ theme: 'light' | 'dark' }>) {
     return () => { mounted = false; };
   }, []);
   const scene = React.useMemo<GlyphSurfaceProps['scene']>(() => {
-    const load = createLoadingPlanetScene();
+    const load = createLoadingMarkScene();
     return (seconds, readiness) => load(readiness === 'still' ? 0 : seconds);
   }, []);
   const motion = React.useMemo<GlyphMotion>(() => ({ kind: 'sequence', continues: () => true }), []);
   const onReady = React.useCallback<NonNullable<GlyphSurfaceProps['onReady']>>((status) => {
     setReady(status === 'ready');
-    // A live planet on its Still frame (no GPU) settles the shell's too.
+    if (Platform.OS !== 'web') releaseNativeSplash();
+    // A live mark on its Still frame (no GPU) settles the shell's too.
     markLaunchPlanet(status);
   }, []);
   const Surface = surface;
   return <>
-    {!ready && <StillPlanet theme={theme} />}
+    {!ready && <StillMark theme={theme} />}
     {Surface && <View pointerEvents="none" style={[styles.live, { opacity: ready ? 1 : 0 }]}>
-      <Surface testID="launch-curtain-live" theme={theme} width={loadingPlanetSize} height={loadingPlanetSize}
+      <Surface testID="launch-curtain-live" theme={theme} width={loadingMarkSize} height={loadingMarkSize}
         scene={scene} motion={motion} onReady={onReady} />
     </View>}
   </>;
@@ -137,7 +145,7 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     backgroundColor: theme.colors.background.canvas,
   },
-  planet: { width: loadingPlanetSize, height: loadingPlanetSize },
+  mark: { width: loadingMarkSize, height: loadingMarkSize },
   curtain: {
     ...StyleSheet.absoluteFillObject,
     zIndex: CURTAIN_Z,
@@ -145,5 +153,5 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: 'center',
     backgroundColor: theme.colors.background.canvas,
   },
-  live: { width: loadingPlanetSize, height: loadingPlanetSize },
+  live: { width: loadingMarkSize, height: loadingMarkSize },
 }));

@@ -4,13 +4,13 @@ import {
   planetMomentFrame,
 } from '@happier-dev/brand/planet';
 import { motionTokens } from '@/components/ui/motion/motionTokens';
-import { loadingPlanetDecodeS, planetGlyphLayer, type createLoadingPlanetScene, type GlyphLayer, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { loadingMarkDecodeS, planetGlyphLayer, type createLoadingMarkScene, type GlyphLayer, type PlanetGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import type { HomePane } from '../homePlanetPlacement';
 
 /**
- * When the Loading planet moment draw what (plan R-11). The frame maths are the brand
+ * When the Loading moment draws what (plan R-11). The frame maths are the brand
  * choreography's (`planetMomentFrame`); this module only decides, for a moment's clock, which of them
- * is on screen, where the planet stands while it travels, and when the moment has landed.
+ * is on screen, where the Loading mark stands while it travels into Home's planet, and when the moment has landed.
  */
 const { L4 } = PLANET_MOMENT_TIMINGS;
 /** The cross-fade that ends Loading under reduced motion, or centred when Home shows no planet. */
@@ -22,7 +22,7 @@ export type PlanetMomentOrigin = Readonly<{
   cy: number;
   R: number;
 }>;
-export function loadingPlanetOrigin(pane: HomePane): PlanetMomentOrigin {
+export function loadingMarkOrigin(pane: HomePane): PlanetMomentOrigin {
   return {
     cx: Math.round(pane.width / 2),
     cy: Math.round(pane.height * 0.45),
@@ -36,9 +36,9 @@ export type PlanetMomentTarget =
   | Readonly<{ kind: 'none' }>;
 
 /** The cold-start front reaches Home's exact layer once its travel finishes. */
-export function loadingPlanetLayers(
-  loading: ReturnType<typeof createLoadingPlanetScene>,
-  phase: LoadingPlanetPhase,
+export function loadingMarkLayers(
+  loading: ReturnType<typeof createLoadingMarkScene>,
+  phase: LoadingMarkPhase,
   origin: PlanetMomentOrigin,
   target: Extract<PlanetMomentTarget, { kind: 'planet' }> | null,
 ): readonly GlyphLayer[] {
@@ -65,13 +65,15 @@ export function loadingPlanetLayers(
         bottom: mix(from.halo.bottom, halo.bottom), left: mix(from.halo.left, halo.left) },
     },
     settle: { startS: phase.startS, durationS: L4.TRAVEL },
+    // The mark opens into Home's disc as it travels.
+    mark: 1 - phase.k,
   })];
 }
 
-export type LoadingPlanetPhase =
+export type LoadingMarkPhase =
   /** The grace: nothing is drawn yet. */
   | Readonly<{ kind: 'none' }>
-  /** The centred planet on the moment's clock: decoding in from the grace (`decode`), then breathing while digits gather into it. */
+  /** The centred mark on the moment's clock: decoding in from the grace (`decode`), then breathing while digits gather into it. */
   | Readonly<{
       kind: 'assembly';
       seconds: number;
@@ -80,21 +82,21 @@ export type LoadingPlanetPhase =
       opacity: number;
       cover: number;
     }>
-  /** The planet travelling and scaling to Home's placement; `k` is the spring's progress 0..1. */
+  /** The mark travelling, scaling and opening into Home's planet at its placement; `k` is the spring's progress 0..1. */
   | Readonly<{ kind: 'travel'; k: number; cover: number; seconds: number; startS: number }>
   /** Over. `fast` when Home was ready inside the grace and no loader was ever shown. */
   | Readonly<{ kind: 'landed'; fast: boolean }>;
 
 /**
  * Loading at `t` seconds of the moment's clock, with Home ready at `ready` (null while it is not).
- * The centred planet keeps breathing for as long as loading is real. Home's readiness lifts the cover at once;
- * the planet first finishes decoding in, so it never leaves half-built.
+ * The centred mark keeps breathing for as long as loading is real. Home's readiness lifts the cover at once;
+ * the mark first finishes decoding in, so it never leaves half-built.
  */
-export function loadingPlanetPhase(
+export function loadingMarkPhase(
   t: number,
   ready: number | null,
   options: Readonly<{ reducedMotion: boolean; toPlanet: boolean }>,
-): LoadingPlanetPhase {
+): LoadingMarkPhase {
   const { cover = 1, fast } = planetMomentFrame('loading', t, ready);
   if (fast) return { kind: 'landed', fast: true };
   if (t < L4.GRACE) return { kind: 'none' };
@@ -105,7 +107,7 @@ export function loadingPlanetPhase(
     return { kind: 'assembly', seconds: 0, decode: false, orbitOpacity: 1, opacity, cover: opacity };
   }
   const seconds = t;
-  const settled = ready === null ? null : Math.max(ready, L4.GRACE + loadingPlanetDecodeS - L4.RESOLVE);
+  const settled = ready === null ? null : Math.max(ready, L4.GRACE + loadingMarkDecodeS - L4.RESOLVE);
   const frame = planetMomentFrame('loading', t, settled);
   const after = settled === null ? -1 : t - settled;
   if (frame.assembly)
@@ -119,7 +121,7 @@ export function loadingPlanetPhase(
     };
   if (settled === null) return { kind: 'none' };
   if (!options.toPlanet) {
-    // Home shows no planet: the whole planet stays centred and cross-fades away.
+    // Home shows no planet: the whole mark stays centred and cross-fades away.
     const fade = after - L4.RESOLVE;
     if (fade >= CROSSFADE_S) return { kind: 'landed', fast: false };
     return { kind: 'assembly', seconds, decode: true, orbitOpacity: 1, opacity: 1 - fade / CROSSFADE_S, cover: 0 };

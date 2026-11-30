@@ -29,62 +29,66 @@ export const travellerGlyphLayer = (options) => ({ kind: 'traveller', ...options
 export const frontGlyphLayer = (options) => ({ kind: 'front', ...options });
 export const placedGlyphLayer = (cells) => ({ kind: 'placed', cells });
 
-export const loadingPlanetSize = 320;
-/** The Loading planet's resting radius in its box (the posters and the planet share it). */
-export const loadingPlanetRadius = 77;
-const loadingPlanetCentre = loadingPlanetSize / 2;
-const loadingPlanetOrigin = { cx: loadingPlanetCentre, cy: loadingPlanetCentre, R: loadingPlanetRadius };
-const loadingPlanetHalo = { top: 1, right: 1, bottom: 1, left: 1 };
-// Lit more from the front than Home's resting planet, so the whole disc reads at this small size; the hand-off
+export const loadingMarkSize = 320;
+/** The Loading mark's resting radius in its box: the mark's half-width, where the disc's radius was (the posters share it). */
+export const loadingMarkRadius = 77;
+const loadingMarkCentre = loadingMarkSize / 2;
+const loadingMarkOrigin = { cx: loadingMarkCentre, cy: loadingMarkCentre, R: loadingMarkRadius };
+const loadingMarkHalo = { top: 1, right: 1, bottom: 1, left: 1 };
+// Lit more from the front than Home's resting planet, so the whole mark reads at this small size; the hand-off
 // to Home turns the light to Home's own.
-const loadingPlanetLight = (([x, y, z]) => { const n = Math.hypot(x, y, z); return [x / n, y / n, z / n]; })([0.3, -0.3, 1]);
-/** How long the planet takes to decode in behind the front when nothing was on screen before it. */
-export const loadingPlanetDecodeS = 0.8;
+const loadingMarkLight = (([x, y, z]) => { const n = Math.hypot(x, y, z); return [x / n, y / n, z / n]; })([0.3, -0.3, 1]);
+/** How long the mark takes to decode in behind the front when nothing was on screen before it. */
+export const loadingMarkDecodeS = 0.8;
 /**
- * The Loading planet's breath: twice the brand's calm cycle and a little deeper, so it reads as breathing within the
+ * The Loading mark's breath: twice the brand's calm cycle and a little deeper, so it reads as breathing within the
  * two or three seconds most loads last.
  */
-export const loadingPlanetBreathS = PLANET_BREATH_SECONDS / 2;
-export const loadingPlanetBreathScale = 0.06;
-/** How many digits gather into the Loading planet, each on its own cycle. */
+export const loadingMarkBreathS = PLANET_BREATH_SECONDS / 2;
+export const loadingMarkBreathScale = 0.06;
+/** How many digits gather into the Loading mark, each on its own cycle. */
 export const loadingGatheringDigits = 22;
 const gatheringPeriodS = 3.2;
 
 /**
  * One gathering digit's flight on its `cycle`: it leaves
- * `from` at `emitS` on the scene clock and lands in the limb at `into` (`R` is the planet's radius then) over
- * `durationS`, fading in and out. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the
+ * `from` at `emitS` on the scene clock and lands just inside the mark's edge at `into` (`R` is the mark's radius then)
+ * over `durationS`, fading in and out. `seed` picks its sunrise tone. Cycle 0 starts after the first moment, so the
  * Still frame carries no digit.
  */
-export function loadingGatheringFlight(index, cycle, origin = loadingPlanetOrigin, R = origin.R) {
+export function loadingGatheringFlight(index, cycle, origin = loadingMarkOrigin, R = origin.R) {
     const seed = cellHash(index, 32);
     const period = gatheringPeriodS * (0.85 + 0.3 * seed);
     const offset = period * ((index + seed) / loadingGatheringDigits);
     const angle = Math.PI * 2 * (index * 0.618 + cycle * 0.382 + seed * 0.1);
     const from = origin.R * (1.5 + 0.3 * cellHash(index, cycle + 7));
     const into = angle + 0.35 + 0.25 * seed;
+    // Along its bearing, the first point inside the mark: in its smile and between its ears a digit lands deeper.
+    let reach = 0.9;
+    while (reach > 0.2 && outlineDepth(Math.cos(into) * reach, Math.sin(into) * reach, 1) < 0.05) reach -= 0.05;
     return {
         from: { x: origin.cx + Math.cos(angle) * from, y: origin.cy + Math.sin(angle) * from },
-        into: { x: origin.cx + Math.cos(into) * R * 0.9, y: origin.cy + Math.sin(into) * R * 0.9 },
+        into: { x: origin.cx + Math.cos(into) * R * reach, y: origin.cy + Math.sin(into) * R * reach },
         offsetS: offset, periodS: period, emitS: offset + cycle * period, durationS: period * 0.8, seed,
     };
 }
 
 /**
- * The Loading planet: a whole planet that breathes (`loadingPlanetBreathS`, in step with the brand cycle) while digits drift in from around
- * it and gather into its limb, one after another, for as long as loading lasts. `seconds` is the surface's own
- * clock. Its first moment is the Still frame (the launch poster, reduced motion): the whole planet at rest, no
- * digit in flight. A planet that was not on screen before passes `decodeFromS`, the clock time at which it
- * decodes in through the shared front over `loadingPlanetDecodeS`.
+ * The Loading mark: the Happier mark drawn as the glyph planet (its light ramp on the dot lattice, its sunrise ink and
+ * shading, its halo), breathing (`loadingMarkBreathS`, in step with the brand cycle) while digits drift in from around
+ * it and gather into its edge, one after another, for as long as loading lasts. `seconds` is the surface's own
+ * clock. Its first moment is the Still frame (the launch poster, reduced motion): the whole mark at rest, no
+ * digit in flight. A mark that was not on screen before passes `decodeFromS`, the clock time at which it
+ * decodes in through the shared front over `loadingMarkDecodeS`.
  */
-export function createLoadingPlanetScene() {
+export function createLoadingMarkScene() {
     const particles = new Float32Array(loadingGatheringDigits * 8);
     const gathering = travellerGlyphLayer({ particles, ink: 'sunrise', small: true, alpha: 0.9, fade: true });
-    return (seconds, origin = loadingPlanetOrigin, digitOpacity = 1, decodeFromS) => {
+    return (seconds, origin = loadingMarkOrigin, digitOpacity = 1, decodeFromS) => {
         const start = decodeFromS ?? 0;
         const since = Math.max(0, seconds - start);
-        const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingPlanetBreathS);
-        const R = origin.R * (1 + loadingPlanetBreathScale * breath);
+        const breath = planetBreathAt(since * PLANET_BREATH_SECONDS / loadingMarkBreathS);
+        const R = origin.R * (1 + loadingMarkBreathScale * breath);
         for (let index = 0; index < loadingGatheringDigits; index++) {
             const at = index * 8;
             const { offsetS, periodS } = loadingGatheringFlight(index, 0, origin, R);
@@ -98,13 +102,13 @@ export function createLoadingPlanetScene() {
             particles[at + 6] = 0;
             particles[at + 7] = flight.seed;
         }
-        const geometry = { ...origin, R, rotate: -1.5, halo: loadingPlanetHalo, light: loadingPlanetLight, glow: 1 + 0.25 * breath };
-        const decoding = decodeFromS !== undefined && since < loadingPlanetDecodeS;
-        const planet = planetGlyphLayer({ geometry, digits: false, retypeTimeS: since,
-            ...decoding ? { assemble: { startS: start, durationS: loadingPlanetDecodeS, from: 'centre' } } : {} });
+        const geometry = { ...origin, R, rotate: -1.5, halo: loadingMarkHalo, light: loadingMarkLight, glow: 1 + 0.25 * breath };
+        const decoding = decodeFromS !== undefined && since < loadingMarkDecodeS;
+        const planet = planetGlyphLayer({ geometry, mark: 1, digits: false, retypeTimeS: since,
+            ...decoding ? { assemble: { startS: start, durationS: loadingMarkDecodeS, from: 'centre' } } : {} });
         const digits = { ...gathering, presentationTimeS: since, alpha: gathering.alpha * digitOpacity };
         if (!decoding) return [planet, digits];
-        const progress = since / loadingPlanetDecodeS;
+        const progress = since / loadingMarkDecodeS;
         const reach = R * 1.25;
         const front = frontGlyphLayer({ shape: 'circle', origin: { x: origin.cx, y: origin.cy },
             rect: { x: origin.cx - reach, y: origin.cy - reach, width: reach * 2, height: reach * 2 },
@@ -173,7 +177,47 @@ function planetPresentation(layer, time) {
         ring: layer.ring,
         assembly: layer.assemble ? clamp((time - (layer.assemble.startS ?? 0)) / layer.assemble.durationS) : 1,
         radial: layer.assemble?.from === 'centre',
+        mark: clamp(layer.mark ?? 0),
     };
+}
+
+// A body in the Happier mark's outline (`mark` 1; between 0 and 1 the outline morphs from the disc): each cell is
+// shaded where the planet's sphere holds it, the mark squeezed inside the sphere so its corners stay off the limb, and
+// the halo glows by its distance from the outline, outside the mark's silhouette only (its smile and the gap between
+// its ears stay open). The mark spans the disc's width.
+const markFit = 1.1;
+const markSqueeze = 0.72;
+const markReach = 1.07;
+const markHollow = 12;
+/** The mark's corners stand this far from its centre, in the disc's radii (where a decoding front reaches its limb). */
+const markCorner = 1.3;
+/** How far inside the body's outline a point is, in radii (negative outside); `1 - r` for the disc. */
+function outlineDepth(fx, fy, mark) {
+    const disc = 1 - Math.hypot(fx, fy);
+    if (mark === 0) return disc;
+    const mx = fx / markFit, my = fy / markFit;
+    const bx = clamp(mx, -markReach, markReach), by = clamp(my, -markReach, markReach);
+    const depth = (markSdfAt(bx, by) - Math.hypot(mx - bx, my - by)) * markFit;
+    return mark === 1 ? depth : mix(disc, depth, mark);
+}
+/** How far inside the Loading mark's outline a point is (its offset from the mark's centre in the disc's radii), in radii. */
+export const markOutlineDepth = (fx, fy) => outlineDepth(fx, fy, 1);
+/** Inside the mark's silhouette, its cutouts included: a rounded square about its outer edge. */
+const withinMarkSilhouette = (fx, fy) => (fx / markFit / 0.93) ** 4 + (fy / markFit / 0.93) ** 4 < 1;
+/**
+ * Where the planet's sphere holds a body point (into `out`): inside, squeezed toward the centre; outside, at its
+ * distance from the outline, much further in the mark's cutouts so no halo fills them.
+ */
+function spherePoint(fx, fy, depth, mark, out) {
+    const r = Math.hypot(fx, fy);
+    let k = 1;
+    if (mark > 0 && r > 0) {
+        const away = withinMarkSilhouette(fx, fy) ? -depth * mix(1, markHollow, mark) : -depth;
+        k = depth > 0 ? Math.min(mix(1, markSqueeze, mark), 0.995 / r) : (1 + away) / r;
+    }
+    out[0] = fx * k;
+    out[1] = fy * k;
+    return out;
 }
 
 // The glyph planet (first-open lab, Home's Horizon): each cell takes a glyph from the light ramp by how much light
@@ -218,10 +262,10 @@ function planetBody(out, grid, planet, fade, palette, previous, theme, soft) {
 }
 
 function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, soft) {
-    const { cx, cy, R, spin, rotate, light, reveal, glow, assembly, radial, halo } = planet;
+    const { cx, cy, R, spin, rotate, light, reveal, glow, assembly, radial, halo, mark } = planet;
     const { dpr } = out;
     const { cols, rows, cell } = grid;
-    const key = [cols, rows, ...cell, cx, cy, R, spin, rotate, ...light, reveal, glow, assembly, radial, palette, fade?.from, fade?.to, dpr, out.height, theme, soft];
+    const key = [cols, rows, ...cell, cx, cy, R, spin, rotate, ...light, reveal, glow, assembly, radial, mark, palette, fade?.from, fade?.to, dpr, out.height, theme, soft];
     if (previous && key.every((value, index) => previous.key[index] === value)) return previous;
     const size = cols * rows;
     const reuse = previous?.body.rgba.length === size * 4;
@@ -244,7 +288,7 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         const peak = Math.max(rgb[0], rgb[1], rgb[2]);
         for (let c = 0; c < 3; c++) dot[c] = theme === 'light' ? Math.round(clamp(peak - (peak - rgb[c]) * 1.4, 0, 255)) : rgb[c];
     };
-    const ink = [0, 0, 0], dot = [0, 0, 0];
+    const ink = [0, 0, 0], dot = [0, 0, 0], at = [0, 0];
     const faint = soft ? 0.85 : 0.3;
     const add = (x, y, glyph, colour, alpha) => {
         const r = cells.ramp++;
@@ -261,31 +305,35 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         const foot = fade ? 1 - fadeBetween(y, fade.from, fade.to) : 1;
         for (let i = 0; i < cols; i++) {
             const x = (i + 0.5) * cell[0] / dpr;
-            const fx = (x - cx) / R;
-            const distance = Math.hypot(fx, fy);
+            const depth = outlineDepth((x - cx) / R, fy, mark);
+            const [sx, sy] = spherePoint((x - cx) / R, fy, depth, mark, at);
+            const distance = Math.hypot(sx, sy);
             if (distance > haloReach) continue;
-            const shade = shadeAt(fx, fy, i, j);
+            const shade = shadeAt(sx, sy, i, j);
             const appearance = assembly === 1 ? 1 : radial
                 // Behind a front leaving the centre: a cell resolves as the front passes it, the halo with the limb.
-                ? fadeBetween(assemblyFront(assembly) - Math.min(distance, 1) - (cellHash(i, j) - 0.5) * 0.12, 0, 0.12)
+                ? fadeBetween(assemblyFront(assembly) - Math.min(mark > 0 ? Math.hypot((x - cx) / R, fy) / mix(1, markCorner, mark) : distance, 1)
+                    - (cellHash(i, j) - 0.5) * 0.12, 0, 0.12)
                 : fadeBetween(assembly, cellHash(i, j) * 0.8, cellHash(i, j) * 0.8 + 0.2) * fadeBetween(assembly, 0, 0.12);
             const n = j * cols + i;
-            const inside = distance < 1;
-            if (distance <= 1 + edge) {
+            const inside = depth > 0;
+            // The wash texture covers the cells inside or straddling the disc's outline, its painter clip trimming the
+            // limb; a mark's wash covers only cells well inside it, the texture's filtering reaching to its outline.
+            if (depth >= (mark > 0 ? edge / 3 : -edge)) {
                 // Extend the phone's surface ink into the texture samples straddling the limb.
                 // The painter clips the circle after filtering. Halo ink here would bleed back into the body.
                 let bodyRgb = shade.rgb;
-                if (soft && !inside) {
+                if (soft && !inside && mark === 0) {
                     const limbSample = (1 - 0.5 / (R * dpr)) / distance;
-                    bodyRgb = shadeAt(fx * limbSample, fy * limbSample, i, j).rgb;
+                    bodyRgb = shadeAt(sx * limbSample, sy * limbSample, i, j).rgb;
                 }
                 rgba.set(bodyRgb, n * 4);
                 cells.wash[n] = glyphWash * appearance;
             }
-            const amount = shade.light * sideLight(fx, fy, distance);
-            // A phone cell crossing the circle contains surface and halo dots. Sample them at their own
-            // positions so the density transition follows the limb at the lattice pitch.
-            const crossesLimb = soft && Math.abs(distance - 1) <= edge / 2;
+            const amount = shade.light * sideLight(sx, sy, distance);
+            // A phone cell crossing the circle, or any cell crossing the mark's outline, contains surface and halo
+            // dots. Sample them at their own positions so the density transition follows the outline at the lattice pitch.
+            const crossesLimb = (soft || mark > 0) && Math.abs(depth) <= edge / 2;
             if (amount < 0.04 && !crossesLimb) continue;
             const base = appearance * foot;
             latticeInk(shade.rgb);
@@ -297,7 +345,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
                         const dotX = (dx + 0.5) * latticePitch, dotY = (dy + 0.5) * latticePitch;
                         const threshold = BAYER[(dy & 3) * 4 + (dx & 3)] + 0.02;
                         if (crossesLimb) {
-                            const x = (dotX - cx) / R, y = (dotY - cy) / R;
+                            const dotFx = (dotX - cx) / R, dotFy = (dotY - cy) / R;
+                            const [x, y] = spherePoint(dotFx, dotFy, outlineDepth(dotFx, dotFy, mark), mark, at);
                             const sample = shadeAt(x, y, dx, dy);
                             const dotLight = sample.light * sideLight(x, y, Math.hypot(x, y));
                             if (dotLight < 0.04 || dotLight <= threshold) continue;
@@ -332,7 +381,8 @@ function shadePlanetCells(out, grid, planet, fade, palette, previous, theme, sof
         key,
         cells,
         opacity: NaN,
-        body: { rgba, cols, rows, disc: { cx: cx * dpr, cy: cy * dpr, R: R * dpr }, fade: fade && { from: fade.from * dpr, to: fade.to * dpr }, fadeMask },
+        // A mark's clip circle holds the whole mark, so its own outline shapes the wash.
+        body: { rgba, cols, rows, disc: { cx: cx * dpr, cy: cy * dpr, R: R * mix(1, markCorner + 0.2, mark) * dpr }, fade: fade && { from: fade.from * dpr, to: fade.to * dpr }, fadeMask },
     };
 }
 

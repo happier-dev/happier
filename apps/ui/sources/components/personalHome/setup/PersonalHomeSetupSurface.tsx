@@ -11,7 +11,7 @@ import { GlassSurface } from '@/components/ui/glass/GlassSurface';
 import { useGlassBlurSetting } from '@/components/ui/glass/useGlassBlurSetting';
 import { useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
 import { Typography } from '@/constants/Typography';
-import { LoadingPlanetSlot } from '@/components/atmosphere/moments/homeLoadingMoment';
+import { LoadingMarkSlot } from '@/components/atmosphere/moments/homeLoadingMoment';
 import { CapacityRing } from '@/components/ui/progress/CapacityRing';
 import { t } from '@/text';
 
@@ -155,7 +155,7 @@ export const PersonalHomeSetupSurface = React.memo(function PersonalHomeSetupSur
                             } as const : {})}
                         >
                             <CapacityRing ratio={progress.fraction} color={theme.colors.text.secondary} size={MARK_FALLBACK_SIZE}>
-                                <LoadingPlanetSlot fallbackSize={MARK_FALLBACK_SIZE} testID="personal-home-bootstrap-mark" />
+                                <LoadingMarkSlot fallbackSize={MARK_FALLBACK_SIZE} testID="personal-home-bootstrap-mark" />
                             </CapacityRing>
                         </View>
                     ) : null}

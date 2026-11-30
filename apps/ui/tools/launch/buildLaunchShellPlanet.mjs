@@ -212,7 +212,7 @@ export function subsetGlyphFace(font, chars) {
 }
 
 /**
- * The HTML shell's Loading planet (`sources/boot/launchShellPlanet.web.ts`) as one plain script with its face inlined, for
+ * The HTML shell's Loading mark (`sources/boot/launchShellPlanet.web.ts`) as one plain script with its face inlined, for
  * `public/index.html` to run before the app's code. The same source producer serves development, web exports and Tauri.
  */
 export async function buildLaunchShellPlanet({

@@ -2,8 +2,8 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   createGlyphFrameSampler,
-  createLoadingPlanetScene,
-  loadingPlanetSize,
+  createLoadingMarkScene,
+  loadingMarkSize,
 } from '@happier-dev/brand/glyph-scene';
 
 import {
@@ -155,10 +155,10 @@ async function expectedFrame(seconds: number) {
     dpr,
     'reference',
   );
-  const scene = createLoadingPlanetScene();
+  const scene = createLoadingMarkScene();
   const frame = createGlyphFrameSampler()(
     {
-      view: { w: loadingPlanetSize, h: loadingPlanetSize },
+      view: { w: loadingMarkSize, h: loadingMarkSize },
       dpr,
       theme: 'light',
       layers: scene(seconds),
@@ -175,7 +175,7 @@ it("draws the brand's Loading planet on the page clock, the clock the live plane
   await startLaunchShellPlanet(face);
   const canvas = document.getElementById('launch-planet') as HTMLCanvasElement;
   const at3s = await runFrame(3_000);
-  expect(canvas.width).toBe(loadingPlanetSize);
+  expect(canvas.width).toBe(loadingMarkSize);
   const at5s = await runFrame(5_200);
   expect(at3s).toEqual(await expectedFrame(3));
   expect(at5s).toEqual(await expectedFrame(5.2));

@@ -26,6 +26,8 @@ export type PlanetGlyphOptions = Readonly<{
     ring?: Readonly<{ progress: number }>;
     /** Phone: a sparse share of cells, each nudged and dimmed (the lab's soft planet). */
     soft?: boolean;
+    /** How much of the Happier mark the body's outline is: 1 the mark (the Loading mark), 0 or absent the disc. */
+    mark?: number;
 }>;
 export type MarkGlyphOptions = Readonly<{
     centre: GlyphPoint; size: number; ink: 'sunrise'; retypeS?: number; dissolve?: number; turn?: number; fill?: number;
@@ -114,32 +116,34 @@ export function planetGlyphLayer(options: PlanetGlyphOptions): PlanetGlyphLayer;
 export function markGlyphLayer(options: MarkGlyphOptions): MarkGlyphLayer;
 export function markGlyphTone(layer: Pick<MarkGlyphOptions, 'centre' | 'size'>, x: number, y: number): number;
 export function travellerGlyphLayer(options: TravellerGlyphOptions): TravellerGlyphLayer;
-export const loadingPlanetSize: number;
-/** The Loading planet's resting radius in its box. */
-export const loadingPlanetRadius: number;
+export const loadingMarkSize: number;
+/** The Loading mark's resting radius in its box (the disc's radius it spans). */
+export const loadingMarkRadius: number;
+/** How far inside the Loading mark's outline a point is, in radii, for its offset from the mark's centre in radii. */
+export function markOutlineDepth(fx: number, fy: number): number;
 /** The body's retyping cycle; the retyping repeats every two cycles. */
 export const planetRetypeCycleS: number;
 /** A body cell's ramp level (1..10) at `seconds`: a share of cells hold a neighbouring density for a moment, in turn. */
 export function planetRetypeLevel(i: number, j: number, level: number, seconds: number): number;
-/** How long the Loading planet decodes in when nothing was on screen before it. */
-export const loadingPlanetDecodeS: number;
-/** The Loading planet's breath period and depth. */
-export const loadingPlanetBreathS: number;
-export const loadingPlanetBreathScale: number;
-/** How many digits gather into the Loading planet. */
+/** How long the Loading mark decodes in when nothing was on screen before it. */
+export const loadingMarkDecodeS: number;
+/** The Loading mark's breath period and depth. */
+export const loadingMarkBreathS: number;
+export const loadingMarkBreathScale: number;
+/** How many digits gather into the Loading mark. */
 export const loadingGatheringDigits: number;
 export type LoadingGatheringFlight = Readonly<{
     from: Readonly<{ x: number; y: number }>; into: Readonly<{ x: number; y: number }>;
     offsetS: number; periodS: number; emitS: number; durationS: number; seed: number;
 }>;
-/** One gathering digit's flight on its cycle. */
+/** One gathering digit's flight on its cycle, landing just inside the mark's edge. */
 export function loadingGatheringFlight(index: number, cycle: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, R?: number): LoadingGatheringFlight;
 /**
- * The Loading planet on its surface's clock: a whole planet breathing while digits gather into it. The first
- * moment is the Still frame (whole planet, no digit in flight); a planet that was not on screen passes
- * `decodeFromS`, the clock time from which it decodes in over `loadingPlanetDecodeS`.
+ * The Loading mark on its surface's clock: the Happier mark drawn as the glyph planet, breathing while digits gather
+ * into it. The first moment is the Still frame (whole mark, no digit in flight); a mark that was not on screen passes
+ * `decodeFromS`, the clock time from which it decodes in over `loadingMarkDecodeS`.
  */
-export function createLoadingPlanetScene(): (
+export function createLoadingMarkScene(): (
     seconds: number, origin?: Pick<GlyphPlanetGeometry, 'cx' | 'cy' | 'R'>, digitOpacity?: number, decodeFromS?: number,
 ) => readonly [PlanetGlyphLayer, ...GlyphLayer[]];
 export function frontGlyphLayer(options: FrontGlyphOptions): FrontGlyphLayer;

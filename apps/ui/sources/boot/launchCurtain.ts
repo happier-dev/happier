@@ -1,14 +1,14 @@
 import * as React from 'react';
 
 /**
- * The launch curtain: the one Loading planet a cold web start shows, from the HTML shell's Still frame until
+ * The launch curtain: the one Loading mark a cold web start shows, from the HTML shell's Still frame until
  * the first destination has drawn. Every surface that is still loading at launch (boot, Account restore, a
  * pane or Home still coming, the opening still preparing) holds it while it is mounted; the curtain leaves
  * once nothing holds it across a painted frame, and never comes back for this page.
  *
  * The HTML shell starts it: `public/index.html` marks the document with `launch-planet` and draws the Loading planet on
  * `#launch-planet` (`launchShellPlanet.web.ts`) on the page's clock. The curtain's Still frame carries that canvas until
- * its live planet, on the same clock, draws the same frame.
+ * its live mark, on the same clock, draws the same frame.
  */
 export type LaunchCurtainState = 'up' | 'leaving' | 'gone';
 
@@ -30,7 +30,7 @@ function current(): LaunchCurtainState {
 
 /**
  * Tells the HTML shell's planet how the live planet has drawn (`data-launch-planet` on the document): painted (`ready`),
- * or settled on its Still frame (`still`, no GPU), where the shell's planet settles on its first frame too and stops.
+ * or settled on its Still frame (`still`, no GPU), where the shell's mark settles on its first frame too and stops.
  */
 export function markLaunchPlanet(drawn: 'ready' | 'still'): void {
   if (typeof document === 'undefined') return;

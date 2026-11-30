@@ -786,6 +786,16 @@ describe('app/_layout init resilience', () => {
         expect(themeProvider?.props?.value?.colors?.background).toBe('transparent');
     });
 
+    it('shows the Loading mark on a native cold start while boot is still pending', async () => {
+        mockedPlatformOS = 'ios';
+
+        const screen = await renderRootLayout();
+
+        // The splash hands over to this mark as soon as it draws, so boot is never a frozen poster.
+        expect(screen.findAllByTestId('app-boot-loading')).not.toHaveLength(0);
+        expect(screen.findAllByType(components.SidebarNavigator)).toHaveLength(0);
+    });
+
     it('preloads both FontAwesome and Ionicons icon fonts on native', async () => {
         mockedPlatformOS = 'ios';
 

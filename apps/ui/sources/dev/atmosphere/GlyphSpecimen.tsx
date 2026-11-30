@@ -1,14 +1,14 @@
 import * as React from 'react';
 import { PixelRatio, View } from 'react-native';
 import { useLocalSearchParams } from 'expo-router';
-import { createLoadingPlanetScene, loadingPlanetSize, fieldDotLayer, frontGlyphLayer, markGlyphLayer, planetGlyphLayer, travellerGlyphLayer } from '@happier-dev/brand/glyph-scene';
+import { createLoadingMarkScene, loadingMarkSize, fieldDotLayer, frontGlyphLayer, markGlyphLayer, planetGlyphLayer, travellerGlyphLayer } from '@happier-dev/brand/glyph-scene';
 import { horizonPlanetGeometry } from '@happier-dev/brand/planet-placement';
 import { createThemeHorizonGlyphSampler, themeHorizonGlyphCell } from '@happier-dev/brand/planet-moments';
 
 import { PairingQrMomentCanvas } from '@/components/auth/pairing/PairingQrMoment';
 import { GlyphSurface } from '@/components/atmosphere/glyph/GlyphSurface';
 import { sessionRippleLayer } from '@/components/atmosphere/sessionRipple';
-import { loadingPlanetLayers, loadingPlanetOrigin, loadingPlanetPhase } from '@/components/atmosphere/moments/planetMomentTimeline';
+import { loadingMarkLayers, loadingMarkOrigin, loadingMarkPhase } from '@/components/atmosphere/moments/planetMomentTimeline';
 import { homeRiseFootFade } from '@/components/atmosphere/homePlanetPlacement';
 
 const pane = { width: 390, height: 520 };
@@ -30,7 +30,7 @@ export default function GlyphSpecimen() {
     const dark = theme === 'dark';
     const palette = dark ? 'dark' : 'light';
     const themeFrame = React.useMemo(createThemeHorizonGlyphSampler, []);
-    const loadingFrame = React.useMemo(createLoadingPlanetScene, []);
+    const loadingFrame = React.useMemo(createLoadingMarkScene, []);
     const layers = React.useMemo(() => {
         const geometry = horizonPlanetGeometry(pane, { phone: true });
         const options = { geometry, intensity: 'quiet', digits: true } as const;
@@ -44,12 +44,12 @@ export default function GlyphSpecimen() {
         if (moment === 'ripple') return [sessionRippleLayer(options, seconds * 1000, {
             width: pane.width, theme: palette, reducedMotion: false,
         })];
-        // The launch planet's first live frame, in its own box: the source of the launch posters.
+        // The Loading mark's first live frame, in its own box: the source of the launch posters.
         if (moment === 'launch') return loadingFrame(0);
         if (moment === 'loading') {
             const target = { kind: 'planet', layer: planetGlyphLayer(options), pane } as const;
-            const phase = loadingPlanetPhase(seconds, seconds < 1 ? null : 1, { reducedMotion: false, toPlanet: true });
-            return loadingPlanetLayers(loadingFrame, phase, loadingPlanetOrigin(pane), target);
+            const phase = loadingMarkPhase(seconds, seconds < 1 ? null : 1, { reducedMotion: false, toPlanet: true });
+            return loadingMarkLayers(loadingFrame, phase, loadingMarkOrigin(pane), target);
         }
         return scene;
     }, [at, dark, loadingFrame, moment, palette, themeFrame]);
@@ -72,8 +72,8 @@ export default function GlyphSpecimen() {
     >
         {moment === 'pairing' ? <PairingQrMomentCanvas size={224} theme={palette} pairing reducedMotion machines={['Desktop']}
             scene={{ kind: 'pairing', device: 'Laptop', scan: null, joinedAtMs: 0 }} />
-            : <GlyphSurface key={key} width={moment === 'launch' ? loadingPlanetSize : pane.width}
-                height={moment === 'launch' ? loadingPlanetSize : pane.height} theme={palette} scene={layers} motion={motion}
+            : <GlyphSurface key={key} width={moment === 'launch' ? loadingMarkSize : pane.width}
+                height={moment === 'launch' ? loadingMarkSize : pane.height} theme={palette} scene={layers} motion={motion}
                 cell={moment === 'theme' ? themeHorizonGlyphCell : undefined} onReady={onReady} testID="glyph-specimen-surface" />}
     </View>;
 }

@@ -852,6 +852,7 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
         };
     }, [admitOpening, isDesktopOverlayWindow, isFirstOpenPresenter, primaryRealm]);
 
+    // The Loading mark releases the native splash on its first frame (AppLaunchState); a ready boot releases it too.
     React.useEffect(() => {
         if (initState) {
             setTimeout(() => {
@@ -885,7 +886,8 @@ function AppBoot({ onRestart }: Readonly<{ onRestart: () => void }>) {
     if (bootError) throw bootError;
     if (!initState && !isFirstOpenPresenter) {
         const pending = <AppBootPendingSurface phase={bootPhase} />;
-        return primaryRealm && Platform.OS === 'web'
+        // Every platform's boot draws the Loading mark; on phones its first frame takes over from the native splash.
+        return primaryRealm
             ? renderFirstOpen(null, <AppLaunchState testID="app-boot-loading">{pending}</AppLaunchState>)
             : renderFirstOpen(pending);
     }
