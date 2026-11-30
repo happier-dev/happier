@@ -10,6 +10,7 @@ import { isAcpForkEligibleForAgent } from '@/agent/acp/acpForkEligibility';
 import { readAgentSessionCapabilities, readAgentNativeSandboxCapabilities } from '@/plugins/projection/registry/agentContributionDefinition';
 import { resolveExecutionRunInputAuthority } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
 import { FollowPolicyV1Schema, type FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
+import { resolveExecutionRunNotifyParentDefaultV1 } from '@happier-dev/protocol/execution/runs/executionRunNotifyParentDefaultV1';
 import type { ExecutionRunOutputObservation } from '@happier-dev/protocol/reviews/reviewNarration';
 import { readExecutionRunOfferedModel, usesExecutionRunProviderModel } from './structuredOutputAdmission';
 import { isExecutionRunInRequesterAccountScope, resolveExecutionRunRequesterAccountId } from './requesterScope';
@@ -2796,14 +2797,18 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           ? preparedParams.intentInput as Readonly<Record<string, unknown>> : {};
         preparedParams = { ...preparedParams, intentInput: { ...input, reviewNarration: params.reviewNarration } };
       }
-      if (preparedParams.sessionId !== null) {
+      const notifyParentOnCompletion = preparedParams.notifyParentOnCompletion
+        ?? resolveExecutionRunNotifyParentDefaultV1({
+          runClass: preparedParams.runClass,
+          accountDefault: preparedParams.accountSettings?.executionRunsNotifyParentOnCompletionDefault === true,
+        });
+      const { runReportPolicy: _callerReportPolicy, ...runParams } = preparedParams;
+      preparedParams = { ...runParams, notifyParentOnCompletion };
+      if (preparedParams.sessionId !== null && notifyParentOnCompletion) {
         if (!this.resolveRunReportPolicy) throw createExecutionRunCodedError('execution_run_not_allowed', 'Run report preferences are unavailable');
         // Always replace caller/profile fields with the current owning Account
         // choice. A failed fresh read cannot inherit a predecessor default.
         preparedParams = { ...preparedParams, runReportPolicy: FollowPolicyV1Schema.parse(await this.resolveRunReportPolicy(params.signal)) };
-      } else {
-        const { runReportPolicy: _noParentReport, ...detachedParams } = preparedParams;
-        preparedParams = detachedParams;
       }
       const secretReferenceOverlay = preparedParams.secretReferenceOverlay;
       let runInteractionStore = preparedParams.getPermissionRequestStore?.() ?? null;

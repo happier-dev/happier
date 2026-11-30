@@ -897,31 +897,30 @@ export async function initializeVoiceAgentHandle({
     ensureInstallablesForCurrentStartState();
 
     if (runMetadataSessionId && resolvedBackendTarget) {
-        // A policy snapshot is needed even if persisting the optional resume
-        // pointer fails. A prior adoption read can still prove the same Run.
-        const retainedStartedRun = retainedRunState as ExecutionRunPublicState | null;
-        const getRes = retainedStartedRun?.runId === started.voiceAgentId && retainedStartedRun.status === 'running'
-            ? { run: retainedStartedRun }
-            : await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
-        throwIfVoiceCarrierEncryptionUnavailable(getRes);
-        if (getRes && 'run' in getRes) {
-            retainedRunState = getRes.run;
-            // A Run receipt establishes identity, not successful preparation.
-            // Keep the exact startup failure instead of returning a handle
-            // whose first stream would replace it with "Not running".
-            if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {
-                await refreshRefusedAgent(retainedRunState.error?.code);
-                throw Object.assign(createRpcCallError({
-                    error: retainedRunState.error?.message ?? 'Execution Run startup failed',
-                    errorCode: retainedRunState.error?.code ?? 'execution_run_failed',
-                }), {
-                    runtimeIssueV1: retainedRunState.error?.runtimeIssueV1,
-                    uxDiagnostic: retainedRunState.error?.uxDiagnostic,
-                });
+        let resumeHandle = started.voiceReady?.resumeHandle ?? null;
+        if (!started.voiceReady) {
+            // Adoption and older hosts can return an identity-only receipt.
+            const retainedStartedRun = retainedRunState as ExecutionRunPublicState | null;
+            const getRes = retainedStartedRun?.runId === started.voiceAgentId && retainedStartedRun.status === 'running'
+                ? { run: retainedStartedRun }
+                : await sessionExecutionRunGet(rpcSessionId, { runId: started.voiceAgentId, includeStructured: false }, runOptions).catch(() => null);
+            throwIfVoiceCarrierEncryptionUnavailable(getRes);
+            if (getRes && 'run' in getRes) {
+                retainedRunState = getRes.run;
+                resumeHandle = retainedRunState.resumeHandle ?? null;
+                if (retainedRunState.runId === started.voiceAgentId && retainedRunState.status === 'failed') {
+                    await refreshRefusedAgent(retainedRunState.error?.code);
+                    throw Object.assign(createRpcCallError({
+                        error: retainedRunState.error?.message ?? 'Execution Run startup failed',
+                        errorCode: retainedRunState.error?.code ?? 'execution_run_failed',
+                    }), {
+                        runtimeIssueV1: retainedRunState.error?.runtimeIssueV1,
+                        uxDiagnostic: retainedRunState.error?.uxDiagnostic,
+                    });
+                }
             }
         }
         try {
-            const resumeHandle = getRes && 'run' in getRes ? getRes.run.resumeHandle ?? null : null;
             await persistCurrentRunMetadata(started.voiceAgentId, resumeHandle);
         } catch {
             // best-effort; persistence should not block voice usage
@@ -964,9 +963,9 @@ export async function initializeVoiceAgentHandle({
         toolTurnContext: {},
         // A fresh fallback start uses its new admission. Only this exact
         // retained Run can override the current Account preference snapshot.
-        voicePolicy: retainedRunState?.runId === started.voiceAgentId
+        voicePolicy: started.voiceReady?.voicePolicy ?? (retainedRunState?.runId === started.voiceAgentId
             ? retainedRunState.voicePolicy ?? voicePolicy
-            : voicePolicy,
+            : voicePolicy),
         metadataSessionId: runMetadataSessionId,
         client,
         voiceAgentId: started.voiceAgentId,

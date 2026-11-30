@@ -45,6 +45,9 @@ import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@happier-dev/protocol/voi
 import { resolveCliVoicePromptPreparation } from '@/agent/prompts/library/resolveCliVoicePromptStackBlocks';
 import { SavedSecretOperationAdmissionError } from "@/settings/secrets/savedSecretCatalogRead";
 import { registerExecutionRunRpcHandlers } from '@/rpc/handlers/executionRuns/registerExecutionRunRpcHandlers';
+import { createExecutionRunRpcActionDeps } from '@/rpc/handlers/executionRuns/dispatchExecutionRunRpcAction';
+import { resolveExecutionRunPolicy } from '@/agent/executionRuns/policy/executionRunPolicy';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import * as daemonControlHttp from '@/daemon/controlHttp';
 import { readRetainedExecutionRunRecord, retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { configuration } from '@/configuration';
@@ -3448,6 +3451,126 @@ describe('ExecutionRunManager (long-lived runs)', () => {
       resumeHandle: expect.objectContaining({ kind: 'provider_session.v1', providerSessionId: expect.any(String) }),
     })]);
     expect(ready[0]).toEqual(manager.getPublic(started.runId));
+    expect(started.voiceReady).toEqual({ resumeHandle: ready[0]?.resumeHandle });
+  });
+
+  it('consults Home report policy only for Runs that may report to the parent', async () => {
+    const unavailable = Object.assign(new Error('Home report policy is unavailable'), { code: 'execution_run_not_allowed' });
+    const resolveRunReportPolicy = vi.fn(async () => { throw unavailable; });
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      resolveRunReportPolicy,
+      getNowMs: () => 1_700_000_000_000,
+    });
+    const request = {
+      sessionId: 'parent_session_1',
+      intent: 'voice_agent',
+      backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+      permissionMode: 'read_only',
+      retentionPolicy: 'resumable',
+      runClass: 'long_lived',
+      ioMode: 'streaming',
+      chatModelId: 'chat',
+      commitModelId: 'commit',
+    } as const;
+    try {
+      await expect(manager.start(request)).resolves.toMatchObject({ runId: expect.any(String) });
+      expect(resolveRunReportPolicy).not.toHaveBeenCalled();
+      await expect(manager.start({ ...request, notifyParentOnCompletion: true })).rejects.toMatchObject({
+        code: 'execution_run_not_allowed',
+      });
+      expect(resolveRunReportPolicy).toHaveBeenCalledTimes(1);
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('returns Voice readiness only to the exact admitted present-user Start', async () => {
+    const sessionId = 'parent_session_1';
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+    });
+    const { executionRunStart } = createExecutionRunRpcActionDeps({
+      manager,
+      context: { sessionId, cwd: process.cwd(), getServerFeaturesSnapshot: () => ({ status: 'ready',
+        features: FeaturesResponseSchema.parse({ features: { voice: { enabled: true } } }),
+      }) },
+      policy: resolveExecutionRunPolicy({ defaults: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null, maxTurns: null } }),
+      isExecutionRunsEnabled: () => true,
+    });
+    const invocation = { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' } as const;
+    const request = {
+      intent: 'voice_agent',
+      backendTarget: readBackendTargetRefV2({ kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID }),
+      instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'long_lived', ioMode: 'streaming',
+      chatModelId: 'chat', commitModelId: 'commit', transcript: { persistenceMode: 'persistent', epoch: 3 },
+      actionInvocation: invocation,
+    } as const;
+    const context = { surface: 'voice', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    try {
+      // Exercise the already-verified private RPC boundary with and without the exact signed Action scope.
+      for (const actionId of ['execution.run.start', 'execution.run.ensure', undefined] as const) {
+        const authorization = actionId ? ExternalActionExecutionAuthorizationV1Schema.parse({
+          v: 1, token: 'verified-private-rpc-fixture', binding: { serverIdentityId: 'home', accountId: 'alice', custodianAccountId: 'alice',
+            authentication: { kind: 'account', tokenEpoch: 0 }, installationId: 'installation', machineId: 'machine', actionId,
+            requestId: `voice-${actionId}`, requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: 'machine' } },
+        }) : undefined;
+        const started = await executionRunStart!(sessionId, request, { ...context, externalActionExecutionAuthorization: authorization });
+        expect(started, JSON.stringify(started)).toMatchObject({ runId: expect.any(String) });
+        if (!started || typeof started !== 'object' || !('runId' in started) || typeof started.runId !== 'string') {
+          throw new Error('Missing started Run');
+        }
+        const live = manager.getPublic(started.runId);
+        expect(live?.resumeHandle).toMatchObject({ kind: 'provider_session.v1' });
+        if (actionId === 'execution.run.start') expect(started).toMatchObject({ voiceReady: { resumeHandle: live?.resumeHandle } });
+        else expect(started).not.toHaveProperty('voiceReady');
+        await manager.stop(started.runId);
+      }
+    } finally {
+      await manager.dispose();
+    }
+  });
+
+  it('publishes the ready ephemeral Voice Run from its existing retained checkpoint', async () => {
+    let readinessCheckpoint: ReturnType<typeof readRetainedExecutionRunRecord> | undefined;
+    const manager = createExecutionRunManager({
+      parentProvider: TEST_PRIMARY_BACKEND_ID,
+      cwd: process.cwd(),
+      createRuntime: () => createPromptEchoResumeRuntime(),
+      sendAcp: async () => {},
+      onPublicStateUpdated: run => {
+        if (run.lifecycle?.state === 'current' && run.turnInFlight === false) {
+          readinessCheckpoint ??= readRetainedExecutionRunRecord(run.runId);
+        }
+      },
+      getNowMs: () => 1_700_000_000_000,
+    });
+    try {
+      const started = await manager.start({
+        sessionId: 'parent_session_1',
+        intent: 'voice_agent',
+        backendTarget: { kind: 'builtInAgent', agentId: TEST_PRIMARY_BACKEND_ID },
+        permissionMode: 'read_only',
+        retentionPolicy: 'ephemeral',
+        runClass: 'long_lived',
+        ioMode: 'streaming',
+        chatModelId: 'chat',
+        commitModelId: 'commit',
+        transcript: { persistenceMode: 'ephemeral', epoch: 4 },
+      });
+      expect((await readinessCheckpoint)?.state).toMatchObject({
+        runId: started.runId,
+        voiceAgentConfig: { transcript: { persistenceMode: 'ephemeral', epoch: 4 } },
+      });
+    } finally {
+      await manager.dispose();
+    }
   });
 
   it('applies voice_agent prepareStartParams before starting replay-backed runs', async () => {

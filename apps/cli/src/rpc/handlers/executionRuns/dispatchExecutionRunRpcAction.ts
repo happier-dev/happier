@@ -740,6 +740,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
               ? { requestedConfiguration: started.requestedConfiguration }
               : {}),
             ...(started.preparedInstructionsFor ? { preparedInstructionsFor: started.preparedInstructionsFor } : {}),
+            ...(started.voiceReady && started.actionInvocation?.authority === 'present_user'
+              ? { voiceReady: started.voiceReady } : {}),
             ...(started.actionInvocation ? { actionInvocation: started.actionInvocation } : {}),
           }
         : started;
@@ -903,7 +905,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
 
       const started = await startAdmittedRun(parsed.start, sessionId, 'execution.run.ensure_or_start', actionOptions);
       if (!started.ok) return started;
-      return { ...started, created: true };
+      const { voiceReady: _voiceReady, ...result } = started;
+      return { ...result, created: true };
     },
     executionRunStreamStart: async (sessionId, request, actionOptions) => {
       const disabled = ensureEnabled();

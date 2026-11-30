@@ -1203,8 +1203,9 @@ async function startAdmittedExecutionRunInWorkspace(
           }
         },
       });
+      const existing = args.runs.get(runId);
       if (
-        args.runs.get(runId)?.status !== 'running'
+        existing?.status !== 'running'
         || !isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers })
       ) {
         try {
@@ -1216,37 +1217,47 @@ async function startAdmittedExecutionRunInWorkspace(
       }
 
       const resumeHandle = args.voiceAgentManager.getResumeHandle(startedVoice.voiceAgentId);
-      const existing = args.runs.get(runId);
-      if (existing) {
-        args.runs.set(runId, {
-          ...existing,
-          resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
-          voiceAgentConfig: {
-            ...(profileId ? { profileId } : {}),
-            chatModelId,
-            commitModelId,
-            ...(chatModelSelection ? { chatModelSelection } : {}),
-            ...(commitModelSelection ? { commitModelSelection } : {}),
-            ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
-            ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
-            ...(voiceCommit?.connectedServices !== undefined ? { commitConnectedServices: voiceCommit.connectedServices } : {}),
-            commitIsolation,
-            permissionIntent,
-            idleTtlSeconds,
-            initialContext,
-            initialContextMode,
-            ...(voicePolicy ? { voicePolicy } : {}),
-            verbosity,
-            ...(typeof bootstrapTimeoutMs === 'number' ? { bootstrapTimeoutMs } : {}),
-            disabledActionIds,
-            transcript: { persistenceMode, epoch },
-          },
-        });
-        args.onPublicStateUpdated?.(runId);
-      }
+      const readyRun = {
+        ...existing,
+        resumeHandle: resumeHandle ?? existing.resumeHandle ?? null,
+        voiceAgentConfig: {
+          ...(profileId ? { profileId } : {}),
+          chatModelId,
+          commitModelId,
+          ...(chatModelSelection ? { chatModelSelection } : {}),
+          ...(commitModelSelection ? { commitModelSelection } : {}),
+          ...(chatTeamCredentialModel ? { chatTeamCredentialModel } : {}),
+          ...(commitTeamCredentialModel ? { commitTeamCredentialModel } : {}),
+          ...(voiceCommit?.connectedServices !== undefined ? { commitConnectedServices: voiceCommit.connectedServices } : {}),
+          commitIsolation,
+          permissionIntent,
+          idleTtlSeconds,
+          initialContext,
+          initialContextMode,
+          ...(voicePolicy ? { voicePolicy } : {}),
+          verbosity,
+          ...(typeof bootstrapTimeoutMs === 'number' ? { bootstrapTimeoutMs } : {}),
+          disabledActionIds,
+          transcript: { persistenceMode, epoch },
+        },
+      };
+      args.runs.set(runId, readyRun);
 
-      await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).catch(() => {});
-      return { ...startResult, ...(startedVoice.preparedInstructionsFor ? { preparedInstructionsFor: startedVoice.preparedInstructionsFor } : {}) };
+      const retained = await args.writeActivityMarker(runId, args.getNowMs(), { force: true }).then(() => true, () => false);
+      const current = args.runs.get(runId);
+      const stillRunning = current?.status === 'running'
+        && isExecutionRunControllerCurrent({ runId, controller: ctrl, controllers: args.controllers });
+      if (stillRunning) {
+        args.onPublicStateUpdated?.(runId, retained && current === readyRun ? { alreadyRetained: true } : undefined);
+      }
+      const voiceReady = stillRunning && current.sessionId
+        ? { resumeHandle: current.resumeHandle ?? null, ...(voicePolicy ? { voicePolicy } : {}) }
+        : undefined;
+      return {
+        ...startResult,
+        ...(startedVoice.preparedInstructionsFor ? { preparedInstructionsFor: startedVoice.preparedInstructionsFor } : {}),
+        ...(voiceReady ? { voiceReady } : {}),
+      };
     }
 
     if (args.finalizeStartParamsForRuntime) {

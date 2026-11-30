@@ -419,6 +419,10 @@ export const ExecutionRunStartResponseSchema = lazyZodSchema(() => z.looseObject
   resolvedSelection: z.optional(ExecutionRunResolvedSelectionSchema),
   wait: z.optional(ExecutionRunWaitResultSchema),
   preparedInstructionsFor: z.optional(ExecutionRunPreparedInstructionsForSchema),
+  voiceReady: z.optional(z.strictObject({
+    resumeHandle: z.nullable(ExecutionRunResumeHandleSchema),
+    voicePolicy: ExecutionRunVoiceAgentIntentInputV1Schema.shape.voicePolicy,
+  })),
   actionInvocation: z.optional(ExternalActionRequesterInvocationV1Schema),
 }));
 export type ExecutionRunStartResponse = z.infer<typeof ExecutionRunStartResponseSchema>;

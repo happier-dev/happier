@@ -118,6 +118,7 @@ export type VoiceAgentStartParams = Readonly<{
 
 export type VoiceAgentStartResult = Readonly<{
   voiceAgentId: string;
+  voiceReady?: import('@happier-dev/protocol/execution/runs/responseSchemas').ExecutionRunStartResponse['voiceReady'];
   actionInvocation?: ExternalActionRequesterInvocationBaseV1;
   preparedInstructionsFor?: ExecutionRunTurnStreamReadResponse['preparedInstructionsFor'];
   effective?: {

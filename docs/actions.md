@@ -2307,6 +2307,11 @@ accepted values. Missing or malformed creation evidence remains
 `outcomeUnknown`; callers must reconcile that outcome before considering a
 fresh start.
 
+In 0.3 development source, a fresh attached Voice Run start from the signed
+Voice Action can return `voiceReady` with its admitted policy and provider resume handle. The
+Voice client can use that result immediately. An identity-only start result
+still requires the scoped Run read to resolve readiness or startup failure.
+
 In 0.3 development source, the CLI's Execution Run V2 preflight performs its
 passive `capabilities.describe` read under the admitted signed root's Action
 purpose, retaining its requester and exact Home/target checks. A transport

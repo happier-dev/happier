@@ -180,9 +180,12 @@ export class DaemonVoiceAgentClient implements VoiceAgentClient {
         ? parsed.preparedInstructionsFor : undefined);
       const invocation = ExternalActionRequesterInvocationBaseV1Schema.safeParse('actionInvocation' in parsed
         ? parsed.actionInvocation : undefined);
-      return { voiceAgentId: existingRunId ?? ExecutionRunStartResponseSchema.parse(parsed).runId,
+      const common = {
         ...(invocation.success ? { actionInvocation: invocation.data } : {}),
         ...(prepared.success ? { preparedInstructionsFor: prepared.data } : {}) };
+      if (existingRunId) return { voiceAgentId: existingRunId, ...common };
+      const fresh = ExecutionRunStartResponseSchema.parse(parsed);
+      return { voiceAgentId: fresh.runId, ...common, ...(fresh.voiceReady ? { voiceReady: fresh.voiceReady } : {}) };
     };
 
     try {

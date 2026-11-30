@@ -17,7 +17,7 @@ import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fi
 import { storage } from '@/sync/domains/state/storage';
 import { installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
-import { ExecutionRunPublicStateSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
+import { ExecutionRunPublicStateSchema, type ExecutionRunStartResponse } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import type { SessionExecutionRunGetResult, SessionExecutionRunListResult } from '@/sync/ops/sessionExecutionRuns';
 import { readVoiceSessionOwnerMetadataFromState } from '@/voice/shared/readVoiceSessionOwnerMetadata';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
@@ -53,6 +53,7 @@ let beforeTranscriptMemoryResponse: (() => Promise<void>) | undefined;
 let corruptCarrierEnvelope = false;
 let corruptAfterRunList = false;
 let corruptedCarrierReads = 0;
+let readyStartReceipt: ExecutionRunStartResponse['voiceReady'];
 const transcriptMemory = createAccountKvHttpFixture();
 let rootRunnerPid = 123;
 let stallRootRunnerStatus = false;
@@ -307,7 +308,8 @@ describe('initializeVoiceAgentHandle', () => {
                         const { caller, surface, authority } = context.invocation;
                         const actionInvocation = { caller, surface, authority };
                         admittedRunInvocations.set(response.runId, actionInvocation);
-                        return { runId: response.runId, callId: 'voice-call-1', sidechainId: 'voice-sidechain-1', actionInvocation };
+                        return { runId: response.runId, callId: 'voice-call-1', sidechainId: 'voice-sidechain-1', actionInvocation,
+                            ...(readyStartReceipt ? { voiceReady: readyStartReceipt } : {}) };
                     },
                 })));
         } finally { account.dispose(); }
@@ -950,6 +952,27 @@ describe('initializeVoiceAgentHandle', () => {
             sessionExecutionRunGet.mockReset().mockResolvedValue({ ok: false, error: 'Execution run not found', errorCode: 'execution_run_not_found' });
             storage.setState({ settings: previousSettings });
             state = storage.getState();
+        }
+    });
+
+    it('uses the fresh Voice start receipt without reading the Run again', async () => {
+        omitIncidentalProfile();
+        readyStartReceipt = {
+            resumeHandle: { kind: 'provider_session.v1', backendTarget: { kind: 'backend', backendId: 'codex' }, providerSessionId: 'fresh-provider-session' },
+            voicePolicy: { assistantLanguage: 'fr', welcome: { enabled: false, mode: 'on_first_turn' } },
+        };
+        try {
+            const { initializeVoiceAgentHandle } = await import('./initializeVoiceAgentHandle');
+            const handle = await initializeVoiceAgentHandle({ sessionId: 's1',
+                getDaemonVoiceAgentClient: scope => new DaemonVoiceAgentClient(scope),
+                setDeferredTargetSessionContext: vi.fn() });
+            expect(startedSessions).toEqual(['s1']);
+            expect.soft(sessionExecutionRunGet).not.toHaveBeenCalled();
+            expect(handle.voicePolicy).toEqual(readyStartReceipt.voicePolicy);
+            expect(readVoiceSessionOwnerMetadataFromState(storage.getState(), 's1')?.voiceAgentRunV1)
+                .toMatchObject({ runId: handle.voiceAgentId, resumeHandle: readyStartReceipt.resumeHandle });
+        } finally {
+            readyStartReceipt = undefined;
         }
     });
 
