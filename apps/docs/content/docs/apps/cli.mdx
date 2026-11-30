@@ -3,17 +3,7 @@ title: CLI
 description: Install, authenticate, control sessions and machines, invoke Actions, and run the external MCP server from the CLI.
 ---
 
-The Happier CLI is the power-user client for:
-
-- installing and updating Happier
-- authenticating to one or more servers
-- selecting a default server profile or targeting one command
-- creating, listing, resuming, attaching to, and managing sessions
-- listing machines and targeting an exact machine
-- discovering and invoking built-in and plugin-contributed Actions
-- running the external Happier MCP server
-- inspecting Happier tools and action-driven workflows
-- backing up, restoring, verifying, and erasing Personal Home data
+Use the Happier CLI to install and update Happier, sign in to relays, control sessions and machines from the terminal, invoke Actions, run the external MCP server, and back up or restore a Personal Home. Throughout this page, *relay* and *server* name the same sync service.
 
 ## Install
 
@@ -23,11 +13,11 @@ curl -fsSL https://happier.dev/install | bash
 
 Public installer lanes:
 
-- `stable`: `curl -fsSL https://happier.dev/install | bash` -> `happier`
-- `preview`: `curl -fsSL https://happier.dev/install-preview | bash` -> `hprev`
-- `dev`: `curl -fsSL https://happier.dev/install-dev | bash` -> `hdev`
+- `stable`: `curl -fsSL https://happier.dev/install | bash` → `happier`
+- `preview`: `curl -fsSL https://happier.dev/install-preview | bash` → `hprev`
+- `dev`: `curl -fsSL https://happier.dev/install-dev | bash` → `hdev`
 
-The installer installs or refreshes the CLI payload and shims for that lane. On a capable terminal it introduces Happier with a static Braille planet. On a fresh interactive install it continues into `happier setup`, which picks up the planet without repeating the welcome; unattended installs and already-configured computers skip that handoff. Run `happier setup` yourself to resume an incomplete first setup.
+The installer installs or refreshes the CLI payload and command shims for that lane. On a capable terminal, it introduces Happier with a static Braille planet and continues into `happier setup` without repeating the welcome; unattended installs and already-configured computers skip that handoff. Run `happier setup` yourself to resume an incomplete first setup.
 
 Windows (PowerShell):
 
@@ -56,11 +46,11 @@ Important:
 
 How you update depends on how you installed the CLI:
 
-- **Installer install**: run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self check` / `self update` (or rerun the matching installer endpoint). Installer installs keep the full CLI payload under `~/.happier/cli/current` and refresh the selected lane shim for you.
-- Stable is `~/.happier/cli/current`; preview/dev use `~/.happier/cli-preview/current` and `~/.happier/cli-dev/current`.
+- **Installer install**: run the lane-specific command (`happier`, `hprev`, or `hdev`) with `self check` / `self update` (or rerun the matching installer endpoint). Installer installs keep the full CLI payload under `~/.happier/cli/current` and refresh the selected command shim for you.
+- Stable is `~/.happier/cli/current`; preview and dev use `~/.happier/cli-preview/current` and `~/.happier/cli-dev/current`.
 - **npm install**: `npm install -g @happier-dev/cli@latest` (or `@next` for preview, `@dev` for the rolling dev channel).
 
-For installer-managed installs, the default `happier` shim can follow a selected release channel:
+For installer-managed installs, the default `happier` command can follow a selected release channel:
 
 ```bash
 happier self release-channel status
@@ -70,7 +60,7 @@ happier self release-channel use preview
 happier self release-channel use dev
 ```
 
-If this computer has a default-following automatic startup entry, changing the release channel also handles the background-service follow-up so automatic startup keeps using the selected lane.
+If this computer has a default-following user service, changing the release channel also handles the service restart so automatic startup keeps using the selected lane.
 
 Updating another lane (for example `hprev self update`) or letting the desktop app install its own CLI never changes which lane `happier` runs; only `self release-channel use` or the installer's channel choice does.
 
@@ -81,11 +71,9 @@ that new terminals run a `happier` it did not install (npm, Homebrew or a manual
 naming that CLI's version and path:
 
 - **Let Happier manage it** — the app installs its own CLI, puts it first on your `PATH` for new
-  terminals, and moves its background service to it. Your old copy is left in place; Settings ›
-  This computer › Command line shows the command that removes it (for example
+  terminals, and moves its service to it. Your old copy is left in place; **This computer → Command line** in Settings shows the command that removes it (for example
   `npm uninstall -g @happier-dev/cli` or `brew uninstall <formula>`). The app never runs it for you.
-- **Keep my own** — the app installs nothing and adds nothing to your `PATH`; the app, its background
-  service and your terminal all use your CLI. Updating it stays with you (for example
+- **Keep my own** — the app installs nothing and adds nothing to your `PATH`; the app, its service and your terminal all use your CLI. Updating it stays with you (for example
   `npm install -g @happier-dev/cli@latest`). If it is too old for desktop setup, the app says so and
   names that command instead of replacing it.
 
@@ -172,11 +160,8 @@ Recommended first-run flow:
 
 Notes:
 - The CLI never needs your secret key directly. For device-key accounts, restore happens in the app (mobile/web UI).
-- The target enterprise/keyless flow (mTLS or keyless OAuth) uses the same
-  `happier auth login` entry point and a token-only credential with zero Account E2EE
-  material. That complete browser/app/daemon flow is still activation-closed; do not
-  infer production readiness from `GET /v1/features` fields alone.
-- **Terminal connect is separate from account restore.** In the app, use **Scan QR to connect terminal** only for terminal/background-service approval. To sign a phone into the same account, use **Add your phone** on an already-signed-in desktop/web app and **Restore account** on the phone.
+- The enterprise keyless flow (mTLS or keyless OAuth) uses the same `happier auth login` entry point with a token-only credential and no account E2EE material. That complete browser, app, and daemon flow is not yet active.
+- **Terminal connect is separate from account restore.** In the app, use **Scan QR to connect terminal** only for terminal or daemon approval. To sign a phone into the same account, use **Add your phone** on an already-signed-in desktop/web app and **Restore account** on the phone.
 - If the mobile QR/deep link does not include a server URL, your current server is probably loopback-only (`localhost` / `127.0.0.1`). Configure the phone to a reachable server URL first, then retry.
 
 Advanced:
@@ -334,9 +319,7 @@ opens the existing review for the identified control or route.
 
 With a CLI built from the current unreleased 0.3 source, inspect the exact
 machine before proposing a process action. These commands are development-only;
-the examples use `hdev`, but an installed development payload must actually
-include this implementation. The integrated authenticated Processes journey is
-not yet verified.
+the examples use `hdev`, and an installed development payload must include this implementation.
 
 ```bash
 hdev machines processes list --machine-id <machine-id> --json
@@ -629,14 +612,11 @@ DAEMON_PORT="$(happier daemon status --json | jq -er '.daemon.httpPort')"
 
 ## Connect this computer to a Home
 
-> **Availability:** This Home-aware setup and the Personal Home commands are in the current unreleased 0.3 checkout. Stable 0.2 continues to use the Relay-oriented setup documented with that release.
+<Callout type="info">
+  **Availability:** Home-aware setup and Personal Home commands are in unreleased 0.3 development builds. Stable 0.2 continues to use the relay-oriented setup documented with that release.
+</Callout>
 
-`happier setup` gets this computer onto a Home: it can discover or connect to
-an existing one, or delegate local Personal Home creation to the canonical Home
-creator. A Home is where an Account, credentials, sessions, settings, and data
-live; it is not the server process or an Iroh relay. Setup selects the Home,
-authenticates once, registers the machine, reconciles the background service
-once, and optionally sets up Agents.
+`happier setup` gets this computer onto a Home: it can discover or connect to an existing one, or create a local Personal Home. A Home is where an Account, credentials, sessions, settings, and data live; it is not the server process or an Iroh relay. Setup selects the Home, authenticates once, registers the machine, reconciles the user service once, and optionally sets up agents.
 
 Use it when you want Happier to do the work instead of only previewing a plan:
 
@@ -644,38 +624,14 @@ Use it when you want Happier to do the work instead of only previewing a plan:
 happier setup
 ```
 
-On a capable interactive terminal, the current unreleased 0.3 setup uses the
-refreshed branded presentation and animated progress. Wide terminals place the
-planet beside the setup choices, slowly growing and shrinking while you choose.
-Use the arrow keys to select and Enter to continue; letter shortcuts remain
-available. Narrow terminals use a compact text layout. Set
-`HAPPIER_NO_ANIMATION=1` to keep it static. `NO_COLOR` disables colour;
-`TERM=dumb` and non-interactive output suppress cursor animation and decorative
-art automatically.
-
-On capable terminals, the corresponding installer introduces Happier with a static numeric planet
-and groups its work into Download, Verify, and Install. It retains detailed
-failure output and hands over to setup without repeating the welcome. Colours
-use your terminal's capabilities; its font and background remain yours.
-
 With no usable active Home, setup starts with four choices:
 
-1. Find linked Homes through the selected sign-in service (recommended;
-   Happier Cloud is the default service).
-2. Connect to an existing Home by saved name, HTTPS address, or Home descriptor
-   file.
+1. Find linked Homes through the selected sign-in service (recommended; **Happier Cloud** is the default service).
+2. Connect to an existing Home by saved name, HTTPS address, or Home descriptor file.
 3. Create a Personal Home on this computer.
 4. Exit.
 
-An explicit Home target skips both interactive menus. A valid active Home also
-skips selection and continues with readiness or machine-registration repair. If
-the active Home cannot be reached, setup keeps its target and stored credential
-and offers retry, another Home, or exit before showing fresh-setup choices.
-Discovery through the sign-in service enrolls the preferred linked Home; if none is
-available, its recovery path offers creation, direct connection, or exit. Local
-creation delegates to the same canonical flow as `happier home create`. The
-sign-in service is optional discovery and sign-in authority; Home traffic
-continues directly to the Home.
+An explicit Home target skips both interactive menus. A valid active Home also skips selection and continues with readiness or machine-registration repair. If the active Home cannot be reached, setup keeps its target and stored credential and offers retry, another Home, or exit before showing fresh-setup choices. Discovery through the sign-in service enrolls the preferred linked Home; if none is available, it offers creation, direct connection, or exit. Local creation uses the same flow as `happier home create`. The sign-in service is optional discovery and sign-in authority; Home traffic continues directly to the Home.
 
 Connect directly when you already have a saved Home, HTTPS address, or strict descriptor:
 
@@ -687,13 +643,13 @@ happier setup --home-descriptor-file ./home.json
 
 A strict descriptor can select an Iroh-only Home without inventing a public HTTPS endpoint. Manual HTTPS and the older URL/server flags remain compatibility inputs.
 
-On a wide interactive terminal, the Relay question appears beside a planet drawn in Braille dots. It rises into view, turns briefly and comes to rest, then keeps breathing slowly; once you move the selection with the arrow keys it dims so the choices lead. Enter picks the highlighted answer, and letter shortcuts still work. Terminals that report a light background through `COLORFGBG` get the light planet. On Windows the planet needs a host that can draw Braille characters, such as Windows Terminal; the legacy console and narrow terminals get a compact text layout. Set `HAPPIER_NO_ANIMATION=1` to keep it static. `NO_COLOR` disables colour only; `TERM=dumb` and non-interactive output also drop motion and art automatically.
+On a wide interactive terminal, the setup prompt appears beside a planet drawn in Braille dots. It rises into view, turns briefly, and settles into a slow breath; once you move the selection with the arrow keys, it dims so the choices lead. Enter picks the highlighted answer, and letter shortcuts still work. Terminals that report a light background through `COLORFGBG` get the light planet. On Windows, the planet needs a host that can draw Braille characters (such as Windows Terminal); the legacy console and narrow terminals use a compact text layout. Set `HAPPIER_NO_ANIMATION=1` to keep it static; `NO_COLOR` disables colour, and `TERM=dumb` or non-interactive output drops motion and art automatically.
 
 Useful flags:
 
-- `--skip-daemon` (historical flag name; skips background-service install/enable)
-- `--skip-providers` (don’t run provider setup)
-- `--provider <id>` (preselect providers to set up)
+- `--skip-daemon` (skips daemon and user-service install/enable)
+- `--skip-providers` (historical flag name; skips agent setup)
+- `--provider <id>` (historical flag name; preselects agents to set up)
 - `--yes` (with an explicitly named Home, save deterministic target metadata and stop incomplete before interactive approval)
 - `--non-interactive` (change nothing)
 - `--replace-services` (explicitly allow replacement of conflicting Happier service registrations)
@@ -725,7 +681,7 @@ Both forms use the same managed Happier server runtime and atomic Personal Home 
 
 Creation is interactive unless you explicitly pass `--yes`. That `home create --yes` consent is separate from `setup --yes`: a successful creation can complete deterministically, while setup still needs human enrollment approval.
 
-`home create --yes` never authorizes replacing an existing service or changing the default managed release channel. If creation reports either conflict, review it first and rerun with the narrow flag that matches your decision: `--replace-services` allows replacement of conflicting Happier services, and `--switch-channel` allows the default managed channel to change. The flags work with local and `--ssh` creation. Among `happier home` subcommands only `create` accepts them; `happier setup` accepts the same two flags for the background service it installs.
+`home create --yes` never authorizes replacing an existing service or changing the default managed release channel. If creation reports either conflict, review it first and rerun with the narrow flag that matches your decision: `--replace-services` allows replacement of conflicting Happier services, and `--switch-channel` allows the default managed channel to change. The flags work with local and `--ssh` creation. Among `happier home` subcommands only `create` accepts them; `happier setup` accepts the same two flags for the user service it installs.
 
 After creation, re-enter the device and discovery flows with:
 
@@ -751,7 +707,7 @@ happier auth service logout
 
 ### Repair an existing setup
 
-Use setup for first-time connection of this computer. Use doctor repair when an existing install has drifted or broken state: wrong automatic startup lane, stopped background service, stale service definition, missing auth, or mismatched Home state.
+Use setup for first-time connection of this computer. Use doctor repair when an existing install has drifted or broken state: wrong automatic startup lane, stopped daemon, stale service definition, missing auth, or mismatched Home state.
 
 ```bash
 happier doctor repair
@@ -777,7 +733,7 @@ use `--yes` for the catalog's recommended defaults.
 
 ## Remote machine setup (SSH)
 
-If you want to set up a remote machine to run the background service and providers (VPS, home server, dev box):
+If you want to set up a remote machine to run the daemon and agents (VPS, home server, dev box):
 
 ```bash
 happier machine enroll --ssh user@host
@@ -786,7 +742,7 @@ happier machine enroll --ssh user@host
 Common flags:
 
 - `--ssh-user <user>` / `--ssh-host <host>` / `--ssh-port <port>` (split SSH form)
-- `--service-mode user|none` (background-service mode)
+- `--service-mode user|none` (user-service mode)
 - `--relay-runtime-mode user|system` (relay runtime install mode)
 - `--ssh-auth agent|keyfile|password` (select auth mode)
 
@@ -798,7 +754,7 @@ For advanced operator workflows, `--install-relay-runtime` installs the generic 
 - the global `--server <saved-home>` prefix (target one saved Home)
 - `--server-url <url>` / `--local-server-url <url>` / `--webapp-url <url>` (advanced compatibility/manual URL targeting)
 - `--require-local-approval` (fail closed when the current machine cannot approve the pairing request)
-- `--yes` (auto-accept prompts for non-interactive runs; this also replaces conflicting Happier background services on the remote host, so pass `--service-mode none` to leave them untouched)
+- `--yes` (auto-accept prompts for non-interactive runs; this also replaces conflicting Happier services on the remote host, so pass `--service-mode none` to leave them untouched)
 - `--json` (stream protocol JSON events/results)
 
 SSH auth modes:
@@ -826,7 +782,7 @@ happier relay host install
 happier relay host status
 ```
 
-By default this installs the Relay runtime in `user` mode (no root required).
+By default this installs the relay runtime in `user` mode (no root required).
 To install as a system-wide service, use `--mode system` (requires root/sudo):
 
 ```bash
@@ -851,13 +807,13 @@ happier relay host install --expose
 happier relay host install --host 192.168.1.25
 ```
 
-- `--lan` binds the local Relay to a private LAN address.
-- `--expose` binds the local Relay to all interfaces.
-- `--host <ip>` binds the local Relay to a specific local address.
+- `--lan` binds the local relay to a private LAN address.
+- `--expose` binds the local relay to all interfaces.
+- `--host <ip>` binds the local relay to a specific local address.
 
 These flags apply only to local `install`; they are intentionally separate from `happier relay access ...`, which configures the share/public URL strategy.
 
-Local Relay profile aliases:
+Local relay profile aliases:
 
 ```bash
 happier relay use --local
@@ -867,7 +823,7 @@ happier relay start-daemon
 happier relay auth
 ```
 
-By default, local Relay aliases target the local Relay installed for the current CLI release channel. Pass `--local-channel stable|preview|dev` to target another installed lane explicitly.
+By default, local relay aliases target the local relay installed for the current CLI release channel. Pass `--local-channel stable|preview|dev` to target another installed lane explicitly.
 
 Service lifecycle helpers:
 
@@ -878,7 +834,7 @@ happier relay host restart
 happier relay host uninstall
 ```
 
-Background service reference: [Background service](/apps/daemon).
+Daemon and service reference: [Daemon and user service](/apps/daemon).
 
 ## Personal Home data operations
 
@@ -944,13 +900,13 @@ The move is staged by the coordinator: it inspects the source Home, verifies tha
 
 If a move is interrupted, the next `relocate` against the same destination requires `--recovery-action`: `finish_move` completes the activation on the destination, and `return_to_source` restores the source Home. `return_to_source` is refused once destination publication has advanced, and a destination that does not match the interrupted move's reserved destination is refused rather than resumed. Ambiguous recovery state fails closed and asks for repair instead of guessing which Home is authoritative.
 
-The current SSH transfer path is POSIX-oriented. Do not claim or automate a general Windows headless destination until the destination-owned opaque upload locator or authenticated machine carrier is implemented and validated.
+The current SSH transfer path targets POSIX hosts; headless Windows destinations are not yet supported.
 
 Related: [Self-host runtime](/self-hosting/self-host-runtime).
 
-## Relay access (share/public URL strategy)
+## Relay access
 
-If your self-hosted Relay is only reachable locally (for example `localhost`), other devices (phones, other computers) won’t be able to use it until you expose a reachable Relay URL (often HTTPS).
+If your self-hosted relay is only reachable locally (for example `localhost`), other devices (phones, other computers) cannot use it until you expose a reachable relay URL (typically HTTPS).
 
 Inspect and configure the relay access method:
 
@@ -1062,9 +1018,9 @@ also override the selected saved profile for one invocation, including daemon
 startup. They leave its canonical Home URL and saved endpoints unchanged; daemon
 reconnect and status use the same invocation override.
 
-## Background service
+## Daemon and user service
 
-For automatic startup, remote control, and headless servers, see [Background service](/apps/daemon).
+For automatic startup, remote control, and headless servers, see [Daemon and user service](/apps/daemon).
 
 ## Attach to an existing session
 
@@ -1110,7 +1066,7 @@ Development builds can recover an owned Claude terminal that survives its Happie
 
 After a Herdr server restart, development builds can open a recorded local pane as a restoration candidate once Happier confirms that its old controller has exited. The pane's saved Happier resume command still uses normal sign-in and session admission. A running or unverifiable controller is not bypassed, and opening the candidate does not by itself establish that the session is ready or transfer ownership of an independent native client.
 
-Current development source also includes a strict same-pane path when the shared headless controller survives: explicit `happier attach` inside the recorded restored pane admits the native client only after checking the current conversation, terminal and process custody. Once admitted, it has managed status and Detach. Detach closes that exact native client, not the borrowed shell, and explicit Attach can reuse the same pane. Ordinary independent native clients still do not claim managed status. This source-checked path is not a claim of a shipped release, automatic installed-channel replay, or completed authenticated cold-restart validation on 0.3.
+Current development source also includes a strict same-pane path when the shared headless controller survives: explicit `happier attach` inside the recorded restored pane admits the native client only after checking the current conversation, terminal, and process custody. Once admitted, it has managed status and Detach (which closes only that native client, not the borrowed shell), and explicit Attach can reuse the same pane. Ordinary independent native clients do not claim managed status.
 
 Cold attachment verifies the original saved Herdr namespace and never switches to another server with the same name. If a stopped server uses an unsupported custom persistence location, reopen its original server before retrying attachment; an already-running custom socket remains supported.
 
@@ -1140,6 +1096,8 @@ Important behavior:
 - active sessions use the existing attach flow; an attachment failure does not launch a second Agent
 - archived sessions cannot be continued
 - for stopped sessions, the command restores the working directory before launching the Agent again
+
+In development builds, add `--background` to resume through the session’s daemon and return to your shell. This is useful from scripts and from Windows hosts that terminate their child processes when they exit. See [Resume in the background](/sessions/session-resume#resume-in-the-background).
 
 For the full user guide and the meaning of “resumable”, see [Features → Resume inactive sessions](/sessions/session-resume).
 
@@ -1389,6 +1347,12 @@ Use the Happier built-in discovery tools when you do not know the exact action i
 
 For the broader product model, see [Happier tools & actions](/extending/happier-tools).
 
-## Multi-server reference
+## Related
 
-For full multi-Relay and background-service guidance, see [Homes](/accounts/multi-server).
+- [CLI sessions](/apps/cli-sessions)
+- [Daemon and user service](/apps/daemon)
+- [Homes](/accounts/multi-server)
+- [Device linking and restore](/accounts/device-linking-and-restore)
+- [Happier as an MCP server](/extending/happier-as-mcp-server)
+- [Happier tools and actions](/extending/happier-tools)
+- [Updates](/releases/updates)

@@ -3,61 +3,56 @@ title: App
 description: Desktop, web, and mobile UI client.
 ---
 
-The Happier app is the interactive client for people using Happier on desktop, web, and mobile.
+Use the Happier desktop, web, and mobile app to start and steer agent sessions, switch between relays, review diffs and files, and manage your connected machines. Throughout this section, *relay* and *server* name the same sync service.
 
 ## Relay selection
 
-The app can use Happier Cloud, or you can add one or more custom self-hosted Relays.
+The app can use **Happier Cloud**, or you can add one or more custom self-hosted relays.
 
-### Saved Relays + switching
+### Saved relays and switching
 
-- You can save multiple Relay profiles and switch between them.
-- Credentials are stored **per Relay**, so a hosted account and a self-hosted account won’t overwrite each other.
-- On different Relays, accounts are independent even if you use the same login provider.
-- On web, you can switch the Relay **for this tab** or **make it the device default**.
-- Web tabs that use the same browser profile and origin share the same browser storage substrate. Happier separates local records by Relay and account inside that storage, but separate browser profiles are the isolation boundary when you need fully separate local storage.
+- You can save multiple relay profiles and switch between them.
+- Credentials are stored **per relay**, so a hosted account and a self-hosted account will not overwrite each other.
+- On different relays, accounts are independent even if you use the same identity provider.
+- On web, you can switch the relay **for this tab** or **make it the device default**.
+- Web tabs that use the same browser profile and origin share the same browser storage substrate. Happier separates local records by relay and account inside that storage, but separate browser profiles are the isolation boundary when you need fully separate local storage.
 
-### Configure-server links (1-click)
+### Configure-server links
 
-Some installers (for example `hstack setup-from-source` and Proxmox) print one-click links/QRs that open the app/web UI with the correct Relay URL prefilled.
+Some installers (for example `hstack setup-from-source` and Proxmox) print one-click links and QR codes that open the app or web UI with the relay URL prefilled.
 
 ## Desktop control panel
 
-On desktop, the app is intended to be the main control panel for your Happier setup:
+On desktop, the app acts as the main control panel for your Happier setup:
 
 - start from the in-app **Setup wizard** (desktop can execute tasks; web shows guided handoff commands)
-- choose your Relay before signing in
-- sign in on that Relay
+- choose your relay before signing in
+- sign in on that relay
 - set up **this computer**
 - add a **remote machine over SSH**
 - save **remote hosts** (SSH profiles) and reuse them across setup flows
-- repair Relay drift when the background service is pointed at a different Relay
-- manage the local self-hosted Relay runtime
-- enable private access for a local/self-hosted Relay
+- repair relay drift when the daemon is pointed at a different relay
+- manage the local self-hosted relay runtime
+- enable private access for a local or self-hosted relay
 
-This keeps Relay choice, account context, background-service state, and machine setup visible in one place instead of spreading the flow across separate CLI steps.
+This keeps relay choice, account context, daemon state, and machine setup visible in one place instead of spreading the flow across separate CLI steps.
 
-In unreleased 0.3 development builds, the desktop notch shows work and requests
-beside your other apps. See [Notch preferences](/organize/attention-surfaces#notch-preferences)
-to choose its position and visibility, and [Session windows](/organize/attention-surfaces#session-windows)
-to open a conversation in a separate window on a supported desktop.
+In unreleased 0.3 development builds, the desktop notch shows work and requests beside your other apps. See [Notch preferences](/organize/attention-surfaces#notch-preferences) to choose its position and visibility, and [Session windows](/organize/attention-surfaces#session-windows) to open a conversation in a separate window on a supported desktop.
 
 User guides:
 
 - [Setup wizard](/apps/setup-wizard)
-- [Remote hosts (SSH)](/apps/remote-hosts)
+- [Remote hosts](/apps/remote-hosts)
 
 ## Multi-server workflows
 
-For detailed Relay profile, switching, and multi-Relay machine guidance, see [Homes](/accounts/multi-server).
+For detailed relay profile, switching, and multi-relay machine guidance, see [Homes](/accounts/multi-server).
 
 ## Account storage
 
-The Storage view in Settings is planned for 0.3 development. Its inventory
-reports measured space on the selected Home and shows when a kind includes
-older, unmeasured items. The Artifact limit covers ordinary Artifacts and
-their retained versions. Pets and plugin data keep their own limits.
-Discussion attachments count toward the Discussion owner's Account.
+In 0.3 development builds, **Settings → Storage** reports measured space on the selected Home and shows when a kind includes older, unmeasured items. The Artifact limit covers ordinary Artifacts and their retained versions; Pets and plugin data keep their own limits, and Discussion attachments count toward the Discussion owner's Account.
+
+Full guide: [Storage](/accounts/storage).
 
 ## Notifications
 
@@ -96,7 +91,7 @@ indicators and controls remain available.
 
 ## Session read and unread state
 
-The app shows unread state for sessions with committed transcript activity after your last viewed position. Direct sessions can also become unread when Happier observes newer provider-side progress.
+The app shows unread state for sessions with committed transcript activity after your last viewed position. Direct sessions can also become unread when Happier observes newer agent-side progress.
 
 You can manually change read state from:
 
@@ -115,57 +110,58 @@ Full guide: [Session read and unread state](/organize/session-read-state).
 
 ## Embedded terminal
 
-The app can show a live session terminal directly inside the session UI.
+Embedded terminal is enabled by default under **Settings → Features → Embedded terminal**. It also requires Home support and a connected daemon on the machine running the session.
 
 - On larger layouts, the session's terminals are tabs in the **bottom panel**, with splits, a list view and **Jump to a terminal** (development build; released builds let you place one terminal in the bottom panel, sidebar or details panel).
 - On phone-sized layouts, Happier uses a more focused terminal presentation instead of trying to keep multiple desktop-style panels open at once.
-- The terminal depends on a connected background service for the current machine/session.
 
-If the background service is connected to the wrong Relay, the app surfaces that mismatch and offers a repair action instead of silently failing later in the flow.
+If the daemon is connected to the wrong relay, the app surfaces that mismatch and offers a repair action instead of silently failing later in the flow.
 
 Full guide: [Embedded terminal](/extras/embedded-terminal).
 
 ## Local memory search
 
-The app can search a machine-local memory index built by the selected background-service-connected machine.
+Memory search is available under **Settings → Features → Memory search** (enabled by default) and uses the selected machine's connected daemon. In 0.3 development, new Machines start with deep keyword indexing on. Native conversation history remains opt-in.
 
-That lets you:
+It lets you:
 
 - search past transcript context from the UI
-- switch between machines when you have more than one connected background service
+- switch between machines when you have more than one connected daemon
 - open matching sessions at the relevant conversation point
 
-Memory search is opt-in and machine-scoped, so you enable and configure it per machine.
+Configure indexing per machine under **Settings → Search** in 0.3 development.
 
 Full guide: [Local memory search](/organize/local-memory-search).
 
-## Provider authentication in settings
+## Agent authentication in settings
 
-Provider settings can also open machine-local CLI login flows directly inside the app.
+Agent settings can open machine-local CLI login flows directly inside the app:
 
 - on larger layouts, Happier uses the shared bottom-pane terminal
 - on smaller layouts, Happier uses a more focused terminal presentation
-- the provider settings page also shows auth status, auth method, and refresh actions when supported
+- each agent's settings page also shows auth status, auth method, and refresh actions when supported
 
-Full guide: [Provider authentication](/agents/provider-authentication).
+Full guide: [Agent authentication](/agents/provider-authentication).
 
-## Engine and model picker
+## Agent and model picker
 
-When starting a new session, the app's engine picker lets you choose the backend that should run the session and, when supported, the model that backend should use.
+When starting a new session, the app lets you choose the agent that runs the session and, when supported, the model that agent uses.
 
 The picker supports:
 
-- built-in providers and configured Custom ACP backends
-- live model lists from providers that can report them
-- static model lists for providers such as Claude
-- custom model ids where the provider supports freeform model selection
-- favorite model shortcuts in the new-session engine picker
+- built-in agents and configured Custom ACP agents
+- live model lists from agents that can report them
+- static model lists for agents such as Claude
+- custom model IDs where the agent supports freeform model selection
+- favorite model shortcuts in the new-session picker
 
-Full guide: [Model and engine selection](/agents/model-and-engine-selection).
+Full guide: [Model and agent selection](/agents/model-and-engine-selection).
 
 ## Machines
 
-The Machines page is **0.3 development behavior**, not a stable-release feature.
+<Callout type="info">
+  The Machines page and its resource, process, storage, and guard tabs are **0.3 development behavior**, not a stable-release feature.
+</Callout>
 
 It has two doors that open the same page:
 
@@ -176,33 +172,57 @@ Nothing else differs between the two doors, and links inside the page stay in th
 
 A machine's page opens on what it is doing — its project work, runs and recent sessions — followed by **This machine**: **Sharing**, **Agents**, **Terminal**, **Connection**, **Tools**, **Doctor** and **Details** each open their own page with a back arrow, in either door. Old `/machine/<id>` links open the same machine through the rail door.
 
-In the 0.3 development build, a managed machine's **Resize** control lets someone with **Manage** change its CPU, memory or disk without creating a replacement machine. Review the requested size, any required restart and any price the provisioner supplies before approving. Unsupported dimensions stay disabled with their reason. Lima changes require a restart and its disk can grow but cannot shrink; Docker containers can change CPU and memory live, but cannot resize their disk. Cloud provisioners without resize support explain that limitation. The result reports the size observed by the provisioner; approval alone does not mean the change succeeded.
+In 0.3 development builds, a managed machine's **Resize** control lets someone with **Manage** change its CPU, memory or disk without creating a replacement machine. Review the requested size, any required restart and any price the provisioner supplies before approving. Unsupported dimensions stay disabled with their reason. Lima changes require a restart and its disk can grow but cannot shrink; Docker containers can change CPU and memory live, but cannot resize their disk. Cloud provisioners without resize support explain that limitation. The result reports the size observed by the provisioner; approval alone does not mean the change succeeded.
 
-On a machine running Happier 0.3, its page opens with its resources, live while you look: **CPU** (busy percent of the whole machine, with **Per core** opening each core's load, the user and system split and load averages where the OS reports them), **Memory** (memory pressure first — calm shows what is free; when memory needs a look the pressure level and how long it has held take its place — then what memory holds and swap), **Disk** (every volume, the one that needs you first, with what Happier uses on it) and **Network** (download above, upload below, and today's totals). Choose **1 h**, **24 h** or **7 d** of history; the machine keeps seven days itself and nothing is stored on the server. **Using the most** lists the four things Happier started that use the most memory — a session, a terminal, a service — then **Happier in total** and **Everything else** on the machine; it and its count open the **Processes** tab. **More from** lists the battery, GPU, thermal state and system limits the machine reports, and nothing it cannot report. When the machine stops answering its last figures stay with **As of** and **Retry**; offline, the page shows what it last reported. **Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner. Windows reports no memory pressure, so its Memory tile shows memory in use instead.
+### Resources and alerts
 
-The **Processes** tab lists what Happier started on the machine, grouped by what started it — each session, terminal, service or run with its CPU and memory — closed by **Happier in total** and **Everything else**. Open an owner to see its processes; a phone opens it as its own page. Sort by memory or CPU, search by name, and switch to **All processes** where the machine allows it; other apps show their names only, never their command lines. **Stop session** and **Stop service** use those work owners' lifecycle controls; supported work offers **Start again**. **Kill** asks first, and every target is checked again before acting. **Left behind** lists confirmed processes whose owners ended, with **Clean up** for the exact reviewed selection. The machine's owner can stop or kill work a guest started on it after a confirmation that names whose work ends. Processes is new in this development build; the integrated authenticated journey is not yet verified. See [Processes](/accounts/processes) for the ownership evidence, platform limits, privacy and refusal behavior.
+On a machine running Happier 0.3, its page opens with live resources while you look:
 
-The **Storage** tab shows what Happier keeps on the machine without scanning the disk: one sentence (free space, what Happier uses and about how much of it can go), a bar per disk with Happier's share, and Happier's storage by kind (worktrees, plugin and tool caches, model packs, session folders, logs and tool traces, agent homes, temporary files, recordings, Happier's Trash and its own data), each with its size and what can go. On a wide page a ring of the same kinds sits beside the rows, and **Easy to get back** lists the biggest suggestions Happier has checked on the machine. Each kind opens its own page listing what is inside, biggest first, with why each thing can go or stays: **Safe**, **Can delete**, **Caution**, **Keep** or **Forbidden**. **Session folders** groups sessions that stopped long ago (30 days by default) above recent or running ones. **Worktrees** groups every worktree Happier made by project, each with one reason (main checkout, in use, changed files, unpushed commits, unsaved edits, open pull request, can delete, or check first with **Check now**); **Suggestions** groups what can be rebuilt, what is old and unused, and — after a whole-disk scan — what is outside Happier.
+- **CPU**: busy percent of the whole machine, with **Per core** opening each core's load, user/system split, and load averages where the OS reports them.
+- **Memory**: memory pressure first (calm shows what is free; when memory needs a look, the pressure level and how long it has held take its place), then what memory holds and swap. Windows reports no memory pressure, so its Memory tile shows memory in use instead.
+- **Disk**: every volume, the one that needs you first, with what Happier uses on it.
+- **Network**: download above, upload below, and today's totals.
 
-Ticking a row collects it into the machine's pile; the disks' bars show what clearing it would free as a hatched part, and a project header collects its Safe worktrees. A **Keep** item — including a Keep folder in a whole-disk scan — asks first and names what is lost; **Forbidden** items (disk roots, system locations, your home folder, Happier's install and data) have no box and are refused for everyone. **Review** checks every item again on the machine, says what goes, what it frees and what stays, and offers one choice: **Trash** (always chosen first — Happier keeps its own Trash on each disk) or **Delete now** (its button says it can't be undone). Untick anything you'd rather keep. When an item is in use by a session, the button reads **Stop the session and remove**: Happier stops that session through the session stop Action first, and removes nothing if it does not stop. Afterwards the pile shows **N items in Trash** with **Undo** and **Empty now**, and lists anything that changed since you looked and was left untouched. The **Trash** page puts items back one at a time or empties them. Moving to Trash, deleting now and emptying the Trash are Actions that ask first by default for agents; you can change that in **Settings → Actions**.
+Choose **1 h**, **24 h** or **7 d** of history; the machine keeps seven days itself and nothing is stored on the server. **Using the most** lists the four things Happier started that use the most memory — a session, a terminal, a service — then **Happier in total** and **Everything else** on the machine; it and its count open the **Processes** tab. **More from** lists the battery, GPU, thermal state and system limits the machine reports, and nothing it cannot report. When the machine stops answering, its last figures stay with **As of** and **Retry**; offline, the page shows what it last reported.
 
-**Whole disk** is off until you scan a disk or choose a folder. A scan shows its real progress, can be cancelled or resumed, names a folder it is stuck on with **Skip this folder**, and never opens file contents or downloads cloud-only files. A scanned folder opens one level at a time as a list (sortable, with the change since the last scan), and on a desktop also as a **Map** (rectangles) or **Rings** (circles) of the same level; the choice is remembered for each machine, and a phone always shows the list. **Large files** and **Old files** list the same scan by size or by when files last changed. When a disk is nearly full, opening Storage from that alert puts the quickest safe items in the pile for you.
+**Alerts** holds the machine's rules — short on memory, disk nearly full, CPU busy for a long time — each off until you turn it on, with how long a state must hold before it counts. Alert rules are saved on the machine. When a state holds, you get one notification and one line in the Inbox under **Machines** that opens the right tab (Processes for memory and CPU, Storage for a disk); when it recovers, one quiet line says so. **Tell me when &lt;machine&gt; goes offline** is a setting of your account, off by default; on a machine someone shares with you, offline alerts go to its owner.
 
-Large-file size and old-file age filters also offer **Custom…**: any positive size, or any whole number of days from one. On macOS, Storage separately shows capacity the system may reclaim; it is not counted as free space available now. Opening an already materialized folder reads the saved scan; scanning again is explicit.
+### Processes
 
-In this development build, **Review** starts with only **Safe** items ticked. **Caution**, **Keep** and **Check first** start unticked; **Forbidden** items are listed as staying, without a checkbox. Group and range selection also collect only Safe items; you can choose Caution or Keep individually. On Linux and macOS, a folder another program running as your user holds as its working directory is **Keep** while it is in use. Windows cannot report those other programs' working directories.
+The **Processes** tab lists what Happier started on the machine, grouped by what started it — each session, terminal, service or run with its CPU and memory — closed by **Happier in total** and **Everything else**. Open an owner to see its processes; a phone opens it as its own page. Sort by memory or CPU, search by name, and switch to **All processes** where the machine allows it; other apps show their names only, never their command lines.
 
-The current development build can retire a folder's managed worktrees and restore their registrations with **Undo**. Removing a main checkout or a folder containing one is not yet supported; **Review** explains that limitation and leaves it untouched. Removing part of an owner-managed session folder, model pack or recording also requires choosing the whole item.
+**Stop session** and **Stop service** use those work owners' lifecycle controls; supported work offers **Start again**. **Kill** asks first, and every target is checked again before acting. **Left behind** lists confirmed processes whose owners ended, with **Clean up** for the exact reviewed selection. The machine's owner can stop or kill work a guest started on it after a confirmation that names whose work ends. See [Processes](/accounts/processes) for ownership evidence, platform limits, privacy and refusal behavior.
 
-**Keeping it tidy** holds the machine's settings — a scheduled whole-disk scan (off; runs only while the machine is on power and agents are idle), the disk-nearly-full alert (the same rule as **Alerts**), how long logs and tool traces are kept (30 days), when Happier's Trash empties (after 7 days), when unused items are suggested (30 days) and **Protected folders** (folders Happier never suggests or clears on its own); each continuous choice ends with **Custom…**. The machine applies log retention and Trash emptying itself. Offline, Storage shows the last sizes and scan read-only. Someone you share the machine with sees its totals only. Storage is new in this development build.
+### Machine storage
 
-In this development build, automatic cleanup waits while the machine's resources policy is unavailable or locked. Policy-dependent reads and cleanup refuse with `policy_unavailable`, preserving retained files and the last reported sizes. Explicit **Empty now** remains available under the usual Trash permissions; putting back an entry waits for current folder-protection facts. An empty put-back request has no policy dependency.
+The **Storage** tab shows what Happier keeps on the machine without scanning the disk: one sentence (free space, what Happier uses and about how much of it can go), a bar per disk with Happier's share, and Happier's storage by kind (worktrees, plugin and tool caches, model packs, session folders, logs and tool traces, agent homes, temporary files, recordings, Happier's Trash and its own data), each with its size and what can go. On a wide page a ring of the same kinds sits beside the rows, and **Easy to get back** lists the biggest suggestions Happier has checked on the machine.
 
-**Keep logs and tool traces** also determines when inactive logs count as **can go**, based on when they were last modified. The suggestion uses your chosen retention period (30 days by default). Choosing **Forever** disables age-based log suggestions as well as age-based deletion. Current or in-use logs stay **Keep**.
+Each kind opens its own page listing what is inside, biggest first, with why each thing can go or stays: **Safe**, **Can delete**, **Caution**, **Keep** or **Forbidden**. **Session folders** groups sessions that stopped long ago (30 days by default) above recent or running ones. **Worktrees** groups every worktree Happier made by project, each with one reason (main checkout, in use, changed files, unpushed commits, unsaved edits, open pull request, can delete, or check first with **Check now**). **Suggestions** groups what can be rebuilt, what is old and unused, and — after a whole-disk scan — what is outside Happier.
 
-For a machine's **Custom…** duration, enter one number with an explicit unit: `ms`, `s`, `min`, `h` or `d`, such as `5 min` or `1.5 h`. Full unit names and aliases such as `sec`, `mins` and `m` are accepted too. A bare number such as `5` is rejected because its unit would be ambiguous. Each field keeps its stated range and precision, such as whole minutes or whole days; unit conversion does not round a value to make it fit.
+Ticking a row collects it into the machine's pile; the disks' bars show what clearing it would free as a hatched part, and a project header collects its Safe worktrees. **Review** starts with only **Safe** items ticked; **Caution**, **Keep** and **Check first** start unticked, and **Forbidden** items (disk roots, system locations, your home folder, Happier's install and data) have no checkbox and are refused for everyone. On Linux and macOS, a folder another program running as your user holds as its working directory is **Keep** while it is in use (Windows cannot report other programs' working directories).
 
-The **Guard** tab says what Happier may stop on the machine by itself — only idle things it started. Every rule is off until you turn it on, except keeping the machine awake while agents work (**On** by default; **On power** keeps it awake only while plugged in). **Memory guard** frees memory when the machine stays short: you choose the pressure level, how long it must last and the wait between steps, and a live list shows what it would do right now — close idle browsers, stop dev servers nobody is using, stop idle sessions that can resume — with the real candidates and how much each frees; each step has its own switch, and sessions that are working or waiting for you, plain terminals and anything that isn't Happier's are never touched. Machines that don't report memory pressure (Windows) say so instead. Memory guard can also reclaim the empty Session host used to speed up New Session. The host starts again when needed. **Idle sessions** stops finished sessions after a delay you choose, with a warning beforehand and **Keep running**; the warning reaches your phone (with **Keep running** and **Stop now**), a desktop banner, and the session itself, whose composer counts down with **Keep running**; the session list shows **Stops in …** while the warning is open and **Stopped** after. A stopped session's transcript closes with one line saying why, when and what it freed, and your next message wakes it where it left off. **Idle terminals** closes terminals left idle (off by default). **Left-behind processes** cleans up what a session left running after it ended: **Off**, **Ask** or **Automatic** after a grace you choose. **Memory ceiling per session** is Linux only. **Activity** lists stops and cleanups of your resources with the reason and a way back (**Resume**, **Start again**, **Reopen**, **Undo**, **Empty now**), filtered by **Stopped**, **Cleaned up** or **Needs a look** over today, 7 or 30 days. Durations and amounts end with **Custom…**. Someone you share the machine with sees the rules without changing them; an offline machine shows its last-known settings. This is development-build behavior; the idle-terminal list and automatic left-behind cleanup appear only once the machine's Happier reports them.
+**Review** checks every item again on the machine, says what goes, what it frees and what stays, and offers **Trash** (chosen first — Happier keeps its own Trash on each disk) or **Delete now** (irreversible). When an item is in use by a session, the button reads **Stop the session and remove**: Happier stops that session first and removes nothing if it does not stop. Afterwards the pile shows **N items in Trash** with **Undo** and **Empty now**, and lists anything that changed since you looked. The **Trash** page puts items back one at a time or empties them. Moving to Trash, deleting now and emptying the Trash ask first by default for agents; change that in **Settings → Actions**. Removing a main checkout or a folder containing one is not yet supported, and removing part of an owner-managed session folder, model pack or recording requires choosing the whole item.
+
+**Whole disk** is off until you scan a disk or choose a folder. A scan shows its real progress, can be cancelled or resumed, names a folder it is stuck on with **Skip this folder**, and never opens file contents or downloads cloud-only files. A scanned folder opens one level at a time as a list (sortable, with the change since the last scan), and on a desktop also as a **Map** (rectangles) or **Rings** (circles); a phone always shows the list. **Large files** and **Old files** list the same scan by size or age, with **Custom…** filters for any positive size or whole number of days. On macOS, Storage separately shows capacity the system may reclaim without counting it as free space available now.
+
+**Keeping it tidy** holds the machine's retention settings — a scheduled whole-disk scan (off; runs only on power while agents are idle), the disk-nearly-full alert, how long logs and tool traces are kept (30 days; **Forever** disables age-based suggestions and deletion), when Happier's Trash empties (after 7 days), when unused items are suggested (30 days) and **Protected folders**. For a machine's **Custom…** duration, enter one number with an explicit unit (`ms`, `s`, `min`, `h`, or `d`, or full names/aliases such as `sec`, `mins`, `m`); bare numbers are rejected. Automatic cleanup waits while the machine's resources policy is unavailable or locked, preserving retained files and the last reported sizes; explicit **Empty now** remains available under the usual Trash permissions. Offline, Storage shows the last sizes and scan read-only, and someone you share the machine with sees totals only.
+
+Group and range selection collect only **Safe** items. Select **Caution** or **Keep** items individually. For **Keep**, Happier asks you to confirm what would be lost, including when you select it from a whole-disk scan. The desktop app remembers the view for each machine. Reopening a scanned folder uses the saved scan. Start a new scan to refresh its measurements.
+
+Opening **Free up space** from a low-disk alert preselects verified **Safe** items for that disk. You can deselect any of them. **Undo** restores a trashed worktree's Git registration along with its files. **Put back** waits while the protection policy is unavailable. Happier leaves protected folders out of suggestions and automatic cleanup. Custom durations must fit the setting's precision without rounding.
+
+### Guard
+
+The **Guard** tab controls what Happier may stop on the machine by itself — only idle things it started. Every rule is off until you turn it on, except keeping the machine awake while agents work (**On** by default; **On power** keeps it awake only while plugged in).
+
+- **Memory guard**: frees memory when the machine stays short. Choose the pressure level, how long it must last, and the wait between steps; a live list shows the real candidates and how much each frees (idle browsers, unused dev servers, resumable idle sessions, or the empty Session host). Working or waiting sessions, plain terminals, and anything Happier did not start are never touched. Windows machines report no memory pressure and say so instead.
+- **Idle sessions**: stops finished sessions after a delay you choose, with a countdown in the session list. Choose **Keep running** from the phone alert, desktop banner, or session composer. The phone alert also offers **Stop**. A stopped session's transcript closes with one line saying why, when and what it freed, and your next message wakes it where it left off.
+- **Idle terminals** and **Left-behind processes**: closes idle terminals (off by default) and cleans up leftover processes after an ended session (**Off**, **Ask**, or **Automatic** after a grace period). Both appear once the machine's Happier reports them.
+- **Memory ceiling per session**: Linux only.
+
+**Activity** lists stops and cleanups with the reason and a way back (**Resume**, **Start again**, **Reopen**, **Undo**, **Empty now**), filtered by **Stopped**, **Cleaned up** or **Needs a look** over today, 7 or 30 days. Someone you share the machine with sees the rules without changing them; an offline machine shows its last-known settings.
+
+### Overview and summaries
 
 The first row of the machine list, **Overview**, compares every machine as a **List** (a table) or a **Grid** (one card per machine). The choice is remembered on this device and is also the searchable setting **All machines view**.
 
@@ -272,7 +292,7 @@ The cockpit is the default phone layout for sessions.
 
 The bottom session tab bar can include:
 
-- the current agent tab, named after the backend such as **Claude**, **Codex**, or **OpenCode**
+- the current agent tab, named after the agent such as **Claude**, **Codex**, or **OpenCode**
 - **Files**
 - **Git**
 - **Tabs** for file previews, editors, Review, commit/stash details, and other detail surfaces
@@ -280,7 +300,7 @@ The bottom session tab bar can include:
 
 Every phone bottom bar, the main one included, works the same way. Choose what sits on the bar and what waits in **More** from **More → Customize**, or hold a tab to move or hide just that one; on a session's bar, where holding opens the session switcher, use Customize. When the bar holds more than fits, it scrolls sideways with its first tab fixed, and the selected tab stays in view; nothing moves to More on its own. A page with its own bottom bar, such as a Workflow's editor, takes the bottom of the screen while it shows, and that page's tabs fold into one **More** on its bar. With **Settings → Session → Always swipe between sessions** on, a session's extra tools wait in More instead, so a sideways swipe on the bar keeps switching sessions.
 
-In 0.3 development, selection bars offer **⋯ → Customize bar…**. Choose **In bar** or **In ⋯** and drag actions to reorder them. Each list type remembers its choices on this device; actions remain available when the bar folds them into ⋯ to fit.
+In 0.3 development, selection bars offer **⋯ → Customize bar…**. Choose **In bar** or **In ⋯** and drag actions to reorder them. Each list type remembers its choices on this device; actions remain available when the bar folds them into ⋯ to fit. In a session transcript, **Export selected** opens the export sheet for the selected messages.
 
 Switching cockpit tabs is treated as changing workspace surfaces, not as drilling deeper into browser/native history. Opening a file, Review, a commit, or a transcript file link opens the **Tabs** surface as a detail, so back can return to the list you came from.
 
@@ -335,7 +355,7 @@ It supports:
 - message attachments from your device
 - linked project files from the current workspace
 - included review-comment drafts when review comments are available
-- provider, permission, model, profile, machine, path, checkout, and resume controls when those options apply
+- agent, permission, model, profile, machine, path, checkout, and resume controls when those options apply
 
 The same composer model is used in active sessions and in the new-session flow. In an active session, it sends the next turn. In the new-session flow, it drafts the first message and holds session-start controls until you create the session.
 
@@ -423,17 +443,14 @@ Public release names stay `stable`, `preview`, and `dev`, but actual availabilit
 
 Full matrix (all apps/assets): [Updates](/releases/updates).
 
-## Authentication (keyed vs keyless)
+## Authentication
 
-Happier supports both:
+Happier supports two account modes:
 
-- **Device-key accounts (default)**: end-to-end encrypted by default; users must **restore** access on new devices/browsers by using the account restore flow (for example **Add your phone** on a signed-in computer, or **Login with secret key instead**).
-- **Keyless accounts (enterprise, activation pending)**: the target flow uses a
-  token-only credential with zero Account E2EE material and can sign in seamlessly
-  across devices. The complete external-auth/UI/daemon flow remains
-  activation-closed until the server's plaintext-account rollout gates pass.
+- **Device-key accounts (default)**: end-to-end encrypted by default; restore access on new devices or browsers with **Add your phone** on a signed-in computer or **Login with secret key instead**.
+- **Keyless accounts (enterprise, not yet active)**: uses a token-only credential without account E2EE material so users can sign in across devices without a recovery key. The complete external-auth, UI, and daemon flow remains unavailable until the server's plaintext-account rollout gates pass.
 
-The app discovers available login and signup options from your server via `GET /v1/features` and renders what the server advertises.
+The app discovers available login and signup options from your server and renders what the server advertises.
 
 ### Device linking, restore, and terminal QR flows
 
@@ -441,15 +458,18 @@ In the app, these are different flows:
 
 - **Add your phone** shows a QR code on a signed-in desktop/web app so a phone can join the same account
 - **Restore account** is the logged-out flow for joining an existing account on a new device
-- **Scan QR to connect terminal** approves a CLI/background-service connection and does not sign a new phone/browser into the UI
+- **Scan QR to connect terminal** approves a CLI or daemon connection and does not sign a new phone or browser into the UI
 - **Enter URL manually** is the fallback when you cannot scan
 
 On phones and mobile-sized web browsers with camera support, Happier opens the account-restore scanner first. On larger web/desktop layouts, Happier shows a QR code that another signed-in device can scan instead.
 
 If you self-host and your current server is `localhost`, Happier may intentionally omit the server URL from mobile QR/deep links. In that case, first configure the phone to a reachable server URL (LAN IP, Tailscale, or a public domain), then retry.
 
-User guide: [Features → Device linking & restore](/accounts/device-linking-and-restore)
+## Related
 
-For operator configuration, see:
-- [Server Auth](/self-hosting/auth)
-- [Encryption & plaintext storage](/self-hosting/encryption)
+- [Device linking and restore](/accounts/device-linking-and-restore)
+- [Homes](/accounts/multi-server)
+- [Setup wizard](/apps/setup-wizard)
+- [Daemon and user service](/apps/daemon)
+- [Server authentication](/self-hosting/auth)
+- [Encryption and plaintext storage](/self-hosting/encryption)

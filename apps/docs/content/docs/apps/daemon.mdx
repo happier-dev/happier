@@ -1,117 +1,196 @@
 ---
-title: Background service
-description: Run Happier in the background for sessions, remote control, and headless servers.
+title: Daemon and user service
+description: Run the Happier daemon in the background for remote sessions, terminals, and headless servers.
 ---
 
-## What is the background service?
+Run the Happier **daemon** on a machine to keep sessions alive, start new sessions remotely from the app, and support embedded terminals, agent logins, and local memory search without keeping a terminal open. Install it as a **service** (`happier service`) so it starts automatically after login. Throughout this page, *relay* and *server* name the same sync service.
 
-The Happier **background service** keeps Happier available on your machine.
+## How the daemon and service work
 
-In practice, it starts and manages sessions even when you do not have a terminal open. This is especially important for features like **remote start** from the app or web UI: the local runtime on your computer receives that request and launches the session locally.
+- **Daemon** (`happier daemon`): the running background process on your machine that connects to your relay, starts and manages sessions, and answers remote requests.
+- **Service** (`happier service`): the OS autostart registration (LaunchAgent on macOS, `systemd --user` on Linux, Scheduled Task on Windows) that keeps the daemon running after login or reboot.
 
-It also helps the CLI:
+You can run the daemon in two ways:
 
-- keep long-running sessions alive
-- reconnect to and manage existing sessions
-- support remote control / orchestration features without requiring your terminal to stay open
+- **On-demand**: start it when you need it (some CLI commands start it automatically).
+- **Automatic startup (recommended)**: install it as a user service so your machine stays ready to start sessions remotely at any time, including on headless servers or laptops you control from another device.
+
+## Common commands
+
+```bash
+happier service status
+happier service start
+happier service stop
+happier service list
+happier service logs
+```
+
+`happier daemon ...` manages the running daemon directly and remains available alongside `happier service ...`.
+
+## Install as a user service
+
+Install automatic startup for your current default server profile:
+
+```bash
+happier service install
+```
+
+Check status, preview an install plan, or restart the service:
+
+```bash
+happier service status
+happier service install --dry-run
+happier service restart
+```
+
+Platform notes:
+
+- **macOS**: LaunchAgent
+- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path.
+- **Windows**: Scheduled Task (user-level). Run `happier service paths` to print the Scheduled Task name and wrapper path.
+
+To remove automatic startup:
+
+```bash
+happier service uninstall
+```
+
+## What depends on the daemon
+
+### Embedded terminal
+
+The in-app embedded terminal depends on the daemon to create the terminal session on your machine, reconnect after refresh or navigation, stream output to the app, and resize or restart the terminal. If the daemon is stopped or the machine is unreachable, the embedded terminal cannot connect. See [Embedded terminal](/extras/embedded-terminal).
+
+### Agent authentication and provider support
+
+Agent login flows in Agent settings run the real agent CLI on the target machine through the daemon, streaming terminal output back to the app, detecting login URLs, and refreshing machine-local auth state after login exits. Model provider probing, local discovery, and scoped credential materialization also run in the daemon rather than the browser. See [Agent authentication](/agents/provider-authentication) and [Provider integrations](/agents/provider-integrations).
+
+### Local memory search
+
+Local memory search runs in the daemon to build the machine-local index, maintain light or deep transcript indexing, run optional local embedding models, and answer queries from the app. Because the index is machine-local, memory search is scoped to the machine where the daemon runs. See [Local memory search](/organize/local-memory-search).
+
+## Release lanes
+
+The daemon follows the CLI release lane you installed on that machine:
+
+- `stable` CLI install → stable daemon runtime
+- `preview` CLI install → preview daemon runtime
+- `dev` CLI install → dev daemon runtime
+
+Default-following automatic startup tracks the selected managed release channel. To inspect or change that default:
+
+```bash
+happier self release-channel status
+happier self release-channel use stable
+happier self release-channel use preview
+happier self release-channel use dev
+```
+
+When you change the default release channel, Happier syncs the shims and runs or prompts for a service restart when a default-following service is installed.
+
+Updater commands stay specific to each lane:
+
+```bash
+happier self update
+hprev self update
+hdev self update
+```
+
+There is no separate public daemon installer endpoint. Install the CLI first, then use setup or service commands on the machine you want to configure.
+
+### Refresh session runners after a CLI update
+
+Restarting the daemon preserves sessions. Each session runner continues using the CLI runtime it started with. To refresh eligible stale runners yourself, run `happier daemon restart-session-runners`; add `--dry-run` to preview.
+
+In 0.3 development builds, runner refresh skips native background work, including agent tasks and shells. A successful check that reports unknown activity can still allow refresh. If the check fails, refresh is refused. Run the command again after the work finishes. Active child runs finish before replacement. The app asks before a manual restart when background work is observed. Restarting may stop that work, while child runs still finish before replacement.
+
+In development builds, you can opt in to automatic refresh at daemon startup:
+
+```bash
+hdev daemon restart-session-runners --on-update on
+```
+
+This setting is off by default and is read each time the daemon starts, including after a CLI update or service restart. The pass skips runners already current and runners the daemon observes as busy, including active turns and native background work. An unavailable native-activity observation also prevents replacement. Skipped runners are not retried automatically; run `hdev daemon restart-session-runners` later when ready.
+
+Activity notifications can be missed while the daemon is unavailable, so an automatic pass could interrupt active work the daemon did not observe. Keep the setting off and use the manual command if you want to choose when runners restart. Turn it off again with `hdev daemon restart-session-runners --on-update off`.
+
+### Side-by-side installs
+
+You can install all three public lanes side by side (`happier`, `hprev`, `hdev`) without overwriting each other. Runtime state and automatic startup entries (LaunchAgent, systemd unit, or Scheduled Task) stay separate per release lane. To inspect the exact service name, label, or unit on your platform:
+
+```bash
+happier service paths
+hprev service paths
+hdev service paths
+```
+
+Recommendation: keep only one lane's automatic startup entry enabled for a given relay profile unless you have a specific reason to run multiple local daemons concurrently.
+
+## Headless authentication
+
+On headless servers or anywhere without an interactive TTY, run:
+
+```bash
+happier auth login --no-open --method web
+```
+
+This prints an authorization URL and waits until you approve it in your browser. If the request expires, rerun the command.
+
+### Remote pairing over SSH
+
+If you have SSH access, run this from a machine already authenticated to the Home you want the remote machine to join:
+
+```bash
+happier auth pair-remote --ssh user@host --json
+```
+
+This carries the selected Home's target through remote request, local approval, and credential write without copy-pasting URLs. To target another saved Home without changing the default, use `happier --server <saved-home> auth pair-remote --ssh user@host --json`.
+
+## Shared tool caches
+
+<Callout type="info">
+  **Development only:** Shared tool cache inheritance is in unreleased 0.3 builds.
+</Callout>
+
+New native agent sessions that run as the daemon's OS user on the same machine without agent isolation inherit `PLAYWRIGHT_BROWSERS_PATH` when set, plus `XDG_CACHE_HOME` on Linux or `LOCALAPPDATA` on Windows. Install Playwright's browsers using the same cache path set in the daemon environment, then restart the daemon after changing that environment.
+
+A launch profile or explicit session value can override the daemon default. Set other tool-specific variables in the profile or session request. When work runs under another OS user or on another machine, configure any shared cache on the machine and under the OS user that actually runs the agent.
 
 ## Machine Pools
 
-Machine Pools are a per-Home capability. A self-hosted Home offers them unless its
-operator sets `HAPPIER_FEATURE_MACHINES_POOLS__ENABLED` to a false value.
-
-> **Availability:** Machine Pools are in the current unreleased 0.3 checkout. Outside the explicitly marked development sections, this page describes the released background service. Stable 0.2 has no Pools — check the version of the server binary you are running.
-
-A Machine Pool is a named group of your own persistent Machines on one Home. In
-**Settings → Machines**, you can create a Pool, give it an optional description,
-enable or disable members, and place members in priority tiers. Offline Machines can
-stay in a Pool so you can configure or repair it before they reconnect.
-
-In current 0.3 development, a Team administrator can share a Pool they manage with
-that Team. The Account keeps custody of its Machines and the Pool's member list.
-Team members can see the Pool's name and description, but sharing does not reveal
-its Machine list or let members start sessions directly on those Machines.
-
-A Team Machine preset can use the shared Pool as its controller location. With
-**Members may create** enabled on the preset, a member chooses the preset in
-**New Session** and receives a fresh guest Machine enrolled to their own Account.
-Happier chooses one eligible, connected controller from the Pool when creating the
-guest. The preset's creation cap and retention rules still apply. See
-[Team pools and presets](/accounts/teams#team-pools-and-presets-in-03-development).
-
-Each save replaces the whole definition together: its details, enabled members, and
-tiers share one revision. If another device saved the Pool first, Happier reports the
-conflict and keeps your unsaved form so you can reload the current definition. Empty
-Pools are valid. Deleting a Pool leaves already selected exact Machines unchanged
-and does not delete Machines or stop Sessions running on them. A shared credential
-that uses the Pool as its broker location loses that location and needs a new one
-before brokered use can continue.
-
-Pool names, descriptions, membership, and priority settings are administration data
-that the Home can read, including when your Account uses end-to-end encryption. Do
-not put secrets in a Pool name or description. Machine and Session content keeps its
-existing encryption behavior.
-
-In **New Session**, a Pool appears in the same **Run on** picker you already use to
-choose a specific machine. Happier asks that Home to choose an available member from the
-first eligible priority tier, then starts the session on the returned exact Machine.
-Machines in the same tier are spread deterministically across separate session
-requests.
-
-Availability is an observation, not stored capacity. A Pool can therefore remain
-visible while its Home is signed out, loading, or temporarily unable to observe
-Machine presence, but it is unavailable for a new selection until that Home has a
-current projection. A failed request keeps the definition or draft available for
-recovery. Refresh the Home, choose a specific Machine, or deliberately choose the
-Pool again; Happier does not silently rotate an existing exact target.
-
-The background service receives that exact Machine target and, when it advertises
-support, a small informational Pool origin. Without that support, Happier omits the
-origin before starting the Session. The service does not monitor the Pool or
-automatically move, retry, or fail over the session if the chosen Machine becomes
-unavailable. Pool availability means a
-member is generically connected; the usual Agent, Provider, folder, permission, and
-launch checks still apply before a session can start.
-
-Machine Pool support is decided separately for each Home. A current client hides
-Pool controls for a Home that does not advertise the feature — see [feature
-environment variables](/self-hosting/feature-env) — while ordinary exact-Machine
-session creation continues to work there. Saves notify your other connected
-clients through the Account change feed; the notification carries only the Pool
-identity, and each client reloads the definition from that same Home.
-
-Six generated Actions are also exposed for listing, reading, creating,
-updating, deleting, and resolving Machine Pools. They use the same
-authenticated Home and Account permissions as the UI. They do not make Pool
-membership a permission grant.
-
-<Callout type="warning">
-  A **Machine Pool** chooses where work runs. A **Connected Service Pool** groups
-  credential sources. They are separate features even where both appear near a
-  Session workflow. Choosing a Machine Pool never grants connected-service access.
-
-  A [shared Team credential](/accounts/team-credentials) can use a personal Machine
-  Pool as its broker location. For a new broker connection, the source-owning Machines
-  report whether that credential source is usable without returning credentials or
-  settings; the Home selects one eligible exact Machine, and the ordinary broker path
-  continues there. Capacity-aware admission remains deferred. Team publication
-  retains the Pool's Account custodian; it does not transfer Machine ownership.
-  Machine sharing is incomplete 0.3 development work and has not shipped.
+<Callout type="info">
+  **Availability:** Machine Pools are in unreleased 0.3 development builds. Stable 0.2 has no Pools. A self-hosted Home offers them unless its operator sets `HAPPIER_FEATURE_MACHINES_POOLS__ENABLED` to false.
 </Callout>
 
-For the surrounding launch flow, see [Start a new session](/sessions/start-a-session).
-When starting from a project or an existing Session, also see [New session
-shortcuts](/sessions/new-session-shortcuts).
+A Machine Pool is a named group of your own persistent machines on one Home. In **Settings → Machines**, you can create a Pool, give it an optional description, enable or disable members, and place members in priority tiers. Offline machines can stay in a Pool so you can configure or repair it before they reconnect.
+
+In 0.3 development builds, a Team administrator can share a Pool they manage with that Team. The Account keeps custody of its machines and the Pool's member list. Team members can see the Pool's name and description, but sharing does not reveal its machine list or let members start sessions directly on those machines.
+
+A Team machine preset can use the shared Pool as its controller location. With **Members may create** enabled on the preset, a member chooses the preset in **New Session** and receives a fresh guest machine enrolled to their own Account. Happier chooses one eligible, connected controller from the Pool when creating the guest, subject to the preset's creation cap and retention rules. See [Team pools and presets](/accounts/teams#team-pools-and-presets-in-03-development).
+
+Each save replaces the whole definition together (details, enabled members, and tiers share one revision). If another device saved the Pool first, Happier reports the conflict and keeps your unsaved form so you can reload. Empty Pools are valid. Deleting a Pool leaves already selected exact machines unchanged and does not delete machines or stop running sessions. A shared credential that uses the Pool as its broker location loses that location and needs a new one before brokered use can continue.
+
+Pool names, descriptions, membership, and priority settings are administration data that the Home can read, even when your Account uses end-to-end encryption. Do not put secrets in a Pool name or description. Machine and session content keeps its existing encryption behavior.
+
+In **New Session**, a Pool appears in the **Run on** picker alongside specific machines. Happier asks that Home to choose an available member from the first eligible priority tier and starts the session on that exact machine, spreading requests across machines in the same tier. Availability is an observation rather than stored capacity: if a Home is signed out, loading, or cannot observe machine presence, the Pool stays unavailable until presence refreshes. The daemon receives the chosen exact machine and does not monitor the Pool or fail over a session if that machine later goes offline. Usual agent, provider, folder, permission, and launch checks still apply.
+
+Machine Pool support is decided separately for each Home; clients hide Pool controls for Homes that do not advertise the feature (see [feature environment variables](/self-hosting/feature-env)).
+
+If a Pool is unavailable, refresh its Home and select the Pool again, or choose a specific machine. Exact-machine selection also works on Homes without Pools.
+
+<Callout type="warning">
+  A **Machine Pool** chooses where work runs. A **Connected Service Pool** groups credential sources. They are separate features even where both appear near a session workflow: choosing a Machine Pool never grants connected-service access.
+
+  A [shared Team credential](/accounts/team-credentials) can use a personal Machine Pool as its broker location. For a new broker connection, the source-owning machines report whether that credential source is usable without returning credentials or settings; the Home selects one eligible exact machine, and the ordinary broker path continues there. Team publication retains the Pool's Account custodian and does not transfer machine ownership.
+</Callout>
 
 ## Machine roles
 
 <Callout type="info">
-  **Development only:** Machine roles are unreleased 0.3 source. Stable and
-  preview Machines run every role, as they always have.
+  **Development only:** Machine roles are unreleased 0.3 behavior. Stable and preview machines run every role.
 </Callout>
 
-Each Machine runs a set of roles. You choose them under **Security → Roles** on
-the Machine page, or with `happier machines roles list|get|set`:
+Each machine runs a set of roles. Choose them under **Security → Roles** on the Machine page, or with `happier machines roles list|get|set`:
 
 | Role | What it runs |
 | --- | --- |
@@ -125,180 +204,35 @@ the Machine page, or with `happier machines roles list|get|set`:
 | Voice | Local voice models |
 | Local tools | Browser, computer use, simulators and process tools |
 
-- A Machine with no saved roles runs all of them. Existing Machines need no change.
-- Initial roles depend on the enrollment type. A server runs Sessions,
-  Credential broker, Workspaces and Relay. A deploy target runs Deployments
-  and Sessions. A sandbox that enrolls as a guest process runs Sessions.
-  Happier-created isolation guests start with Credential broker off unless the
-  Preset enables it. You can also enable it for a guest under **Security → Roles**.
-- Work for a role that is off is refused by that Machine with
-  `machine_role_inactive`, and Happier does not pick that Machine for it. A Machine
-  with Sessions off is never the default for a new session.
-- Turning Sessions off lets running sessions finish; new ones are refused.
-- Turning Local tools off stops the managed browser, simulator preview and computer
-  use on that Machine right away, and deletes the browser profiles that belonged to
-  sessions or were temporary; they start again when you turn the role back on.
-- Turning Credential broker off stops lending that Machine's accounts right away,
-  and Happier stops sending brokered requests to it.
-- Turning Work intake off stops channel intake on that Machine right away: the
-  Channels, Discord and Slack supervisors stop receiving and delivering conversation
-  messages there. Alerts and channel actions still work. Turning it back on starts
-  them again without restarting the daemon. Plugins list the parts they add to a
-  role under that role.
-- Only the Machine's owner or an administrator can change roles. Agents need your
-  approval.
-- Plugins can add roles, or add their work to a built-in role. Channels run as part
-  of Work intake, Machine services as part of Deployments, and the CLIProxyAPI
-  gateway as part of Credential broker.
+- A machine with no saved roles runs all of them; existing machines need no change.
+- Initial roles depend on the enrollment type: a server runs Sessions, Credential broker, Workspaces, and Relay; a deploy target runs Deployments and Sessions; a sandbox that enrolls as a guest process runs Sessions. Happier-created isolation guests start with Credential broker off unless the preset enables it (you can enable it under **Security → Roles**).
+- Work for a disabled role is refused by that machine, and Happier does not pick that machine for it. A machine with Sessions off is never the default for a new session.
+- Turning Sessions off lets running sessions finish while refusing new ones.
+- Turning Local tools off immediately stops the managed browser, simulator preview, and computer use on that machine, and deletes session or temporary browser profiles; they start again when you turn the role back on.
+- Turning Credential broker off immediately stops lending that machine's accounts and stops brokered requests to it.
+- Turning Work intake off immediately stops channel intake (Channels, Discord, and Slack supervisors) on that machine without restarting the daemon; alerts and channel actions still work.
+- Only the machine's owner or an administrator can change roles. Agents need your approval.
+- Plugins can add roles or attach their work to a built-in role (for example, Channels run under Work intake, Machine services under Deployments, and the CLIProxyAPI gateway under Credential broker).
 
-## Embedded terminal support
+## The desktop app's own service
 
-The in-app embedded terminal also depends on the background service.
+<Callout type="info">
+  **Availability:** In unreleased 0.3 builds. Stable 0.2 desktop setup follows the default server profile.
+</Callout>
 
-That is what allows Happier to:
-
-- create the terminal session on your machine,
-- reconnect to that same terminal after refresh/navigation,
-- stream output back into the app UI,
-- resize and restart the terminal from the app.
-
-If the background service is not running or the machine is unreachable, the embedded terminal cannot work.
-
-Full guide: [Embedded terminal](/extras/embedded-terminal).
-
-## Agent authentication and Provider support
-
-Agent login flows in Agent settings depend on the background service because Happier runs the real Agent CLI on the target machine. Provider probing, local discovery, and scoped credential materialization also happen in the background service rather than the browser.
-
-That is what allows Happier to:
-
-- launch Agent login commands on the selected machine
-- stream the Agent's terminal output back into the app
-- detect URLs printed during login flows
-- refresh machine-local auth state after the login flow exits
-
-Full guides: [Agent authentication](/agents/provider-authentication) and [Provider integrations](/agents/provider-integrations).
-
-## Local memory search support
-
-Local memory search also depends on the background service.
-
-That is what allows Happier to:
-
-- build the machine-local memory index
-- maintain light or deep transcript indexing in the background
-- run optional local embeddings models on the machine
-- query the local index from the app/web UI
-
-Because the index is machine-local, memory search is scoped to the specific machine where the background service runs.
-
-Full guide: [Local memory search](/organize/local-memory-search).
-
-## When does it run?
-
-You can run it in two ways:
-
-- **On-demand**: start it when you need it (some CLI commands may start it automatically).
-- **Automatic startup (recommended)**: install it as a **user service** so it starts after login and keeps running in the background.
-
-Why automatic startup is recommended:
-
-- It makes your machine **ready to start sessions remotely** at any time.
-- It avoids “why can’t I start a session?” situations where the background service simply is not running yet.
-- It’s the smoothest experience on headless servers (or laptops you want to control remotely).
-
-## Common commands
-
-```bash
-happier service status
-happier service start
-happier service stop
-happier service list
-happier service logs
-```
-
-`happier daemon ...` remains available as a legacy alias for background-service commands.
-
-## Release lanes
-
-The background service follows the CLI/runtime lane you installed on that machine:
-
-- `stable` CLI install -> stable background-service runtime
-- `preview` CLI install -> preview background-service runtime
-- `dev` CLI install -> dev background-service runtime
-
-Default-following automatic startup tracks the selected managed release channel. To inspect or change that default:
-
-```bash
-happier self release-channel status
-happier self release-channel use stable
-happier self release-channel use preview
-happier self release-channel use dev
-```
-
-When you change the default release channel, Happier syncs the shims and runs or prompts for the background-service restart follow-up when a default-following automatic startup entry is installed.
-
-Updater commands stay lane-specific:
-
-```bash
-happier self update
-hprev self update
-hdev self update
-```
-
-There is no separate public background-service installer endpoint today. Install the CLI first, then use setup or service commands on the machine you want to configure.
-
-### Refresh session runners after a CLI update
-
-Restarting the daemon preserves sessions. Each session runner continues using the CLI runtime it started with.
-To refresh eligible stale runners yourself, run `happier daemon restart-session-runners`; add `--dry-run` to preview.
-
-In 0.3 development builds, runner refresh skips native background work, including Agent tasks and shells.
-A successful unknown native report permits refresh; a failed activity read refuses it. Run the command again after the work
-finishes. Active child runs finish before replacement. The app asks before a manual restart when background
-work is observed; restarting may stop that work, while child runs still finish before replacement.
-
-In development builds, you can opt in to automatic refresh at daemon startup:
-
-```bash
-hdev daemon restart-session-runners --on-update on
-```
-
-This setting is off by default and is read each time the daemon starts, including after a CLI update or service restart.
-The pass skips runners already current and runners the daemon observes as busy, including persisted active turns
-and native background work. An unavailable native-activity observation also prevents replacement.
-Skipped runners are not retried automatically; run `hdev daemon restart-session-runners` later when ready.
-
-Activity notifications can be missed while the daemon is unavailable. The automatic pass can then interrupt active work
-that the daemon has not observed. Keep the setting off and use the manual command if you need to choose when runners restart.
-Turn it off again with `hdev daemon restart-session-runners --on-update off`.
-
-### Side-by-side installs (stable vs preview vs dev)
-
-You can install all three public lanes side-by-side (`happier`, `hprev`, `hdev`) without them overwriting each other.
-
-Runtime state is lane-scoped, and automatic startup entries (LaunchAgent/systemd/Scheduled Task) use lane-scoped service identifiers.
-To inspect the exact service name/label/unit on your platform, run:
-
-```bash
-happier service paths
-hprev service paths
-hdev service paths
-```
-
-Recommendation: keep only one lane’s automatic startup entry enabled for a given Relay profile unless you have a specific reason to run multiple local runtimes concurrently.
-
-### The desktop app's own service
-
-> **Availability:** in the current unreleased 0.3 checkout. Stable 0.2 desktop setup follows the default server profile.
-
-Each Home runs its own background service. When the desktop app sets up this computer for a Home it selected, such as your Personal Home, it:
+Each Home runs its own service. When the desktop app sets up this computer for a Home it selected, such as your Personal Home, it:
 
 - saves that Home as a server profile **without making it your default**, so `happier` in your terminal keeps using the server you chose;
-- installs a service **pinned** to that Home, next to any service you set up yourself (Cloud, a self-hosted server, another account) — it never repoints or restarts yours;
-- when asked to replace conflicting services, removes only the ones serving that same Home, never other Homes' services.
+- installs a service **pinned** to that Home, alongside any service you set up yourself (Happier Cloud, a self-hosted server, another account) without repointing or restarting yours;
+- removes only conflicting services serving that same Home when asked to replace them, never other Homes' services.
 
-The app decides which service serves a Home from the services that exist, not from your terminal's current server: a Home's own pinned service stays its service even if you later run `happier server use` for that Home, and a Home with no service gets its own pinned one. Only when your existing default-following service already serves that Home (your terminal follows it and the Home has no pinned service) does the app use it instead of adding a second one. If you run `happier server use` for a Home whose own pinned service is running, your default background service stands by for it rather than running a second daemon for the same Home: the command names the Home's service and offers to restart the default one only so it stops serving the server you left, and the default service follows the next server you select. If you stop the Home's own service, the default background service serves that Home again. The app's Settings, tray and status all describe and control the service of the Home the app is using, not whichever server your terminal follows. If the CLI has two saved profiles for the same address (for example after you erased and recreated your Personal Home), the app picks the one for that exact Home and refuses to guess when it cannot tell. Desktop setup also needs a CLI that can save a server profile without selecting it; with an older CLI it stops with a named error instead of switching your terminal's server.
+How the app picks which service serves a Home:
+
+- A Home's own pinned service stays its service even if you later run `happier server use` for that Home, and a Home with no service gets its own pinned one.
+- Only when your existing default-following service already serves that Home (your terminal follows it and the Home has no pinned service) does the app reuse it instead of adding a second one.
+- If you run `happier server use` for a Home whose own pinned service is running, your default service stands by rather than running a second daemon for the same Home. The command names the Home's service and offers to restart the default one only so it stops serving the server you left; if you stop the Home's own service, the default service serves that Home again.
+- The app's Settings, tray, and status always describe and control the service for the Home the app is using, not whichever server your terminal follows.
+- If the CLI has two saved profiles for the same address (for example after erasing and recreating your Personal Home), the app picks the one for that exact Home and refuses to guess when it cannot tell. Desktop setup also requires a CLI that can save a server profile without selecting it; with an older CLI it stops with an error instead of switching your terminal's server.
 
 The desktop app also never switches your default release channel: a preview app next to a stable CLI keeps `happier` on stable.
 
@@ -308,83 +242,11 @@ To see every installed service and which Home it serves:
 happier service list
 ```
 
-## Always-on: install as a user service
-
-Install for your current default server profile:
-
-```bash
-happier service install
-```
-
-Advanced lifecycle control (and dry-run planning):
-
-```bash
-happier service status
-happier service install --dry-run
-happier service restart
-```
-
-Platform notes:
-
-- **macOS**: LaunchAgent
-- **Linux**: `systemd --user`, with `systemctl` available and a working systemd user session. Linux systems without systemd cannot use this automatic startup path.
-- **Windows**: Scheduled Task (user-level)
-
-To remove it:
-
-```bash
-happier service uninstall
-```
-
-On Windows, `happier service paths` prints the Scheduled Task name and wrapper path.
-
-## Headless authentication (no TTY)
-
-On headless servers (or anywhere you don’t have an interactive TTY), use:
-
-```bash
-happier auth login --no-open --method web
-```
-
-This prints an authorization URL and waits until you approve it in your browser (the request can expire; if it does, rerun the command).
-
-### Recommended: remote pairing over SSH
-
-If you have SSH access, run this from a machine already authenticated to the Home you want the remote machine to join:
-
-```bash
-happier auth pair-remote --ssh user@host --json
-```
-
-This carries the selected Home's strict target through remote request, local approval, and credential write without copy/pasting URLs. To target another saved Home without changing the default, use `happier --server <saved-home> auth pair-remote --ssh user@host --json`. URL-only flags remain advanced HTTPS compatibility aliases.
-
 ## Troubleshooting
-
-### Processes in the development build
-
-The current unreleased 0.3 daemon supplies the [Processes](/accounts/processes)
-view: ownership evidence, resource observations and reviewed process Actions.
-This is development-only behavior; the integrated authenticated journey is not
-yet verified. Stopping a session, or observing its runner exit, also ends its
-proven remaining processes through the same lifecycle controls. A process that
-may belong to an ended owner is offered as Left behind only after two matching
-observations at least a minute apart.
-
-Process sampling pauses when no surface is watching; bounded owner-exit and
-daemon-start cleanup checks are separate from live viewing. Restarting the
-daemon loses its temporary process history and starts confirmation again for
-leftovers. A read failure does not mean that every process ended. On macOS and
-Windows, a missing native helper makes process facts unavailable—check the
-machine's installation before retrying.
-
-In this development build, `hdev doctor clean` stops stale daemons of the local
-Home and then asks an interactive person to review the confirmed Left behind
-set when the daemon can answer. It is not a blanket cleanup of every related
-process. See [the CLI process guide](/apps/cli).
 
 ### Connection and repair checks
 
-In unreleased 0.3 builds, detached launches retain native fatal stderr under `$HAPPIER_HOME_DIR/logs/*-pid-<launcher PID>-*-stderr-daemon.log`; daemon startup records its own PID inside, and the existing daemon-log retention policy owns cleanup.
+In unreleased 0.3 builds, detached launches retain native fatal stderr under `$HAPPIER_HOME_DIR/logs/*-pid-<launcher PID>-*-stderr-daemon.log`; daemon startup records its own PID inside, and the daemon-log retention policy owns cleanup.
 
 - **Check status**: `happier service status`
 - **Find logs**: `happier service logs`
@@ -393,28 +255,31 @@ In unreleased 0.3 builds, detached launches retain native fatal stderr under `$H
 
 ### Linux without systemctl
 
-If `systemctl` is unavailable, automatic startup cannot be installed. After signing in, check
-`happier daemon status`. If no daemon is running for the selected relay, start one manually:
+If `systemctl` is unavailable, automatic startup cannot be installed. After signing in, check `happier daemon status`. If no daemon is running for the selected relay, start one manually:
 
 ```bash
 happier daemon start
 ```
 
-This starts the daemon for the current machine session; it does not arrange startup after login
-or reboot. Missing `systemctl` in your shell does not prove systemd is stopped. Manual recovery
-does not disable an existing service: if its automatic startup resumes later, that service can
-take over a conflicting manually started daemon under the existing ownership rules.
+This starts the daemon for the current machine session without arranging startup after login or reboot. Missing `systemctl` in your shell does not prove systemd is stopped, and manual recovery does not disable an existing service: if automatic startup resumes later, that service can take over a conflicting manually started daemon.
 
-In unreleased 0.3 builds, manual `daemon start` waits up to its configured startup
-reporting interval (60 seconds by default). If Home connectivity or other
-preparation is still pending, it returns **starting** and the available daemon log
-path; `--json` returns `status: "starting"`. The detached daemon continues trying
-to connect. This result does not mean the Machine is ready. Use `daemon status`
-to inspect it or `daemon stop` to cancel a manual startup. A daemon owned by an
-automatic startup service still requires `service stop`.
+In unreleased 0.3 builds, manual `daemon start` waits up to its configured startup reporting interval (60 seconds by default). If Home connectivity or other preparation is still pending, it returns **starting** and the daemon log path (`status: "starting"` with `--json`). The detached daemon continues trying to connect, so this result does not mean the machine is ready. Use `happier daemon status` to inspect it or `happier daemon stop` to cancel a manual startup. A daemon owned by an automatic startup service still requires `happier service stop`.
 
-The development CLI checks for missing service commands before installation or doctor repair
-changes service definitions. It also lets manual startup proceed past readable leftover systemd
-units when `systemctl` is absent. Running daemon ownership and unreadable service state still
-protect against conflicting starts. This correction is not yet established as available in a
-published stable or preview release.
+The development CLI checks for missing service commands before installation or doctor repair changes service definitions, and lets manual startup proceed past readable leftover systemd units when `systemctl` is absent. Running daemon ownership and unreadable service state still protect against conflicting starts.
+
+### Processes in 0.3 development builds
+
+The unreleased 0.3 daemon supplies the [Processes](/accounts/processes) view: ownership evidence, resource observations, and reviewed process actions. Stopping a session, or observing its runner exit, also ends its proven remaining processes through the same lifecycle controls. A process that may belong to an ended owner is offered as **Left behind** only after two matching observations at least a minute apart.
+
+Process sampling pauses when no surface is watching; owner-exit and daemon-start cleanup checks run separately from live viewing. Restarting the daemon clears its temporary process history and restarts leftover confirmation. A read failure does not mean every process ended. On macOS and Windows, a missing native helper makes process facts unavailable — check the machine's installation before retrying.
+
+In 0.3 development builds, `hdev doctor clean` stops stale daemons of the local Home and asks an interactive user to review confirmed **Left behind** processes when the daemon can answer. It is not a blanket cleanup of every related process.
+
+## Related
+
+- [App](/apps/app)
+- [CLI](/apps/cli)
+- [Start a new session](/sessions/start-a-session)
+- [New session shortcuts](/sessions/new-session-shortcuts)
+- [Processes](/accounts/processes)
+- [Homes](/accounts/multi-server)
