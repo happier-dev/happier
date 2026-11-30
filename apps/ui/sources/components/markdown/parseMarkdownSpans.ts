@@ -2,10 +2,17 @@ import type { MarkdownSpan } from "./parseMarkdown";
 import { normalizeMarkdownLinkUrl } from './enriched/enrichedMarkdownLinkHandling';
 
 // Streaming repair completes partial markup before parsing. Keep literal delimiters in finished text.
-// Whole literals only: on native, Babel rewrites named groups and drops the names from `.source`,
-// so a RegExp rebuilt from sources matches with `groups` undefined.
-const pattern = /\*\*(?<bold>.+?)\*\*|\*(?<italic>[^\s*](?:[^*]*[^\s*])?)\*|\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?|`(?<code>[^`]+)`/g;
-const boldContentPattern = /`(?<code>[^`]+)`|\[(?<linkText>[^\]]+)\](?:\((?<destination>[^)]+)\))?/g;
+// Positional groups only: Babel emulates named groups with a RegExp subclass, and Hermes' matchAll
+// ignores subclasses, so `match.groups` is undefined on native.
+const linkPattern = /\[([^\]]+)\](?:\(([^)]+)\))?/;
+const codePattern = /`([^`]+)`/;
+const pattern = new RegExp([
+    /\*\*(.+?)\*\*/,
+    /\*([^\s*](?:[^*]*[^\s*])?)\*/,
+    linkPattern,
+    codePattern,
+].map((token) => token.source).join('|'), 'g');
+const boldContentPattern = new RegExp(`${codePattern.source}|${linkPattern.source}`, 'g');
 
 const autoLinkPattern = /\b((?:https?:\/\/|www\.)[^\s<]+)/g;
 const trailingPunctuationPattern = /[.,)\]}]+$/;
@@ -56,7 +63,7 @@ function parseBoldSpans(inner: string, header: boolean): MarkdownSpan[] {
     let lastIndex = 0;
 
     for (const match of inner.matchAll(boldContentPattern)) {
-        const { linkText, destination } = match.groups!;
+        const [, , linkText, destination] = match;
         // Keep code and unfinished link syntax literal inside bold text.
         if (!linkText || !destination) continue;
         if (match.index > lastIndex) {
@@ -80,7 +87,7 @@ export function parseMarkdownSpans(markdown: string, header: boolean) {
             spans.push(...splitPlainTextWithAutoLinks(plainText));
         }
 
-        const { bold, italic, linkText, destination, code } = match.groups!;
+        const [, bold, italic, linkText, destination, code] = match;
         if (bold) {
             spans.push(...parseBoldSpans(bold, header));
         } else if (italic) {

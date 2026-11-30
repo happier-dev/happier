@@ -9,7 +9,7 @@ import type { parseMarkdownSpans as Parse } from './parseMarkdownSpans';
 
 const appRequire = createRequire(import.meta.url);
 
-it('parses styled spans after the native named-group regex transform', () => {
+it('parses styled spans with the native regex transform and Hermes matchAll', () => {
     const filename = fileURLToPath(new URL('./parseMarkdownSpans.ts', import.meta.url));
     const compiled = transformSync(readFileSync(filename, 'utf8'), {
         filename, babelrc: false, configFile: false,
@@ -28,9 +28,16 @@ it('parses styled spans after the native named-group regex transform', () => {
     };
     new Function('require', 'module', 'exports', compiled.code)(requireBoundary, module, module.exports);
 
-    expect(module.exports.parseMarkdownSpans('**[site](https://example.com)** and `x`', false)).toEqual([
-        { text: 'site', url: 'https://example.com', styles: ['bold'] },
-        { text: ' and ', url: null, styles: [] },
-        { text: 'x', url: null, styles: ['code'] },
-    ]);
+    // Hermes has no RegExp species: matchAll iterates a plain RegExp copy, bypassing Babel's group-adding exec.
+    const species = Object.getOwnPropertyDescriptor(RegExp, Symbol.species)!;
+    Object.defineProperty(RegExp, Symbol.species, { configurable: true, get: () => undefined });
+    try {
+        expect(module.exports.parseMarkdownSpans('**[site](https://example.com)** and `x`', false)).toEqual([
+            { text: 'site', url: 'https://example.com', styles: ['bold'] },
+            { text: ' and ', url: null, styles: [] },
+            { text: 'x', url: null, styles: ['code'] },
+        ]);
+    } finally {
+        Object.defineProperty(RegExp, Symbol.species, species);
+    }
 });
