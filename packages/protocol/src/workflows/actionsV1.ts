@@ -85,7 +85,7 @@ import { DiscussionAddressV1Schema, DiscussionMessageIdSchema } from '../discuss
 import { WorkflowDiscussionOriginV1Schema, WorkflowRunOnCompleteV1Schema, WorkflowDiscussionResultDeliveryV1Schema } from './workflowDestinationsV1.js';
 export { WorkflowDefinitionEditRequestV1Schema, WorkflowDefinitionEditResultV1Schema } from './workflowDefinitionEditV1.js';
 
-const CursorSchema = lazyZodSchema(() => OPAQUE_CURSOR_SCHEMA);
+const CursorSchema = lazyZodSchema(() => (OPAQUE_CURSOR_SCHEMA));
 // Artifact cursors encode a JSON object as base64url (starting `ey`). The
 // reserved phase belongs to the same list, after its Account Artifact pages.
 export const WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1 = 'plugin-workflows_';
@@ -178,9 +178,9 @@ export const WorkflowRunSourceV1Schema = lazyZodSchema(() => z.discriminatedUnio
 export const WorkflowRunStartRequestV1Schema = lazyZodSchema(() => z.strictObject({
   runId: WorkflowDirectRunAdmissionIdV1Schema,
   /** Immutable, content-free relationship admitted with the durable Run. */
+  managedCreation: z.optional(SessionManagedCreationV1Schema),
   /** Opened private preset default; admitted only by the verified controller's reviewed continuation. */
   managedProjectFiles: z.optional(SessionProjectFilesV1Schema),
-  managedCreation: z.optional(SessionManagedCreationV1Schema),
   source: WorkflowRunSourceV1Schema,
   /** Optional authored display metadata; admission freezes its absence as null. */
   metadata: zMini.optional(WorkflowDefinitionMetadataV1Schema),
@@ -351,6 +351,9 @@ export const WorkflowRunListResultV1Schema = lazyZodSchema(() => z.strictObject(
       message: 'Caller access must belong to a Run in the same page' });
   }
 })));
+/** Canonical trigger kinds whose admitted Runs participate in retained Activity Events. */
+export const WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 = ['runLifecycle', 'sessionLifecycle'] as const;
+
 /** Only retained Event subjects and their started Runs need names. */
 export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummaryV1[]): ReadonlySet<string> {
   const ids = new Set<string>();
@@ -359,7 +362,7 @@ export function workflowActivityDisplayRunIdsV1(runs: readonly WorkflowRunSummar
     if (cause?.kind === 'trigger' && cause.triggerKind === 'runLifecycle') {
       ids.add(run.id);
       if (cause.evidence.source.kind === 'workflow_run') ids.add(cause.evidence.source.runId);
-    } else if (cause?.kind === 'trigger' && cause.triggerKind === 'sessionLifecycle'
+    } else if (cause?.kind === 'trigger' && (WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1 as readonly string[]).includes(cause.triggerKind)
       || isTerminalAutomationRunStateV3(run.state) && run.finishedAt) {
       ids.add(run.id);
     }

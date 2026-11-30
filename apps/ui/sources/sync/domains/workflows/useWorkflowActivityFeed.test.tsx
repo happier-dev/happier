@@ -42,7 +42,7 @@ it('projects exact retained Run causes despite coalesced source revisions withou
     const fresh = createWorkflowRunSummaryFixture({ id: 'fresh-member', createdAt: '2026-11-17T10:00:06.000Z', origin: { kind: 'direct' } });
     const boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'activity-cause-account', fixtureResponse: async (id, input) => {
         if (id !== 'workflow.run.list') throw new Error(`Unexpected activity read: ${id}`);
-        if (input.projection !== 'membership') {
+        if (input.projection !== 'membership' && input.projection !== 'activity') {
             const requestedRunIds = input.runIds;
             if (!Array.isArray(requestedRunIds) || requestedRunIds.length === 0) throw new Error('Expected an exact lean name read');
             return { ok: true, result: { runs: [...children, ...latestSources, secondTrigger, fresh]
@@ -51,7 +51,7 @@ it('projects exact retained Run causes despite coalesced source revisions withou
         reads++;
         return { ok: true, result: { runs: input.cursor ? children.slice(2).filter(run => !removedChild || run.id !== 'child-6')
             : [...(refreshed ? [fresh] : []), children[1], children[0], secondTrigger],
-            metadataByRunId: {}, projection: 'membership', ...(input.cursor ? {} : { nextCursor: 'attention-causes' }) } };
+            metadataByRunId: {}, projection: input.projection, ...(input.cursor ? {} : { nextCursor: 'attention-causes' }) } };
     } });
     try {
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -136,7 +136,7 @@ it('shares the source-bound frame across two presented hosts and withdraws the l
     const boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'activity-host-account',
         fixtureResponse: async (id, input) => {
             if (id !== 'workflow.run.list') throw new Error(`Unexpected activity read: ${id}`);
-            if (input.projection !== 'membership') {
+            if (input.projection !== 'membership' && input.projection !== 'activity') {
                 if (unavailable) throw new Error('fixture transport unavailable');
                 const requestedRunIds = input.runIds;
                 if (!Array.isArray(requestedRunIds) || requestedRunIds.length === 0) throw new Error('Expected an exact lean name read');
@@ -146,7 +146,7 @@ it('shares the source-bound frame across two presented hosts and withdraws the l
             reads++;
             if (unavailable) throw new Error('fixture transport unavailable');
             return { ok: true, result: { runs: input.cursor ? [second] : [first],
-                metadataByRunId: {}, projection: 'membership', ...(input.cursor ? {} : { nextCursor: 'second-page' }) } };
+                metadataByRunId: {}, projection: input.projection, ...(input.cursor ? {} : { nextCursor: 'second-page' }) } };
         } });
     try {
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -276,9 +276,9 @@ it('keeps the selected live Event available when the sole list host hands off to
     const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
     await upsertAndActivateServer({ serverUrl: 'https://workflow-activity-handoff.test' });
     const boundary = await installWorkflowActionHttpBoundary({ accountId: () => 'activity-handoff-account',
-        fixtureResponse: async id => {
+        fixtureResponse: async (id, input) => {
             if (id !== 'workflow.run.list') throw new Error(`Unexpected activity read: ${id}`);
-            return { ok: true, result: { runs: [], metadataByRunId: {}, projection: 'membership' } };
+            return { ok: true, result: { runs: [], metadataByRunId: {}, projection: input.projection } };
         } });
     try {
         const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
@@ -317,4 +317,75 @@ it('keeps the selected live Event available when the sole list host hands off to
         expect(hosts.getCurrent().detail.getRow(selectedKey!)).toMatchObject({ kind: 'session', sessionId: 'selected-event-session' });
         await hosts.unmount();
     } finally { await boundary.dispose(); }
+});
+
+it('requests the viewport-derived page size matching Library Runs on initial read and loadMore without duplicate rows', async () => {
+    const { upsertAndActivateServer } = await import('@/sync/domains/server/serverRuntime');
+    await upsertAndActivateServer({ serverUrl: 'https://workflow-activity-paging.test' });
+    const { Dimensions } = await import('react-native');
+    const { HAPPIER_COLLECTION_ROW_METRICS } = await import('@happier-dev/plugin-ui/presentation');
+    const expectedLimit = 4;
+    const viewportSpy = vi.spyOn(Dimensions, 'get').mockReturnValue({
+        width: 1200,
+        height: expectedLimit * HAPPIER_COLLECTION_ROW_METRICS.height.compact,
+        scale: 1,
+        fontScale: 1,
+    });
+    const page1Runs = [
+        createWorkflowRunSummaryFixture({ id: 'ev-run-4', state: 'succeeded', createdAt: '2026-11-29T10:04:00.000Z', finishedAt: '2026-11-29T10:04:01.000Z' }),
+        createWorkflowRunSummaryFixture({ id: 'ev-run-3', state: 'failed', createdAt: '2026-11-29T10:03:00.000Z', finishedAt: '2026-11-29T10:03:01.000Z' }),
+    ];
+    const page2Runs = [
+        createWorkflowRunSummaryFixture({ id: 'ev-run-3', state: 'failed', createdAt: '2026-11-29T10:03:00.000Z', finishedAt: '2026-11-29T10:03:01.000Z' }),
+        createWorkflowRunSummaryFixture({ id: 'ev-run-2', state: 'succeeded', createdAt: '2026-11-29T10:02:00.000Z', finishedAt: '2026-11-29T10:02:01.000Z' }),
+        createWorkflowRunSummaryFixture({ id: 'ev-run-1', state: 'succeeded', createdAt: '2026-11-29T10:01:00.000Z', finishedAt: '2026-11-29T10:01:01.000Z' }),
+    ];
+    const recordedRequests: Array<Readonly<{ limit?: unknown; cursor?: unknown; projection?: unknown }>> = [];
+    const boundary = await installWorkflowActionHttpBoundary({
+        accountId: () => 'activity-paging-account',
+        fixtureResponse: async (id, input) => {
+            if (id !== 'workflow.run.list') throw new Error(`Unexpected activity read: ${id}`);
+            if (input.projection === 'membership' || input.projection === 'activity') {
+                recordedRequests.push({ limit: input.limit, cursor: input.cursor, projection: input.projection });
+                if (!input.cursor) {
+                    return { ok: true, result: { runs: page1Runs, metadataByRunId: {}, projection: input.projection, nextCursor: 'page-2-cursor' } };
+                }
+                return { ok: true, result: { runs: page2Runs, metadataByRunId: {}, projection: input.projection } };
+            }
+            return { ok: true, result: { runs: [...page1Runs, ...page2Runs], metadataByRunId: {} } };
+        },
+    });
+    try {
+        const { restoreConnectionToActiveServer } = await import('@/sync/runtime/orchestration/connectionManager');
+        await restoreConnectionToActiveServer(boundary.credentials);
+        boundary.prime();
+        expect(await (await import('@/sync/sync')).sync.awaitBootstrapForegroundAcquisition()).toBe(true);
+        const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const lifetime = captureActiveServerAccountScopeLifetime()!;
+        const { useWorkflowActivityFeed } = await import('./useWorkflowActivityFeed');
+        const hook = await renderHook(() => useWorkflowActivityFeed({ lifetime, active: true }));
+        await vi.waitFor(() => expect(hook.getCurrent().retained).not.toBeNull());
+        await act(async () => { (await import('@/sync/engine/sessions/socketApplyFrame')).socketApplyFrame.flushNow(); });
+
+        expect(recordedRequests).toHaveLength(1);
+        expect(recordedRequests[0]).toMatchObject({ limit: expectedLimit, cursor: undefined });
+        expect((hook.getCurrent() as { hasMore?: boolean }).hasMore).toBe(true);
+        expect(hook.getCurrent().keys).toHaveLength(2);
+
+        await act(async () => {
+            await hook.getCurrent().loadMore();
+            (await import('@/sync/engine/sessions/socketApplyFrame')).socketApplyFrame.flushNow();
+        });
+
+        expect(recordedRequests).toHaveLength(2);
+        expect(recordedRequests[1]).toMatchObject({ limit: expectedLimit, cursor: 'page-2-cursor' });
+        expect((hook.getCurrent() as { hasMore?: boolean }).hasMore).toBe(false);
+        expect(hook.getCurrent().keys).toHaveLength(4);
+        expect(new Set(hook.getCurrent().keys).size).toBe(4);
+        expect(hook.getCurrent().retained?.runs.map(run => run.id)).toEqual(['ev-run-4', 'ev-run-3', 'ev-run-2', 'ev-run-1']);
+        await hook.unmount();
+    } finally {
+        viewportSpy.mockRestore();
+        await boundary.dispose();
+    }
 });

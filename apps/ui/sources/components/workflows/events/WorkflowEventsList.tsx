@@ -3,6 +3,7 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import { HAPPIER_COLLECTION_LIST_METRICS, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 
+import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { WorkflowEventMark } from './WorkflowEventMark';
 import {
@@ -240,6 +241,20 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       ))}
     </>
   ), [active, feed.projection, keys, onSelect, renderExpanded, retainSession, rowHeight, scope, selectedKey, surface, testID]);
+  const onLoadMore = useEventCallback(() => {
+    void feed.loadMore();
+  });
+  const continuation = feed.hasMore ? (
+    <View style={styles.loadMore}>
+      <ToolbarButton
+        testID={`${props.testID}:load-more`}
+        label={t(feed.loadMoreError !== null ? 'workflows.retry' : 'workflows.events.loadMore')}
+        busy={feed.loadingMore}
+        disabled={feed.loadingMore}
+        onPress={onLoadMore}
+      />
+    </View>
+  ) : null;
   if (keys.length === 0) {
     // With no retained page, the listening line presents the failure and its Retry.
     if (feed.keys.length === 0 && (feed.status === 'failed' || feed.status === 'offline'
@@ -254,20 +269,28 @@ const ScopedWorkflowEventsRows = React.memo(function ScopedWorkflowEventsRows(
       return <CollectionSkeletonRows count={5} />;
     }
     return (
-      <View style={collectionListStyles.stateLine}>
-        <EmptyState
-          testID={`${props.testID}:empty`}
-          layout="line"
-          title={
-            feed.keys.length === 0
-              ? t('workflows.events.empty')
-              : t('workflows.events.emptyFiltered')
-          }
-        />
-      </View>
+      <>
+        <View style={collectionListStyles.stateLine}>
+          <EmptyState
+            testID={`${props.testID}:empty`}
+            layout="line"
+            title={
+              feed.keys.length === 0
+                ? t('workflows.events.empty')
+                : t('workflows.events.emptyFiltered')
+            }
+          />
+        </View>
+        {continuation}
+      </>
     );
   }
-  return windows;
+  return (
+    <>
+      {windows}
+      {continuation}
+    </>
+  );
 });
 
 const WorkflowEventWindow = React.memo(function WorkflowEventWindow(
@@ -407,4 +430,9 @@ const styles = StyleSheet.create((theme) => ({
     flexShrink: 1,
   },
   filters: { minWidth: 0 },
+  loadMore: {
+    paddingHorizontal: HAPPIER_COLLECTION_LIST_METRICS.contentInset,
+    paddingVertical: theme.space.s8,
+    alignItems: 'flex-start',
+  },
 }));

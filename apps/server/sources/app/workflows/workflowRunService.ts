@@ -10,7 +10,7 @@ import { parseAutomationRunFailureDetailStoredEnvelopeV1, validateAutomationRunF
     type AutomationRunPreExecutionFailureV1 } from '@happier-dev/protocol/automations/automationRunFailureDetailStoredContent';
 import { toAutomationRunExecutionInputV1Origin } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectAutomationAccountCurrentnessWitnessV1, sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
-import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1,
+import { WorkflowRunListRequestV1Schema, WorkflowRunAutomationSummariesRequestV1Schema, WorkflowRunCombinedSummariesRequestV1Schema, workflowRunListRequiresAcceptedProgramV1, workflowActivityDisplayRunIdsV1, WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1,
     type WorkflowRunListRequestV1, type WorkflowRunSummariesResultV1,
     type WorkflowRunSourceSummariesResultV1, type WorkflowRunAutomationSummariesResultV1, type WorkflowRunCombinedSummariesResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { Prisma } from "@prisma/client";
@@ -1462,6 +1462,16 @@ function shipsAcceptedEnvelope(row: Readonly<{ workflowAcceptedSnapshotEnvelope:
     return row.workflowDisplaySummaryEnvelope === null || row.workflowAcceptedSnapshotEnvelope !== null;
 }
 
+/** SQL adaptation of `workflowActivityDisplayRunIdsV1`: only terminal Runs with `finishedAt` or activity-eligible lifecycle triggers produce Events. */
+function workflowRunActivityWhere(): Prisma.AutomationRunWhereInput {
+    return {
+        OR: [
+            { state: { in: [...AUTOMATION_RUN_TERMINAL_STATES] }, finishedAt: { not: null } },
+            { originKind: "automation", causeKind: "trigger", causeTriggerKind: { in: [...WORKFLOW_ACTIVITY_TRIGGER_KINDS_V1] } },
+        ],
+    };
+}
+
 export async function listWorkflowRuns(params: PageOptions & Readonly<{
     accountId: string; runId?: string; origin?: "automation" | "direct"; states?: readonly WorkflowRunState[]; attention?: "required";
     starter?: WorkflowRunListRequestV1['starter'];
@@ -1508,6 +1518,9 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
         if (params.runIds) additionalWhere.push({ id: { in: [...params.runIds] } });
         if (params.attention === "required") {
             additionalWhere.push(workflowRunAttentionWhere(params.accountId));
+        }
+        if (activity) {
+            additionalWhere.push(workflowRunActivityWhere());
         }
         if (pageAfterDate && pageAfterId) {
             additionalWhere.push({
@@ -1577,16 +1590,16 @@ export async function listWorkflowRuns(params: PageOptions & Readonly<{
     // Exact page bytes depend on validation. Capture request visibility once,
     // then acquire further SQL pages under the same admitted authority while
     // retaining validation and response-byte accounting outside the snapshot.
+    const wanted = params.limit ?? (params.runIds ? params.runIds.length : WORKFLOW_PAGE_DATABASE_BATCH_ROWS);
     const page = await captureReadSnapshot({
         capture: async tx => {
             // Public membership consumes the captured access scope, not private key readiness.
             const readPageKeys = membershipOnly ? null : createWorkflowRunKeyProjectionReader(params.accountId);
             const callerScope = await workflowRunCallerScopeWhereTx(tx, params);
             return { callerScope, readPageKeys,
-                batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, params.limit ?? Number.POSITIVE_INFINITY) };
+                batch: await captureBatch(tx, callerScope, readPageKeys, afterDate, afterId, wanted) };
         },
         materialize: async ({ callerScope, readPageKeys, batch: firstBatch }) => {
-            const wanted = params.limit ?? Number.POSITIVE_INFINITY;
             let pageAfterDate = afterDate;
             let pageAfterId = afterId;
             let collected: Array<WorkflowRunListCapturedRow & { workflowAcceptedSnapshotEnvelope: string | null; workflowDisplaySummaryEnvelope: string | null; keyCensus: WorkflowRunRecipientCensusResponseV1 | null;

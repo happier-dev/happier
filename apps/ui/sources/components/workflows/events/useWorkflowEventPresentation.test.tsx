@@ -266,7 +266,7 @@ it('batches cold Events Session display demand for the viewport and pinned row o
   };
   const render = (filter: 'all' | 'machine' = 'all', scope = lifetime.scope) => <PluginUiScrollActivityProvider tracker={tracker}><WorkflowEventsRows
     feed={{ projection, keys, getKeys: projection.getKeys, getRow: projection.getRow, subscribeRow: projection.subscribeRow,
-      error: null, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
+      error: null, hasMore: false, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
       status: 'live', listeningSince: now, retained: null, historyError: null }}
     scope={scope} filter={filter} selectedKey={keys.at(-1)!} onSelect={() => {}} surface="plane" active testID="test-events" />
   </PluginUiScrollActivityProvider>;
@@ -473,7 +473,7 @@ it('skips formatSessionPath and session selectors when collapsed and avoids rebu
     await vi.waitFor(() => expect(projection.getKeys()).toHaveLength(6));
     const feed = {
       projection, keys, getKeys: projection.getKeys, getRow: projection.getRow, subscribeRow: projection.subscribeRow,
-      error: null, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
+      error: null, hasMore: false, loadingMore: false, loadMoreError: null, async loadMore() {}, async readPage() { return null; }, async retry() {},
       status: 'live' as const, listeningSince: 1000, retained: null, historyError: null,
     };
     const presentationSpy = vi.spyOn(await import('./useWorkflowEventPresentation'), 'useWorkflowEventPresentation');
@@ -496,5 +496,111 @@ it('skips formatSessionPath and session selectors when collapsed and avoids rebu
   } finally {
     formatSpy.mockRestore();
     sessionNameSpy.mockRestore();
+  }
+});
+
+it('renders Load older events in WorkflowEventsRows, triggers loadMore, reflects loading/error states, and hides when exhausted', async () => {
+  const { WorkflowEventsRows } = await import('./WorkflowEventsList');
+  const { ToolbarButton } = await import('@/components/ui/buttons/ToolbarButton');
+  const { createWorkflowActivityProjection } = await import('@/sync/engine/workflows/workflowActivityProjection');
+  const { createWorkflowRunSummaryFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
+  const lifetime = captureActiveServerAccountScopeLifetime()!;
+  const projection = createWorkflowActivityProjection();
+  const run1 = createWorkflowRunSummaryFixture({ id: 'ui-ev-run-1', state: 'succeeded', createdAt: '2026-11-29T10:02:00.000Z', finishedAt: '2026-11-29T10:02:01.000Z' });
+  const run2 = createWorkflowRunSummaryFixture({ id: 'ui-ev-run-2', state: 'failed', createdAt: '2026-11-29T10:01:00.000Z', finishedAt: '2026-11-29T10:01:01.000Z' });
+  projection.applyRetained([run1]);
+  await act(async () => { (await import('@/sync/engine/sessions/socketApplyFrame')).socketApplyFrame.flushNow(); });
+
+  const loadMore = vi.fn(async () => {});
+  const makeFeed = (overrides: Readonly<{ hasMore: boolean; loadingMore: boolean; loadMoreError: unknown; nextCursor?: string }>) => ({
+    projection,
+    keys: projection.getKeys(),
+    getKeys: projection.getKeys,
+    getRow: projection.getRow,
+    subscribeRow: projection.subscribeRow,
+    error: null,
+    historyError: null,
+    status: 'live' as const,
+    listeningSince: 1000,
+    retained: {
+      runs: overrides.nextCursor ? [run1] : [run1, run2],
+      metadataByRunId: {},
+      projection: 'membership' as const,
+      ...(overrides.nextCursor ? { nextCursor: overrides.nextCursor } : {}),
+    },
+    hasMore: overrides.hasMore,
+    loadingMore: overrides.loadingMore,
+    loadMoreError: overrides.loadMoreError,
+    loadMore,
+    async readPage() { return null; },
+    async retry() {},
+  });
+
+  const screen = await renderScreen(
+    <WorkflowEventsRows
+      feed={makeFeed({ hasMore: true, loadingMore: false, loadMoreError: null, nextCursor: 'cursor-1' }) as never}
+      scope={lifetime.scope}
+      filter="all"
+      selectedKey={null}
+      onSelect={() => {}}
+      surface="plane"
+      active
+      testID="events-paging"
+    />,
+  );
+  try {
+    const findLoadMore = () => screen.findAllByType(ToolbarButton)
+      .find(button => button.props.testID === 'events-paging:load-more');
+    expect(findLoadMore()).toBeDefined();
+    expect(findLoadMore()!.props.busy).toBe(false);
+    expect(findLoadMore()!.props.disabled).toBe(false);
+
+    await act(async () => { findLoadMore()!.props.onPress(); });
+    expect(loadMore).toHaveBeenCalledTimes(1);
+
+    await screen.update(
+      <WorkflowEventsRows
+        feed={makeFeed({ hasMore: true, loadingMore: true, loadMoreError: null, nextCursor: 'cursor-1' }) as never}
+        scope={lifetime.scope}
+        filter="all"
+        selectedKey={null}
+        onSelect={() => {}}
+        surface="plane"
+        active
+        testID="events-paging"
+      />,
+    );
+    expect(findLoadMore()!.props.busy).toBe(true);
+    expect(findLoadMore()!.props.disabled).toBe(true);
+
+    await screen.update(
+      <WorkflowEventsRows
+        feed={makeFeed({ hasMore: true, loadingMore: false, loadMoreError: new Error('network'), nextCursor: 'cursor-1' }) as never}
+        scope={lifetime.scope}
+        filter="all"
+        selectedKey={null}
+        onSelect={() => {}}
+        surface="plane"
+        active
+        testID="events-paging"
+      />,
+    );
+    expect(findLoadMore()!.props.label).toBe(t('workflows.retry'));
+
+    await screen.update(
+      <WorkflowEventsRows
+        feed={makeFeed({ hasMore: false, loadingMore: false, loadMoreError: null }) as never}
+        scope={lifetime.scope}
+        filter="all"
+        selectedKey={null}
+        onSelect={() => {}}
+        surface="plane"
+        active
+        testID="events-paging"
+      />,
+    );
+    expect(findLoadMore()).toBeUndefined();
+  } finally {
+    await screen.unmount();
   }
 });

@@ -14,6 +14,7 @@ import { isBeyondWorkflowRunListSpan, workflowRunRowFromSummary, workflowRunStor
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { readWorkflowRunAccountChangeRunId } from '@/sync/runtime/orchestration/changesPlanner';
 import { callWorkflowAction } from '@/sync/domains/workflows/callWorkflowAction';
+import { readWorkflowRunListViewportPageLimit } from '@/sync/domains/workflows/workflowRunListActions';
 import { refreshWorkflowRunsByIds } from './refreshWorkflowRun';
 import { projectWorkflowActivityRunFact, workflowActivityTurnEvents, type WorkflowActivityLiveFact, type WorkflowActivityObserver, type WorkflowActivitySource } from '@/sync/domains/workflows/workflowActivityTypes';
 import { createSessionListPresentationSource, readSessionListPresentationPendingFlags } from '@/sync/domains/session/listing/sessionListRenderableSessionProjection';
@@ -73,7 +74,8 @@ function createSource(lifetime: ServerAccountScopeLifetime): WorkflowActivitySou
 
     const readPage = async (input: WorkflowActivityListRequestV1 = {}): Promise<WorkflowRunListResultV1> => {
         const signal = controller?.signal;
-        const result = await callWorkflowAction({ actionId: 'workflow.activity.list', input: { ...input, includeRunDisplay: true },
+        const limit = input.limit ?? readWorkflowRunListViewportPageLimit();
+        const result = await callWorkflowAction({ actionId: 'workflow.activity.list', input: { ...input, limit, includeRunDisplay: true },
             parseResult: WorkflowActionOutputSchemasV1['workflow.activity.list'].parse,
             accountLifetime: lifetime, signal });
         const { retained } = result;

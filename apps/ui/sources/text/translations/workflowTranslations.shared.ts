@@ -313,6 +313,7 @@ export const en = {
             run: 'Workflows',
         },
         more: 'More',
+        loadMore: 'Load older events',
         empty: 'Sessions, Machines and workflow runs show up here as they happen.',
         emptyFiltered: 'Nothing of this kind since listening started.',
         pickTitle: 'Pick an event',

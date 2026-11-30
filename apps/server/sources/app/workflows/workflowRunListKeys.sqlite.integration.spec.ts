@@ -761,3 +761,112 @@ it("pages only selected parent histories through SQLite JSON membership, retaini
         expect(next.json().progressEnvelopesByInvocationId).toEqual({ [secondReply]: envelopes.get(secondReply) });
     } finally { await app.close(); }
 });
+
+it("SQL-filters projection 'activity' to activity-eligible Runs and pages cleanly without empty pages behind queued Runs", async () => {
+    const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+    const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
+        body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
+        dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
+    const automation = await db.automation.create({ data: { accountId: owner.id, name: "Activity paging",
+        targetType: null, templateCiphertext: "{}" } });
+    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    const baseMs = Date.parse("2026-11-29T10:00:00.000Z");
+    const runLifecycleEvidence = { v: 1 as const, kind: "runLifecycle" as const,
+        source: { kind: "workflow_run" as const, runId: crypto.randomUUID() }, condition: "terminal" as const,
+        sourceRevision: 1, occurredAt: baseMs + 1_000 };
+    const sessionLifecycleEvidence = { v: 1 as const, kind: "sessionLifecycle" as const,
+        event: "sessionStarted" as const, sourceSessionId: crypto.randomUUID(), occurredAt: baseMs + 2_000 };
+    const scheduleEvidence = { v: 1 as const, kind: "schedule" as const, scheduledFor: baseMs + 3_000 };
+    const eligibleIds: string[] = [];
+    const createdRuns: Array<{ id: string; createdAt: Date; state: "queued" | "running" | "succeeded" | "failed";
+        finishedAt: Date | null; originKind: "direct" | "automation"; automationId: string | null;
+        cause: ReturnType<typeof encodeAutomationRunCause> | null }> = [];
+    // Older eligible runs sit behind many newer queued/running non-event runs.
+    const terminalOlderId = crypto.randomUUID();
+    eligibleIds.push(terminalOlderId);
+    createdRuns.push({ id: terminalOlderId, createdAt: new Date(baseMs + 1_000), state: "succeeded",
+        finishedAt: new Date(baseMs + 1_500), originKind: "direct", automationId: null, cause: null });
+    const runLifecycleChildId = crypto.randomUUID();
+    eligibleIds.push(runLifecycleChildId);
+    createdRuns.push({ id: runLifecycleChildId, createdAt: new Date(baseMs + 2_000), state: "queued",
+        finishedAt: null, originKind: "automation", automationId: automation.id,
+        cause: encodeAutomationRunCause({ kind: "trigger", triggerKind: "runLifecycle", triggerId, triggerRevision: 1,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: runLifecycleEvidence }),
+            occurredAt: runLifecycleEvidence.occurredAt, evidence: { source: runLifecycleEvidence.source,
+                condition: runLifecycleEvidence.condition, sourceRevision: runLifecycleEvidence.sourceRevision } }) });
+    const sessionLifecycleChildId = crypto.randomUUID();
+    eligibleIds.push(sessionLifecycleChildId);
+    createdRuns.push({ id: sessionLifecycleChildId, createdAt: new Date(baseMs + 3_000), state: "running",
+        finishedAt: null, originKind: "automation", automationId: automation.id,
+        cause: encodeAutomationRunCause({ kind: "trigger", triggerKind: "sessionLifecycle", triggerId, triggerRevision: 1,
+            occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: sessionLifecycleEvidence }),
+            occurredAt: sessionLifecycleEvidence.occurredAt, evidence: { event: sessionLifecycleEvidence.event,
+                sourceSessionId: sessionLifecycleEvidence.sourceSessionId, policy: { kind: "everyMatch" } } }) });
+    const terminalNewestId = crypto.randomUUID();
+    eligibleIds.push(terminalNewestId);
+    createdRuns.push({ id: terminalNewestId, createdAt: new Date(baseMs + 4_000), state: "failed",
+        finishedAt: new Date(baseMs + 4_500), originKind: "direct", automationId: null, cause: null });
+    // 6 newer non-event runs (queued direct, running direct, queued schedule-triggered) sit ahead of all eligible runs.
+    for (let index = 0; index < 6; index++) {
+        const scheduled = index % 2 === 0;
+        createdRuns.push({ id: crypto.randomUUID(), createdAt: new Date(baseMs + 10_000 + index * 1_000),
+            state: index % 3 === 0 ? "running" : "queued", finishedAt: null,
+            originKind: scheduled ? "automation" : "direct", automationId: scheduled ? automation.id : null,
+            cause: scheduled ? encodeAutomationRunCause({ kind: "trigger", triggerKind: "schedule", triggerId, triggerRevision: 1,
+                occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: { ...scheduleEvidence, scheduledFor: baseMs + 10_000 + index * 1_000 } }),
+                occurredAt: baseMs + 10_000 + index * 1_000, evidence: { scheduledFor: baseMs + 10_000 + index * 1_000 } }) : null });
+    }
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "{}" } });
+    for (const row of createdRuns) {
+        await db.automationRun.create({ data: {
+            id: row.id, accountId: owner.id, sourceArtifactId: artifact.id, originKind: row.originKind,
+            automationId: row.automationId, state: row.state, scheduledAt: row.createdAt, dueAt: row.createdAt,
+            createdAt: row.createdAt, updatedAt: row.createdAt, finishedAt: row.finishedAt,
+            workflowCustodyState: "settled", workflowAcceptedSnapshotEnvelope: "unopened retained content",
+            ...(row.cause ?? { causeKind: null }),
+        } });
+    }
+    await db.automationRunAssignment.createMany({ data: createdRuns.map(row => ({ runId: row.id, machineId: machine.id, priority: 0 })) });
+    const page1 = await listWorkflowRuns({ accountId: owner.id, sourceArtifactId: artifact.id,
+        projection: "activity", limit: 2, pageByteLimit: 1_000_000 });
+    expect(page1.runs.map(run => run.id)).toEqual([terminalNewestId, sessionLifecycleChildId]);
+    expect(page1.nextCursor).toBeDefined();
+
+    const page2 = await listWorkflowRuns({ accountId: owner.id, sourceArtifactId: artifact.id,
+        projection: "activity", limit: 2, cursor: page1.nextCursor, pageByteLimit: 1_000_000 });
+    expect(page2.runs.map(run => run.id)).toEqual([runLifecycleChildId, terminalOlderId]);
+    expect(page2.nextCursor).toBeUndefined();
+});
+
+it("bounds listWorkflowRuns when limit is omitted instead of scanning unbounded Run history", async () => {
+    const owner = await db.account.create({ data: { encryptionMode: "plain" } });
+    const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
+        header: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({ kind: "workflow-definition.v1" }))),
+        body: new Uint8Array(privacyKit.decodeBase64(encodePlainArtifactStoredContent({}))),
+        dataEncryptionKey: new Uint8Array(privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER)) } });
+    const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, metadata: "{}" } });
+    const baseMs = Date.parse("2026-11-29T11:00:00.000Z");
+    const totalRuns = 135;
+    const boundedRunIds = Array.from({ length: totalRuns }, (_, index) => `bounded-run-${String(index).padStart(3, "0")}`);
+    await db.automationRun.createMany({ data: boundedRunIds.map((id, index) => {
+        const at = new Date(baseMs + index * 1_000);
+        return {
+            id,
+            accountId: owner.id, sourceArtifactId: artifact.id, originKind: "direct", causeKind: null,
+            state: "succeeded" as const, scheduledAt: at, dueAt: at, createdAt: at, updatedAt: at, finishedAt: at,
+            workflowCustodyState: "settled" as const, workflowAcceptedSnapshotEnvelope: "unopened retained content",
+        };
+    }) });
+    await db.automationRunAssignment.createMany({ data: boundedRunIds.map(runId => ({ runId, machineId: machine.id, priority: 0 })) });
+    const first = await listWorkflowRuns({ accountId: owner.id, sourceArtifactId: artifact.id,
+        projection: "membership", pageByteLimit: 24_000_000 });
+    expect(first.runs.length).toBe(128);
+    expect(first.nextCursor).toBeDefined();
+
+    const second = await listWorkflowRuns({ accountId: owner.id, sourceArtifactId: artifact.id,
+        projection: "membership", cursor: first.nextCursor, pageByteLimit: 24_000_000 });
+    expect(second.runs.length).toBe(totalRuns - 128);
+    expect(second.nextCursor).toBeUndefined();
+    expect(new Set([...first.runs, ...second.runs].map(run => run.id)).size).toBe(totalRuns);
+});

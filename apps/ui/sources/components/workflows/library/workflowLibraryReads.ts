@@ -1,9 +1,7 @@
 import * as React from 'react';
-import { Dimensions } from 'react-native';
 import { HOME_WIDGET_BODY_ROWS } from '@/components/widgets/frame/WidgetFrame';
 import { sync } from '@/sync/sync';
 import { workflowRunStoreKey, workflowRunListWindowStoreKey, type WorkflowRunListWindowStoreId } from '@/sync/store/domains/workflowRuns';
-import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 
 import { WORKFLOW_DEFINITION_PLUGIN_CURSOR_PREFIX_V1, workflowDefinitionListCursorPhaseV1, type WorkflowDefinitionListResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import type { WorkflowPluginSourceV1 } from '@happier-dev/protocol/workflows';
@@ -32,6 +30,7 @@ import { listWorkflowDefinitions } from '@/sync/domains/workflows/workflowDefini
 import {
     buildWorkflowRunListFilter,
     listWorkflowRuns,
+    readWorkflowRunListViewportPageLimit,
     type WorkflowRunListPage,
 } from '@/sync/domains/workflows/workflowRunListActions';
 import { subscribeVisibleWorkflowRunListInvalidation, type WorkflowRunListInvalidation } from '@/sync/domains/workflows/workflowRunListInvalidation';
@@ -816,7 +815,7 @@ export async function readRunWindowPage(windowId: WorkflowRunListWindowId, curso
     // A complete relation uses the server's existing response-byte budget;
     // membership-only badges keep their existing public projection/frontier.
     const limit = projection === undefined && readMode !== 'complete'
-        ? Math.max(1, Math.ceil(Dimensions.get('window').height / HAPPIER_COLLECTION_ROW_METRICS.height.compact)) : undefined;
+        ? readWorkflowRunListViewportPageLimit() : undefined;
     const page = await listWorkflowRuns({ filter: buildWorkflowRunListFilter(windowId), cursor, projection, limit, signal, accountLifetime });
     assertWorkflowRunWindowScope(windowId, page.runs);
     return { ...page, automationRuns: [], nextCursor: page.nextCursor ?? null };

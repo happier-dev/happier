@@ -1,3 +1,5 @@
+import { Dimensions } from 'react-native';
+import { HAPPIER_COLLECTION_ROW_METRICS } from '@happier-dev/plugin-ui/presentation';
 import {
     type WorkflowRunPrivateMetadataV1,
     WorkflowRunListRequestV1Schema,
@@ -81,6 +83,14 @@ export type WorkflowRunListPage = Readonly<{
     nextCursor: string | undefined;
     invocationProvenance?: ReturnType<typeof WorkflowRunListResultV1Schema.parse>['invocationProvenance'];
 }>;
+
+/**
+ * One window-height of compact collection rows: a presentation preference shared
+ * by Workflow Run and Events lists, never a corpus or byte cap.
+ */
+export function readWorkflowRunListViewportPageLimit(): number {
+    return Math.max(1, Math.ceil(Dimensions.get('window').height / HAPPIER_COLLECTION_ROW_METRICS.height.compact));
+}
 
 /**
  * One page of Account-scoped Runs. The opaque cursor binds every supplied
