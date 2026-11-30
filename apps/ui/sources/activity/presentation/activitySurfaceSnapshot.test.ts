@@ -7,6 +7,9 @@ import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { resolveActivitySurfacePolicy } from '@/activity/attention/resolveActivitySurfacePolicy';
 
 import { buildActivitySurfaceSnapshot } from './activitySurfaceSnapshot';
+import { buildActivityOverviewFromCandidates } from '@/activity/attention/buildActivityOverviewSnapshot';
+import { buildWorkflowActivityItem } from '@/activity/source/buildWorkflowActivityItem';
+import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 
 describe('buildActivitySurfaceSnapshot', () => {
     it('selects the highest-priority session as the focus candidate and preserves overview counts', () => {
@@ -296,7 +299,6 @@ describe('native widget snapshot contract', () => {
             nowMs: 1_000,
         });
         const json = JSON.parse(JSON.stringify(snapshot));
-        expectSwiftKeys(widgets, 'WidgetSurfaceSnapshot', json);
         expectSwiftKeys(widgets, 'WidgetSurfaceSession', json.primary);
         expectSwiftKeys(widgets, 'WidgetSurfaceSession', json.sessions[0]);
         expectSwiftKeys(widgets, 'WidgetSurfaceCounts', json.summaryCounts);
@@ -306,5 +308,23 @@ describe('native widget snapshot contract', () => {
         expect(json.defaultRoute).toBe(json.inboxRoute);
         expect(json.labels.emptyLine).toBe(t('inbox.work.empty.title'));
         expect(json.labels.staleLabel).toBe('liveActivity.stale');
+
+        // Workflow items: a run on its step and a held step, so every item field the decoder reads is serialized.
+        const scope = { serverId: 'home', accountId: 'account' };
+        const running = buildWorkflowActivityItem({ id: 'run-a', updatedAt: 990, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-a', stepProgress: { completed: 2, total: 5 } }) }, scope)!;
+        const held = buildWorkflowActivityItem({ id: 'run-b', updatedAt: 995, metadata: null,
+            summary: createWorkflowRunSummaryFixture({ id: 'run-b', state: 'waiting_for_review', attentionRequired: true,
+                invocationAttentionRequired: true, heldStep: { invocationId: '018f9427-ce27-4182-8f02-941f590b88ef', label: 'Approve' } }) }, scope)!;
+        const withItems = JSON.parse(JSON.stringify(buildActivitySurfaceSnapshot({
+            sessions: [], nowMs: 1_000, policy: resolveActivitySurfacePolicy({ activitySurfacePrivacyMode: 'include_preview' }),
+            overview: buildActivityOverviewFromCandidates([], [running, held]),
+        })));
+        const items = Object.assign({}, ...withItems.items);
+        // Only a snapshot holding items serializes `items` and `primaryItem`, so it carries the top-level check.
+        expectSwiftKeys(widgets, 'WidgetSurfaceSnapshot', withItems);
+        expectSwiftKeys(widgets, 'WidgetSurfaceItemSnapshot', items);
+        expectSwiftKeys(widgets, 'WidgetItemWorkStatus', items.workStatus);
+        expectSwiftKeys(widgets, 'WidgetItemProgress', items.progress);
     });
 });
