@@ -378,8 +378,21 @@ export function ActivityView(props: Readonly<{
       },
     };
   }, [translate]);
-  if (observation?.status === 'unavailable')
+  if (observation?.status === 'unavailable') {
+    if (observation.engineId === 'mysql' && observation.reason === 'instrumentation_disabled') {
+      return <ErrorState kind="unavailable"
+        title={translate('plugins.database.activity.instrumentationDisabled', 'Activity is unavailable')}
+        details={translate('plugins.database.activity.performanceSchemaDisabled', 'MySQL Performance Schema is turned off.')} />;
+    }
     return <InsightsSetup observation={observation} />;
+  }
+  const metadataCoverage = available?.engineId === 'mysql' && available.coverage.status === 'partial'
+    ? available.coverage.reasons : [];
+  const metadataUnavailable = metadataCoverage.includes('instrumentation_disabled')
+    ? translate('plugins.database.activity.metadataInstrumentationDisabled', 'MySQL metadata lock instrumentation is turned off.')
+    : metadataCoverage.includes('visibility_restricted')
+      ? translate('plugins.database.activity.metadataVisibilityRestricted', 'This connection cannot read MySQL metadata lock instrumentation.')
+      : undefined;
   if (!activity.supported) {
     return (
       <Text
@@ -427,6 +440,9 @@ export function ActivityView(props: Readonly<{
           }}
         />
       ) : null}
+      {metadataUnavailable ? <ErrorState kind="unavailable"
+        title={translate('plugins.database.activity.metadataUnavailable', 'Metadata lock activity is unavailable')}
+        details={metadataUnavailable} /> : null}
       {available ? <Summary views={views} /> : null}
       <Collection
         accessibilityLabel={translate(

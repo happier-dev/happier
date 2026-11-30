@@ -570,11 +570,12 @@ describe('Database Insights surfaces', () => {
     } finally { await page.dispose(); }
   });
 
-  it('renders the Activity waiter and blocker while the schema rail wait is pending', async () => {
+  it.each(['complete', 'instrumentation_disabled', 'visibility_restricted'] as const)(
+    'renders the Activity waiter and blocker while the schema rail wait is pending (%s)', async coverage => {
     const activity = (): DatabaseStatsObservationV1 => ({
-      v: 1, engineId: 'postgresql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
+      v: 1, engineId: coverage === 'complete' ? 'postgresql' : 'mysql', observedAtMs: Date.parse('2026-11-17T14:05:00Z'),
       scope: { database: 'billing_dev' }, intervalBasis: { ...basis, selectionKey: 'activity' },
-      status: 'available', group: 'activity', coverage: { status: 'complete' }, completeness: { complete: true },
+      status: 'available', group: 'activity', coverage: coverage === 'complete' ? { status: 'complete' } : { status: 'partial', reasons: [coverage] }, completeness: { complete: true },
       data: [
         { key: 'holder', state: 'idle in transaction', shape: 'UPDATE invoices SET status = $1 WHERE id = $2',
           transactionStartedAt: '2026-11-17T13:58:48Z', blockingKeys: [] },
@@ -635,6 +636,9 @@ describe('Database Insights surfaces', () => {
       await settle();
       await page.press(await page.getByRole('button', { name: 'Refresh' }));
       await settle();
+      if (coverage !== 'complete') {
+        expect(await page.getByText('Metadata lock activity is unavailable')).toBeTruthy();
+      }
       // The table's one-line row carries the statement and the hold; a row named only "Idle in a transaction" hides both.
       const names = (await page.queryAllByRole('button')).map(target => target.name ?? '');
       // Who it holds up leads the line, so a truncated row still says so before its statement.

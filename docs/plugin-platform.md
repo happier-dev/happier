@@ -8778,7 +8778,11 @@ held connection, so using that connection for Activity would queue the lock
 diagnostic behind the operation it is meant to diagnose. PostgreSQL relation
 listings and storage estimates read `pg_class` and `pg_index` without
 opening the user relations. Explicit index and view definition reads can still
-wait for their native locks.
+wait for their native locks. MySQL relation listings read only static
+`INFORMATION_SCHEMA.TABLES` columns because a dynamic estimate cache miss can
+open a user table under metadata lock. Activity reads MySQL table metadata
+waits through Performance Schema and uses the existing `blockingKeys`, `locks`
+and partial coverage fields alongside InnoDB data locks.
 
 The unreleased Machine Services list uses the same host Resource transport with
 `{ hostRead: 'machines.services.list', input: { serverId, machineId } }`.

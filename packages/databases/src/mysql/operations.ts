@@ -19,8 +19,9 @@ import type {
 import { admitMysqlWorkbenchStatement } from './statement.js';
 import { fitDatabaseRowsRead, relationCatalogueContinuation } from '../resultEnvelope.js';
 import { databaseRowsBindingV1 } from '../rows.js';
-import { compileMysqlStatsV1 } from './stats.js';
-import { statsNativeRowsV1, statsOperationResultV1, statsSize, type DatabaseStatsExecutionContextV1, type DatabaseStatsNativeRowV1 } from '../stats.js';
+import { compileMysqlActivityStatsV1 } from './activity.js';
+import { compileMysqlStatsV1, mysqlStatsVisibilityRestricted } from './stats.js';
+import { statsNativeRowsV1, statsOperationResultV1, type DatabaseStatsExecutionContextV1, type DatabaseStatsSqlPlanV1 } from '../stats.js';
 
 export interface MysqlNativeField { name: string; columnType: number; characterSet: number }
 export type MysqlNativeValue = string | number | Buffer | null;
@@ -369,14 +370,13 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
                 conditions.push('(CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY))>(CAST(? AS BINARY),CAST(? AS BINARY))');
                 values.push(input.page.after.schema, input.page.after.name);
             }
-            const native = await query({ text: `SELECT TABLE_NAME,TABLE_TYPE,CAST(TABLE_ROWS AS CHAR),CAST(DATA_LENGTH AS CHAR),
-                CAST(INDEX_LENGTH AS CHAR),CAST(DATA_LENGTH+INDEX_LENGTH AS CHAR),TABLE_SCHEMA FROM information_schema.TABLES
+            // Dynamic INFORMATION_SCHEMA statistics can open each relation on a
+            // cache miss and wait behind DDL. This catalogue read needs names only.
+            const native = await query({ text: `SELECT TABLE_NAME,TABLE_TYPE,TABLE_SCHEMA FROM information_schema.TABLES
                 WHERE ${conditions.join(' AND ')} ORDER BY CAST(TABLE_SCHEMA AS BINARY),CAST(TABLE_NAME AS BINARY) LIMIT ?`,
                 values: [...values, input.page.rows + 1] });
             const relations = native.rows.slice(0, input.page.rows).map(row => ({
-                relation: { schema: scalar(row, 6), name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' as const : 'table' as const,
-                ...(row[2] == null ? {} : { estimatedRows: scalar(row, 2) }),
-                ...(row[5] == null ? {} : { size: statsSize({ table_bytes: row[3], index_bytes: row[4], size_bytes: row[5] }, 'table_bytes_estimate') }),
+                relation: { schema: scalar(row, 2), name: scalar(row, 0) }, kind: row[1] === 'VIEW' ? 'view' as const : 'table' as const,
             }));
             return { ok: true, operation: input.operation, relations, completeness: native.rows.length > relations.length
                 ? { complete: false, reason: 'page', continuation: relationCatalogueContinuation(input, relations.at(-1)!.relation) }
@@ -434,14 +434,23 @@ export async function executeMysqlOperation(input: DatabaseOperationInputV1, que
         case 'activity.cancel':
         case 'stats.enable': return unavailable('unsupported_engine');
         case 'stats.read': {
-            if (!options.stats) return unavailable('Statistics require native connection setup facts');
-            const plan = compileMysqlStatsV1(input.request);
-            const resultSets: (readonly DatabaseStatsNativeRowV1[])[] = [];
-            if (plan.status === 'compiled') for (const statement of plan.statements) {
-                const native = await query({ text: statement.sql, values: [...statement.parameters] });
-                resultSets.push(statsNativeRowsV1(native.fields, native.rows));
+            const context = options.stats ?? unavailable('Statistics require native connection setup facts');
+            const read = async (plan: DatabaseStatsSqlPlanV1) => {
+                const resultSets = [];
+                if (plan.status === 'compiled') for (const statement of plan.statements) {
+                    const native = await query({ text: statement.sql, values: [...statement.parameters] });
+                    resultSets.push(statsNativeRowsV1(native.fields, native.rows));
+                }
+                return statsOperationResultV1('mysql', input.request, plan, resultSets, context);
+            };
+            try {
+                return await read(compileMysqlStatsV1(input.request));
+            } catch (error) {
+                // Existing Activity grants can see InnoDB waits without the
+                // metadata_locks and setup_instruments tables.
+                if (input.request.group !== 'activity' || !mysqlStatsVisibilityRestricted(mysqlFailureCause(error).code)) throw error;
+                return read(compileMysqlActivityStatsV1(input.request, false));
             }
-            return statsOperationResultV1('mysql', input.request, plan, resultSets, options.stats);
         }
     }
 }

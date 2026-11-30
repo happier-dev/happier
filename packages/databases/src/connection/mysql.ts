@@ -4,6 +4,7 @@ import type { Duplex } from 'node:stream';
 import type { DatabaseOperationInputV1, DatabaseOperationResultV1 } from '@happier-dev/plugin-sdk/database';
 import { statsOperationResultV1 } from '../stats.js';
 import { DatabaseStatementError } from '../statement.js';
+import { mysqlStatsVisibilityRestricted } from '../mysql/stats.js';
 import { normalizeMysqlStatement } from '../mysql/statement.js';
 import { databaseStatementReadPrefix, fitDatabaseOperationResult } from '../resultEnvelope.js';
 import { databaseConnectionUrlWithoutOptions, parseDatabaseConnectionUrl, withDatabaseConnectionUrlOptions, databaseTlsVerification, type DatabaseConnectionOperationRunner, type DatabaseTls } from '../connection.js';
@@ -266,7 +267,7 @@ export async function openMysqlConnection(connectionString: string, signal?: Abo
             if (error instanceof DatabaseStatementError) return { ok: false, status: 'failed', code: error.code, reason: error.reason };
             const cause = mysqlFailureCause(error);
             if (input.operation === 'stats.read' && executionOptions.stats
-                && (cause.code === 'ER_TABLEACCESS_DENIED_ERROR' || cause.code === 'ER_COLUMNACCESS_DENIED_ERROR')) {
+                && mysqlStatsVisibilityRestricted(cause.code)) {
                 return statsOperationResultV1('mysql', input.request,
                     { status: 'unavailable', reason: 'visibility_restricted' }, [], executionOptions.stats);
             }

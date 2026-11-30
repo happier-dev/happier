@@ -33,6 +33,8 @@ parameters. SQL history is kept on the current device for that target.
 On PostgreSQL, table and index sizes are estimates from the database catalog.
 PostgreSQL refreshes these estimates during maintenance such as `ANALYZE` and
 `VACUUM`. The schema rail can list tables while an exclusive table lock is held.
+The MySQL schema rail lists table and view names while DDL holds metadata locks.
+MySQL size and row estimates are unavailable in the rail.
 
 Stage edits and review the proposed changes before choosing **Apply**. If a row
 changed meanwhile, reload its current values or take the edit back. For a deployed
@@ -58,6 +60,9 @@ In **Insights**, use **Statements** and **Activity** where the selected target
 and login expose them. **Findings** surfaces observations from that database.
 On PostgreSQL, **Activity** shows sessions waiting on locks and the sessions
 blocking them, even when another Workbench read is stuck behind the lock.
+MySQL **Activity** shows InnoDB row-lock and table metadata-lock waits, including
+queries queued behind DDL. If the login cannot read the metadata lock instrument
+or it is off, Activity reports that coverage and still shows available row-lock waits.
 For a worktree with capture enabled, **Queries** shows captured statements. Open
 the associated request to inspect suspected N+1 queries.
 

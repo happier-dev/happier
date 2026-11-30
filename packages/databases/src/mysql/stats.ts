@@ -1,6 +1,7 @@
 import type { DatabaseStatsReadV1 } from '@happier-dev/plugin-sdk/database';
+import { compileMysqlActivityStatsV1 } from './activity.js';
 import type { DatabaseStatsSqlPlanV1 } from '../stats.js';
-import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonObject, statsJsonArray } from '../stats.js';
+import { statsSqlPlan, statsText, statsCounter, statsNumber, statsBoolean, statsOptional, statsShape, statsRelation, statsSize, statsJsonObject } from '../stats.js';
 export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseStatsSqlPlanV1 {
     const parameters: (string | number)[] = [];
     const bind = (value: string | number) => { parameters.push(value); return '?'; };
@@ -70,15 +71,9 @@ export function compileMysqlStatsV1(operation: DatabaseStatsReadV1): DatabaseSta
             ...statsOptional('scans',statsCounter(row,'scans')),
         })),['reset_marker_unavailable']);
     }
-    const predicate=operation.selection.activityKey===undefined?'':` AND t.THREAD_ID=${bind(operation.selection.activityKey)}`; const pagination=page();
-    return statsSqlPlan('mysql',operation,{sql:`SELECT CAST(t.THREAD_ID AS CHAR) AS \`key\`,t.PROCESSLIST_STATE AS state,
-        t.PROCESSLIST_COMMAND AS wait_class,e.EVENT_NAME AS wait_event,
-        (SELECT JSON_ARRAYAGG(CAST(w.BLOCKING_THREAD_ID AS CHAR)) FROM performance_schema.data_lock_waits w
-            WHERE w.REQUESTING_THREAD_ID=t.THREAD_ID) AS blocking_keys
-        FROM performance_schema.threads t LEFT JOIN performance_schema.events_statements_current e ON e.THREAD_ID=t.THREAD_ID
-        WHERE t.PROCESSLIST_DB=DATABASE()${predicate} ORDER BY t.THREAD_ID${pagination}`,parameters},rows=>rows.map(row=>({
-        key:statsText(row,'key'),...statsOptional('state',statsText(row,'state')),...statsShape(undefined),
-        ...statsOptional('waitClass',statsText(row,'wait_class')),...statsOptional('waitEvent',statsText(row,'wait_event')),
-        blockingKeys:statsJsonArray(row.blocking_keys).map(String),
-    })));
+    return compileMysqlActivityStatsV1(operation);
+}
+
+export function mysqlStatsVisibilityRestricted(code: string): boolean {
+    return code === 'ER_TABLEACCESS_DENIED_ERROR' || code === 'ER_COLUMNACCESS_DENIED_ERROR';
 }

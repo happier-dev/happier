@@ -84,6 +84,12 @@ it.skipIf(!image)('uses container-local MySQL authority with lossless native fra
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'read', statement: {
                 sql: 'SELECT PROCESSLIST_STATE FROM performance_schema.threads', parameters: [],
             } })).toMatchObject({ ok: false, code: 'database_engine_error', cause: { code: 'ER_COLUMNACCESS_DENIED_ERROR' } });
+            await sql("GRANT SELECT ON performance_schema.threads TO 'happier_ro'@'127.0.0.1'");
+            expect(await connection.execute({ operation: 'stats.read', target,
+                request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
+            })).toMatchObject({ ok: true, operation: 'stats.read', observation: {
+                status: 'available', group: 'activity', coverage: { status: 'partial', reasons: ['visibility_restricted'] },
+            } });
             expect(await connection.execute({ operation: 'statement.run', target, mode: 'write', statement: {
                 sql: "UPDATE items SET note='forbidden'", parameters: [],
             } })).toMatchObject({ ok: false });
@@ -144,5 +150,30 @@ it.skipIf(!image)('creates and verifies a native TLS MySQL reader with exact sch
                 expect(await reader.verifyReadRole()).toMatchObject({ ok: false, code: 'database_read_role_not_read_only' });
             } finally { await reader.close(); }
         } finally { await writer.close(); }
+    } finally { await run('docker', ['stop', name]); }
+}, 120_000);
+
+
+it.skipIf(!image)('reports Activity as unavailable when MySQL Performance Schema is off', async () => {
+    const name = `happier-native-mysql-no-perf-schema-${randomUUID()}`;
+    await run('docker', ['run', '--detach', '--rm', '--name', name, '--publish', '127.0.0.1::3306',
+        '--env', 'MYSQL_ROOT_PASSWORD=native-admin', '--env', 'MYSQL_ROOT_HOST=%', '--env', 'MYSQL_DATABASE=native_fixture',
+        image!, '--performance-schema=OFF']);
+    const sql = (statement: string) => run('docker', ['exec', '--env', 'MYSQL_PWD=native-admin', name,
+        'mysql', '--protocol=TCP', '--host=127.0.0.1', '--user=root', '--batch', '--skip-column-names', '-e', statement]);
+    try {
+        await vi.waitFor(async () => { expect((await sql('SELECT @@performance_schema')).stdout.trim()).toBe('0'); }, { timeout: 60_000 });
+        await sql('CREATE TABLE native_fixture.items(id INT PRIMARY KEY)');
+        const address = (await run('docker', ['port', name, '3306/tcp'])).stdout.trim();
+        const connection = await openMysqlConnection(withDatabaseConnectionLogin(`mysql://${address}/native_fixture`, 'root', 'native-admin'));
+        try {
+            expect(await connection.execute({ operation: 'relations.list', target, schema: 'native_fixture', page: { rows: 10 } }))
+                .toMatchObject({ ok: true, relations: [{ relation: { schema: 'native_fixture', name: 'items' } }] });
+            expect(await connection.execute({ operation: 'stats.read', target,
+                request: { kind: 'stats.read', group: 'activity', selection: { page: { rows: 10 } } },
+            })).toMatchObject({ ok: true, operation: 'stats.read', observation: {
+                status: 'unavailable', group: 'activity', reason: 'instrumentation_disabled',
+            } });
+        } finally { await connection.close(); }
     } finally { await run('docker', ['stop', name]); }
 }, 120_000);
