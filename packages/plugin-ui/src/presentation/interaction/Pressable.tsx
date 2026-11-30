@@ -326,6 +326,10 @@ export function HappierPressable({
   useEffect(() => () => {
     if (blurCommitRef.current !== null) clearTimeout(blurCommitRef.current);
   }, []);
+  // Menu focus can blur RNW's responder after a hold; its compatibility mouse
+  // press then clears RNW's long-press flag. Keep the context gesture consumed
+  // until a new physical pointer or keyboard activation, including right-click.
+  const contextPressRef = useRef(false);
   const pendingRef = useRef(false);
   const controlNodeRef = useRef<HappierFocusable | null>(null);
   // RNW's PressResponder processes keydown before its caller hook. A compound
@@ -372,6 +376,7 @@ export function HappierPressable({
   const setControlRef = useHappierFocusableRef(registerControl, isDisabled);
 
   const handlePress = useCallback((event?: HappierGestureResponderEvent) => {
+    if (contextPressRef.current) return;
     const key = readKeyboardEventKey(event);
     const consumedKey = consumedKeyboardPressRef.current;
     if (consumedKey !== null && (
@@ -411,6 +416,7 @@ export function HappierPressable({
     }>;
     const key = readKeyboardEventKey(event);
     if (key === null) return;
+    contextPressRef.current = false;
 
     if (!onKeyDown?.(key, event)) {
       // RNW does not activate tabs, switches or checkboxes with Space. Keep that press semantic
@@ -454,7 +460,10 @@ export function HappierPressable({
   });
   const content = hitArea.frame === null ? renderedContent : <>{hitArea.frame}{renderedContent}</>;
   const webContextMenuProps = Platform.OS === 'web' && onContextMenu && !isDisabled
-    ? { onContextMenu: (event: unknown) => onContextMenu(event) }
+    ? { onContextMenu: (event: unknown) => {
+      contextPressRef.current = true;
+      onContextMenu(event);
+    } }
     : undefined;
   const nativeAccessibilityRole = accessibilityRole === 'option'
     ? undefined
@@ -566,10 +575,16 @@ export function HappierPressable({
       hitSlop={hitArea.hitSlop}
       onLayout={hitArea.onLayout}
       onPress={handlePress}
-      onPointerDown={Platform.OS === 'web' && preserveFocusOnPress ? event => event.preventDefault() : undefined}
-      onPressIn={(event) => { setPressed(true); onPressIn?.(event); }}
+      onPointerDown={Platform.OS === 'web' ? event => {
+        contextPressRef.current = false;
+        if (preserveFocusOnPress) event.preventDefault();
+      } : undefined}
+      onPressIn={(event) => { if (Platform.OS !== 'web') contextPressRef.current = false; setPressed(true); onPressIn?.(event); }}
       onPressOut={(event) => { setPressed(false); onPressOut?.(event); }}
-      onLongPress={isDisabled ? undefined : onLongPress}
+      onLongPress={isDisabled || !onLongPress ? undefined : (event) => {
+        contextPressRef.current = true;
+        onLongPress(event);
+      }}
       {...webContextMenuProps}
       onKeyDown={Platform.OS === 'web' ? handleKeyDown : undefined}
       // A finger has no hover: a touch that RNW reports as a pointer entering never paints hover

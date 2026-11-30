@@ -768,3 +768,39 @@ it.each(['icon-unmount', 'menu-unmount', 'menu-close'] as const)(
         }
     },
 );
+
+it('renders plugin list overflow with the same app glyphs and shortcut labels as core', async () => {
+    // Browser boundary: shortcuts are visible only with a hardware keyboard.
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: fine)', addEventListener() {}, removeEventListener() {} }));
+    const { List, createListMultiSelectionStore, ListMultiSelectionProvider } = await import('@happier-dev/plugin-ui');
+    const { KeyboardShortcutLabelsContext } = await import('@/keyboard/shortcutLabels');
+    const previousRect = HTMLElement.prototype.getBoundingClientRect;
+    HTMLElement.prototype.getBoundingClientRect = () => rect(100, 100, 180, 40);
+    const context = createSurfaceContext();
+    const host = createPluginUiPrivatePresentationHost({ displayName: 'Selection test plugin' });
+    const store = createListMultiSelectionStore({ scopeKey: 'overflow', visibleOrderedKeys: ['one'] });
+    store.toggle('one');
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    try {
+        await act(async () => { root.render(
+            <KeyboardShortcutLabelsContext.Provider value={{ 'transcript.copy': 'Ctrl+C' }}>
+                <PluginUiProvider context={context} hostApi={createHostApiStub(context)}>
+                    <PluginUiPresentationHostProviderInternal host={host}>
+                        <ListMultiSelectionProvider store={store}>
+                            <List.SelectionActionBar actions={[{ id: 'copy', label: 'Copy', glyph: 'copy', placement: 'menu', shortcutCommandId: 'transcript.copy' }]} onAction={() => {}} />
+                        </ListMultiSelectionProvider>
+                    </PluginUiPresentationHostProviderInternal>
+                </PluginUiProvider>
+            </KeyboardShortcutLabelsContext.Provider>,
+        ); });
+        const more = container.querySelector<HTMLElement>('button[aria-label="More actions"]');
+        expect(more).not.toBeNull();
+        await act(async () => { dispatchPointerPress(more!); await waitForPopoverCommit(); });
+        await act(async () => { await waitForPopoverCommit(); });
+        const option = document.querySelector('[data-testid="dropdown-option-copy"]');
+        expect(option?.textContent).toContain('Ctrl+C');
+        expect(option?.querySelector('[name="copy"]')).not.toBeNull();
+    } finally { await act(async () => root.unmount()); container.remove(); HTMLElement.prototype.getBoundingClientRect = previousRect; vi.unstubAllGlobals(); }
+});

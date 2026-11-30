@@ -101,6 +101,7 @@ import { reanimatedDisclosureMotion } from '@/components/ui/lists/ExpandableItem
 import { reanimatedCollectionMotion } from '@/components/ui/motion/reanimatedCollectionMotion';
 import { Popover } from '@/components/ui/popover/Popover';
 import { renderThemeMaterialSurface } from '@/components/ui/glass/GlassSurface';
+import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from '@/components/ui/selection/selectionBarPresentation';
 import { renderSelectionBarMaterialSurface } from '@/components/ui/selection/selectionBarMaterialSurface';
 import { MODAL_AWARE_FLOATING_POPOVER_PORTAL_OPTIONS } from '@/components/ui/popover/modalAwareFloatingPopoverPortalOptions';
 import { POPOVER_PREFERRED_ROOM_PX } from '@/components/ui/popover/popoverPreferredRoom';
@@ -581,6 +582,7 @@ function createPluginUiPrivatePresentationRenderers(direction?: PluginUiIconDire
     // its module is still loading. Resolve its binding when a host is consumed.
     get localDateTimePicker() { return resolveAppLocalDateTimePicker(); },
     renderMaterialSurface: renderThemeMaterialSurface,
+    selectionBarHost: { OverflowMenu: CoreSelectionBarOverflowMenu, ActionHint: CoreSelectionBarActionHint },
     // A plugin's selection bar floats on core's own bar material: one surface, not a second edgeless one.
     renderSelectionBarMaterialSurface,
     renderMarkdown(input: HappierMarkdownRenderInput) {

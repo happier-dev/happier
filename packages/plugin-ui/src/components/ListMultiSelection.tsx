@@ -32,6 +32,7 @@ import type { HappierTone } from '../presentation/semantics.js';
 import {
   HappierSelectionActionBar,
   type HappierSelectionActionBarHost,
+  type HappierSelectionActionBarAction,
   type HappierSelectionActionBarOverflowItem,
 } from '../presentation/interaction/SelectionActionBar.js';
 import { HappierText } from '../presentation/text/Text.js';
@@ -263,6 +264,10 @@ export type ListBulkAction = Readonly<{
   labelFallback?: string;
   /** The action's glyph from Plugin UI's icon set: drawn before its label, or alone when the bar's labels give way. */
   glyph: IconName;
+  /** Existing host command whose keys are shown with this action. */
+  shortcutCommandId?: HappierSelectionActionBarAction['shortcutCommandId'];
+  /** Keep an infrequent action in the overflow menu. */
+  placement?: HappierSelectionActionBarAction['placement'];
   tone?: HappierTone;
   /** Defaults to the existing tone-derived presentation. Offer one primary action per bar. */
   emphasis?: 'primary' | 'secondary' | 'destructive';
@@ -336,7 +341,8 @@ function usePluginSelectionBarHost(): HappierSelectionActionBarHost {
   const presentationHost = useOptionalPluginUiPresentationHost();
   return useMemo(() => ({
     Text: PluginSelectionBarText,
-    OverflowMenu: PluginSelectionBarOverflowMenu,
+    OverflowMenu: presentationHost?.selectionBarHost?.OverflowMenu ?? PluginSelectionBarOverflowMenu,
+    ActionHint: presentationHost?.selectionBarHost?.ActionHint,
     // The plugin Menu draws its own trigger, so the count is never a chip here and has no chevron to draw.
     renderGlyph: (glyph: 'dismiss' | 'more' | 'expand', color: string, size: number) => glyph === 'expand' ? null : presentationHost
       ? presentationHost.renderIcon({ name: glyph === 'dismiss' ? 'close' : 'more', size, color })
@@ -427,6 +433,8 @@ function ListSelectionActionBarView(props: ListSelectionActionBarProps): ReactEl
         label: action.label ?? translate(action.labelKey ?? action.id, action.labelFallback ?? action.id),
         disabled: action.disabled,
         busy: action.busy,
+        shortcutCommandId: action.shortcutCommandId,
+        placement: action.placement,
         testID: action.testID,
         emphasis: action.emphasis ?? (action.tone === 'danger' ? 'destructive' : 'secondary'),
         renderIcon: (color: string, size: number) => <PluginUiIconGlyph name={action.glyph} size={size} color={color} />,

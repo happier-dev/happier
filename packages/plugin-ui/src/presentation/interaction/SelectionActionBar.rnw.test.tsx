@@ -49,6 +49,70 @@ async function click(element: HTMLElement | undefined): Promise<void> {
 }
 
 describe('HappierSelectionActionBar', () => {
+  it('opens each held verb menu after closing the previous one without executing a verb', async () => {
+    vi.useFakeTimers();
+    const pressed: string[] = [];
+    function Scene() {
+      const [held, setHeld] = React.useState<string | null>(null);
+      return <><HappierSelectionActionBar visible label="2 selected" colors={COLORS} host={host} reducedMotion
+        actions={['Compose', 'Remove'].map(id => ({ id, label: id, renderIcon: glyph(id), onPress: () => pressed.push(id), onLongPress: () => setHeld(id) }))} />
+        {held && <button autoFocus data-testid="close-held" onClick={() => setHeld(null)}>{held} menu</button>}</>;
+    }
+    const mounted = mountThroughReactNativeWeb(<Scene />);
+    const touch = (node: HTMLElement, type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      const point = { identifier: 1, target: node, pageX: 10, pageY: 10, clientX: 10, clientY: 10 };
+      Object.assign(event, { touches: type === 'touchend' ? [] : [point], changedTouches: [point] });
+      node.dispatchEvent(event);
+    };
+    try {
+      for (const name of ['Compose', 'Remove']) {
+        const verb = buttonNamed(mounted.container, name)!;
+        await act(async () => { verb.focus(); touch(verb, 'touchstart'); vi.advanceTimersByTime(600); });
+        // The held menu takes focus. RNW terminates the blurred responder and
+        // admits the browser's compatibility mouse events as a fresh press.
+        await act(async () => {
+          touch(verb, 'touchend');
+          verb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+          verb.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+          verb.click();
+        });
+        expect(mounted.container.querySelector('[data-testid="close-held"]')?.textContent).toBe(`${name} menu`);
+        expect(pressed).toEqual([]);
+        await click(mounted.container.querySelector<HTMLElement>('[data-testid="close-held"]')!);
+      }
+    } finally { mounted.unmount(); vi.useRealTimers(); }
+  });
+
+  it('opens a context menu without activating the verb on the following click', async () => {
+    const onPress = vi.fn();
+    const onLongPress = vi.fn();
+    const mounted = mountThroughReactNativeWeb(<HappierSelectionActionBar visible label="2 selected" colors={COLORS} host={host} reducedMotion
+      actions={[{ id: 'remove', label: 'Remove', renderIcon: glyph('remove'), onPress, onLongPress }]} />);
+    try {
+      const verb = buttonNamed(mounted.container, 'Remove')!;
+      await act(async () => verb.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 })));
+      expect(onLongPress).toHaveBeenCalledOnce();
+      await click(verb);
+      expect(onPress).not.toHaveBeenCalled();
+      // A new keyboard activation is a new gesture, rather than the context click.
+      await act(async () => {
+        verb.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        verb.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', bubbles: true }));
+      });
+      await click(verb);
+      expect(onPress).toHaveBeenCalledOnce();
+      await act(async () => {
+        verb.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, button: 2 }));
+        verb.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0 }));
+        verb.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, button: 0 }));
+        verb.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, button: 0 }));
+        verb.click();
+      });
+      expect(onPress).toHaveBeenCalledTimes(2);
+    } finally { mounted.unmount(); }
+  });
+
   it('lets a finger reach an inline action past its drawn pill (the pill paint never clips the hit area)', () => {
     vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(pointer: coarse)' || query === '(hover: none)' }));
     const context = createSurfaceContext();

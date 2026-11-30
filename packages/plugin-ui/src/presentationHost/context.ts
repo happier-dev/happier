@@ -355,6 +355,8 @@ export type PluginUiPresentationHost = Readonly<{
   renderEntityFlatReorderList?(input: EntityFlatReorderListProps): ReactNode;
   /** The incumbent host material owner; no settings or platform policy enters the author API. */
   renderMaterialSurface?: import('../presentation/layout/Surface.js').HappierMaterialSurfaceRender;
+  /** Same-realm app menu and hints, shared with the app's own selection bars. */
+  selectionBarHost?: Pick<import('../presentation/interaction/SelectionActionBar.js').HappierSelectionActionBarHost, 'OverflowMenu' | 'ActionHint'>;
   /**
    * The material the one selection bar floats on over its page (the floating edge and lift), the same the host hands
    * its own bars, so a plugin's bar and core's are one surface. Absent, the bar paints `renderMaterialSurface`.

@@ -540,6 +540,27 @@ describe('List multi-selection capability', () => {
     mounted.unmount();
   });
 
+  it('uses the app host overflow rows and hints with glyphs and shortcuts', async () => {
+    const mounted = mount(<Harness withActionBar bulkActions={[
+      { id: 'copy', label: 'Copy', glyph: 'copy', placement: 'menu', shortcutCommandId: 'transcript.copy' },
+    ]} />, {
+      ...presentationHost,
+      selectionBarHost: {
+        OverflowMenu: props => <div data-testid="app-overflow">{props.renderTrigger(() => {})}{props.items.map(item =>
+          <button key={item.id}>{item.renderIcon?.('black', 16)}{item.shortcutCommandId}</button>)}</div>,
+        ActionHint: props => <div data-testid="app-hint">{props.children}</div>,
+      },
+      renderIcon: input => <span data-glyph={input.name} />,
+    });
+    try {
+      await chooseRow(mounted.container, 'Bravo');
+      const overflow = mounted.container.querySelector('[data-testid="app-overflow"]');
+      expect(overflow?.textContent).toContain('transcript.copy');
+      expect(overflow?.querySelector('[data-glyph="copy"]')).not.toBeNull();
+      expect(mounted.container.querySelector('[data-testid="app-hint"]')).not.toBeNull();
+    } finally { mounted.unmount(); }
+  });
+
   it('refuses a busy bulk action until its owner settles and shows the owner status', async () => {
     const onAction = vi.fn();
     const mounted = mount(<Harness withActionBar onAction={onAction} status="Attaching…"

@@ -3,15 +3,13 @@ import {
     HAPPIER_SELECTION_ACTION_BAR_HEIGHT_PX,
     type HappierSelectionActionBarAction,
     type HappierSelectionActionBarHost,
-    type HappierSelectionActionBarOverflowItem,
     type HappierSelectionActionBarProps,
 } from '@happier-dev/plugin-ui/presentation';
 import * as React from 'react';
 import { Platform, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
-import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon } from '@/components/ui/icons/Icon';
 import { Typography } from '@/constants/Typography';
 import { Text } from '@/components/ui/text/Text';
 import { useReducedMotionPreference } from '@/hooks/ui/useReducedMotionPreference';
@@ -20,13 +18,12 @@ import { useSessionCockpitPageBottomClearance } from '@/components/workspaceCock
 import { t } from '@/text';
 import { useSelectionBarPlacement } from './useSelectionBarPlacement';
 import type { SelectionBarListType } from './selectionBarListTypes';
-import { Tooltip } from '@/components/ui/overlays/Tooltip';
 import { useClaimPhoneBottomForPageBar } from '@/components/navigation/mobile/chrome/PageBarFoldedChrome';
 import { resolveFloatingTabBarBottomPadding } from '@/components/ui/navigation/floatingTabBarBottomInset';
 import type { KeyboardCommandId } from '@/keyboard/types';
 import { resolveThemeSurfaceFinish } from '@/components/ui/surfaces/themeRaisedEdge';
 import { renderSelectionBarMaterialSurface } from './selectionBarMaterialSurface';
-import { KeyboardShortcutLabelsContext } from '@/keyboard/shortcutLabels';
+import { CoreSelectionBarOverflowMenu, CoreSelectionBarActionHint } from './selectionBarPresentation';
 import { HelpTextSideContext } from '@/components/ui/overlays/helpTextSide';
 
 function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionActionBarHost['Text']>): React.ReactElement {
@@ -42,54 +39,6 @@ function CoreSelectionBarText(props: React.ComponentProps<HappierSelectionAction
             {props.children}
         </Text>
     );
-}
-
-function CoreSelectionBarOverflowMenu(props: Readonly<{
-    items: readonly HappierSelectionActionBarOverflowItem[];
-    onSelect: (id: string) => void;
-    accessibilityLabel: string;
-    renderTrigger: (open: () => void) => React.ReactNode;
-}>): React.ReactElement {
-    const [open, setOpen] = React.useState(false);
-    const { theme } = useUnistyles();
-    const shortcuts = React.use(KeyboardShortcutLabelsContext);
-    return (
-        <DropdownMenu
-            open={open}
-            onOpenChange={setOpen}
-            // The bar's own setting (Customize bar…) sits under a rule, apart from the verbs.
-            separateCategories
-            items={props.items.map((item) => {
-                const shortcut = item.shortcutCommandId === undefined ? undefined : shortcuts[item.shortcutCommandId as KeyboardCommandId];
-                return {
-                    id: item.id,
-                    title: item.label,
-                    category: item.separated ? 'setting' : 'verb',
-                    ...(item.renderIcon ? { icon: item.renderIcon(item.destructive ? theme.colors.state.danger.foreground : theme.colors.text.secondary, ICON_SIZE.sm) } : {}),
-                    ...(shortcut ? { shortcut } : {}),
-                    ...(item.disabled ? { disabled: true } : {}),
-                    ...(item.destructive ? { destructive: true } : {}),
-                    ...(item.testID ? { testID: item.testID } : {}),
-                };
-            })}
-            onSelect={(id) => {
-                setOpen(false);
-                props.onSelect(id);
-            }}
-            matchTriggerWidth={false}
-            placement="top"
-            popoverAnchorAlign="end"
-            // The trigger itself (no Fragment around it), so the menu can mark it expanded.
-            trigger={({ toggle }) => props.renderTrigger(toggle)}
-        />
-    );
-}
-
-/** The bar's help text is the app tooltip: the control's name and its keys, and the held-modifier badge with them. */
-function CoreSelectionBarActionHint(props: React.ComponentProps<NonNullable<HappierSelectionActionBarHost['ActionHint']>>): React.ReactElement {
-    // The wrapper's own action type admits only keyboard command ids (`SelectionActionBarAction`).
-    const commandId = props.shortcutCommandId as KeyboardCommandId | undefined;
-    return <Tooltip label={props.label} shortcutCommandId={commandId} focusable={false}>{props.children}</Tooltip>;
 }
 
 const CORE_SELECTION_BAR_HOST: HappierSelectionActionBarHost = {
